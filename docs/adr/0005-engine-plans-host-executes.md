@@ -20,4 +20,8 @@ transaction.
 
 - Committing a result needs optimistic concurrency: the host states which input versions it used,
   and the engine rejects or re-queues work whose inputs moved meanwhile.
-- Whether the engine also offers an optional "drive to fixpoint" loop on top is left open.
+- Every step the engine takes on the host's behalf (e.g. checking whether a job's inputs really
+  changed) is also available as plain data, so helpers that "sync everything" are conveniences,
+  never the only path.
+- Whether the engine also offers an optional "drive to fixpoint" loop on top is left open; if it
+  does, it must not marshal payloads across the boundary.
