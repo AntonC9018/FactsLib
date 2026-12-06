@@ -52,7 +52,7 @@ A queryable report that something no longer matches what the engine recorded, su
 whose inputs changed or a generated output edited outside the engine. Each kind of drift is
 distinguishable.
 
-### Derivation
+### Rules and jobs
 
 **Host**:
 The application that embeds the engine, runs its jobs and supplies its input facts.
@@ -67,9 +67,19 @@ One execution of a rule for one job key, which may output several facts, such as
 into its pages. The job is the unit that is up to date or stale.
 _Avoid_: task, step
 
+**Dependency**:
+Part of a rule's declaration naming something its jobs read: an input fact kind, a lookup and a
+projection. Declared once per rule, before any job runs.
+_Avoid_: binding, edge, slot, dependency site
+
+**Lookup**:
+How a dependency finds the facts it reads, starting from the job's key, such as "the extraction
+whose student is this job's student". The host supplies the values to match on; the engine only
+matches them.
+
 **Observation**:
-What one job recorded about one of its inputs: the fact version it read, or that nothing was found,
-together with what it read of it.
+What one job recorded about one of its dependencies: the fact version it read, or that nothing was
+found, together with the content of the dependency's projection in that version.
 
 **Projection**:
 The part of a fact's content that a consumer reads, such as an extraction's student name and thesis
