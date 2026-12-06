@@ -67,6 +67,11 @@ One execution of a rule for one job key, which may output several facts, such as
 into its pages. The job is the unit that is up to date or stale.
 _Avoid_: task, step
 
+**Output**:
+A fact version a job produced, such as one page image from splitting a PDF. An output is always a
+fact version known to the engine, never a file or other host-side product the host may also create.
+_Avoid_: artifact, product, result
+
 **Dependency**:
 Part of a rule's declaration naming something its jobs read: an input fact kind, a lookup and a
 projection. Declared once per rule, before any job runs.
@@ -116,7 +121,7 @@ _Avoid_: dirty set
 A recorded session in which the host executes jobs, with a start, an end and a status.
 
 **Pending update**:
-A new input fact or job result held in memory, not yet persisted.
+A new input fact version or a job's outputs, held in memory and not yet persisted.
 
 **Flush**:
 The all-or-nothing write of pending updates to storage.
