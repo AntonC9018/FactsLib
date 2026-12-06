@@ -91,6 +91,11 @@ _Avoid_: possibly affected, suspect, dirty
 A job that must run, because it has never run or what it observed no longer matches.
 _Avoid_: dirty, invalid
 
+**Staleness reason**:
+Why a job is stale: it has never run, an input changed, appeared, or was retracted, or its rule's
+version changed. Whether any reason, such as "never run", should become a state of its own is
+still open.
+
 **Frontier**:
 The set of stale jobs.
 _Avoid_: dirty set
