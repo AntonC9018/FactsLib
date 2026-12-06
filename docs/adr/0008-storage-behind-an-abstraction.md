@@ -5,7 +5,7 @@ status: accepted
 # Storage sits behind an abstraction; SQLite is the first implementation
 
 The engine core does not own a database. Facts, current pointers and dependency bookkeeping are
-persisted through a storage abstraction that a client can implement; the first implementation
+persisted through a storage abstraction that a host can implement; the first implementation
 shipped with the library uses SQLite. Likewise the core performs no filesystem or network I/O:
 scanning sources (e.g. a directory) is at most an optional companion component.
 

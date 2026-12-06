@@ -4,9 +4,9 @@ status: proposed
 
 # Immutable fact versions with explicit current pointers
 
-Every fact version is immutable and has its own identity; a separate logical key identifies the
-slot it versions. Which version is current is an explicit pointer per logical key, not
-"latest by creation time". Derived facts record the exact versions they were built from.
+Every fact version is immutable and has its own identity; the fact's kind and key identify which
+fact it is a version of. Which version is current is an explicit pointer per fact, not
+"latest by creation time". Jobs record the exact versions they read as observations.
 
 ## Considered Options
 
@@ -18,4 +18,4 @@ slot it versions. Which version is current is an explicit pointer per logical ke
 ## Consequences
 
 - Only current versions are ever invalidated; history stays untouched.
-- Supersession is defined by matching kind and logical key, not by comparing dependency lists.
+- Supersession is defined by matching fact kind and key, not by comparing dependency lists.

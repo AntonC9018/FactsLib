@@ -6,9 +6,9 @@ status: accepted
 
 The engine records facts and the dependencies between them, and tells the host what has become
 stale. It never evaluates domain logic: selectors, matching, completeness criteria and
-transformations live in host code. The host reports to the engine *what a derivation observed*
-(which inputs, under which keys, with which effective content), and the engine reasons only over
-those recorded observations.
+transformations live in host code. The host reports to the engine *what each job observed*
+(which fact versions, found by which lookups, with which projected content), and the engine reasons
+only over those recorded observations.
 
 ## Considered Options
 
