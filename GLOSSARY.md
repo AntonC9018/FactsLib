@@ -65,6 +65,10 @@ _Avoid_: derivation, transformation, builder
 **Job**:
 One execution of a rule for one job key, which may output several facts, such as splitting one PDF
 into its pages. The job is the unit that is up to date or stale.
+Still open: whether a job outputs several facts directly, or one list fact (such as the pages of a
+PDF) with other facts linked to it and produced in the same job, or both; and whether the engine
+gets its own representation for lists. Whether a job needs an identity beyond its output facts
+follows from that choice.
 _Avoid_: task, step
 
 **Output**:
