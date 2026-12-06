@@ -5,31 +5,104 @@ recomputed after something changes.
 
 ## Language
 
+### Facts
+
 **Fact**:
-A recorded piece of data, either from an outside source (a file, a setting) or produced by a job
-from other facts.
+A logical piece of data identified by its fact kind and key, such as the extraction for one
+student. Its value changes over time as new fact versions are recorded.
+_Avoid_: slot, cell
+
+**Fact version**:
+One immutable value of a fact, with its own identity. History is the sequence of a fact's versions.
+
+**Current version**:
+The fact version that a fact's current pointer names; not necessarily the newest one.
+_Avoid_: latest version
+
+**Fact kind**:
+The category a fact belongs to, such as a scanned image, an extraction or a thesis assignment.
+_Avoid_: type, table, category
+
+**Key**:
+What identifies a fact within its fact kind, such as an image path or a thesis.
+_Avoid_: id (an id identifies a fact version)
+
+**Input fact**:
+A fact recorded from outside the engine, such as a file or a setting. A fact kind holds either
+only input facts or only derived facts.
+_Avoid_: source fact, root fact
+
+**Derived fact**:
+A fact produced by a job from other facts.
 
 **Scope**:
 A self-contained graph of facts that never depend on anything outside it, such as one year's thesis
 batch. Writers in different scopes never conflict.
-
-**Frontier**:
-The facts that definitely have to be recomputed, because an input they actually read has changed.
-_Avoid_: dirty set
-
-**Potentially affected**:
-Facts further downstream of the frontier that may or may not need recomputing, depending on what
-recomputing the frontier produces.
-_Avoid_: suspect, dirty
 
 **Retraction**:
 The statement that a fact no longer applies, so nothing is current in its place.
 _Avoid_: deletion
 
 **Override**:
-A value a user sets by hand for a fact that would otherwise be computed.
+A version of a derived fact supplied by a user instead of by a job. Input facts are never
+overridden; they simply get a new version.
 
 **Drift record**:
 A queryable report that something no longer matches what the engine recorded, such as an override
 whose inputs changed or a generated output edited outside the engine. Each kind of drift is
 distinguishable.
+
+### Derivation
+
+**Host**:
+The application that embeds the engine, runs its jobs and supplies its input facts.
+_Avoid_: client, consumer, app
+
+**Rule**:
+Host code, declared to the engine and versioned, that produces derived facts of given fact kinds.
+_Avoid_: derivation, transformation, builder
+
+**Job**:
+One execution of a rule for one job key, which may output several facts, such as splitting one PDF
+into its pages. The job is the unit that is up to date or stale.
+_Avoid_: task, step
+
+**Observation**:
+What one job recorded about one of its inputs: the fact version it read, or that nothing was found,
+together with what it read of it.
+
+**Projection**:
+The part of a fact's content that a consumer reads, such as an extraction's student name and thesis
+title but not its orientation.
+_Avoid_: effective input, view, field set
+
+### Staleness
+
+**Up to date**:
+A job none of whose observations could have changed.
+_Avoid_: clean, current
+
+**Potentially affected**:
+A job downstream of a stale job that may or may not need to run again, depending on what the stale
+job produces.
+_Avoid_: possibly affected, suspect, dirty
+
+**Stale**:
+A job that must run, because it has never run or what it observed no longer matches.
+_Avoid_: dirty, invalid
+
+**Frontier**:
+The set of stale jobs.
+_Avoid_: dirty set
+
+### Execution
+
+**Run**:
+A recorded session in which the host executes jobs, with a start, an end and a status.
+
+**Pending update**:
+A new input fact or job result held in memory, not yet persisted.
+
+**Flush**:
+The all-or-nothing write of pending updates to storage.
+_Avoid_: commit, save
