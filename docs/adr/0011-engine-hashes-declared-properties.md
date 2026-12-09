@@ -8,8 +8,9 @@ Each fact kind declares typed properties (integer, string, bytes, bool), and the
 fact version's property values to the engine, which hashes each one with BLAKE3-256 (type and
 property mixed in) and derives a projection's hash from its properties' hashes. Observations keep
 the projection hash they saw, so staleness is one fixed-size equality test, and the engine never
-keeps old values. Only keys and properties used by lookups are also stored as readable values,
-because the engine must match and display them.
+needs old values to decide staleness. Values are also stored readable by default, for matching
+lookups and for debugging; a property can opt out (large or private content), and content passed
+through the streaming hasher is never stored.
 
 ## Considered Options
 
@@ -30,3 +31,5 @@ because the engine must match and display them.
 - Large content reaches the engine either through a streaming hasher in the ABI or as a
   host-chosen stand-in (such as size and modification time) in an ordinary property.
 - No floating-point properties in v1; hosts encode such values as strings or bytes.
+- In v1 the engine displays bytes properties as hex. Host-registered formatters (with some host
+  context) are left for later.
