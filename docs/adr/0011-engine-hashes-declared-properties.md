@@ -1,0 +1,32 @@
+---
+status: proposed
+---
+
+# The engine hashes declared properties
+
+Each fact kind declares typed properties (integer, string, bytes, bool), and the host passes a
+fact version's property values to the engine, which hashes each one with BLAKE3-256 (type and
+property mixed in) and derives a projection's hash from its properties' hashes. Observations keep
+the projection hash they saw, so staleness is one fixed-size equality test, and the engine never
+keeps old values. Only keys and properties used by lookups are also stored as readable values,
+because the engine must match and display them.
+
+## Considered Options
+
+- **Store observed values**: a 5 MB scan copied per consumer, old payloads pinned by history, and
+  no compact index for the frontier query.
+- **Host computes projection hashes**: whoever records a fact would have to know every consumer's
+  projection, every binding would re-implement canonical hashing, and the engine could not check it.
+- **Non-cryptographic hash (xxh3)**: faster, but reading files dominates either way, and BLAKE3
+  also resists deliberately crafted collisions at no measurable cost.
+
+## Consequences
+
+- A collision can only hide a change (a missed recompute), never cause a recompute; at 256 bits it
+  is negligible. Non-canonical encoding by the host is the realistic risk, and causes needless
+  recomputes, not loops.
+- Per-property hashes are kept for each version, so a projection declared later is computed
+  without the host re-recording facts.
+- Large content reaches the engine either through a streaming hasher in the ABI or as a
+  host-chosen stand-in (such as size and modification time) in an ordinary property.
+- No floating-point properties in v1; hosts encode such values as strings or bytes.
