@@ -116,7 +116,8 @@ version changed. Whether any reason, such as "never run", should become a state 
 still open.
 
 **Frontier**:
-The set of stale jobs.
+The stale jobs none of whose upstream jobs are stale or potentially affected, so running them now
+cannot be wasted by upstream work still to come.
 _Avoid_: dirty set
 
 ### Execution
