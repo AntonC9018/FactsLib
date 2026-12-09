@@ -5,10 +5,10 @@ status: accepted
 # Staleness is decided by observed inputs, not timestamps or dirty flags
 
 A job is stale only when the inputs it *actually read* changed in content, not when an upstream
-thing was touched. Each dependency declares which part of the upstream fact matters (all
-of it, a projection of fields, or "always"), and comparison is by durable content hashes plus rule
-versions. This gives early cutoff: if a re-run produces an identical result, or a changed upstream
-field is not one the consumer reads, propagation stops.
+thing was touched. Each dependency declares which part of the upstream fact matters (a projection
+of its properties, all of its properties, or only whether it exists), and comparison is by durable
+content hashes plus rule versions. This gives early cutoff: if a re-run produces an identical
+result, or a changed upstream property is not one the consumer reads, propagation stops.
 
 ## Considered Options
 

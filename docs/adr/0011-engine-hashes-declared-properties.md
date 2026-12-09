@@ -31,5 +31,8 @@ through the streaming hasher is never stored.
 - Large content reaches the engine either through a streaming hasher in the ABI or as a
   host-chosen stand-in (such as size and modification time) in an ordinary property.
 - No floating-point properties in v1; hosts encode such values as strings or bytes.
+- There is no "rerun on any new version" dependency: outputs refer to other facts by key, never
+  by version id, so a re-record with identical values changes nothing a consumer read. If a real
+  case appears, it is cheap to add as a dependency whose observed hash is the version id.
 - In v1 the engine displays bytes properties as hex. Host-registered formatters (with some host
   context) are left for later.
