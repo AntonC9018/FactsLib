@@ -24,3 +24,6 @@ field is not one the consumer reads, propagation stops.
 - Absence is an input too: an observation of "nothing found" must be recorded so that the later
   arrival of a matching fact makes the consuming job stale.
 - Bumping a rule's version must make its jobs stale even when inputs are unchanged.
+- A failed attempt records its observations like a successful one, so a recorded failure goes
+  stale by the same comparison: only a changed projection, an appearance, a retraction or a new
+  rule version ends the failed state.

@@ -92,8 +92,9 @@ whose student is this job's student". The host supplies the values to match on; 
 matches them.
 
 **Observation**:
-What one job recorded about one of its dependencies: the fact version it read, or that nothing was
-found, together with the content of the dependency's projection in that version.
+What one attempt of a job recorded about one of its dependencies: the fact version it read, or that
+nothing was found, together with the content of the dependency's projection in that version. Failed
+attempts record observations too.
 
 **Projection**:
 The set of properties of a fact that a consumer reads, such as an extraction's student name and
@@ -126,9 +127,9 @@ upstream work still to come.
 _Avoid_: waiting, pending
 
 **Failed**:
-A stale job whose latest attempt failed in a run, and nothing it depends on, nor its rule's version,
-has changed since. Such a change makes the recorded failure itself stale, and the job is merely
-stale again.
+A stale job whose latest attempt failed in a run, and none of that attempt's observations, nor its
+rule's version, has changed since. Such a change makes the recorded failure itself stale, and the
+job is merely stale again; a new fact version whose projection is unchanged does not.
 _Avoid_: errored, broken
 
 **Frontier**:
