@@ -27,6 +27,11 @@ _Avoid_: type, table, category
 What identifies a fact within its fact kind, such as an image path or a thesis.
 _Avoid_: id (an id identifies a fact version)
 
+**Property**:
+A named part of a fact's content, declared once per fact kind, such as an extraction's student
+name or orientation. A fact version's content is the values of its properties.
+_Avoid_: field, attribute, component, column
+
 **Input fact**:
 A fact recorded from outside the engine, such as a file or a setting. A fact kind holds either
 only input facts or only derived facts.
@@ -91,8 +96,8 @@ What one job recorded about one of its dependencies: the fact version it read, o
 found, together with the content of the dependency's projection in that version.
 
 **Projection**:
-The part of a fact's content that a consumer reads, such as an extraction's student name and thesis
-title but not its orientation.
+The set of properties of a fact that a consumer reads, such as an extraction's student name and
+thesis title but not its orientation.
 _Avoid_: effective input, view, field set
 
 ### Staleness
