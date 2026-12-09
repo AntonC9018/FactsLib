@@ -20,8 +20,9 @@ anything. What is stale is always derivable from persisted state alone; any in-m
   simply redone.
 - Storage must hold enough to compare "what a fact was built from" against "what is current now"
   without asking the host.
-- A flush is all-or-nothing. In v1 it always checks that each result's inputs are still current;
-  a stale result is kept as a historical version but not made current. Making that check
-  host-configurable is left for later.
-- Each execution is recorded as a run (start, end, status) so unfinished runs are reported on
-  startup. Host-side effects must be idempotent so a failed run can simply be redone.
+- A flush is all-or-nothing. In v1 it always checks that each result's observations still match
+  current state (a new version with an unchanged projection still matches); a stale result is kept
+  as a historical version but not made current. Making that check host-configurable is left for
+  later.
+- Each pass of execution is recorded as a run (start, end, status) so unfinished runs are
+  reported on startup. Host-side effects must be idempotent so a failed run can simply be redone.

@@ -10,6 +10,7 @@ result; targeted notification is an optimisation, never a different semantics.
 
 ## Consequences
 
-- External sources (files, settings) need a cheap identity-plus-content-hash form so a rescan can
+- External sources (files, settings) are recorded as a key plus properties, whose content is
+  hashed by the engine or stood in for by a cheap host-chosen stamp (ADR 0011), so a rescan can
   diff against recorded state.
 - A full rescan doubles as a consistency check and as crash recovery after a missed notification.

@@ -25,5 +25,5 @@ result, or a changed upstream property is not one the consumer reads, propagatio
   arrival of a matching fact makes the consuming job stale.
 - Bumping a rule's version must make its jobs stale even when inputs are unchanged.
 - A failed attempt is recorded with its run and its observations, like a successful one, so a
-  recorded failure goes stale by the same comparison: only a changed projection, an appearance, a retraction or a new
-  rule version ends the failed state.
+  recorded failure goes stale by the same comparison: only a changed projection, an appearance, a
+  retraction or a new rule version ends the failed state.

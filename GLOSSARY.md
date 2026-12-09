@@ -139,7 +139,9 @@ _Avoid_: dirty set
 ### Execution
 
 **Run**:
-A recorded session in which the host executes jobs, with a start, an end and a status.
+One complete pass in which the host executes jobs, such as a full sync or a partial update, much
+like a request; not a session of using the application. Recorded with a start, an end and a status.
+_Avoid_: session
 
 **Pending update**:
 A new input fact version or a job's outputs, held in memory and not yet persisted.

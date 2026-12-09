@@ -5,10 +5,10 @@ status: accepted
 # Business rules stay in host code; the engine is domain-agnostic
 
 The engine records facts and the dependencies between them, and tells the host what has become
-stale. It never evaluates domain logic: selectors, matching, completeness criteria and
-transformations live in host code. The host reports to the engine *what each job observed*
-(which fact versions, found by which lookups, with which projected content), and the engine reasons
-only over those recorded observations.
+stale. It never evaluates domain logic: selectors, completeness criteria and transformations live
+in host code, and lookups match only on values the host supplies. The host reports to the engine
+*what each job observed* (which fact versions, found by which lookups), and the engine reasons only
+over those recorded observations, hashing the declared properties itself (ADR 0011).
 
 ## Considered Options
 
@@ -20,5 +20,5 @@ only over those recorded observations.
 
 ## Consequences
 
-- Candidate discovery after a change must work from persisted observations (plain joins/lookups),
-  with exact re-verification delegated back to host code where needed.
+- Candidate discovery and verification after a change work from persisted observations and their
+  hashes (plain joins and equality), never by calling back into host code.
