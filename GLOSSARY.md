@@ -121,6 +121,10 @@ Why a job is stale: it has never run, an input changed, appeared, or was retract
 version changed. Whether any reason, such as "never run", should become a state of its own is
 still open.
 
+**Early cutoff**:
+Stopping propagation where nothing a consumer read has changed, such as an extraction re-run that
+changes only its orientation leaving the assignment up to date, and everything below it untouched.
+
 **Blocked**:
 A stale job with a stale or potentially affected job upstream, so running it now could be wasted by
 upstream work still to come.
