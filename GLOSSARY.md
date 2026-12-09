@@ -115,9 +115,19 @@ Why a job is stale: it has never run, an input changed, appeared, or was retract
 version changed. Whether any reason, such as "never run", should become a state of its own is
 still open.
 
+**Blocked**:
+A stale job with a stale or potentially affected job upstream, so running it now could be wasted by
+upstream work still to come.
+_Avoid_: waiting, pending
+
+**Failed**:
+A stale job whose latest attempt failed in a run, and nothing it depends on, nor its rule's version,
+has changed since. Such a change makes the recorded failure itself stale, and the job is merely
+stale again.
+_Avoid_: errored, broken
+
 **Frontier**:
-The stale jobs none of whose upstream jobs are stale or potentially affected, so running them now
-cannot be wasted by upstream work still to come.
+The set of stale jobs. Queries of it leave out blocked jobs unless asked to include them.
 _Avoid_: dirty set
 
 ### Execution
