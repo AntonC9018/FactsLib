@@ -4,15 +4,15 @@ status: accepted
 
 # Both full rescans and targeted change notifications are first-class
 
-The host may either tell the engine exactly what changed (a file was dropped, a setting was edited)
-or ask it to rescan everything and discover changes itself. Both paths must converge on the same
-result; targeted notification is an optimisation, never a different semantics.
+The host either tells the engine exactly what changed (a file dropped, a setting edited) or asks it
+to rescan everything and find the changes. Both paths must reach the same result; targeted
+notification is an optimisation, never different semantics.
 
 ## Consequences
 
-- External sources (files, settings) are recorded as a key plus properties, whose content is
-  hashed by the engine or stood in for by a cheap host-chosen stamp (ADR 0011), so a rescan can
-  diff against recorded state.
+- External sources (files, settings) are recorded as a key plus properties, whose content the
+  engine hashes or a cheap host-chosen stamp stands in for (ADR 0011), so a rescan can diff against
+  recorded state.
 - A full rescan doubles as a consistency check and as crash recovery after a missed notification.
 - A full rescan covers one input fact kind in one scope; keys it omits are retracted. Narrower
   rescans come later.
