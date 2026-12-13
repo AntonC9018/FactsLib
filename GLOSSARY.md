@@ -75,9 +75,6 @@ _Avoid_: derivation, transformation, builder
 **Job**:
 One execution of a rule for one job key (its anchor fact's key). It may output several facts, such
 as the pages of a split PDF, and is the unit that is up to date or stale.
-Still open: whether a job outputs several facts directly, one list fact with linked facts from the
-same job, or both; whether the engine represents lists; and so whether a job needs an identity
-beyond its outputs.
 _Avoid_: task, step
 
 **Anchor**:
@@ -95,6 +92,12 @@ to date.
 A fact version a job produced, such as one page image of a split PDF; never a file or other
 host-side product.
 _Avoid_: artifact, product, result
+
+**Output set**:
+The outputs of a job's latest result, across the rule's output kinds. Each output kind allows one,
+at most one, or many outputs per result. A new result replaces the whole set; a failed attempt
+leaves it unchanged.
+_Avoid_: list fact, children
 
 **Dependency**:
 Part of a rule's declaration naming what its jobs read: the anchor or a lookup, with a projection.
