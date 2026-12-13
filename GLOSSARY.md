@@ -97,8 +97,9 @@ nothing was found, together with the content of the dependency's projection in t
 attempts record observations too.
 
 **Projection**:
-The set of properties of a fact that a consumer reads, such as an extraction's student name and
-thesis title but not its orientation.
+The set of properties of a fact whose changes make a consumer stale, such as an extraction's
+student name and thesis title but not its orientation. The consumer may use other properties too;
+changes to them do not make it stale.
 _Avoid_: effective input, view, field set
 
 ### Staleness
