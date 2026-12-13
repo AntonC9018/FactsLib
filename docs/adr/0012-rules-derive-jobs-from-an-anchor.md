@@ -22,8 +22,8 @@ without the host listing them.
 
 ## Consequences
 
-- A job whose anchor fact is retracted is orphaned: it leaves the frontier and its outputs are due
-  for retraction (#12); reactions such as deleting files are #22.
+- A job whose anchor fact has no current version is orphaned: it leaves the frontier and its
+  outputs stop being current (ADR 0013).
 - Keys that need host logic come from a job that outputs key facts, which another rule anchors on.
 - A rule whose jobs come from either of two kinds (an uploaded image or a split PDF page) is two
   rules writing the same kind; conflicts between producers are #23.

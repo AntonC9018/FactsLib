@@ -16,7 +16,8 @@ _Avoid_: slot, cell
 One immutable value of a fact, with its own identity. History is the sequence of a fact's versions.
 
 **Current version**:
-The fact version that a fact's current pointer names; not necessarily the newest one.
+The fact version that a fact's current pointer names; not necessarily the newest one. A fact has
+none while it is retracted or while the job that output it is orphaned.
 _Avoid_: latest version
 
 **Fact kind**:
@@ -47,7 +48,10 @@ A self-contained graph of facts that never depend on anything outside it, such a
 batch. Writers in different scopes never conflict.
 
 **Retraction**:
-The statement that a fact no longer applies, so nothing is current in its place.
+A fact version without content, stating that the fact no longer applies, so nothing is current in
+its place. The host retracts input facts, a job retracts the outputs its latest result omits, and a
+user retracts a derived fact through an override. If the fact applies again, a new version follows
+the retraction in its history.
 _Avoid_: deletion
 
 **Override**:
@@ -86,8 +90,9 @@ is a singleton, with one job per scope.
 _Avoid_: driver, driving fact, trigger
 
 **Orphaned**:
-A job whose anchor fact was retracted. It leaves the frontier, and its outputs are due for
-retraction.
+A job whose anchor fact has no current version. It leaves the frontier, and its outputs stop being
+current without being retracted; they become current again if the anchor reappears and the job is
+up to date.
 
 **Output**:
 A fact version a job produced, such as one page image from splitting a PDF. An output is always a

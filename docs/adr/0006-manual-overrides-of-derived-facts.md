@@ -16,3 +16,8 @@ upstream inputs change.
   is an explicit policy, not an accident of recomputation order.
 - Generic audit metadata (who/when/which run created a version) is kept separate from the domain's
   own notion of where a value came from, to avoid contradictory states.
+- An override may be a retraction ("this page is junk"); it is the only way a user retracts a
+  derived fact.
+- When the fact an override replaces is retracted or orphaned, the retraction wins: the override
+  stays in history, a drift record reports it was discarded, and it is not reinstated if the fact
+  reappears.
