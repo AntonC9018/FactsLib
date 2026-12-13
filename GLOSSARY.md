@@ -71,8 +71,8 @@ a small number the host increments; any change makes the rule's jobs stale.
 _Avoid_: derivation, transformation, builder
 
 **Job**:
-One execution of a rule for one job key, its anchor fact's key, which may output several facts, such as splitting one PDF
-into its pages. The job is the unit that is up to date or stale.
+One execution of a rule for one job key, its anchor fact's key, which may output several facts,
+such as splitting one PDF into its pages. The job is the unit that is up to date or stale.
 Still open: whether a job outputs several facts directly, or one list fact (such as the pages of a
 PDF) with other facts linked to it and produced in the same job, or both; and whether the engine
 gets its own representation for lists. Whether a job needs an identity beyond its output facts
@@ -136,8 +136,8 @@ _Avoid_: dirty, invalid
 
 **Staleness reason**:
 Why a job is stale: it has never run, an input changed, appeared, or was retracted, a lookup now
-picks another fact or finds several, or its rule's version changed. Whether any reason, such as "never run", should become a state of its own is
-still open.
+picks another fact or finds several, or its rule's version changed. Whether any reason, such as
+"never run", should become a state of its own is still open.
 
 **Early cutoff**:
 Stopping propagation where nothing a consumer read has changed, such as an extraction re-run that
