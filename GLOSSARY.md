@@ -24,7 +24,9 @@ The category a fact belongs to, such as a scanned image, an extraction or a thes
 _Avoid_: type, table, category
 
 **Key**:
-What identifies a fact within its fact kind, such as an image path or a thesis.
+What identifies a fact within its fact kind: one or more of the fact's own properties, such as an
+image path or a student's name and group. A change to them means a different fact, not a new
+version.
 _Avoid_: id (an id identifies a fact version)
 
 **Property**:
@@ -64,11 +66,12 @@ The application that embeds the engine, runs its jobs and supplies its input fac
 _Avoid_: client, consumer, app
 
 **Rule**:
-Host code, declared to the engine and versioned, that produces derived facts of given fact kinds.
+Host code, declared to the engine, that produces derived facts of given fact kinds. Its version is
+a small number the host increments; any change makes the rule's jobs stale.
 _Avoid_: derivation, transformation, builder
 
 **Job**:
-One execution of a rule for one job key, which may output several facts, such as splitting one PDF
+One execution of a rule for one job key, its anchor fact's key, which may output several facts, such as splitting one PDF
 into its pages. The job is the unit that is up to date or stale.
 Still open: whether a job outputs several facts directly, or one list fact (such as the pages of a
 PDF) with other facts linked to it and produced in the same job, or both; and whether the engine
@@ -76,25 +79,39 @@ gets its own representation for lists. Whether a job needs an identity beyond it
 follows from that choice.
 _Avoid_: task, step
 
+**Anchor**:
+The dependency that decides which jobs of a rule exist: one job per current fact of its fact kind,
+keyed by that fact's key, such as one extraction job per scanned image. A rule without an anchor
+is a singleton, with one job per scope.
+_Avoid_: driver, driving fact, trigger
+
+**Orphaned**:
+A job whose anchor fact was retracted. It leaves the frontier, and its outputs are due for
+retraction.
+
 **Output**:
 A fact version a job produced, such as one page image from splitting a PDF. An output is always a
 fact version known to the engine, never a file or other host-side product the host may also create.
 _Avoid_: artifact, product, result
 
 **Dependency**:
-Part of a rule's declaration naming something its jobs read: an input fact kind, a lookup and a
-projection. Declared once per rule, before any job runs.
+Part of a rule's declaration naming something its jobs read: the anchor or a lookup, with a
+projection. Declared once per rule, before any job runs, under a name unique within the rule.
 _Avoid_: binding, edge, slot, dependency site
 
 **Lookup**:
-How a dependency finds the facts it reads, starting from the job's key, such as "the extraction
-whose student is this job's student". The host supplies the values to match on; the engine only
-matches them.
+A dependency that finds the fact it reads by matching a fact kind's properties against constants
+or properties of facts the job already read, such as "the thesis assignment whose student name is
+the extraction's student name". The engine resolves lookups and adds the properties a match uses
+to the projection they come from. Several matches fail the job unless the lookup declares a pick,
+such as the latest by a date property.
 
 **Observation**:
 What one attempt of a job recorded about one of its dependencies: the fact version it read, or that
-nothing was found, together with the content of the dependency's projection in that version. Failed
-attempts record observations too.
+nothing was found, together with the content of the dependency's projection in that version. A
+lookup's observation also records the values it searched and its outcome: nothing, the fact found
+or picked, or several, with their keys. Failed attempts record observations too. Observations are
+never rewritten when new versions arrive; only pruning rebinds them.
 
 **Projection**:
 The set of properties of a fact whose changes make a consumer stale, such as an extraction's
@@ -110,7 +127,7 @@ _Avoid_: clean, current
 
 **Potentially affected**:
 A job downstream of a stale job that may or may not need to run again, depending on what the stale
-job produces.
+job produces. Computed when asked, never stored.
 _Avoid_: possibly affected, suspect, dirty
 
 **Stale**:
@@ -118,8 +135,8 @@ A job that must run, because it has never run or what it observed no longer matc
 _Avoid_: dirty, invalid
 
 **Staleness reason**:
-Why a job is stale: it has never run, an input changed, appeared, or was retracted, or its rule's
-version changed. Whether any reason, such as "never run", should become a state of its own is
+Why a job is stale: it has never run, an input changed, appeared, or was retracted, a lookup now
+picks another fact or finds several, or its rule's version changed. Whether any reason, such as "never run", should become a state of its own is
 still open.
 
 **Early cutoff**:
