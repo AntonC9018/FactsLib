@@ -18,8 +18,8 @@ transaction.
 
 ## Consequences
 
-- Committing a result needs optimistic concurrency: the host states which input versions it used,
-  and the engine rejects or re-queues work whose observations no longer match (a projection it
+- Committing a result needs optimistic concurrency: the engine rejects or re-queues work whose
+  observations, recorded when it resolved the job's inputs, no longer match (a projection it
   read changed, or a fact appeared or was retracted) meanwhile.
 - v1 runs at most one job at a time per scope, which removes concurrent-commit conflicts from
   the first version.

@@ -19,3 +19,5 @@ fact it is a version of. Which version is current is an explicit pointer per fac
 
 - Only current versions are ever invalidated; history stays untouched.
 - Supersession is defined by matching fact kind and key, not by comparing dependency lists.
+- Pruning removes an old version only when a newer version has an equal projection for every
+  observation that points at it, and rebinds those observations to it; other versions are kept.
