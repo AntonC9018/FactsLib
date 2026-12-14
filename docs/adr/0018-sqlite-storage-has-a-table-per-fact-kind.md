@@ -25,4 +25,6 @@ views directly (#30).
 - Attempts share one table across rules, since every attempt has the same columns. An attempt
   names its job by its rule and its anchor's fact id, which stays the same across the anchor's
   versions; a singleton's attempts have none.
+- Indexes that search by values, including lookups and the one current version per key, start
+  with the partition, since the same key in two partitions is two facts. Indexes on ids do not.
 - Custom storage chooses its own layout.
