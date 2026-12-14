@@ -25,9 +25,10 @@ the changed property is not one the consumer reads.
 - Staleness has at least three values: up to date, potentially affected (downstream of a stale
   job, computed on request, never stored), and stale (verified to differ).
 - Absence is an input too. A lookup's observation records the searched values and the outcome
-  (nothing, the fact found or picked, or several with their keys). It is stale exactly when the
-  lookup would now give a different outcome: a changed projection, an appearance, a retraction or
-  a different pick.
+  (nothing, the fact found or picked, or several). It is stale exactly when the lookup would now
+  give a different outcome: a changed projection, an appearance, a retraction or a different pick.
+  "Several" keeps no versions: more or other matches would fail the same way, so only finding one
+  or none ends it; the matched keys go in the attempt's error.
 - A property a later lookup searches with joins the projection of the dependency it came from, so
   a changed search value already makes that dependency stale. Each observation is then checked on
   its own with its stored search values, never by re-running a chain in order.

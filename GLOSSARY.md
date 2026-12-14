@@ -131,7 +131,7 @@ least by an integer or timestamp property, such as the latest submission date.
 **Observation**:
 What one attempt of a job recorded about one dependency: the fact version it read, or that nothing
 was found, with the content of the dependency's projection. A lookup's observation also records the
-searched values and the outcome: nothing, the fact found or picked, or several with their keys.
+searched values and the outcome: nothing, the fact found or picked, or several.
 Failed attempts record observations too. New versions never rewrite observations; only pruning
 rebinds them.
 
