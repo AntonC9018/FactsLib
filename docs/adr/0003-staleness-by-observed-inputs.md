@@ -28,6 +28,9 @@ the changed property is not one the consumer reads.
   (nothing, the fact found or picked, or several with their keys). It is stale exactly when the
   lookup would now give a different outcome: a changed projection, an appearance, a retraction or
   a different pick.
+- A property a later lookup searches with joins the projection of the dependency it came from, so
+  a changed search value already makes that dependency stale. Each observation is then checked on
+  its own with its stored search values, never by re-running a chain in order.
 - A version with an equal projection never rewrites observations; only pruning rebinds them (ADR
   0007).
 - A rule has an implementation version the host increments when its code changes, and a
