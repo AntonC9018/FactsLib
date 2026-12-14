@@ -23,3 +23,9 @@ it when upstream inputs change.
 - Dropping an override is how a rerun wins: the job is stale again and its new result is current.
 - Retracting or orphaning the overridden fact discards the override: it stays in history, a drift
   record reports it, and it is not reinstated.
+- A job result that arrives while its fact has an active override (the job started before the
+  override) is stored but never made current, like a rejected result (ADR 0009). So an active
+  override is always its fact's current version.
+- Storage keeps a small table of active overrides (fact kind, fact, and the rule and anchor of the
+  job it silences), so the frontier skips those jobs with one indexed check. A row is removed when
+  its override is dropped or discarded.
