@@ -17,5 +17,7 @@ views directly (#30).
 
 ## Consequences
 
-- The engine creates tables and columns itself when fact kinds and properties are declared.
+- The engine saves its declarations in the database and compares them on open, for every host. An
+  explicit `Migrate` call creates tables and columns for added fact kinds and properties; until
+  the declarations match, every other call fails. Other changes are refused in v1 (#31).
 - Custom storage chooses its own layout.
