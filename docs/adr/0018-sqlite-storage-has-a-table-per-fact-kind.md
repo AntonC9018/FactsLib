@@ -35,4 +35,7 @@ views directly (#30).
   it with its observations.
 - Indexes that search by values, including lookups and the one current version per key, start
   with the partition, since the same key in two partitions is two facts. Indexes on ids do not.
+- Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
+  compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
+  the engine hashes them; both paths call the same Rust function.
 - Custom storage chooses its own layout.
