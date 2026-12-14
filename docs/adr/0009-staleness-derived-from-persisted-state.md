@@ -24,3 +24,6 @@ rebuildable cache.
   historical version but not made current. A host-configurable check comes later.
 - Each pass of execution is recorded as a run (start, end, status), so unfinished runs are reported
   on startup. Host side effects must be idempotent so a failed run can be redone.
+- A frontier query decides whether a stale job is blocked by walking up from that job: from what
+  it read to the jobs that produced it, checking each upstream job at most once per query. It
+  never checks upstream jobs the queried jobs do not depend on.
