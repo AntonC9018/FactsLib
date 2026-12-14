@@ -46,10 +46,10 @@ A fact a job produces from other facts.
 A self-contained graph of facts with no dependencies outside it, such as one year's thesis batch.
 Writers in different scopes never conflict.
 
-**Stamped hash**:
-A property value pairing a cheap stamp, such as a file's modification time and size, with a hash
-of the content. The hash is recomputed only when the stamp changes; projections see only the hash.
-_Avoid_: file type, fingerprint
+**File content**:
+A property value describing a file: its size, its modification time and a hash of its content.
+The hash is recomputed only when size or modification time change; projections see only the hash.
+_Avoid_: file type, fingerprint, stamp
 
 **Retraction**:
 A fact version without content: the fact no longer applies and nothing is current in its place.
