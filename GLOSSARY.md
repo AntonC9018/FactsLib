@@ -191,3 +191,16 @@ A new input fact version or a job's outputs, held in memory and not yet persiste
 **Flush**:
 The all-or-nothing write of pending updates to storage.
 _Avoid_: commit, save
+
+### Queries
+
+**Closure**:
+Everything reachable from some starting facts in one direction: downstream, the jobs and facts
+built from them; upstream, those they were built from. A job reachable from a starting fact belongs
+to the closure even if it also reads facts outside it. A closure narrows what a query returns and
+never changes what a job sees.
+_Avoid_: selection, filter, slice, subgraph
+
+**Lineage**:
+The upstream closure of some facts, shown as a graph: the fact versions, the jobs that produced
+them and what each job read.
