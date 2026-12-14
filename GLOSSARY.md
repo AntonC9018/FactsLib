@@ -47,8 +47,9 @@ A self-contained graph of facts with no dependencies outside it, such as one yea
 Writers in different scopes never conflict.
 
 **File content**:
-A property value describing a file: its size, its modification time and a hash of its content.
-The hash is recomputed only when size or modification time change; projections see only the hash.
+A property value describing a file: its path relative to a root the host declares, its size, its
+modification time and a hash of its content. The hash is recomputed only when size or modification
+time change; projections see only the hash.
 _Avoid_: file type, fingerprint, stamp
 
 **Retraction**:
@@ -58,8 +59,9 @@ a derived fact through an override. If the fact applies again, a new version fol
 _Avoid_: deletion
 
 **Override**:
-A version of a derived fact supplied by a user instead of a job. Input facts are never overridden;
-they get a new version.
+A version of a derived fact supplied by a user instead of a job. The job that produced the fact
+does not run while any of its outputs is overridden; dropping the override lets it run again.
+Input facts are never overridden; they get a new version.
 
 **Drift record**:
 A queryable report that something no longer matches what the engine recorded, such as an override
@@ -165,7 +167,8 @@ again; a new fact version with an unchanged projection does not.
 _Avoid_: errored, broken
 
 **Frontier**:
-The set of stale jobs. Queries leave out blocked jobs unless asked to include them.
+The set of stale jobs, except those with an overridden output. Queries leave out blocked jobs
+unless asked to include them.
 _Avoid_: dirty set
 
 ### Execution

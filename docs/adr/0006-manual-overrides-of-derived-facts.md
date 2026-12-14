@@ -17,5 +17,9 @@ it when upstream inputs change.
   notion of where a value came from, to avoid contradictory states.
 - An override may be a retraction ("this page is junk"), the only way a user retracts a derived
   fact.
+- The job that produced an overridden fact leaves the frontier, so a rerun cannot overwrite the
+  override or its file. Jobs above it run as usual; when their changes reach the overridden job's
+  inputs, a drift record reports it. In v1, one overridden output keeps a multi-output job out.
+- Dropping an override is how a rerun wins: the job is stale again and its new result is current.
 - Retracting or orphaning the overridden fact discards the override: it stays in history, a drift
   record reports it, and it is not reinstated.
