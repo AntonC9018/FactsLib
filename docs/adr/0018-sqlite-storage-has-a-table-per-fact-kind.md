@@ -20,4 +20,9 @@ views directly (#30).
 - The engine saves its declarations in the database and compares them on open, for every host. An
   explicit `Migrate` call creates tables and columns for added fact kinds and properties; until
   the declarations match, every other call fails. Other changes are refused in v1 (#31).
+- Each kind's table numbers its own versions; a fact's id is its first version's id. A pointer
+  into a kind's table needs no kind when a declaration already names it.
+- Attempts share one table across rules, since every attempt has the same columns. An attempt
+  names its job by its rule and its anchor's fact id, which stays the same across the anchor's
+  versions; a singleton's attempts have none.
 - Custom storage chooses its own layout.
