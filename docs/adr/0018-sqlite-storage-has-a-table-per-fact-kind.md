@@ -28,7 +28,8 @@ views directly (#30).
   into a kind's table needs no kind when a declaration already names it.
 - Attempts share one table across rules, since every attempt has the same columns. An attempt
   names its job by its rule and its anchor's fact id, which stays the same across the anchor's
-  versions; a singleton's attempts have none.
+  versions. A singleton's anchor id is its partition's id, so every job is a rule and an anchor id
+  and no table needs a special case. Jobs have no table of their own.
 - Observations share one table, with fixed columns for the fingerprints a lookup searched with:
   two in v1, more added when a declaration needs them. The declaration version of the observing
   attempt says what each column holds, so every declaration version is kept until pruning removes
