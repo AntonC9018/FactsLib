@@ -140,8 +140,9 @@ A job none of whose observations could have changed.
 _Avoid_: clean, current
 
 **Potentially affected**:
-A job downstream of a stale job that may need to run again, depending on what the stale job
-produces. Computed on request, never stored.
+A job that read a current output of a stale or potentially affected job, so it may need to run
+again, depending on what that job produces. A lookup could also start finding a fact such a job
+has yet to produce; queries count those jobs only when asked to. Computed on request, never stored.
 _Avoid_: possibly affected, suspect, dirty
 
 **Stale**:
