@@ -25,6 +25,10 @@ views directly (#30).
 - Attempts share one table across rules, since every attempt has the same columns. An attempt
   names its job by its rule and its anchor's fact id, which stays the same across the anchor's
   versions; a singleton's attempts have none.
+- Observations share one table, with fixed columns for the fingerprints a lookup searched with:
+  two in v1, more added when a declaration needs them. The saved declaration of the observing rule
+  version says what each column holds, so declarations are kept for every rule version, until
+  pruning removes them with their observations.
 - Indexes that search by values, including lookups and the one current version per key, start
   with the partition, since the same key in two partitions is two facts. Indexes on ids do not.
 - Custom storage chooses its own layout.
