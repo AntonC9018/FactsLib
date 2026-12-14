@@ -4,12 +4,13 @@ status: proposed
 
 # The engine hashes declared properties
 
-Each fact kind declares typed properties (integer, string, bytes, bool). The host passes a fact
-version's property values to the engine, which hashes each with BLAKE3-256 (type and property mixed
-in) and derives a projection's hash from its properties' hashes. Observations keep the projection
-hash they saw, so staleness is one fixed-size equality test and never needs old values. Values are
-also stored readable by default, for matching lookups and debugging; a property can opt out (large
-or private content), and content passed through the streaming hasher is never stored.
+Each fact kind declares typed properties (integer, string, bytes, bool, and file content from ADR
+0016). The host passes a fact version's property values to the engine, which hashes each with
+BLAKE3-256 (type and property mixed in) and derives a projection's hash from its properties' hashes.
+Observations keep the projection hash they saw, so staleness is one fixed-size equality test and
+never needs old values. Values are also stored readable by default, for matching lookups and
+debugging; a property can opt out (large or private content), and content passed through the
+streaming hasher is never stored.
 
 ## Considered Options
 

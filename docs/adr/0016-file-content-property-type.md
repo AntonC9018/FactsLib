@@ -24,6 +24,13 @@ as drift, so the host can ask whether to rebuild or keep the edit as an override
 
 ## Consequences
 
+- Size and modification time only let the helper skip hashing; staleness is still decided by the
+  hash (ADR 0003). Because a skipped hash can miss an edit that keeps both, the helper can be
+  told to re-hash every file, as a full rescan used as a consistency check (ADR 0004) must.
+- The helpers are conveniences: a host may fill in size, modification time and hash itself, using
+  the streaming hasher (ADR 0005).
+- The startup check runs in chunks, so the host can report progress and cancel it.
+
 - A file changed within one clock tick of being checked looks unchanged; the helper re-hashes
   files whose modification time is too close to when it was read.
 - The startup check reports outputs of jobs with an unfinished attempt as unfinished, not as
