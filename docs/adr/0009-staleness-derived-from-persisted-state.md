@@ -33,3 +33,5 @@ rebuildable cache.
   from, so the query asks once per searched kind whether any non-failed producer of it is stale,
   stopping at the first. Cheap checks run first (never run, attempt not accepted, old rule
   version); observations are re-checked only when those find nothing.
+- Each frontier chunk is its own short read (WAL keeps no snapshot open across a run). A job whose
+  anchor lands behind the cursor waits for the next query; the flush's check keeps this harmless.
