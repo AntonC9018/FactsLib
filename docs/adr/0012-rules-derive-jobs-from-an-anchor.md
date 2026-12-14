@@ -7,8 +7,9 @@ status: proposed
 Each rule declares one anchor: a dependency on a fact kind giving exactly one job per current fact
 of that kind, keyed by that fact's key (one extraction job per scanned image). A rule without an
 anchor is a singleton, with one job per partition. Every other dependency is a lookup matched
-against the anchor or earlier lookups, so jobs never come from combinations of facts. The engine thus knows
-every job that should exist, including ones that never ran, without the host listing them.
+against the anchor or earlier lookups, so jobs never come from combinations of facts. The engine
+thus knows every job that should exist, including ones that never ran, without the host listing
+them.
 
 ## Considered Options
 
