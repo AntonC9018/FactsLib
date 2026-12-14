@@ -21,11 +21,12 @@ it when upstream inputs change.
   override or its file. Jobs above it run as usual; when their changes reach the overridden job's
   inputs, a drift record reports it. In v1, one overridden output keeps a multi-output job out.
 - Dropping an override is how a rerun wins: the job is stale again and its new result is current.
-- Retracting or orphaning the overridden fact discards the override: it stays in history, a drift
-  record reports it, and it is not reinstated.
+- Orphaning hides an override like any output of the orphaned job: it is current again if the
+  anchor reappears, and a drift record, computed on query, reports it meanwhile. Nothing is
+  discarded at write time, so no change has to spread downstream.
 - A job result that arrives while its fact has an active override (the job started before the
   override) is stored but never made current, like a rejected result (ADR 0009). So an active
   override is always its fact's current version.
 - Storage keeps a small table of active overrides (fact kind, fact, and the rule and anchor of the
   job it silences), so the frontier skips those jobs with one indexed check. A row is removed when
-  its override is dropped or discarded.
+  its override is dropped.
