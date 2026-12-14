@@ -30,8 +30,9 @@ the changed property is not one the consumer reads.
   a different pick.
 - A version with an equal projection never rewrites observations; only pruning rebinds them (ADR
   0007).
-- A rule's version is a small number the host increments; any change makes its jobs stale even
-  with unchanged inputs.
+- A rule has an implementation version the host increments when its code changes, and a
+  declaration version the engine increments when its declaration changes (ADR 0018); a change to
+  either makes its jobs stale even with unchanged inputs.
 - A failed attempt is recorded with its run and observations like a successful one, so it goes
   stale by the same comparison: only a changed projection, an appearance, a retraction or a new
-  rule version ends the failed state.
+  rule version (either one) ends the failed state.

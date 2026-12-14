@@ -83,9 +83,11 @@ The application that embeds the engine, runs its jobs and supplies its input fac
 _Avoid_: client, consumer, app
 
 **Rule**:
-Host code, declared to the engine, that produces derived facts of given fact kinds. Its version is
-a small number the host increments; any change makes the rule's jobs stale.
-_Avoid_: derivation, transformation, builder
+A declaration of what a job reads and which fact kinds it outputs, plus an implementation: the
+host code that produces those derived facts. The host increments the implementation version when
+the code changes; the engine increments the declaration version when the declaration does. A
+change to either makes the rule's jobs stale.
+_Avoid_: derivation, transformation, builder, procedure; code version, rule version (say which)
 
 **Job**:
 One execution of a rule for one job key (its anchor fact's key). It may output several facts, such

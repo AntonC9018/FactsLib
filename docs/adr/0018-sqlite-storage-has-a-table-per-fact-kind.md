@@ -19,16 +19,20 @@ views directly (#30).
 
 - The engine saves its declarations in the database and compares them on open, for every host. An
   explicit `Migrate` call creates tables and columns for added fact kinds and properties; until
-  the declarations match, every other call fails. Other changes are refused in v1 (#31).
+  the declarations match, every other call fails. Other changes to fact kinds are refused in v1
+  (#31).
+- A changed rule declaration is saved by `Migrate` as the rule's next declaration version, so
+  shared host code that changes many declarations needs no manual bumps. The host's
+  implementation version covers only the rule's code.
 - Each kind's table numbers its own versions; a fact's id is its first version's id. A pointer
   into a kind's table needs no kind when a declaration already names it.
 - Attempts share one table across rules, since every attempt has the same columns. An attempt
   names its job by its rule and its anchor's fact id, which stays the same across the anchor's
   versions; a singleton's attempts have none.
 - Observations share one table, with fixed columns for the fingerprints a lookup searched with:
-  two in v1, more added when a declaration needs them. The saved declaration of the observing rule
-  version says what each column holds, so declarations are kept for every rule version, until
-  pruning removes them with their observations.
+  two in v1, more added when a declaration needs them. The declaration version of the observing
+  attempt says what each column holds, so every declaration version is kept until pruning removes
+  it with its observations.
 - Indexes that search by values, including lookups and the one current version per key, start
   with the partition, since the same key in two partitions is two facts. Indexes on ids do not.
 - Custom storage chooses its own layout.
