@@ -9,8 +9,8 @@ stamped hash: a cheap stamp and a BLAKE3 hash of the content. Projections see on
 core offers helpers for files: given a path and the previous version's value, a helper packs the
 modification time and size into the stamp, reuses the old hash when the stamp is unchanged, and
 otherwise hashes the file itself. On startup, a helper re-checks the files the host names for
-current outputs and reports mismatches as drift, so the host can ask whether to rebuild or keep the edit as an
-override.
+current outputs and reports mismatches as drift, so the host can ask whether to rebuild or keep
+the edit as an override.
 
 ## Considered Options
 
