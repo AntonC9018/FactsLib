@@ -46,6 +46,11 @@ A fact a job produces from other facts.
 A self-contained graph of facts with no dependencies outside it, such as one year's thesis batch.
 Writers in different scopes never conflict.
 
+**Stamped hash**:
+A property value pairing a cheap stamp, such as a file's modification time and size, with a hash
+of the content. The hash is recomputed only when the stamp changes; projections see only the hash.
+_Avoid_: file type, fingerprint
+
 **Retraction**:
 A fact version without content: the fact no longer applies and nothing is current in its place.
 The host retracts input facts, a job retracts outputs its latest result omits, and a user retracts
@@ -58,8 +63,8 @@ they get a new version.
 
 **Drift record**:
 A queryable report that something no longer matches what the engine recorded, such as an override
-whose inputs changed or a generated output edited outside the engine. Each kind of drift is
-distinguishable.
+whose inputs changed or a file a job wrote that was edited outside the engine. Each kind of drift
+is distinguishable.
 
 ### Rules and jobs
 
@@ -141,7 +146,8 @@ _Avoid_: dirty, invalid
 
 **Staleness reason**:
 Why a job is stale: never run; an input changed, appeared or was retracted; a lookup now picks
-another fact or finds several; or its rule's version changed. Whether any reason, such as "never
+another fact or finds several; its rule's version changed; or its latest attempt started but has no
+accepted result. Whether any reason, such as "never
 run", becomes a state of its own is open.
 
 **Early cutoff**:
@@ -168,6 +174,11 @@ _Avoid_: dirty set
 One complete pass in which the host executes jobs, such as a full sync or a partial update, much
 like a request; not a session of using the application. Recorded with a start, an end and a status.
 _Avoid_: session
+
+**Attempt**:
+One try at running a job within a run. The engine persists its start before the host executes it,
+so an attempt that never produces an accepted result leaves the job stale.
+_Avoid_: execution, try
 
 **Pending update**:
 A new input fact version or a job's outputs, held in memory and not yet persisted.

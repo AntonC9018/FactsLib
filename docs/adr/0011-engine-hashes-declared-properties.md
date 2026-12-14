@@ -27,8 +27,8 @@ or private content), and content passed through the streaming hasher is never st
   recomputes, not loops.
 - Per-property hashes are kept for each version, so a projection declared later needs no
   re-recording.
-- Large content reaches the engine through a streaming hasher in the ABI or a host-chosen stand-in
-  (such as size and modification time) in an ordinary property.
+- Large content reaches the engine through a streaming hasher in the ABI or a stamped hash
+  (ADR 0016).
 - No floating-point properties in v1; hosts encode them as strings or bytes.
 - No "rerun on any new version" dependency: outputs refer to facts by key, never by version id, so
   re-recording identical values changes nothing a consumer read. If a real case appears, add a
