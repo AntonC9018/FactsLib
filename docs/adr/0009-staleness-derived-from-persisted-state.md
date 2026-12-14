@@ -22,6 +22,8 @@ rebuildable cache.
 - A flush is all-or-nothing. In v1 it checks that each result's observations still match current
   state (a new version with an unchanged projection still matches); a stale result is kept as a
   historical version but not made current. A host-configurable check comes later.
+- A flush handles its results in kind-graph order, upstream rules first, so each result is
+  checked against the outputs written earlier in the same flush.
 - Each pass of execution is recorded as a run (start, end, status), so unfinished runs are reported
   on startup. Host side effects must be idempotent so a failed run can be redone.
 - A frontier query decides whether a stale job is blocked by walking up from that job: from what
