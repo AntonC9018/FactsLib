@@ -21,3 +21,6 @@ Jobs record the exact versions they read as observations.
 - Supersession is defined by matching fact kind and key, not by comparing dependency lists.
 - Pruning removes an old version only when a newer one has an equal projection for every
   observation pointing at it, and rebinds those observations to it; other versions are kept.
+- Recording values equal to the current version's still writes a new version, keeping the history
+  of every recording and leaving room for a dependency on any new version (ADR 0011). Nothing goes
+  stale, and v1 does not prune.
