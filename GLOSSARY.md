@@ -74,7 +74,7 @@ Input facts are never overridden; they get a new version.
 **Drift record**:
 A queryable report that something no longer matches what the engine recorded, such as an override
 whose inputs changed or a file a job wrote that was edited outside the engine. Each kind of drift
-is distinguishable.
+is distinguishable. Found on request (a query or the startup file check), never stored.
 
 ### Rules and jobs
 
