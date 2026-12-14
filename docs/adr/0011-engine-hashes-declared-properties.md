@@ -5,11 +5,11 @@ status: proposed
 # The engine hashes declared properties
 
 Each fact kind declares typed properties (integer, string, bytes, bool, and file content from ADR
-0016). The host passes a fact version's property values to the engine, which keeps one comparison
-value per property: the value's bytes when shorter than 32 bytes, otherwise their BLAKE3-256 hash.
-A property declared private is always hashed. The comparison value depends on the value alone, not
-on its type or property, so equal values compare equal across fact kinds; the projection's hash
-mixes in each property's identity with its comparison value. Observations keep the projection hash
+0016). The host passes a fact version's property values to the engine, which keeps one
+fingerprint per property: the value's bytes when shorter than 32 bytes, otherwise their
+BLAKE3-256 hash. A private property is always hashed. The fingerprint depends on the value alone,
+not on its type or property, so equal values compare equal across fact kinds; the projection's hash
+mixes in each property's identity with its fingerprint. Observations keep the projection hash
 they saw, so staleness is one fixed-size equality test and never needs old values. Long values are
 also stored readable by default, for debugging; a property can opt out (large content), and content
 passed through the streaming hasher is never stored.
@@ -36,7 +36,7 @@ passed through the streaming hasher is never stored.
 - Lookups compare only properties of the same type that are both private or both not; the rest
   are rejected at declaration, since a private "Ivanov" is a hash and a public one its bytes.
   Bindings show the choice in the type (C# `Hash<T>` for private properties).
-- Comparison values are kept for each version, so a projection declared later needs no
+- Fingerprints are kept for each version, so a projection declared later needs no
   re-recording.
 - Large content reaches the engine through a streaming hasher in the ABI or a file content
   property (ADR 0016).

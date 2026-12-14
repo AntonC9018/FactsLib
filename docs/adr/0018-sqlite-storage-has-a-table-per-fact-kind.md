@@ -5,7 +5,7 @@ status: proposed
 # Built-in SQLite storage has a table per fact kind
 
 The built-in SQLite storage generates one table per fact kind, with one row per fact version and
-columns for each property's comparison value and readable value (ADR 0011). A lookup is one index
+columns for each property's fingerprint and readable value (ADR 0011). A lookup is one index
 search on its columns, a version is one row, and EF Core can map the tables and per-kind current
 views directly (#30).
 

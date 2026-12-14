@@ -34,6 +34,12 @@ A named part of a fact's content, declared once per fact kind, such as an extrac
 name or orientation. A fact version's content is its property values.
 _Avoid_: field, attribute, component, column
 
+**Fingerprint**:
+What the engine compares for one property value: the value itself when it is short, otherwise its
+hash. A private property's fingerprint is always its hash. Equal values have equal fingerprints in
+any property of any fact kind.
+_Avoid_: comparison value, hash (a hash is only the long case)
+
 **Input fact**:
 A fact recorded from outside the engine, such as a file or a setting. A fact kind holds only input
 facts or only derived facts.

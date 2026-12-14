@@ -18,7 +18,7 @@ or failed attempt cannot leave its files behind an up-to-date job.
 - **Record the start just before the first visible change** (such as the rename of a temp file):
   saves a rerun after attempts that fail early, but needs a call into the engine in the middle of
   every job. A job with many outputs renames many files, so even that window is not atomic.
-- **Input fingerprints or versioned output paths**: let the host detect or keep old files, but
+- **Input hashes or versioned output paths**: let the host detect or keep old files, but
   the engine has no use for them and old files are not kept.
 
 ## Consequences
