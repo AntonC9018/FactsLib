@@ -1,0 +1,466 @@
+# dotnet run   (SDK 11.0.100-rc.1.26425.128, 2026-12-14)
+
+## Versions
+runtime            .NET 10.0.12
+EF Core            10.0.16
+EF Core Sqlite     10.0.16
+Microsoft.Data.Sqlite 10.0.16
+Projectables       6.0.6 (package version; the assembly is not stamped)
+SQLite             3.54.0
+
+## 0. SQLite: WITH inside a subquery and inside a view
+
+### subquery with WITH RECURSIVE in FROM
+SELECT x FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4) SELECT x FROM c) AS t WHERE x > 2
+=> OK [(3), (4)]
+
+### scalar subquery with WITH in WHERE
+SELECT 7 WHERE 3 IN (WITH c(x) AS (VALUES (1), (3)) SELECT x FROM c)
+=> OK [(7)]
+
+### view whose body is WITH RECURSIVE (facts_v_frontier)
+SELECT job_id, rule, anchor_key, blocked FROM facts_v_frontier ORDER BY job_id
+=> OK [(1, extract, a.pdf, 0), (4, package, a.pdf, 1), (6, package, c.pdf, 0)]
+
+
+## 1. Hash<T> with a per-property value converter only
+
+### captured Hash<string>: e.StudentNameHash == someHash
+.param set @someHash X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @someHash
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### explicit cast of a constant: e.StudentNameHash == (Hash<string>)"Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### implicit conversion of a constant: e.StudentNameHash == "Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### implicit conversion of a captured string: e.StudentNameHash == name
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @p
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### operator != with a captured string
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" <> @p
+=> TRANSLATED, rows: [c.pdf:1595AA65]
+
+### Equals(Hash<string>) instance method
+.param set @someHash X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @someHash
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### join on two converted columns (extraction x assignment)
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName", "f0"."thesis_title" AS "ThesisTitle"
+FROM "facts_v_extraction" AS "f"
+INNER JOIN "facts_v_assignment" AS "f0" ON "f"."student_name_hash" = "f0"."student_name_hash"
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov, ThesisTitle = New title }, { ImagePath = c.pdf, StudentName = Sidorov, ThesisTitle = New S title }]
+
+### where over two converted columns: e.StudentNameHash == a.StudentNameHash
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = "f0"."student_name_hash"
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov }, { ImagePath = c.pdf, StudentName = Sidorov }]
+
+### implicit conversion of a column: e.StudentNameHash == a.StudentName
+=> THROWS InvalidOperationException: The LINQ expression 'DbSet<Extraction>() .SelectMany( collectionSelector: e => DbSet<Assignment>(), resultSelector: (e, c) => new TransparentIdentifier<Extraction, Assignment>( Outer = e, Inner = c )) .Where(ti => ti.Outer.StudentNameHash == (Hash<string>)ti.Inner.StudentName)' could not be translated. Either rewrite the query in a form that can be translated, or switch to client evaluation explicitly by inserting a call to 'AsEnumerable', 'AsAsyncEnumerable', 'ToList', or 'ToListAsync'. See https://go.microsoft.com/fwlink/?linkid=2101038 for more information.
+
+### implicit conversion of a column in the projection only
+SELECT "f"."student_name", "f"."student_name_hash"
+FROM "facts_v_assignment" AS "f"
+=> TRANSLATED, rows: [{ StudentName = Ivanov, Same = True }, { StudentName = Petrov, Same = True }, { StudentName = Sidorov, Same = True }]
+
+
+## 2a. Hash<T> converter for the CLR type: ConfigureConventions Properties<Hash<string>>() only
+
+### captured Hash<string>: e.StudentNameHash == someHash
+.param set @someHash X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @someHash
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### explicit cast of a constant: e.StudentNameHash == (Hash<string>)"Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### implicit conversion of a constant: e.StudentNameHash == "Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### implicit conversion of a captured string: e.StudentNameHash == name
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @p
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### operator != with a captured string
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" <> @p
+=> TRANSLATED, rows: [c.pdf:1595AA65]
+
+### Equals(Hash<string>) instance method
+.param set @someHash X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @someHash
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### join on two converted columns (extraction x assignment)
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName", "f0"."thesis_title" AS "ThesisTitle"
+FROM "facts_v_extraction" AS "f"
+INNER JOIN "facts_v_assignment" AS "f0" ON "f"."student_name_hash" = "f0"."student_name_hash"
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov, ThesisTitle = New title }, { ImagePath = c.pdf, StudentName = Sidorov, ThesisTitle = New S title }]
+
+### where over two converted columns: e.StudentNameHash == a.StudentNameHash
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = "f0"."student_name_hash"
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov }, { ImagePath = c.pdf, StudentName = Sidorov }]
+
+### implicit conversion of a column: e.StudentNameHash == a.StudentName
+=> THROWS InvalidOperationException: The LINQ expression 'DbSet<Extraction>() .SelectMany( collectionSelector: e => DbSet<Assignment>(), resultSelector: (e, c) => new TransparentIdentifier<Extraction, Assignment>( Outer = e, Inner = c )) .Where(ti => ti.Outer.StudentNameHash == (Hash<string>)ti.Inner.StudentName)' could not be translated. Either rewrite the query in a form that can be translated, or switch to client evaluation explicitly by inserting a call to 'AsEnumerable', 'AsAsyncEnumerable', 'ToList', or 'ToListAsync'. See https://go.microsoft.com/fwlink/?linkid=2101038 for more information.
+
+### implicit conversion of a column in the projection only
+SELECT "f"."student_name", "f"."student_name_hash"
+FROM "facts_v_assignment" AS "f"
+=> TRANSLATED, rows: [{ StudentName = Ivanov, Same = True }, { StudentName = Petrov, Same = True }, { StudentName = Sidorov, Same = True }]
+
+
+## 2b. Properties<Hash<string>>() + DefaultTypeMapping<Hash<string>>() + facts_hash DbFunction
+
+### captured Hash<string>: e.StudentNameHash == someHash
+.param set @someHash X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @someHash
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### explicit cast of a constant: e.StudentNameHash == (Hash<string>)"Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### implicit conversion of a constant: e.StudentNameHash == "Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### implicit conversion of a captured string: e.StudentNameHash == name
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @p
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### operator != with a captured string
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" <> @p
+=> TRANSLATED, rows: [c.pdf:1595AA65]
+
+### Equals(Hash<string>) instance method
+.param set @someHash X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @someHash
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### join on two converted columns (extraction x assignment)
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName", "f0"."thesis_title" AS "ThesisTitle"
+FROM "facts_v_extraction" AS "f"
+INNER JOIN "facts_v_assignment" AS "f0" ON "f"."student_name_hash" = "f0"."student_name_hash"
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov, ThesisTitle = New title }, { ImagePath = c.pdf, StudentName = Sidorov, ThesisTitle = New S title }]
+
+### where over two converted columns: e.StudentNameHash == a.StudentNameHash
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = "f0"."student_name_hash"
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov }, { ImagePath = c.pdf, StudentName = Sidorov }]
+
+### implicit conversion of a column: e.StudentNameHash == a.StudentName
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = CAST("f0"."student_name" AS BLOB)
+=> TRANSLATED, rows: []
+
+### implicit conversion of a column in the projection only
+SELECT "f"."student_name" AS "StudentName", "f"."student_name_hash" = CAST("f"."student_name" AS BLOB) AS "Same"
+FROM "facts_v_assignment" AS "f"
+=> TRANSLATED, rows: [{ StudentName = Ivanov, Same = False }, { StudentName = Petrov, Same = False }, { StudentName = Sidorov, Same = False }]
+
+### DbFunction on a captured string: StudentNameHash == FactsSql.Hash(name)
+.param set @name 'Ivanov'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = "facts_hash_string"(@name)
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### DbFunction on a column: e.StudentNameHash == FactsSql.Hash(a.StudentName)
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = "facts_hash_string"("f0"."student_name")
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov }, { ImagePath = c.pdf, StudentName = Sidorov }]
+
+### Projectable member: e.HasStudent(name) => StudentNameHash == name
+.param set @p X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = @p
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+
+## 2c. Properties<Hash<string>>() only + facts_hash DbFunction with an explicit type mapping
+
+### implicit conversion of a column: e.StudentNameHash == a.StudentName
+=> THROWS InvalidOperationException: The LINQ expression 'DbSet<Extraction>() .SelectMany( collectionSelector: e => DbSet<Assignment>(), resultSelector: (e, c) => new TransparentIdentifier<Extraction, Assignment>( Outer = e, Inner = c )) .Where(ti => ti.Outer.StudentNameHash == (Hash<string>)ti.Inner.StudentName)' could not be translated. Either rewrite the query in a form that can be translated, or switch to client evaluation explicitly by inserting a call to 'AsEnumerable', 'AsAsyncEnumerable', 'ToList', or 'ToListAsync'. See https://go.microsoft.com/fwlink/?linkid=2101038 for more information.
+
+### DbFunction on a captured string: StudentNameHash == FactsSql.Hash(name)
+.param set @name 'Ivanov'
+
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = "facts_hash_string"(@name)
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+### DbFunction on a column: e.StudentNameHash == FactsSql.Hash(a.StudentName)
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = "facts_hash_string"("f0"."student_name")
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov }, { ImagePath = c.pdf, StudentName = Sidorov }]
+
+
+## 3. 2c plus an IQueryExpressionInterceptor rewriting op_Implicit on columns into FactsSql.Hash
+
+### column implicit conversion rewritten: e.StudentNameHash == a.StudentName
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = "facts_hash_string"("f0"."student_name")
+=> TRANSLATED, rows: [{ ImagePath = a.pdf, StudentName = Ivanov }, { ImagePath = c.pdf, StudentName = Sidorov }]
+
+### constant implicit conversion: e.StudentNameHash == "Ivanov"
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+WHERE "f"."student_name_hash" = X'7F8E6D9879CA1B8958A97891C835CCA5F79F252C220E37263E3ECF3A213D4C9D'
+=> TRANSLATED, rows: [a.pdf:7F8E6D98]
+
+
+## 4. Model probes: DbFunctions over Hash<T>
+
+### HasDbFunction(FactsSql.Hash) returning Hash<string>, converter per property only
+=> THROWS InvalidOperationException: The DbFunction 'FactsSql.Hash(string)' has an invalid return type 'Hash<string>'. Ensure that the return type can be mapped by the current provider.
+
+### HasDbFunction(Hash<string>.op_Implicit)
+=> THROWS InvalidOperationException: The DbFunction '.Hash<string>.op_Implicit(string)' has an invalid return type 'Hash<string>'. Ensure that the return type can be mapped by the current provider.
+
+### op_Implicit mapped via HasDbFunction, used on a column: e.StudentNameHash == a.StudentName
+SELECT "f"."image_path" AS "ImagePath", "f0"."student_name" AS "StudentName"
+FROM "facts_v_extraction" AS "f"
+CROSS JOIN "facts_v_assignment" AS "f0"
+WHERE "f"."student_name_hash" = CAST("f0"."student_name" AS BLOB)
+=> TRANSLATED, rows: []
+
+
+## 5. Views composed with host tables and keyset paging
+
+### frontier (ToView over WITH RECURSIVE) without blocked jobs
+SELECT "f"."anchor_key", "f"."blocked", "f"."job_id", "f"."rule", "f"."scope_id"
+FROM "facts_v_frontier" AS "f"
+WHERE NOT ("f"."blocked")
+ORDER BY "f"."job_id"
+=> TRANSLATED, rows: [1:extract(a.pdf), 6:package(c.pdf)]
+
+keyset page 1 after 0: [1:extract(a.pdf), 4:package(a.pdf) blocked]
+keyset page 2 after 4: [6:package(c.pdf)]
+keyset page 3 after 6: []
+.param set @after 6
+.param set @p 2
+
+SELECT "f"."anchor_key", "f"."blocked", "f"."job_id", "f"."rule", "f"."scope_id"
+FROM "facts_v_frontier" AS "f"
+WHERE "f"."job_id" > @after
+ORDER BY "f"."job_id"
+LIMIT @p
+
+### frontier package jobs whose student is in host group IA-2202 (frontier x extraction x assignment x host table)
+SELECT "f"."job_id" AS "JobId", "f"."blocked" AS "Blocked", "f0"."image_path" AS "ImagePath", "s"."name" AS "Name", "s"."group" AS "Group"
+FROM "facts_v_frontier" AS "f"
+INNER JOIN "facts_v_extraction" AS "f0" ON "f"."scope_id" = "f0"."scope_id" AND "f"."anchor_key" = "f0"."image_path"
+INNER JOIN "facts_v_assignment" AS "f1" ON "f0"."scope_id" = "f1"."scope_id" AND "f0"."student_name_hash" = "f1"."student_name_hash"
+INNER JOIN "students" AS "s" ON "f1"."student_name" = "s"."name"
+WHERE "f"."rule" = 'package' AND "s"."group" = 'IA-2202'
+ORDER BY "f"."job_id"
+=> TRANSLATED, rows: [{ JobId = 6, Blocked = False, ImagePath = c.pdf, Name = Sidorov, Group = IA-2202 }]
+
+### current extractions (orphaned b.pdf hidden by the anchor-chain join)
+SELECT "f"."image_path", "f"."orientation", "f"."scope_id", "f"."student_name_hash", "f"."version_id"
+FROM "facts_v_extraction" AS "f"
+ORDER BY "f"."image_path"
+=> TRANSLATED, rows: [a.pdf:7F8E6D98, c.pdf:1595AA65]
+
+### frontier mapped with ToSqlQuery(WITH RECURSIVE ...) and composed
+SELECT "f"."anchor_key", "f"."blocked", "f"."job_id", "f"."rule", "f"."scope_id"
+FROM (
+    WITH RECURSIVE
+      live_job(job_id, scope_id, rule, anchor_key) AS (
+        SELECT j.job_id, j.scope_id, j.rule, j.anchor_key
+        FROM facts_job j
+        JOIN facts_v_live_current a
+          ON a.scope_id = j.scope_id AND a.kind = j.anchor_kind AND a.key = j.anchor_key),
+      stale(job_id) AS (
+        SELECT DISTINCT o.job_id
+        FROM facts_observation o
+        JOIN live_job l ON l.job_id = o.job_id
+        LEFT JOIN facts_v_live_current c
+          ON c.scope_id = o.scope_id AND c.kind = o.kind AND c.key = o.key
+        LEFT JOIN facts_projection_hash h
+          ON h.version_id = c.version_id AND h.projection = o.projection
+        WHERE h.hash IS NOT o.observed_hash),
+      downstream(job_id) AS (
+        SELECT o.job_id FROM stale s
+        JOIN facts_version v ON v.job_id = s.job_id
+        JOIN facts_observation o ON o.scope_id = v.scope_id AND o.kind = v.kind AND o.key = v.key
+        UNION
+        SELECT o.job_id FROM downstream d
+        JOIN facts_version v ON v.job_id = d.job_id
+        JOIN facts_observation o ON o.scope_id = v.scope_id AND o.kind = v.kind AND o.key = v.key)
+    SELECT l.job_id AS job_id, l.scope_id AS scope_id, l.rule AS rule, l.anchor_key AS anchor_key,
+           l.job_id IN (SELECT job_id FROM downstream) AS blocked
+    FROM live_job l
+    WHERE l.job_id IN (SELECT job_id FROM stale)
+) AS "f"
+WHERE "f"."rule" = 'package'
+ORDER BY "f"."job_id"
+=> TRANSLATED, rows: [4:package(a.pdf) blocked, 6:package(c.pdf)]
+
+### FromSqlRaw(WITH RECURSIVE ...) composed with Where/OrderBy/Take
+.param set @p1 5
+
+SELECT "f"."anchor_key", "f"."blocked", "f"."job_id", "f"."rule", "f"."scope_id"
+FROM (
+    WITH RECURSIVE
+      live_job(job_id, scope_id, rule, anchor_key) AS (
+        SELECT j.job_id, j.scope_id, j.rule, j.anchor_key
+        FROM facts_job j
+        JOIN facts_v_live_current a
+          ON a.scope_id = j.scope_id AND a.kind = j.anchor_kind AND a.key = j.anchor_key),
+      stale(job_id) AS (
+        SELECT DISTINCT o.job_id
+        FROM facts_observation o
+        JOIN live_job l ON l.job_id = o.job_id
+        LEFT JOIN facts_v_live_current c
+          ON c.scope_id = o.scope_id AND c.kind = o.kind AND c.key = o.key
+        LEFT JOIN facts_projection_hash h
+          ON h.version_id = c.version_id AND h.projection = o.projection
+        WHERE h.hash IS NOT o.observed_hash),
+      downstream(job_id) AS (
+        SELECT o.job_id FROM stale s
+        JOIN facts_version v ON v.job_id = s.job_id
+        JOIN facts_observation o ON o.scope_id = v.scope_id AND o.kind = v.kind AND o.key = v.key
+        UNION
+        SELECT o.job_id FROM downstream d
+        JOIN facts_version v ON v.job_id = d.job_id
+        JOIN facts_observation o ON o.scope_id = v.scope_id AND o.kind = v.kind AND o.key = v.key)
+    SELECT l.job_id AS job_id, l.scope_id AS scope_id, l.rule AS rule, l.anchor_key AS anchor_key,
+           l.job_id IN (SELECT job_id FROM downstream) AS blocked
+    FROM live_job l
+    WHERE l.job_id IN (SELECT job_id FROM stale)
+) AS "f"
+WHERE NOT ("f"."blocked")
+ORDER BY "f"."job_id"
+LIMIT @p1
+=> TRANSLATED, rows: [1:extract(a.pdf), 6:package(c.pdf)]
+
+### shared-type property bag over facts_v_scan, EF.Property filter
+SELECT "f"."path" AS "Path", "f"."version_id" AS "Version"
+FROM "facts_v_scan" AS "f"
+WHERE "f"."path" <> 'a.pdf' OR "f"."path" IS NULL
+=> TRANSLATED, rows: [{ Path = c.pdf, Version = 5 }]
+
+### shared-type property bag, indexer filter
+SELECT "f"."path" AS "Path"
+FROM "facts_v_scan" AS "f"
+WHERE "f"."path" = 'c.pdf'
+=> TRANSLATED, rows: [{ Path = c.pdf }]
+
+### generic layout (one row per property value): current extractions with student_name hash
+SELECT "f"."key"
+FROM "facts_current" AS "f"
+WHERE "f"."kind" = 'extraction' AND EXISTS (
+    SELECT 1
+    FROM "facts_property_value" AS "f0"
+    WHERE "f0"."version_id" = "f"."version_id" AND "f0"."property" = 'student_name' AND "f0"."hash" = X'1595AA65CF2D3F1077D8DAFCD2D55AD88CCA9E63B1C0FC481BE209CDCCED9ECF')
+=> TRANSLATED, rows: [c.pdf]
+
+
+## 6. Schema as public API
+
+Initial migration operations for a host model mapping facts_* (ExcludeFromMigrations / ToView):
+  CreateTableOperation students
+GenerateCreateScript():
+CREATE TABLE "students" (
+    "Id" INTEGER NOT NULL CONSTRAINT "PK_students" PRIMARY KEY AUTOINCREMENT,
+    "Name" TEXT NOT NULL,
+    "Group" TEXT NOT NULL
+);
+facts_meta schema_version read through EF: 1
+
+# dotnet run -p:Tfm=net11.0 -p:EfVersion=11.0.1
+
+## Versions
+runtime            .NET 11.0.0-rc.1.26425.128
+EF Core            11.0.1
+EF Core Sqlite     11.0.1
+Microsoft.Data.Sqlite 11.0.1
+Projectables       6.0.6 (package version; the assembly is not stamped)
+SQLite             3.53.4
+
+
+diff of everything after the version block against the EF Core 10 run:
+(identical)

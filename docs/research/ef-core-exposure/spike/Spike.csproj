@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Spike for issue #30. Run: dotnet run (EF Core 10, .NET 10) or
+       dotnet run -p:Tfm=net11.0 -p:EfVersion=11.0.1 (EF Core 11). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Tfm Condition="'$(Tfm)' == ''">net10.0</Tfm>
+    <TargetFramework>$(Tfm)</TargetFramework>
+    <EfVersion Condition="'$(EfVersion)' == ''">10.0.16</EfVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- EF1001: internal EF API (IMigrationsModelDiffer) used to show what a migration would do. -->
+    <NoWarn>$(NoWarn);EF1001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="$(EfVersion)" />
+    <PackageReference Include="EntityFrameworkCore.Projectables" Version="6.0.6" />
+  </ItemGroup>
+</Project>
