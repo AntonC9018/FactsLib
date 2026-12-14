@@ -125,8 +125,8 @@ _Avoid_: binding, edge, slot, dependency site
 A dependency that finds its fact by matching a fact kind's properties against constants or
 properties the job already read, such as "the thesis assignment whose student name is the
 extraction's student name". The engine resolves lookups and adds the matched properties to their
-projection. Several matches fail the job unless the lookup declares a pick, such as the latest by
-a date property.
+projection. Several matches fail the job unless the lookup declares a pick: the greatest or
+least by an integer or timestamp property, such as the latest submission date.
 
 **Observation**:
 What one attempt of a job recorded about one dependency: the fact version it read, or that nothing

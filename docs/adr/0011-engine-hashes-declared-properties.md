@@ -4,8 +4,8 @@ status: proposed
 
 # The engine hashes declared properties
 
-Each fact kind declares typed properties (integer, string, bytes, bool, and file content from ADR
-0016). The host passes a fact version's property values to the engine, which keeps one
+Each fact kind declares typed properties (integer, timestamp, string, bytes, bool, and file content
+from ADR 0016). The host passes a fact version's property values to the engine, which keeps one
 fingerprint per property: the value's bytes when shorter than 32 bytes, otherwise their
 BLAKE3-256 hash. A private property is always hashed. The fingerprint depends on the value alone,
 not on its type or property, so equal values compare equal across fact kinds; the projection's hash
@@ -40,6 +40,12 @@ passed through the streaming hasher is never stored.
   re-recording.
 - Large content reaches the engine through a streaming hasher in the ABI or a file content
   property (ADR 0016).
+- Integers and timestamps are stored so that their byte order is their numeric order, so a
+  lookup's pick (the greatest or least by such a property) is one index step. Picks by other
+  types, or by recording order, are not offered in v1: string bytes sort unlike human order,
+  hashes have no order, and recording order can flip between rescans.
+- A timestamp is an instant: 64-bit ticks of 100 ns since 1970 in UTC, matching .NET ticks. An
+  offset is not kept; a host that needs one stores it as its own property.
 - No floating-point properties in v1; hosts encode them as strings or bytes.
 - No "rerun on any new version" dependency: outputs refer to facts by key, never by version id, so
   re-recording identical values changes nothing a consumer read. If a real case appears, add a
