@@ -43,8 +43,10 @@ _Avoid_: source fact, root fact
 A fact a job produces from other facts.
 
 **Scope**:
-A self-contained graph of facts with no dependencies outside it, such as one year's thesis batch.
-Writers in different scopes never conflict.
+A named, self-contained partition of facts and jobs, such as one year's thesis batch. The same key
+in two scopes names two different facts, and nothing in one scope depends on another, so writers in
+different scopes never conflict.
+_Avoid_: shard, tenant, partition
 
 **File content**:
 A property value describing a file: its path relative to a root the host declares, its size, its
