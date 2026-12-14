@@ -39,4 +39,6 @@ views directly (#30).
 - Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
   compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
   the engine hashes them; both paths call the same Rust function.
+- `ListCurrent` may filter on any property; without an index it scans the kind's current rows in
+  the partition. A kind can optionally declare extra indexed properties, which `Migrate` creates.
 - Custom storage chooses its own layout.
