@@ -42,11 +42,11 @@ _Avoid_: source fact, root fact
 **Derived fact**:
 A fact a job produces from other facts.
 
-**Scope**:
-A named, self-contained partition of facts and jobs, such as one year's thesis batch. The same key
-in two scopes names two different facts, and nothing in one scope depends on another, so writers in
-different scopes never conflict.
-_Avoid_: shard, tenant, partition
+**Partition**:
+A named, self-contained part of the facts and jobs, such as one year's thesis batch. The same key
+in two partitions names two different facts, and nothing in one partition depends on another, so
+writers in different partitions never conflict.
+_Avoid_: scope, tenant, shard
 
 **File content**:
 A property value describing a file: its path relative to a root the host declares, its size, its
@@ -89,7 +89,7 @@ _Avoid_: task, step
 **Anchor**:
 The dependency that decides which jobs of a rule exist: one per current fact of its fact kind,
 keyed by that fact's key, such as one extraction job per scanned image. A rule without an anchor
-is a singleton, with one job per scope.
+is a singleton, with one job per partition.
 _Avoid_: driver, driving fact, trigger
 
 **Orphaned**:

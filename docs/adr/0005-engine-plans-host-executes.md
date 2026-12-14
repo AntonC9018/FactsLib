@@ -20,7 +20,7 @@ continues propagation. Slow work never runs inside an engine-held transaction.
 - Committing a result needs optimistic concurrency: the engine rejects or re-queues work whose
   observations, recorded when it resolved the job's inputs, no longer match (a projection it read
   changed, or a fact appeared or was retracted).
-- v1 runs at most one job at a time per scope, so concurrent commits cannot conflict.
+- v1 runs at most one job at a time per partition, so concurrent commits cannot conflict.
 - Every step the engine takes for the host (such as checking whether a job's inputs really
   changed) is also available as plain data, so "sync everything" helpers are conveniences, never
   the only path.
