@@ -6,8 +6,9 @@ status: proposed
 
 A job's result replaces its output set: outputs it omits (pages 9 and 10 after a PDF shrinks from 10
 to 8 pages) are retracted in the same flush. A retraction is a fact version without content.
-Outputs of an orphaned job get no retraction: a derived fact is current only while its anchor chain
-is, checked by one join per fact kind generated from the kind graph.
+Outputs of an orphaned job get no retraction: a derived fact only counts as current while the fact
+it was made from (its job's anchor) is still current, and so on up the chain. The engine checks
+this on every read instead of marking rows when something is retracted.
 
 ## Considered Options
 
@@ -19,8 +20,10 @@ is, checked by one join per fact kind generated from the kind graph.
 
 ## Consequences
 
-- Every read of current facts goes through the generated join; reading the pointer alone leaks
-  dead facts.
+- Every read of current facts (lookups, anchor listing, `ListCurrent`, EF) goes through a view per
+  derived kind that `Migrate` generates. It joins up the anchor chain to an input kind, with a
+  fixed depth taken from the kind graph; an override reaches its job through the active overrides
+  table (ADR 0006). Reading `is_current` alone leaks dead facts.
 - Retracting an input writes one row and hides its whole subtree.
 - An anchor that reappears with its job up to date makes the old outputs current again.
 - Failures retract nothing.
