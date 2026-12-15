@@ -18,3 +18,8 @@ optional companion component.
 
 - The abstraction's shape (what the engine reads and writes atomically on flush) is its own design
   question and must be expressible across the C ABI.
+- In v1 the abstraction is simple batched row operations (current rows by key, rows by id, a
+  search on columns, insert versions, set current), which custom storage implements and the
+  engine composes, so staleness, orphaning and picks live only in the engine. Built-in SQLite also
+  implements hard-coded specialized queries that push joins into SQL. Query trees that any
+  storage could translate are a later idea (#32).
