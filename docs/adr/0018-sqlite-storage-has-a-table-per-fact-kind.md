@@ -41,7 +41,9 @@ views directly (#30).
   the engine hashes them; both paths call the same Rust function.
 - `ListCurrent` may filter on any property; without an index it scans the kind's current rows in
   the partition. A kind can optionally declare extra indexed properties, which `Migrate` creates.
-- A process holds one copy of SQLite: the engine's native library exports the `sqlite3_*`
-  functions, and the C# package points Microsoft.Data.Sqlite at them, so host queries (EF or raw
-  SQL) on the same file cannot clear the engine's locks.
+- A process holds one copy of SQLite, so host queries (EF or raw SQL) on the same file cannot
+  clear the engine's locks. The engine calls SQLite only through a function table: by default its
+  own bundled, hidden copy; when the host supplies one (the C# package loads the engine as an
+  extension of the SQLite .NET already uses), the host's. The engine refuses a host SQLite older
+  than its minimum. A spike verified both modes in one binary (`research/host-supplied-sqlite`).
 - Custom storage chooses its own layout.
