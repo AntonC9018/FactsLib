@@ -1,7 +1,7 @@
 # FactsLib
 
-An embeddable engine that records facts and their dependencies,
-and works out what to recompute after a change.
+An embeddable incremental computation engine:
+it records facts and their dependencies, and works out what to recompute after a change.
 
 The host application declares rules and runs the jobs;
 the engine records what each job actually read and reports which jobs are stale.
