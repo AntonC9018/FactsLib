@@ -24,9 +24,10 @@ it when upstream inputs change.
 - Orphaning hides an override like any output of the orphaned job: it is current again if the
   anchor reappears, and a drift record, computed on query, reports it meanwhile. Nothing is
   discarded at write time, so no change has to spread downstream.
-- A job result that arrives while its fact has an active override (the job started before the
-  override) is stored but never made current, like a rejected result (ADR 0009). So an active
-  override is always its fact's current version.
+- A job result that arrives while any of its outputs has an active override (the job started
+  before the override) is rejected as a whole, like a stale result (ADR 0009): every output is
+  kept as history and none is made current, as if the job had never run. So an active override is
+  always its fact's current version, and every version an accepted attempt made became current.
 - Storage keeps a small table of active overrides (fact kind, fact, and the rule and anchor of the
   job it silences), so the frontier skips those jobs with one indexed check. A row is removed when
   its override is dropped.
