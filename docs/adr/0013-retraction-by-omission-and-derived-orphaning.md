@@ -27,6 +27,6 @@ this on every read instead of marking rows when something is retracted.
 - Retracting an input writes one row and hides its whole subtree.
 - An anchor that reappears with its job up to date makes the old outputs current again.
 - Failures retract nothing.
-- Host reactions (deleting files) are not in v1; an engine-internal record of retired outputs is a
-  possible later optimisation.
+- Publishing removes files whose facts are no longer current (ADR 0020). Other host reactions are
+  not in v1; an engine-internal record of retired outputs is a possible later optimisation.
 - Retraction as a version is the least settled part; revisit it if it complicates storage.

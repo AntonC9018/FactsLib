@@ -5,13 +5,12 @@ status: proposed
 # A file content property type, with file helpers in the core
 
 Facts that describe a file, such as a scanned PDF or a generated ZIP, hold a file content value:
-the file's path relative to a root the host declares, its size, its modification time and a BLAKE3
-hash of its content. Projections see only the hash. The core offers helpers. Given a path and the
-previous version's value, one reuses the old hash when size and modification time are unchanged,
-and otherwise hashes the file itself. On startup, another re-checks the file of every current fact
-and reports changed or missing files as drift, so the host can ask whether to rebuild or keep the
-edit as an override. A third classifies the files under the root as current, litter (only older
-versions recorded the path) or unknown.
+the file's path, its size, its modification time and a BLAKE3 hash of its content. The path is
+relative to an input folder the host declares or to the folder of the attempt that wrote the file
+(ADR 0020). Projections see only the hash. The core offers helpers. Given a path and the previous
+version's value, one reuses the old hash when size and modification time are unchanged, and
+otherwise hashes the file itself. On startup, another re-checks the file of every current fact and
+reports changed or missing files as drift. Edits in a published folder are found by publishing.
 
 ## Considered Options
 
@@ -29,9 +28,10 @@ versions recorded the path) or unknown.
 
 ## Consequences
 
-- A file can live anywhere under the root; an override's version carries its own path, so its file
-  need not sit where the job writes.
-- Moving a file changes its path but not its hash, so consumers stay up to date.
+- Moving an input file within its folder changes its path but not its hash, so consumers stay up to
+  date.
+- A changed modification time with the same content is not a change. The engine updates the
+  remembered time in place, so the next check can skip hashing again.
 - Storage indexes paths, so a known file maps back to its fact. A file the engine never recorded,
   such as one the user drops in, stays unknown.
 - Size and modification time only let the helper skip hashing; staleness is still decided by the
@@ -41,7 +41,6 @@ versions recorded the path) or unknown.
   files whose modification time is too close to when it was read.
 - The helpers are conveniences: a host may fill in the value itself, using the streaming hasher
   (ADR 0005).
-- The startup check runs in chunks, so the host can report progress and cancel it. It reports
-  outputs of jobs with a cancelled or interrupted attempt as unfinished, not as edited.
+- The startup check runs in chunks, so the host can report progress and cancel it.
 - Hosts that keep rebuilds byte-identical, for example by fixing ZIP entry timestamps, get early
   cutoff downstream.

@@ -55,10 +55,15 @@ writers in different partitions never conflict.
 _Avoid_: scope, tenant, shard
 
 **File content**:
-A property value describing a file: its path relative to a root the host declares, its size, its
-modification time and a hash of its content. The hash is recomputed only when size or modification
-time change; projections see only the hash.
+A property value describing a file: its path relative to an input folder or to its attempt's own
+folder, its size, its modification time and a hash of its content. The hash is recomputed only when
+size or modification time change; projections see only the hash.
 _Avoid_: file type, fingerprint, stamp
+
+**Input folder**:
+A folder of files the host records as input facts, such as the year's scans. Declared once under a
+name; its location is given per partition and can change without changing any fact.
+_Avoid_: root, base path
 
 **Retraction**:
 A fact version without content: the fact no longer applies and nothing is current in its place.
@@ -73,8 +78,8 @@ Input facts are never overridden; they get a new version.
 
 **Drift record**:
 A queryable report that something no longer matches what the engine recorded, such as an override
-whose inputs changed or a file a job wrote that was edited outside the engine. Each kind of drift
-is distinguishable. Found on request (a query or the startup file check), never stored.
+whose inputs changed or a published file that the user edited. Each kind of drift is
+distinguishable. Found on request (a query, the startup file check or publishing), never stored.
 
 ### Rules and jobs
 
@@ -218,9 +223,9 @@ claims nothing.
 _Avoid_: lock, reserve, dequeue
 
 **Publish**:
-Make a folder the user can browse match the current facts: copy in files that are missing or
-outdated and remove those no longer current, such as the ZIP of a student who left. Jobs never
-write to that folder themselves.
+Make a folder the user can browse match the files of the current facts: copy in those that are
+missing or replaced and remove those no longer current, such as the ZIP of a student who left. Files
+the user edited or added are left alone. Jobs never write to that folder themselves.
 _Avoid_: export, deploy, sync
 
 **Pending update**:
