@@ -194,6 +194,17 @@ One try at running a job within a run. The engine persists its start before the 
 so an attempt that never produces an accepted result leaves the job stale.
 _Avoid_: execution, try
 
+**Chunk**:
+Jobs of the frontier that a host takes and executes together, such as 100 extractions. It exists
+only while it is worked on and is never recorded.
+_Avoid_: batch, page
+
+**Claim**:
+Taking the next chunk of the frontier for execution. From then on its jobs are not up to date
+until a result is accepted; their earlier outputs stay current meanwhile. Querying the frontier
+claims nothing.
+_Avoid_: lock, reserve, dequeue
+
 **Pending update**:
 A new input fact version or a job's outputs, held in memory and not yet persisted.
 
