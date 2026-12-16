@@ -190,9 +190,20 @@ like a request; not a session of using the application. Recorded with a start, a
 _Avoid_: session
 
 **Attempt**:
-One try at running a job within a run. The engine persists its start before the host executes it,
-so an attempt that never produces an accepted result leaves the job stale.
+One claimed job within a run, from the claim until its chunk ends, whether or not the host got to
+execute it. Claiming the job again makes a new attempt. An attempt without an accepted result
+leaves the job stale.
 _Avoid_: execution, try
+
+**Cancelled**:
+An attempt whose chunk ended early, before a result for it was saved. It may have run, even to the
+end. The job is not failed: later runs offer it again.
+_Avoid_: aborted, skipped
+
+**Interrupted**:
+An attempt whose process died before its chunk ended, so nothing says how it went. Later runs
+offer the job again.
+_Avoid_: unfinished, crashed
 
 **Chunk**:
 Jobs of the frontier that a host takes and executes together, such as 100 extractions. It exists
