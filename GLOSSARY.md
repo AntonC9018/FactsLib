@@ -186,7 +186,9 @@ _Avoid_: dirty set
 
 **Run**:
 One complete pass in which the host executes jobs, such as a full sync or a partial update, much
-like a request; not a session of using the application. Recorded with a start, an end and a status.
+like a request; not a session of using the application. Claiming needs a run, reading does not, and
+a partition has at most one open run. A run is finished even if some of its jobs failed, cancelled
+if the host left it early, and interrupted if its process died.
 _Avoid_: session
 
 **Attempt**:
