@@ -25,5 +25,5 @@ continues propagation. Slow work never runs inside an engine-held transaction.
 - Every step the engine takes for the host (such as checking whether a job's inputs really
   changed) is also available as plain data, so "sync everything" helpers are conveniences, never
   the only path.
-- An optional "drive to fixpoint" loop on top is open; if offered, it must not marshal payloads
-  across the boundary.
+- The C# package offers such a helper, `ExecuteAll` (ADR 0021). It runs on the host's side of the
+  boundary, so the Rust core still never calls host code to execute jobs.

@@ -33,5 +33,7 @@ rebuildable cache.
   from, so the query asks once per searched kind whether any non-failed producer of it is stale,
   stopping at the first. Cheap checks run first (never run, attempt not accepted, old rule
   version); observations are re-checked only when those find nothing.
-- Each frontier chunk is its own short read (WAL keeps no snapshot open across a run). A job whose
-  anchor lands behind the cursor waits for the next query; the flush's check keeps this harmless.
+- A frontier query checks all jobs of its rule in one short read, counts them by state (ADR 0021)
+  and keeps the ids of the stale ones in memory. WAL keeps no snapshot open across a run. Claiming
+  a chunk checks its jobs again and drops those the query would no longer return. Jobs that become
+  stale after the query wait for the next one.

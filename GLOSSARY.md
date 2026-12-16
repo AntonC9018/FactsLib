@@ -186,6 +186,12 @@ The set of stale jobs, except those with an overridden output. Queries leave out
 unless asked to include them.
 _Avoid_: dirty set
 
+**Skipped**:
+A job that a pass leaves out although something suggested it might run: it is blocked, overridden,
+failed before and is not being retried, or unchanged, meaning this run rewrote something it read
+without changing what it depends on. A job that was never in question is up to date, not skipped.
+_Avoid_: ignored, cancelled
+
 ### Execution
 
 **Run**:
