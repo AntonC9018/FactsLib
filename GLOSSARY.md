@@ -159,13 +159,20 @@ has yet to produce; queries count those jobs only when asked to. Computed on req
 _Avoid_: possibly affected, suspect, dirty
 
 **Stale**:
-A job that must run: it has never run or what it observed no longer matches.
+A job that must run: it has never run, what it observed no longer matches, its rule changed, its
+latest attempt has no accepted result, or a rerun request is unanswered.
 _Avoid_: dirty, invalid
 
 **Staleness reason**:
 Why a job is stale: never run; an input changed, appeared or was retracted; a lookup now picks
-another fact or finds several; its rule's version changed; or its latest attempt has no accepted
-result. Whether any reason, such as "never run", becomes a state of its own is open.
+another fact or finds several; its rule's version changed; its latest attempt has no accepted
+result; or a user requested a rerun. Whether any reason, such as "never run", becomes a state of
+its own is open.
+
+**Rerun request**:
+A user's saved request to run one job again although nothing it read changed, such as OCR that
+gave a poor result. The job is stale until an attempt claimed after the request is accepted.
+_Avoid_: force, invalidation
 
 **Early cutoff**:
 Stopping propagation where nothing a consumer read has changed: an extraction re-run that changes
@@ -177,8 +184,8 @@ _Avoid_: waiting, pending
 
 **Failed**:
 A stale job whose latest attempt failed in a run, with no change since to that attempt's
-observations or its rule's version. Such a change makes the failure stale and the job merely stale
-again; a new fact version with an unchanged projection does not.
+observations or its rule's version and no rerun request since. Either of these makes the failure
+stale and the job merely stale again; a new fact version with an unchanged projection does not.
 _Avoid_: errored, broken
 
 **Frontier**:
