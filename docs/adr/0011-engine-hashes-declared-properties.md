@@ -33,6 +33,10 @@ passed through the streaming hasher is never stored.
 - A collision can only hide a change (a missed recompute), never cause one, and is negligible at
   256 bits. The realistic risk is non-canonical encoding by the host, which causes needless
   recomputes, not loops.
+- Strings are stored and compared exactly as given, byte by byte. Text that looks equal but is
+  encoded differently, such as "ț" as one character or as two, does not match; the host brings text
+  to one form before recording it. Unicode normalization in the engine would return other text than
+  was saved, could break file paths, and would still miss look-alikes such as "ţ" and "ț".
 - Lookups compare only properties of the same type that are both private or both not; the rest
   are rejected at declaration, since a private "Ivanov" is a hash and a public one its bytes.
   Bindings show the choice in the type (C# `Hash<T>` for private properties).
