@@ -20,7 +20,8 @@ continues propagation. Slow work never runs inside an engine-held transaction.
 - Committing a result needs optimistic concurrency: the engine rejects or re-queues work whose
   observations, recorded when it resolved the job's inputs, no longer match (a projection it read
   changed, or a fact appeared or was retracted).
-- v1 runs at most one job at a time per partition, so concurrent commits cannot conflict.
+- v1 has at most one open chunk per partition (ADR 0019), so concurrent commits cannot conflict. The
+  host may execute the jobs of that chunk in parallel.
 - Every step the engine takes for the host (such as checking whether a job's inputs really
   changed) is also available as plain data, so "sync everything" helpers are conveniences, never
   the only path.

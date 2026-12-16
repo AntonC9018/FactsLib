@@ -24,13 +24,11 @@ or failed attempt cannot leave its files behind an up-to-date job.
 ## Consequences
 
 - Attempt starts are written once per chunk, before execution, outside the flush, like run
-  records; custom storage implements them too. A rule may opt out only when nothing outside the
-  engine depends on its side effects: without the record, a job that renames its file and then
-  crashes before the flush can look up to date later, and no write order prevents that.
+  records; custom storage implements them too. No rule opts out (ADR 0019): without the record, a
+  job that renames its file and then crashes before the flush can look up to date later, and no
+  write order prevents that.
 - Writing a temp file and renaming it is recommended, so people and host code outside the engine
   never see a broken file.
-- Cancelling a run mid-chunk leaves the jobs that never ran with an unfinished attempt; whether
-  frontier queries in the same run skip them, like failed jobs, is for the execution API (#21).
 - Effects that are not files, such as emails or uploads, are made idempotent by the host or run
   after the flush; the engine adds nothing for them.
 - An edited file never becomes an override by itself; the host records one, perhaps after
@@ -38,6 +36,6 @@ or failed attempt cannot leave its files behind an up-to-date job.
 - Changes upstream during a pass need nothing new: the flush check covers a job's own
   observations, and the next frontier query finds the stale upstream job and blocks what depends
   on it.
-- Attempt identity and the API for recording starts belong to the execution API (#21).
+- The claim records the starts and issues the attempt ids (ADR 0019).
 - Jobs that patch their previous files, given their previous outputs and the dependencies that
   changed since the last accepted attempt, are a later idea.
