@@ -26,7 +26,8 @@ _Avoid_: type, table, category
 
 **Key**:
 The fact's own properties that identify it within its fact kind, such as an image path or a
-student's name and group. Changing them makes a different fact, not a new version.
+student number. Changing them makes a different fact, not a new version, so a value that may be
+corrected later, such as a student's name, should not be part of the key.
 _Avoid_: id (an id identifies a fact version)
 
 **Property**:

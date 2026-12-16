@@ -16,3 +16,10 @@ notification is an optimisation, never different semantics.
 - A full rescan doubles as a consistency check and as crash recovery after a missed notification.
 - A full rescan covers one input fact kind in one partition; keys it omits are retracted. Narrower
   rescans come later.
+- The host reads the source, such as a folder or a workbook, and passes every key with its values;
+  the engine only compares them with the recorded facts. When the source could not be read
+  completely, the host records the facts it did read instead, since a full rescan would retract the
+  rest.
+- A source without stable keys, such as rows of a workbook, is matched by the host before the
+  rescan: it lists the current facts and decides which row continues which fact. What counts as the
+  same thing is a business rule (ADR 0002).
