@@ -196,8 +196,8 @@ leaves the job stale.
 _Avoid_: execution, try
 
 **Cancelled**:
-An attempt whose chunk ended early, before a result for it was saved. It may have run, even to the
-end. The job is not failed: later runs offer it again.
+An attempt whose chunk ended early, before the host recorded a result or a failure for it. It may
+have run in part. The job is not failed: later runs offer it again.
 _Avoid_: aborted, skipped
 
 **Interrupted**:
