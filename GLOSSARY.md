@@ -160,8 +160,7 @@ _Avoid_: dirty, invalid
 **Staleness reason**:
 Why a job is stale: never run; an input changed, appeared or was retracted; a lookup now picks
 another fact or finds several; its rule's version changed; or its latest attempt has no accepted
-result. Whether any reason, such as "never
-run", becomes a state of its own is open.
+result. Whether any reason, such as "never run", becomes a state of its own is open.
 
 **Early cutoff**:
 Stopping propagation where nothing a consumer read has changed: an extraction re-run that changes

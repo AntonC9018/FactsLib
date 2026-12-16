@@ -42,6 +42,6 @@ versions recorded the path) or unknown.
 - The helpers are conveniences: a host may fill in the value itself, using the streaming hasher
   (ADR 0005).
 - The startup check runs in chunks, so the host can report progress and cancel it. It reports
-  outputs of jobs with an cancelled or interrupted attempt as unfinished, not as edited.
+  outputs of jobs with a cancelled or interrupted attempt as unfinished, not as edited.
 - Hosts that keep rebuilds byte-identical, for example by fixing ZIP entry timestamps, get early
   cutoff downstream.
