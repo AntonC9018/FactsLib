@@ -216,6 +216,12 @@ until a result is accepted; their earlier outputs stay current meanwhile. Queryi
 claims nothing.
 _Avoid_: lock, reserve, dequeue
 
+**Publish**:
+Make a folder the user can browse match the current facts: copy in files that are missing or
+outdated and remove those no longer current, such as the ZIP of a student who left. Jobs never
+write to that folder themselves.
+_Avoid_: export, deploy, sync
+
 **Pending update**:
 A new input fact version or a job's outputs, held in memory and not yet persisted.
 
