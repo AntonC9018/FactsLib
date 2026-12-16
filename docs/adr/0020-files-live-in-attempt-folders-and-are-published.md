@@ -64,8 +64,8 @@ files.
 
 - `DeleteUnusedFiles` deletes every file in the internal folder that no kept fact points to: files
   of replaced versions, rejected results, dropped overrides and failed attempts, and files never
-  recorded. It runs only when the host asks, so a failed job's files can be inspected, and fails while a run is
-  open.
+  recorded. It runs only when the host asks, so a failed job's files can be inspected, and
+  fails while a run is open.
 - It keeps the files of current versions, active overrides and orphaned outputs, which may become
   current again.
 - Folders of cancelled and interrupted attempts are deleted when the next run starts.
