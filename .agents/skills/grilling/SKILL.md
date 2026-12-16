@@ -10,7 +10,7 @@ Walk the tree **depth-first, one concept at a time**. The user wants to think ea
 without switching context.
 
 - Each round covers one concept: ask one question, or a few that must be considered together.
-  Being answerable now is no reason to add a question.
+  Don't add a question just because it could be answered now.
 - Start with the concept that most other decisions depend on.
 - Go deep before moving on. An answer, even a plain "yes", settles a question, not the concept:
   the next round follows it into its consequences, edge cases and conflicts with earlier
@@ -21,7 +21,7 @@ without switching context.
 - If another skill asks for breadth, still cover the ground one concept per round.
 
 Format a round like so, numbering questions on from the previous round and separating them with
-`---`:
+`---`, each with its own recommendation:
 
 ```
 **<concept>**: <the context needed to think about it>
