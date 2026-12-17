@@ -35,6 +35,12 @@ A named part of a fact's content, declared once per fact kind, such as an extrac
 name or orientation. A fact version's content is its property values.
 _Avoid_: field, attribute, component, column
 
+**Computed property**:
+A named value calculated by a host function from a fact's properties, such as a page assignment's
+slot from its document type and language. Lookups and projections use it like a property, but no
+fact version records it.
+_Avoid_: shadow property, virtual column
+
 **Fingerprint**:
 What the engine compares for one property value: the value itself when it is short, otherwise its
 hash. A private property's fingerprint is always its hash. Equal values have equal fingerprints in
@@ -87,6 +93,11 @@ distinguishable. Found on request (a query, the startup file check or publishing
 **Host**:
 The application that embeds the engine, runs its jobs and supplies its input facts.
 _Avoid_: client, consumer, app
+
+**Host function**:
+A pure function supplied by the host that storage calls while answering a query, such as one that
+maps a document type and language to a slot. It gives the same result for the same arguments.
+_Avoid_: callback, UDF
 
 **Rule**:
 A declaration of what a job reads and which fact kinds it outputs, plus an implementation: the
