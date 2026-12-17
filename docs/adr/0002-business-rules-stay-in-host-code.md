@@ -20,6 +20,7 @@ properties itself (ADR 0011).
 ## Consequences
 
 - Finding and verifying candidates after a change uses persisted observations and their hashes
-  (plain joins and equality), never callbacks into host code.
+  (plain joins and equality), never callbacks into host code other than the pure host functions
+  of computed properties (ADR 0023).
 - Lookup declarations are parsed once from restricted host expressions (equalities joined by
-  "and"); matching on values computed by host functions is open in #24.
+  "and"); a value calculated by host code is a computed property (ADR 0023).
