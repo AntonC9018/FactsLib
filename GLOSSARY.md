@@ -83,10 +83,17 @@ A version of a derived fact supplied by a user instead of a job. The job that pr
 does not run while any of its outputs is overridden; dropping the override lets it run again.
 Input facts are never overridden; they get a new version.
 
+**Unreadable**:
+A fact or bookkeeping row that failed an integrity check, so the engine cannot trust its content.
+Distinct from a retraction: consumers wait rather than treating the fact as missing, and the
+problem is reported as a drift record until a valid version replaces it.
+_Avoid_: corrupt, missing, broken
+
 **Drift record**:
 A queryable report that something no longer matches what the engine recorded, such as an override
-whose inputs changed or a published file that the user edited. Each kind of drift is
-distinguishable. Found on request (a query, the startup file check or publishing), never stored.
+whose inputs changed, a published file that the user edited or an unreadable row. Each kind of
+drift is distinguishable. Found on request (a query, a full check, the startup file check or
+publishing), never stored.
 
 ### Rules and jobs
 
