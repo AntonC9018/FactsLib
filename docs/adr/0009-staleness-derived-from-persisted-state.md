@@ -26,10 +26,12 @@ rebuildable cache.
   checked against the outputs written earlier in the same flush.
 - Each pass of execution is recorded as a run (start, end, status), so interrupted runs are
   reported on startup. Host side effects must be idempotent so a failed run can be redone.
-- A frontier query decides whether a stale job is blocked by walking up from that job: from each
-  fact it read to the job whose version consumers get (none for a manual entry), checking each
-  upstream job at most once per query. It never checks upstream jobs the queried jobs do not
-  depend on.
+- A frontier query decides whether a stale job is blocked by walking up from the facts it would read
+  now, its anchor and whatever its lookups find, to the job whose version consumers get (none for a
+  manual entry). Its observations would not do: a job that never ran has none, and a lookup may now
+  find another fact. From an up-to-date upstream job the walk follows observations, which still
+  match. Each upstream job is checked at most once per query, and jobs the queried ones do not
+  depend on are never checked.
 - With `BlockingMode.Possible`, a lookup that might newly find a fact has no version to walk up
   from, so the query asks once per searched kind whether any non-failed producer of it is stale,
   stopping at the first. Cheap checks run first (never run, attempt not accepted, old rule

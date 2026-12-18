@@ -221,7 +221,8 @@ only its orientation leaves the assignment, and everything below, up to date.
 **Blocked**:
 A stale job with a stale or potentially affected job upstream, so running it now may be wasted, or
 one that would read an unreadable fact.
-Only the holder's job counts as upstream; held-back jobs and those under a manual entry do not.
+Upstream is judged by what the job would read now, so a job that never ran can be blocked too. Only
+the holder's job counts as upstream; held-back jobs and those under a manual entry do not.
 _Avoid_: waiting, pending
 
 **Failed**:
