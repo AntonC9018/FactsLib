@@ -1,0 +1,113 @@
+# 3. Rules and jobs
+
+A rule says which facts its jobs read and which kinds they output. Your code that does the work is
+passed separately, when you run it.
+
+## Declaring
+
+A rule has a class for its inputs and a type for its output:
+
+```csharp
+record SplitInputs(Pdf Pdf);
+record ClassifyInputs(Page Page);
+record AttributeInputs(
+    Pdf Pdf,
+    FactCollection<Page> Pages,
+    FactCollection<Classification> Classifications);
+
+class ThesisRules
+{
+    public Rule<SplitInputs, Page[]> Split { get; }
+    public Rule<ClassifyInputs, Classification> Classify { get; }
+    public Rule<AttributeInputs, PageOwner[]> Attribute { get; }
+
+    public ThesisRules(FactsBuilder facts)
+    {
+        facts.PartitionKey<Year>();
+        facts.InputFolder("theses");
+        facts.Kind<Pdf>();
+        facts.Kind<Page>();
+        facts.Kind<Classification>();
+        facts.Kind<PageOwner>();
+
+        Split = facts.Rule<SplitInputs, Page[]>("split", version: 1);
+        Split.Anchor(i => i.Pdf);
+
+        Classify = facts.Rule<ClassifyInputs, Classification>("classify", version: 1);
+        Classify.Anchor(i => i.Page);
+
+        Attribute = facts.Rule<AttributeInputs, PageOwner[]>("attribute", version: 1);
+        Attribute.Anchor(i => i.Pdf)
+            .DependsOn(p => p.Path);               // draft name, chapter 5
+        Attribute.LookupSet(i => i.Pages)
+            .Where((i, p) => p.Key.Pdf == i.Pdf.Path)
+            .DependsOn(p => p.Key)
+            .BlockedIfEmpty();                     // chapter 7
+        Attribute.LookupSet(i => i.Classifications)
+            .Match(i => i.Pages)
+            .DependsOn(c => new { c.Type, c.Name })
+            .BlockedIfUnmatched();
+    }
+}
+```
+
+The string is the rule's saved name. The version says which version of your code made a result:
+raise it when the code changes, and all jobs of the rule run again.
+
+## The anchor decides which jobs exist
+
+Every rule names one **anchor**: there is one job for each current fact of that kind. The key of the
+anchor fact is the key of the job.
+
+```mermaid
+graph LR
+    p1[Page 1] --> j1([classify 1])
+    p2[Page 2] --> j2([classify 2])
+    p3[Page 3] --> j3([classify 3])
+```
+
+Recording a new page is therefore enough for its job to exist. Nobody lists jobs by hand, and the
+engine knows about jobs that have never run.
+
+- A rule without an anchor has one job for each partition.
+- Jobs never come from combinations of two kinds. All other inputs are
+  [lookups](06-lookups.md).
+- If choosing the jobs needs your own logic, let one rule output facts for another to anchor on.
+- A fact kind cannot depend on itself, even through other rules. This is checked when the engine
+  opens.
+
+## Outputs
+
+The output type says how many facts a job makes:
+
+| C# type | Result |
+| --- | --- |
+| `Classification` | Exactly one |
+| `Classification?` | One or none |
+| `Page[]` | Any number, also none |
+
+A rule with several output kinds has a type for them, whose members follow the same table:
+
+```csharp
+record SplitOutputs(PdfInfo Info, Page[] Pages);
+job.Complete(new SplitOutputs(info, pages));
+```
+
+The result of a job is accepted as a whole or not at all, and the
+same key twice in one result is an error.
+
+The job groups its outputs, so the engine has no lists: there is no "pages of `ion.pdf`" fact. A
+job that needs them all uses a [set lookup](07-set-lookups.md).
+
+## What is saved
+
+The declarations, so that a change is noticed the next time the engine opens
+([chapter 17](17-changing-declarations.md)). Jobs are not saved: they follow from the anchor facts.
+
+Each version of a derived fact also names its job:
+
+| Version | Fact | Page | Type | Name | Made by |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 5 | `ion.pdf`, 1 | Title | Ion | `classify`, fact 2 |
+
+Next: [Running](04-running.md)

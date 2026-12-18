@@ -20,4 +20,5 @@ so propagation stops early when a rerun produces the same result.
 ## Status
 
 Early design; no code yet.
+The [guide](docs/guide/README.md) explains every planned feature, from the basics up.
 See [GLOSSARY.md](GLOSSARY.md) for the domain language and [docs/adr](docs/adr) for decisions.

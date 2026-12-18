@@ -1,0 +1,65 @@
+# 10. Publishing
+
+Publishing makes a folder for the user match the files of the current facts:
+
+```csharp
+var report = year.Publish<Package>(p => p.Zip, outputFolder, ct);   // draft name
+foreach (var file in report.Files)
+    Console.WriteLine($"{file.Path}: {file.Status}");
+```
+
+```mermaid
+graph LR
+    subgraph internal [theses.db.facts]
+        a[attempts/8123/Popescu Ion.zip]
+        b[attempts/8200/Popescu Ion.zip: current]
+    end
+    subgraph published [Output folder]
+        c[Popescu Ion.zip]
+        d[notes.txt: added by the user]
+    end
+    b -- copy --> c
+```
+
+## What happens to each file
+
+| In the folder | What publishing does |
+| --- | --- |
+| Missing | Copies it in |
+| The content of an older version | Replaces it |
+| A file whose fact is no longer current | Deletes it |
+| Edited by the user | Leaves it and reports it |
+| Added by the user | Leaves it |
+
+A file is replaced or deleted only if some version recorded that name with that content. Everything
+else belongs to the user.
+
+For an edited file, the host decides: record it as a
+[manual entry](12-corrections.md), or publish again with permission to overwrite it. An edited file
+never becomes a manual entry by itself.
+
+- A file whose job is stale is published, and reported as outdated.
+- If two current facts have the same file name, ignoring case, neither is published, and both are
+  reported.
+- A file that cannot be written is reported, and the others continue.
+- A check-only mode gives the same report without changing anything. Only these two find edits,
+  since only then is the folder known.
+
+The folder cannot overlap with an input folder or the engine's own folder.
+
+## Crashes
+
+Each copy is written next to its target and then renamed over it, so the user never sees half a
+file. Publishing again finishes what a crash left undone.
+
+Publishing is allowed during a run, and covers what was saved so far. It blocks the caller, who can
+run it on another thread and cancel it.
+
+Copies keep the modification time, so only files whose size or time differ are hashed. On a file
+system that supports it, copies share their content with the original.
+
+## What is saved
+
+Nothing. The versions already hold every name and hash, and the engine does not remember the folder.
+
+Next: [Queries](11-queries.md)

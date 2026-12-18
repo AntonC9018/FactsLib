@@ -1,0 +1,46 @@
+# 17. Changing the declarations
+
+The engine saves the declarations and compares them with the code's when it opens:
+
+```csharp
+using var engine = facts.Open(connectionString);
+if (engine.NeedsMigration)
+    engine.Migrate();
+```
+
+Until `Migrate` is called, every other call fails. It runs in one transaction and refuses to start
+while any partition has an open run.
+
+## Two versions
+
+| Version | Raised by | When |
+| --- | --- | --- |
+| Implementation | You, in `version:` | The code of a job or computed property changed |
+| Declaration | `Migrate` | What a rule reads or outputs, or how a property is computed, changed |
+
+For a rule, either one makes all its jobs stale. Jobs below run only if the results differ.
+
+Changed [blocking conditions](07-set-lookups.md) are saved without a new version.
+
+## What can change
+
+| Change | Effect |
+| --- | --- |
+| Add a fact kind or a rule | Nothing else is touched |
+| Add a property | Old versions read it as missing, and jobs that read the whole fact stay up to date |
+| Add, change or remove a computed property | Jobs whose answer changes are stale |
+| Change what a rule reads or outputs | Its jobs run again |
+| Remove a rule | Its jobs are [orphaned](08-removal.md). Adding it back makes their results current again |
+| Rename a rule | Counts as removing one and adding another, so its jobs run again |
+| Move a rule's anchor to another kind | The old jobs are orphaned |
+| Any other change to a fact kind | Not supported in v1: `Migrate` refuses it |
+
+To fill in a new property of existing facts, raise the version of the rules that output it, or
+rescan if it belongs to an input fact.
+
+## What is saved
+
+Every version of a rule's declaration. An observation's columns are read according to the
+declaration its attempt ran with, so old ones are still needed.
+
+Next: [Damaged data](18-damaged-data.md)

@@ -1,0 +1,76 @@
+# 19. Storage
+
+Everything is in one SQLite database, plus a folder next to it for files and locks. Both must be
+on a local disk.
+
+```text
+theses.db
+theses.db.facts/
+    files/attempts/<attempt>/...
+    manual/<kind>/<version>/...
+    run locks, one for each partition
+```
+
+## Tables
+
+```mermaid
+erDiagram
+    PARTITION ||--o{ FACT_VERSION : has
+    PARTITION ||--o{ RUN : has
+    RUN ||--o{ ATTEMPT : has
+    ATTEMPT ||--o{ OBSERVATION : "read"
+    OBSERVATION }o--o| FACT_VERSION : "points to"
+    ATTEMPT |o--o{ FACT_VERSION : made
+```
+
+| Table | Rows |
+| --- | --- |
+| One for each fact kind | A row for each version: the fingerprint of each property, and long values in full |
+| Attempts, shared by all rules | A row for each try of a job |
+| Observations, shared by all rules | A row for each fact an attempt read, or for each search that found nothing |
+| Runs, partitions, rerun requests | |
+| Declarations and marks | See chapters [17](17-changing-declarations.md) and [18](18-damaged-data.md) |
+
+- The names of all tables, views and indexes start with `facts_`. Everything else in the database is
+  yours, and the engine ignores it.
+- There is no table of jobs. A job is a rule and the id of its anchor fact, which stays the same
+  when the fact gets new versions. For a rule without an anchor, the id of the partition takes its
+  place.
+- One counter numbers the versions of all kinds and the partitions, so an id is unique in the
+  database.
+- Unique indexes allow one current row for each fact and job, and one manual entry for each fact.
+- An observation has fixed columns for the values a lookup searched for: two, and more if a
+  declaration needs them.
+- Integers and timestamps are stored so that they sort correctly as bytes. This makes a pick one
+  step in an index.
+
+## Reading the tables yourself
+
+Use the view of each kind that shows its current facts. It leaves out orphans and picks the version
+that counts. The "current" column of the table alone does not. EF Core can map the tables and
+views.
+
+You may add your own indexes to the engine's tables, if their names do not start with `facts_`. For
+filters in `Current`, a kind can also declare indexed properties. Without an index, a filter
+reads all current facts of the kind in the partition.
+
+Never write to these tables.
+
+## Transactions
+
+The engine opens its own connections and does not take part in your transactions. Your rows and
+facts therefore cannot be saved together. If data must agree with the facts, make it a fact.
+
+A run keeps no transaction open between calls, so other readers are not held up.
+
+## One copy of SQLite
+
+Two copies of SQLite in one process can undo each other's locks on the same file. The C# package
+therefore loads the engine into the SQLite that .NET already uses. Elsewhere, the engine uses its
+own copy unless the host supplies one. A host's SQLite that is too old is refused.
+
+## Growth
+
+V1 never deletes old versions, only their files ([chapter 9](09-files.md)).
+
+Next: [The C interface](20-c-interface.md)
