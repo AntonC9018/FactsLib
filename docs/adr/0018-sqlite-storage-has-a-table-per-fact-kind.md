@@ -24,8 +24,11 @@ views directly (#30).
 - A changed rule declaration is saved by `Migrate` as the rule's next declaration version, so
   shared host code that changes many declarations needs no manual bumps. The host's
   implementation version covers only the rule's code.
-- Each kind's table numbers its own versions; a fact's id is its first version's id. A pointer
-  into a kind's table needs no kind when a declaration already names it.
+- One counter numbers the versions of all kinds and the partitions, so an id is unique in the
+  database. A fact's id is its first version's id. A pointer into a kind's table needs no kind when
+  a declaration already names it.
+- When a rule's anchor moves to another kind, its old jobs therefore match no fact of the new kind,
+  so they and their outputs are orphaned instead of passing to unrelated new jobs.
 - A derived kind's row also names its job (rule and anchor id, see below), or none for a manual
   entry. Unique indexes allow one current row per key and job, and one manual entry per key.
 - Attempts share one table across rules, since every attempt has the same columns. An attempt
