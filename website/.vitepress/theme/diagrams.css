@@ -1,0 +1,6 @@
+/* Mermaid sizes its boxes before the page's paragraph style applies, so that style must not reach
+   the labels, or their last line is cut off. */
+.vp-doc .mermaid foreignObject p {
+  margin: 0;
+  line-height: inherit;
+}
