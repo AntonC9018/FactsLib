@@ -27,8 +27,8 @@ up-to-date job.
   and no write order prevents that.
 - Effects that are not files, such as emails or uploads, are made idempotent by the host or run
   after the flush; the engine adds nothing for them.
-- An edited published file never becomes an override by itself; the host records one, perhaps after
-  asking the user.
+- An edited published file never becomes a manual entry by itself; the host records one, perhaps
+  after asking the user.
 - Changes upstream during a pass need nothing new: the flush check covers a job's own
   observations, and the next frontier query finds the stale upstream job and blocks what depends
   on it.

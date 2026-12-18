@@ -43,12 +43,12 @@ touching storage on failure.
   - a broken derived fact makes its job stale and rerun while consumers wait;
   - a broken input fact is reported while consumers wait for a new version (such as the next
     rescan);
-  - a broken override blocks its job and is reported so the user can re-enter, restore or
-    explicitly drop it;
+  - a broken manual entry is reported while consumers wait for the user to enter it again, restore
+    it or withdraw it; jobs underneath run as usual;
   - a broken attempt or observation makes its job stale and rerun while its outputs stay current;
   - broken saved declarations fail open and are rewritten by `Migrate`, and lost historical
     declaration or rule versions make affected observations unreadable so those jobs rerun.
-- **Schema mismatches and `Migrate`**: `Migrate` recreates a missing engine index (duplicate keys
+- **Schema mismatches and `Migrate`**: `Migrate` recreates a missing engine index (duplicate rows
   become unreadable) and recreates a missing engine table or column empty (lost rows become
   unreadable). An extra column or changed column type in a `facts_*` table fails open naming the
   column, and `Migrate` refuses to drop it. `Migrate` runs in one transaction (rolling back on
@@ -58,7 +58,7 @@ touching storage on failure.
   damaged-storage code and `FullCheck` lists the damaged tables; recovery is via backup or
   recreating the database. Deliberate edits that keep values and fingerprints consistent are out of
   scope: an edited input works as a change, and an edited derived fact acts like an unrecorded
-  override until its job's inputs change.
+  manual entry until its job's inputs change.
 - **Fail-fast C ABI validation**: every call validates all arguments and buffers up front (never
   deferred to `Finish`) and leaves storage and buffers unchanged on failure. Malformed buffers
   (null pointer with non-zero length, invalid UTF-8, truncated or trailing bytes, unknown tags)

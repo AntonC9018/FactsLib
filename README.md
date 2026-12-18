@@ -14,7 +14,7 @@ so propagation stops early when a rerun produces the same result.
 - **Domain-agnostic**: business logic stays in host code; the engine compares hashes of declared
   properties.
 - **The engine plans, the host executes**: slow work never runs inside an engine transaction.
-- **Immutable fact versions** with current pointers, manual overrides and retractions.
+- **Immutable fact versions** with current pointers, manual entries and retractions.
 - **Pluggable storage**, with SQLite built in.
 
 ## Status

@@ -14,8 +14,8 @@ the changed property is not one the consumer reads.
 
 - **Per-document dirty flags**: failed in `thesis_automation`, since staleness is per job, not per
   document, and caused false propagation.
-- **Modification timestamps**: metadata, not versions; unstable across copies, retries and
-  overrides.
+- **Modification timestamps**: metadata, not versions; unstable across copies, retries and manual
+  entries.
 - **Provider comparison with silent rebinding** (`thesis_automation` Model A): rewrites what a job
   read whenever an equal version arrives, costing a write per consumer and destroying the evidence
   when a declaration misses a property the job uses.

@@ -28,5 +28,5 @@ groups its outputs, and a summary fact such as `Pages(ivanov.pdf)` is just anoth
   a failure records no outputs at all.
 - A result applies as one unit; per-output failure is a later idea.
 - Output keys need not contain the job key. A duplicate key within one result is rejected; two
-  jobs writing one key is a producer conflict (#23).
+  jobs writing one key queue for it (ADR 0025).
 - Consumers that depend on a whole output set are not in v1.

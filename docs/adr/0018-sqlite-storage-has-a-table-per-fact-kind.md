@@ -26,6 +26,8 @@ views directly (#30).
   implementation version covers only the rule's code.
 - Each kind's table numbers its own versions; a fact's id is its first version's id. A pointer
   into a kind's table needs no kind when a declaration already names it.
+- A derived kind's row also names its job (rule and anchor id, see below), or none for a manual
+  entry. Unique indexes allow one current row per key and job, and one manual entry per key.
 - Attempts share one table across rules, since every attempt has the same columns. An attempt
   names its job by its rule and its anchor's fact id, which stays the same across the anchor's
   versions. A singleton's anchor id is its partition's id, so every job is a rule and an anchor id
@@ -34,8 +36,8 @@ views directly (#30).
   two in v1, more added when a declaration needs them. The declaration version of the observing
   attempt says what each column holds, so every declaration version is kept until pruning removes
   it with its observations.
-- Indexes that search by values, including lookups and the one current version per key, start
-  with the partition, since the same key in two partitions is two facts. Indexes on ids do not.
+- Indexes that search by values, including lookups and the current rows of a key, start with the
+  partition, since the same key in two partitions is two facts. Indexes on ids do not.
 - Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
   compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
   the engine hashes them; both paths call the same Rust function.

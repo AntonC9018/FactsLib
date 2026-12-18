@@ -31,8 +31,8 @@ files.
 - A path is relative to the folder of the attempt that wrote the version, which the version already
   names. Recording a path outside it is an error. A job that outputs another fact's file copies it
   into its own folder, so every fact owns its file.
-- Recording an override copies its file into a folder of its own, such as
-  `overrides/<kind>/<version id>/`, so it depends neither on the published folder nor on an
+- Recording a manual entry copies its file into a folder of its own, such as
+  `manual/<kind>/<version id>/`, so it depends neither on the published folder nor on an
   attempt's.
 - Files are forced to disk before the flush that records them, and never overwritten.
 - Input files stay where they are. The host declares typed input folders, such as scans and theses,
@@ -47,7 +47,7 @@ files.
   the internal one.
 - It replaces or deletes a file only if some version recorded that name with that content.
   Everything else belongs to the user. An edited file is left alone and reported, until the host
-  either records it as an override or publishes with permission to overwrite it.
+  either records it as a manual entry or publishes with permission to overwrite it.
 - A file whose job is stale is still published, and reported as outdated. A file whose fact is no
   longer current is deleted.
 - When two current facts record the same name, ignoring case, neither is published, an unedited
@@ -63,11 +63,11 @@ files.
 ## Cleanup
 
 - `DeleteUnusedFiles` deletes every file in the internal folder that no kept fact points to: files
-  of replaced versions, rejected results, dropped overrides and failed attempts, and files never
-  recorded. It runs only when the host asks, so a failed job's files can be inspected, and
+  of replaced versions, rejected results, withdrawn manual entries and failed attempts, and files
+  never recorded. It runs only when the host asks, so a failed job's files can be inspected, and
   fails while a run is open.
-- It keeps the files of current versions, active overrides and orphaned outputs, which may become
-  current again.
+- It keeps the files of current versions, held-back candidates, those under a manual entry and
+  orphaned outputs, since all of them may become current again.
 - Folders of cancelled and interrupted attempts are deleted when the next run starts.
 - Rows stay, so the trace and publishing still work. Pruning rows, which is not in v1, must keep
   what publishing needs to recognise its own files.

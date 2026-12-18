@@ -22,7 +22,7 @@ reports changed or missing files as drift. Edits in a published folder are found
 - **Host maps each fact to its path**: the engine could not check files without calling the host.
 - **A path template per fact kind**, such as `packages/{student}.zip`: also parses files the
   engine never recorded, but allows only key properties in names, needs escaping and case rules,
-  and needs a second template for overrides; it is #29.
+  and needs a second template for manual entries; it is #29.
 - **Payload blobs stored by the engine**: copies large files into storage; still deferred.
 - **No check of written files**: hand edits go unnoticed until a rebuild overwrites them.
 

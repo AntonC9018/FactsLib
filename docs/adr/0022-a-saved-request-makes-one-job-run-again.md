@@ -28,7 +28,7 @@ until an attempt claimed after the request is accepted, and its old outputs stay
   it, they do not run.
 - A request ends the failed state, like a changed input. If the new attempt fails too, the job is
   failed again and waits like any other failure.
-- An overridden job stays off the frontier; its request waits until the override is dropped.
+- A request also runs a job whose output is held back or lies under a manual entry.
 - Requests take several job keys of one rule at once and an optional note, and work while a run is
   open. Asking for a job that does not exist, because its anchor is not current, is an error.
 - Requests are kept, so why an attempt ran can still be worked out later.

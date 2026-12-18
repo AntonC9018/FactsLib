@@ -47,7 +47,7 @@ a crash.
 - Why a job ran is worked out on request, by comparing its observations and rule versions with
   those of the job's previous attempt. When that one was pruned, the reason is unknown.
 - Every fact version stores its time, its attempt or the run it was written through, if any, and an
-  optional plain-text note from the host, such as why an override was made. A note never affects
+  optional plain-text note from the host, such as why a manual entry was made. A note never affects
   staleness, and a note on an unchanged value creates no version.
 - V1 trace queries are the runs of a partition, the attempts of a run by how they ended, the
   attempts of a job, and one attempt by id.

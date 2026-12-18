@@ -16,8 +16,8 @@ _Avoid_: slot, cell
 One immutable value of a fact, with its own identity. A fact's versions form its history.
 
 **Current version**:
-The fact version a fact's current pointer names; not necessarily the newest. A fact has none while
-it is retracted or its producing job is orphaned.
+The fact version consumers get: the manual entry if there is one, otherwise the holder's output;
+not necessarily the newest. A fact has none while it is retracted or has neither.
 _Avoid_: latest version
 
 **Fact kind**:
@@ -53,7 +53,8 @@ facts or only derived facts.
 _Avoid_: source fact, root fact
 
 **Derived fact**:
-A fact a job produces from other facts.
+A fact of a kind that rules output. Jobs produce its versions from other facts, and a user may add a
+manual entry.
 
 **Partition**:
 A named, self-contained part of the facts and jobs, such as one year's thesis batch. The same key
@@ -75,13 +76,15 @@ _Avoid_: root, base path
 **Retraction**:
 A fact version without content: the fact no longer applies and nothing is current in its place.
 The host retracts input facts, a job retracts outputs its latest result omits, and a user retracts
-a derived fact through an override. If the fact applies again, a new version follows.
+a derived fact with a manual entry that has no content. A job's retraction withdraws only its own
+candidate. If the fact applies again, a new version follows.
 _Avoid_: deletion
 
-**Override**:
-A version of a derived fact supplied by a user instead of a job. The job that produced the fact
-does not run while any of its outputs is overridden; dropping the override lets it run again.
-Input facts are never overridden; they get a new version.
+**Manual entry**:
+A version of a derived fact that a user entered instead of a job, such as a corrected title.
+Consumers get it ahead of any job's output until the user withdraws it, and it needs no job to
+output the fact at all. Jobs keep running underneath. Input facts have none; they get a new version.
+_Avoid_: override, manual fact
 
 **Unreadable**:
 A fact or bookkeeping row that failed an integrity check, so the engine cannot trust its content.
@@ -90,10 +93,10 @@ problem is reported as a drift record until a valid version replaces it.
 _Avoid_: corrupt, missing, broken
 
 **Drift record**:
-A queryable report that something no longer matches what the engine recorded, such as an override
-whose inputs changed, a published file that the user edited or an unreadable row. Each kind of
-drift is distinguishable. Found on request (a query, a full check, the startup file check or
-publishing), never stored.
+A queryable report that something no longer matches what the engine recorded, such as a manual
+entry whose jobs now output something else, a published file that the user edited or an unreadable
+row. Each kind of drift is distinguishable. Found on request (a query, a full check, the startup
+file check or publishing), never stored.
 
 ### Rules and jobs
 
@@ -139,6 +142,23 @@ The outputs of a job's latest result, across the rule's output kinds. Each outpu
 at most one, or many outputs per result. A new result replaces the whole set; a failed attempt
 leaves it unchanged.
 _Avoid_: list fact, children
+
+**Candidate**:
+One job's version of a fact, from its latest accepted result. A fact has one per job that outputs
+it, such as two scanned PDFs that both contain a student's title page. It is live while its job is
+not orphaned and still outputs the fact.
+_Avoid_: alternative, proposal
+
+**Holder**:
+The live candidate whose version consumers get unless there is a manual entry: the one that joined
+first and has not dropped out since. One that drops out and returns joins last. The others are held
+back.
+_Avoid_: winner, owner
+
+**Collision**:
+A fact with more than one live candidate. Reported on request, never stored; it fails no job and
+makes none stale.
+_Avoid_: conflict, duplicate
 
 **Dependency**:
 Part of a rule's declaration naming what its jobs read: the anchor or a lookup, with a projection.
@@ -199,6 +219,7 @@ only its orientation leaves the assignment, and everything below, up to date.
 
 **Blocked**:
 A stale job with a stale or potentially affected job upstream, so running it now may be wasted.
+Only the holder's job counts as upstream; held-back jobs and those under a manual entry do not.
 _Avoid_: waiting, pending
 
 **Failed**:
@@ -208,14 +229,13 @@ stale and the job merely stale again; a new fact version with an unchanged proje
 _Avoid_: errored, broken
 
 **Frontier**:
-The set of stale jobs, except those with an overridden output. Queries leave out blocked jobs
-unless asked to include them.
+The set of stale jobs. Queries leave out blocked jobs unless asked to include them.
 _Avoid_: dirty set
 
 **Skipped**:
-A job that a pass leaves out although something suggested it might run: it is blocked, overridden,
-failed before and is not being retried, or unchanged, meaning this run rewrote something it read
-without changing what it depends on. A job that was never in question is up to date, not skipped.
+A job that a pass leaves out although something suggested it might run: it is blocked, failed
+before and is not being retried, or unchanged, meaning this run rewrote something it read without
+changing what it depends on. A job that was never in question is up to date, not skipped.
 _Avoid_: ignored, cancelled
 
 ### Execution

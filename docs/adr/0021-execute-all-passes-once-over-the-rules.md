@@ -53,8 +53,8 @@ leaves them out.
   run, the rule and the chunk. A plain loop reads the rule's and chunk's numbers from the
   frontier.
 - When a rule starts, the query that finds its work also counts its jobs: to run, unchanged,
-  blocked, failed before, overridden and up to date. Failed before covers only failed jobs the
-  options exclude.
+  blocked, failed before and up to date. Failed before covers only failed jobs the options
+  exclude.
 - Unchanged means that this run wrote a new version of something the job read, with an equal
   projection. It reaches one step: jobs below an unchanged job count as up to date.
 - Accepted, rejected and failed jobs are counted when a chunk ends, since a result can still be

@@ -26,5 +26,5 @@ them.
   stop being current (ADR 0013).
 - Keys that need host logic come from a job that outputs key facts, which another rule anchors on.
 - A rule whose jobs come from either of two kinds (an uploaded image or a split PDF page) is two
-  rules writing the same kind; conflicts between producers are #23.
+  rules writing the same kind; if both output one key, they queue for it (ADR 0025).
 - Rules where a fact kind can reach itself are rejected at declaration; diamonds are allowed.
