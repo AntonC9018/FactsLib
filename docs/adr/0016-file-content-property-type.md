@@ -42,5 +42,9 @@ reports changed or missing files as drift. Edits in a published folder are found
 - The helpers are conveniences: a host may fill in the value itself, using the streaming hasher
   (ADR 0005).
 - The startup check runs in chunks, so the host can report progress and cancel it.
+- The startup check only reports. For a file a job wrote, the report names the job, so the host can
+  save a rerun request for it (ADR 0022), perhaps after asking the user. For a manual entry's file,
+  it says so, since only the user can supply it again. The engine never reruns a job by itself here,
+  because the job may be slow.
 - Hosts that keep rebuilds byte-identical, for example by fixing ZIP entry timestamps, get early
   cutoff downstream.
