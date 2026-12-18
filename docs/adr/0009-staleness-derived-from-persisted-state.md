@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Staleness is derived from persisted state; flushing only persists

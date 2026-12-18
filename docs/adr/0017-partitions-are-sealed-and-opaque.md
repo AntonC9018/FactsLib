@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Partitions are sealed and opaque, not a global filter

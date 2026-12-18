@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Built-in SQLite storage has a table per fact kind

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Immutable fact versions with explicit current pointers

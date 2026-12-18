@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Host side effects are repeatable; attempt starts are persisted first

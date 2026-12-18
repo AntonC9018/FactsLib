@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A file content property type, with file helpers in the core

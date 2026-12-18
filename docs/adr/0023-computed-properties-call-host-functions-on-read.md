@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Computed properties call host functions on read

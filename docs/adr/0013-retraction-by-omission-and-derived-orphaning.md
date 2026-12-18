@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Jobs own their outputs; orphaned outputs are not current by derivation

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Jobs output several facts directly
