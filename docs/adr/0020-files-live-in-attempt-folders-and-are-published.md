@@ -47,7 +47,7 @@ files.
 
 - A call names the folder, a fact kind and its file property. No declaration mentions publishing,
   and the engine does not remember the folder. It refuses a folder that overlaps an input folder or
-  the internal one.
+  the engine folder.
 - It replaces or deletes a file only if some version recorded that name with that content.
   Everything else belongs to the user. An edited file is left alone and reported, until the host
   either records it as a manual entry or publishes with permission to overwrite it.

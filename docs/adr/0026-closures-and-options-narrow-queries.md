@@ -27,8 +27,8 @@ the query returns, never what a job reads or whether it is blocked.
 - `FailedJobs` is `ExcludeFailedInRun` (default), `ExcludeAllFailed` or `Include`. By default, jobs
   that failed in an earlier run are therefore tried again once per run.
 - `BlockingMode` says which upstream jobs block: `Current` (default), those behind the facts the job
-  would read now; `Possible`, also non-failed jobs whose output a lookup could newly find (ADR 0009);
-  `PossibleWithFailed`, also failed ones.
+  would read now; `Possible`, also non-failed jobs whose output a lookup could newly find (ADR
+  0009); `PossibleWithFailed`, also failed ones.
 - `ListCurrent` filters compare properties of one kind with constants, joined by "and" and "or".
   They cross the ABI as a small data tree that lookups share, though lookups allow only "and" (ADR
   0002). Each binding translates its own expressions and rejects what does not fit.

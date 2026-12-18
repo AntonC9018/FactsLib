@@ -4,9 +4,9 @@ status: proposed
 
 # Staleness is derived from persisted state; flushing only persists
 
-Execution uses two queues: jobs to run (the frontier) and pending updates (job results). A flush writes pending updates to storage and computes nothing. Staleness is always
-derivable from persisted state alone; any in-memory record of what changed is a disposable,
-rebuildable cache.
+Execution uses two queues: jobs to run (the frontier) and pending updates (job results). A flush
+writes pending updates to storage and computes nothing. Staleness is always derivable from persisted
+state alone; any in-memory record of what changed is a disposable, rebuildable cache.
 
 ## Considered Options
 
