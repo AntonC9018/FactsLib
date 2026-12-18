@@ -238,11 +238,11 @@ year.RequestRerun(rules.Classify, new PageKey("ion.pdf", 2), note: "bad OCR");
 
 ## Memory
 
-- The engine returns every chunk and query page as `FactsData`, which C# wraps in one object. Every
-  accessor, collection and `Utf8Text` refers to that object, and its finalizer frees the memory. No
-  accessor can therefore read freed memory, whatever another thread does.
+- The engine returns every chunk and query page as an opaque `FactsData`, which C# wraps in one
+  object and reads through C getters, about 3 ns per value. Every accessor, collection and
+  `Utf8Text` refers to that object, and its finalizer frees the memory. No accessor can therefore
+  read freed memory, whatever another thread does.
 - `Finish` only marks the chunk as ended, which makes its accessors throw.
-- Results travel the other way in the same table format, written by generated code and copied by
-  `facts_complete`.
+- Results go the other way through an opaque `FactsRows`, which generated code fills value by value.
 - A computed property's lambda is called through one `[UnmanagedCallersOnly]` function, with a
-  `GCHandle` to the lambda as its context. An exception becomes `facts_result_error`.
+  `GCHandle` to the lambda as its context. An exception becomes `facts_call_fail`.

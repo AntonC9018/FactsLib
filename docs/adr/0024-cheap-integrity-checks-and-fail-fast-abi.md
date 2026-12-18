@@ -87,6 +87,12 @@ touching storage on failure.
   safely, `Cancel` is lock-free and `Close` invalidates the handle immediately and waits for
   in-flight calls before closing files. Re-entrant calls from inside a host function (ADR 0023) or
   custom storage callback (ADR 0008) fail immediately with wrong state instead of deadlocking.
+- **Opaque objects**: data, rows, declarations, options and errors are opaque objects behind
+  pointers that the caller frees, read and filled through small functions. Only a text, a hash, a
+  file's stamp and plain counts are visible structs. So the layout can change without breaking a
+  host, and a wrong row or type is an error code. They are pointers rather than handles because a
+  host reads them value by value. Using one after freeing it is out of scope, like any dangling
+  pointer; C# prevents it by freeing data only when nothing refers to it.
 - **Testing**: `cargo test` runs deterministic SQLite file and row corruption tests, storage-trait
   fault injection (failing on the Nth write to verify rollback), ABI/callback/panic/concurrency
   tests and bounded `proptest` over call sequences and row edits. Coverage-guided `cargo-fuzz`
