@@ -30,6 +30,9 @@ views directly (#30).
   a declaration already names it.
 - When a rule's anchor moves to another kind, its old jobs therefore match no fact of the new kind,
   so they and their outputs are orphaned instead of passing to unrelated new jobs.
+- `Migrate` accepts a removed rule and orphans all its jobs, since outputs that nothing updates
+  would look current. Their rows stay, so adding the rule back makes them current again. Renaming a
+  rule removes it and adds a new one, so all its jobs run again.
 - A derived kind's row also names its job (rule and anchor id, see below), or none for a manual
   entry. Unique indexes allow one current row per key and job, and one manual entry per key.
 - Attempts share one table across rules, since every attempt has the same columns. An attempt

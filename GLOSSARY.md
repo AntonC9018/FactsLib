@@ -128,9 +128,9 @@ is a singleton, with one job per partition.
 _Avoid_: driver, driving fact, trigger
 
 **Orphaned**:
-A job whose anchor fact has no current version. It leaves the frontier and its outputs stop being
-current without being retracted; they are current again if the anchor reappears and the job is up
-to date.
+A job whose anchor fact has no current version or whose rule was removed. It leaves the frontier and
+its outputs stop being current without being retracted; they are current again if the anchor or the
+rule returns and the job is up to date.
 
 **Output**:
 A fact version a job produced, such as one page image of a split PDF; never a file or other
