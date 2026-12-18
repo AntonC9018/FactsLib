@@ -26,9 +26,9 @@ a crash.
   claimed from.
 - A partition has at most one open run and one open chunk. A second `StartRun` fails at once and
   names the open run. Several at once is a later idea (#40).
-- An open run holds a lock file next to the database, one per partition. The operating system
+- An open run holds a lock file in the engine folder (ADR 0020), one per partition. The operating system
   releases it when the process dies, so a run without an end whose lock is free is interrupted.
-  The database must be on a local disk.
+  The database and the engine folder must be on a local disk.
 - The host may execute a chunk's jobs in parallel, so recording results is thread-safe. Recording
   after the chunk ended is an error.
 - `Finish` on a chunk flushes all its results and failures. A job with nothing recorded failed with

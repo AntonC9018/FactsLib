@@ -27,7 +27,8 @@ partition as an id that leads the key of every row. Nothing in one partition dep
 - Lookups, full rescans and singletons work within one partition; v1 has no dependencies across
   partitions.
 - Declarations (fact kinds, rules and their versions) are shared by all partitions.
-- In v1 every call names exactly one partition. Partitions are created explicitly; opening one must
+- In v1 every call names exactly one partition, except `Migrate`, `FullCheck` and
+  `DeleteUnusedFiles`, which cover the whole database. Partitions are created explicitly; opening one must
   find it unless the caller asks to create it if missing.
 - A closure narrows queries within a partition and never changes what a job sees.
 - Dependencies across partitions, matching facts to the previous partition automatically, and

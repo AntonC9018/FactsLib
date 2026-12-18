@@ -5,7 +5,7 @@ status: accepted
 # Each attempt writes files to its own folder; publishing copies them out
 
 A job never writes to the folder the user browses. Each attempt gets its own folder inside the
-engine's internal one, such as `.facts/files/attempts/8123/Popescu Ion.zip`, and its facts record
+engine folder, such as `theses.db.facts/files/attempts/8123/Popescu Ion.zip`, and its facts record
 paths relative to it. When the host asks, the engine publishes: it makes a folder of the host's
 choice match the files of the current facts. So a recorded fact always points to a complete file,
 whatever a later attempt does, and the published folder holds only readable names and current
@@ -28,6 +28,9 @@ files.
 
 ## Files and folders
 
+- The engine folder holds these internal files and the run locks. Built-in SQLite keeps it next to
+  the database and names it after the database, so two processes always share the same locks. With
+  custom storage the host gives its location, always the same one for the same data.
 - A path is relative to the folder of the attempt that wrote the version, which the version already
   names. Recording a path outside it is an error. A job that outputs another fact's file copies it
   into its own folder, so every fact owns its file.
@@ -65,7 +68,8 @@ files.
 - `DeleteUnusedFiles` deletes every file in the internal folder that no kept fact points to: files
   of replaced versions, rejected results, withdrawn manual entries and failed attempts, and files
   never recorded. It runs only when the host asks, so a failed job's files can be inspected, and
-  fails while a run is open.
+  fails while any partition has an open run. It never overlaps with recording a manual entry's file:
+  both take one lock in the engine folder.
 - It keeps the files of current versions, held-back candidates, those under a manual entry and
   orphaned outputs, since all of them may become current again.
 - Folders of cancelled and interrupted attempts are deleted when the next run starts.

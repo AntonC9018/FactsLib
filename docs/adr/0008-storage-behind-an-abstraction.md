@@ -6,8 +6,9 @@ status: accepted
 
 The core owns no database. Facts, current pointers and dependency bookkeeping are persisted through
 a storage abstraction a host can implement; the first bundled implementation uses SQLite. The core
-also does no filesystem or network I/O: scanning sources (such as a directory) is at most an
-optional companion component.
+does no network I/O and never scans sources; a directory scanner is at most an optional companion
+component. It touches files only to hash file content (ADR 0016), to keep and publish job files (ADR
+0020) and to lock runs (ADR 0019).
 
 ## Considered Options
 
