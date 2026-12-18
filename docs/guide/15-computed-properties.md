@@ -37,8 +37,8 @@ Nothing is saved, so there is nothing to recalculate. The next query uses the ne
 exactly the jobs whose answer changed are stale. If classification were a job output instead, every
 change to the mapping would run OCR again.
 
-Raise the version when the function changes. This does not make anything stale by itself. It lets the
-engine name the function as the reason why a job is stale.
+Raise the version when the function changes. This does not make anything stale by itself. It lets
+the engine name the function as the reason why a job is stale.
 
 ## How it works
 

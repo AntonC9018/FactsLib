@@ -133,8 +133,8 @@ job's key is left out, because it may be private.
 | 11 | 1 | `classify` | fact 2 | 1 | accepted | |
 | 12 | 1 | `classify` | fact 3 | 1 | failed | The image is unreadable |
 
-A failure has a kind (the host reported it, nothing was recorded, or a lookup found several facts), a
-message and optional details. What each attempt read is in
-[the next chapter](05-staleness.md).
+A failure has a kind (the host reported it, nothing was recorded, or a lookup found several
+facts), a message and optional details. What each attempt read is in [the next
+chapter](05-staleness.md).
 
 Next: [Staleness](05-staleness.md)
