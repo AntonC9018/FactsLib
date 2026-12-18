@@ -1,0 +1,1909 @@
+{
+  "seed": 1,
+  "year": 2026,
+  "theses": [
+    {
+      "type": "an",
+      "student": "Mămăligescu Corina",
+      "group": "IA2401",
+      "supervisor": "Bufnițescu Andrei",
+      "titleRo": "Proiectarea unei baze de date despre programul unei grădini zoologice în Kotlin",
+      "titleRu": "Проектирование базы данных про расписание зоопарка на Kotlin",
+      "titleEn": "Design of a database about the schedule of a zoo in Kotlin"
+    },
+    {
+      "type": "an",
+      "student": "Greierescu Andrei",
+      "group": "IA2401",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Dezvoltarea unei aplicații web despre concursul de castele de nisip în Python",
+      "titleRu": "Разработка веб-приложения про конкурс песочных замков на Python",
+      "titleEn": "Development of a web application about a sandcastle contest in Python"
+    },
+    {
+      "type": "an",
+      "student": "Ciupercaru Alexandru",
+      "group": "IA2401",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Proiectarea unei baze de date despre concursul de castele de nisip în C#",
+      "titleRu": "Проектирование базы данных про конкурс песочных замков на C#",
+      "titleEn": "Design of a database about a sandcastle contest in C#"
+    },
+    {
+      "type": "an",
+      "student": "Covrigescu Daniela",
+      "group": "IA2401",
+      "supervisor": "Delfinescu Pavel",
+      "titleRo": "Proiectarea unei baze de date despre orarul trenurilor de jucărie în C#",
+      "titleRu": "Проектирование базы данных про расписание игрушечных поездов на C#",
+      "titleEn": "Design of a database about the timetable of toy trains in C#"
+    },
+    {
+      "type": "an",
+      "student": "Dovlecescu Tatiana",
+      "group": "IA2401",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Crearea unui joc educativ despre biblioteca unui far în Java",
+      "titleRu": "Создание обучающей игры про библиотеку маяка на Java",
+      "titleEn": "Creation of an educational game about the library of a lighthouse in Java"
+    },
+    {
+      "type": "an",
+      "student": "Căpșuneanu Irina",
+      "group": "IA2401",
+      "supervisor": "Cucuveanu Elena",
+      "titleRo": "Crearea unui joc educativ despre programul unei grădini zoologice în Java",
+      "titleRu": "Создание обучающей игры про расписание зоопарка на Java",
+      "titleEn": "Creation of an educational game about the schedule of a zoo in Java"
+    },
+    {
+      "type": "an",
+      "student": "Fluturașu Cristina",
+      "group": "IA2401",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Dezvoltarea unei aplicații web despre biblioteca unui far în Java",
+      "titleRu": "Разработка веб-приложения про библиотеку маяка на Java",
+      "titleEn": "Development of a web application about the library of a lighthouse in Java"
+    },
+    {
+      "type": "an",
+      "student": "Norișoreanu Victor",
+      "group": "IA2401",
+      "supervisor": "Delfinescu Pavel",
+      "titleRo": "Dezvoltarea unei aplicații web despre orarul trenurilor de jucărie în Kotlin",
+      "titleRu": "Разработка веб-приложения про расписание игрушечных поездов на Kotlin",
+      "titleEn": "Development of a web application about the timetable of toy trains in Kotlin"
+    },
+    {
+      "type": "an",
+      "student": null,
+      "group": "IA2401",
+      "supervisor": "Delfinescu Pavel",
+      "titleRo": "Proiectarea unei baze de date despre orarul trenurilor de jucărie în Kotlin",
+      "titleRu": "Проектирование базы данных про расписание игрушечных поездов на Kotlin",
+      "titleEn": "Design of a database about the timetable of toy trains in Kotlin"
+    },
+    {
+      "type": "licenta",
+      "student": "Ariciuc Ion-Andrei",
+      "group": "IA2301",
+      "supervisor": "Cucuveanu Elena",
+      "titleRo": "Dezvoltarea unei aplicații web despre programul unei grădini zoologice în C#",
+      "titleRu": "Разработка веб-приложения про расписание зоопарка на C#",
+      "titleEn": "Development of a web application about the schedule of a zoo in C#"
+    },
+    {
+      "type": "licenta",
+      "student": "Ariciuc Ion-Vasile",
+      "group": "IA2301",
+      "supervisor": "Bufnițescu Andrei",
+      "titleRo": "Analiza datelor despre colecția de timbre vechi în Java",
+      "titleRu": "Анализ данных про коллекцию старых марок на Java",
+      "titleEn": "Analysis of data about a collection of old stamps in Java"
+    },
+    {
+      "type": "licenta",
+      "student": "Curcubeanu Vasile",
+      "group": "IA2301",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Proiectarea unei baze de date despre recunoașterea norilor după formă în C#",
+      "titleRu": "Проектирование базы данных про распознавание облаков по форме на C#",
+      "titleEn": "Design of a database about recognising clouds by shape in C#"
+    },
+    {
+      "type": "licenta",
+      "student": "Trifoiescu Maria",
+      "group": "IA2301",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Proiectarea unei baze de date despre traseele melcilor de curse în C#",
+      "titleRu": "Проектирование базы данных про маршруты гоночных улиток на C#",
+      "titleEn": "Design of a database about the routes of racing snails in C#"
+    },
+    {
+      "type": "licenta",
+      "student": "Furnicescu Olga",
+      "group": "IA2301",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Analiza datelor despre evidența borcanelor cu dulceață în C#",
+      "titleRu": "Анализ данных про учёт банок с вареньем на C#",
+      "titleEn": "Analysis of data about counting jam jars in C#"
+    },
+    {
+      "type": "licenta",
+      "student": "Bostăneanu Pavel",
+      "group": "IA2301",
+      "supervisor": "Cucuveanu Elena",
+      "titleRo": "Proiectarea unei baze de date despre programul unei grădini zoologice în TypeScript",
+      "titleRu": "Проектирование базы данных про расписание зоопарка на TypeScript",
+      "titleEn": "Design of a database about the schedule of a zoo in TypeScript"
+    },
+    {
+      "type": "licenta",
+      "student": "Pisicescu Elena",
+      "group": "IA2301",
+      "supervisor": "Delfinescu Pavel",
+      "titleRo": "Crearea unui joc educativ despre orarul trenurilor de jucărie în TypeScript",
+      "titleRu": "Создание обучающей игры про расписание игрушечных поездов на TypeScript",
+      "titleEn": "Creation of an educational game about the timetable of toy trains in TypeScript"
+    },
+    {
+      "type": "licenta",
+      "student": "Țestoseanu Iana",
+      "group": "IA2301",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Proiectarea unei baze de date despre rețetele bunicii în Java",
+      "titleRu": "Проектирование базы данных про бабушкины рецепты на Java",
+      "titleEn": "Design of a database about grandmother's recipes in Java"
+    },
+    {
+      "type": "licenta",
+      "student": "Umbreluță Nicolae",
+      "group": "IA2301",
+      "supervisor": "Bufnițescu Andrei",
+      "titleRo": "Analiza datelor despre colecția de timbre vechi în Rust",
+      "titleRu": "Анализ данных про коллекцию старых марок на Rust",
+      "titleEn": "Analysis of data about a collection of old stamps in Rust"
+    },
+    {
+      "type": "licenta",
+      "student": "Șoricelescu Radu",
+      "group": "IA2301",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Analiza datelor despre programul unei grădini zoologice în Java",
+      "titleRu": "Анализ данных про расписание зоопарка на Java",
+      "titleEn": "Analysis of data about the schedule of a zoo in Java"
+    },
+    {
+      "type": "licenta",
+      "student": "Brânzoianu Ana",
+      "group": "IA2302",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Dezvoltarea unei aplicații mobile despre orarul trenurilor de jucărie în TypeScript",
+      "titleRu": "Разработка мобильного приложения про расписание игрушечных поездов на TypeScript",
+      "titleEn": "Development of a mobile application about the timetable of toy trains in TypeScript"
+    },
+    {
+      "type": "licenta",
+      "student": "Ghemotoceanu Valentina",
+      "group": "IA2302",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Analiza datelor despre programul unei grădini zoologice în Rust",
+      "titleRu": "Анализ данных про расписание зоопарка на Rust",
+      "titleEn": "Analysis of data about the schedule of a zoo in Rust"
+    },
+    {
+      "type": "licenta",
+      "student": "Gutuiescu Grigore",
+      "group": "IA2302",
+      "supervisor": "Bufnițescu Andrei",
+      "titleRo": "Dezvoltarea unei aplicații web despre prognoza vremii pe Lună în Java",
+      "titleRu": "Разработка веб-приложения про прогноз погоды на Луне на Java",
+      "titleEn": "Development of a web application about the weather forecast on the Moon in Java"
+    },
+    {
+      "type": "master",
+      "student": "Veverițeanu Ion",
+      "group": "SD2401",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Crearea unui joc educativ despre inventarul unui magazin de umbrele în Python",
+      "titleRu": "Создание обучающей игры про инвентарь магазина зонтов на Python",
+      "titleEn": "Creation of an educational game about the inventory of an umbrella shop in Python"
+    },
+    {
+      "type": "master",
+      "student": "Morcovescu Mihail",
+      "group": "SD2401",
+      "supervisor": "Bufnițescu Andrei",
+      "titleRo": "Analiza datelor despre rețetele bunicii în Rust",
+      "titleRu": "Анализ данных про бабушкины рецепты на Rust",
+      "titleEn": "Analysis of data about grandmother's recipes in Rust"
+    },
+    {
+      "type": "master",
+      "student": "Broscuțeanu Natalia",
+      "group": "SD2402",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Dezvoltarea unei aplicații web despre concursul de castele de nisip în Kotlin",
+      "titleRu": "Разработка веб-приложения про конкурс песочных замков на Kotlin",
+      "titleEn": "Development of a web application about a sandcastle contest in Kotlin"
+    }
+  ],
+  "thesisPdfs": [
+    {
+      "file": "teza_001.pdf",
+      "titlePageNames": [
+        "Furnicescu Olga",
+        "Фурническу Ольга"
+      ],
+      "owner": "Furnicescu Olga"
+    },
+    {
+      "file": "teza_002.pdf",
+      "titlePageNames": [
+        "Ariciuc Ion-Andrei",
+        "Аричук Ион-Андрей"
+      ],
+      "owner": "Ariciuc Ion-Andrei"
+    },
+    {
+      "file": "teza_003.pdf",
+      "titlePageNames": [
+        "Morcovescu Mihail",
+        "Морковеску Михаил"
+      ],
+      "owner": "Morcovescu Mihail"
+    },
+    {
+      "file": "teza_004.pdf",
+      "titlePageNames": [
+        "Ariciuc Ion-Vasile",
+        "Аричук Ион-Василе"
+      ],
+      "owner": "Ariciuc Ion-Vasile"
+    },
+    {
+      "file": "teza_005.pdf",
+      "titlePageNames": [
+        "Țestoseanu Iana",
+        "Цестосяну Яна"
+      ],
+      "owner": "Țestoseanu Iana"
+    },
+    {
+      "file": "teza_006.pdf",
+      "titlePageNames": [
+        "Gutuiescu Grigore",
+        "Гутуеску Григоре"
+      ],
+      "owner": "Gutuiescu Grigore"
+    },
+    {
+      "file": "teza_007.pdf",
+      "titlePageNames": [
+        "Pisicescu Elena",
+        "Писическу Елена"
+      ],
+      "owner": "Pisicescu Elena"
+    },
+    {
+      "file": "teza_008.pdf",
+      "titlePageNames": [
+        "Broscuțeanu Natalia",
+        "Броскуцяну Наталия"
+      ],
+      "owner": "Broscuțeanu Natalia"
+    },
+    {
+      "file": "teza_009.pdf",
+      "titlePageNames": [
+        "Curcubeanu Vasile",
+        "Куркубяну Василе"
+      ],
+      "owner": "Curcubeanu Vasile"
+    },
+    {
+      "file": "teza_010.pdf",
+      "titlePageNames": [
+        "Brânzoianu Ana",
+        "Брынзояну Ана"
+      ],
+      "owner": "Brânzoianu Ana"
+    },
+    {
+      "file": "teza_011.pdf",
+      "titlePageNames": [
+        "Ghemotoceanu Valentina",
+        "Гемоточану Валентина"
+      ],
+      "owner": "Ghemotoceanu Valentina"
+    },
+    {
+      "file": "teza_012.pdf",
+      "titlePageNames": [
+        "Veverițeanu Ion",
+        "Веверицяну Ион"
+      ],
+      "owner": "Veverițeanu Ion"
+    },
+    {
+      "file": "teza_013.pdf",
+      "titlePageNames": [
+        "Șoricelescu Radu",
+        "Шоричелеску Раду"
+      ],
+      "owner": "Șoricelescu Radu"
+    },
+    {
+      "file": "teza_014.pdf",
+      "titlePageNames": [
+        "Trifoiescu Maria",
+        "Трифоеску Мария"
+      ],
+      "owner": "Trifoiescu Maria"
+    },
+    {
+      "file": "teza_015.pdf",
+      "titlePageNames": [
+        "Bostăneanu Pavel",
+        "Бостэняну Павел"
+      ],
+      "owner": "Bostăneanu Pavel"
+    }
+  ],
+  "scans": [
+    {
+      "file": "scan_001.pdf",
+      "case": "ambiguousName",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Ariciuc Ion",
+          "title": null,
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": null,
+          "candidates": [
+            "Ariciuc Ion-Andrei",
+            "Ariciuc Ion-Vasile"
+          ],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_002.pdf",
+      "case": "plain",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Brânzoianu Ana",
+          "title": "Dezvoltarea unei aplicații mobile despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Brânzoianu Ana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Brânzoianu Ana",
+          "title": "Dezvoltarea unei aplicații mobile despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Brânzoianu Ana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Brânzoianu Ana",
+          "title": "Dezvoltarea unei aplicații mobile despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Brânzoianu Ana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Brânzoianu Ana",
+          "title": "Dezvoltarea unei aplicații mobile despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Brânzoianu Ana",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_003.pdf",
+      "case": "russian",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ru",
+          "name": "Гутуеску Григоре",
+          "title": "Разработка веб-приложения про прогноз погоды на Луне на Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Gutuiescu Grigore",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Gutuiescu Grigore",
+          "title": "Dezvoltarea unei aplicații web despre prognoza vremii pe Lună în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Gutuiescu Grigore",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Gutuiescu Grigore",
+          "title": "Dezvoltarea unei aplicații web despre prognoza vremii pe Lună în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Gutuiescu Grigore",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "aviz",
+          "language": "ru",
+          "name": "Гутуеску Григоре",
+          "title": "Разработка веб-приложения про прогноз погоды на Луне на Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Gutuiescu Grigore",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 5,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Gutuiescu Grigore",
+          "title": "Dezvoltarea unei aplicații web despre prognoza vremii pe Lună în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Gutuiescu Grigore",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_004.pdf",
+      "case": "plain",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Ariciuc Ion-Vasile",
+          "title": "Analiza datelor despre colecția de timbre vechi în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ariciuc Ion-Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Ariciuc Ion-Vasile",
+          "title": "Analiza datelor despre colecția de timbre vechi în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ariciuc Ion-Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Ariciuc Ion-Vasile",
+          "title": "Analiza datelor despre colecția de timbre vechi în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ariciuc Ion-Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_005.pdf",
+      "case": "severalStudents",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Pisicescu Elena",
+          "title": "Crearea unui joc educativ despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Pisicescu Elena",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Pisicescu Elena",
+          "title": "Crearea unui joc educativ despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Pisicescu Elena",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Pisicescu Elena",
+          "title": "Crearea unui joc educativ despre orarul trenurilor de jucărie în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Pisicescu Elena",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "declaration",
+          "language": "ro",
+          "name": null,
+          "title": null,
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Pisicescu Elena",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 5,
+          "kind": "useless",
+          "language": null,
+          "name": null,
+          "title": null,
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": null,
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 6,
+          "kind": "declaration",
+          "language": "ro",
+          "name": null,
+          "title": null,
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Țestoseanu Iana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 7,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Țestoseanu Iana",
+          "title": "Proiectarea unei baze de date despre rețetele bunicii în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Țestoseanu Iana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 8,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Țestoseanu Iana",
+          "title": "Proiectarea unei baze de date despre rețetele bunicii în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Țestoseanu Iana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 9,
+          "kind": "formular",
+          "language": "ro",
+          "name": null,
+          "title": null,
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Țestoseanu Iana",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 10,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Morcovescu Mihail",
+          "title": "Analiza datelor despre rețetele bunicii în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Morcovescu Mihail",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 11,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Morcovescu Mihail",
+          "title": "Analiza datelor despre rețetele bunicii în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Morcovescu Mihail",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 12,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Morcovescu Mihail",
+          "title": "Analiza datelor despre rețetele bunicii în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Morcovescu Mihail",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 13,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Morcovescu Mihail",
+          "title": "Analiza datelor despre rețetele bunicii în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Morcovescu Mihail",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_006.pdf",
+      "case": "plain",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Ariciuc Ion-Andrei",
+          "title": "Dezvoltarea unei aplicații web despre programul unei grădini zoologice în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ariciuc Ion-Andrei",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Ariciuc Ion-Andrei",
+          "title": "Dezvoltarea unei aplicații web despre programul unei grădini zoologice în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ariciuc Ion-Andrei",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Ariciuc Ion-Andrei",
+          "title": "Dezvoltarea unei aplicații web despre programul unei grădini zoologice în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ariciuc Ion-Andrei",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_007.pdf",
+      "case": "russian",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Ghemotoceanu Valentina",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ghemotoceanu Valentina",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ru",
+          "name": "Гемоточану Валентина",
+          "title": "Анализ данных про расписание зоопарка на Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ghemotoceanu Valentina",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Ghemotoceanu Valentina",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ghemotoceanu Valentina",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "titlePage",
+          "language": "ru",
+          "name": "Гемоточану Валентина",
+          "title": "Анализ данных про расписание зоопарка на Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ghemotoceanu Valentina",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 5,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Ghemotoceanu Valentina",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Ghemotoceanu Valentina",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_008.pdf",
+      "case": "plain",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Broscuțeanu Natalia",
+          "title": "Dezvoltarea unei aplicații web despre concursul de castele de nisip în Kotlin",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Broscuțeanu Natalia",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Broscuțeanu Natalia",
+          "title": "Dezvoltarea unei aplicații web despre concursul de castele de nisip în Kotlin",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Broscuțeanu Natalia",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Broscuțeanu Natalia",
+          "title": "Dezvoltarea unei aplicații web despre concursul de castele de nisip în Kotlin",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Broscuțeanu Natalia",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Broscuțeanu Natalia",
+          "title": "Dezvoltarea unei aplicații web despre concursul de castele de nisip în Kotlin",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Broscuțeanu Natalia",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_009.pdf",
+      "case": "rotated",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Trifoiescu Maria",
+          "title": "Proiectarea unei baze de date despre traseele melcilor de curse în C#",
+          "clockwiseDegrees": 90,
+          "isNoisy": false,
+          "owner": "Trifoiescu Maria",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Trifoiescu Maria",
+          "title": "Proiectarea unei baze de date despre traseele melcilor de curse în C#",
+          "clockwiseDegrees": 180,
+          "isNoisy": false,
+          "owner": "Trifoiescu Maria",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Trifoiescu Maria",
+          "title": "Proiectarea unei baze de date despre traseele melcilor de curse în C#",
+          "clockwiseDegrees": 270,
+          "isNoisy": false,
+          "owner": "Trifoiescu Maria",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Trifoiescu Maria",
+          "title": "Proiectarea unei baze de date despre traseele melcilor de curse în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Trifoiescu Maria",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_010.pdf",
+      "case": "russian",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Umbreluță Nicolae",
+          "title": "Analiza datelor despre colecția de timbre vechi în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Umbreluță Nicolae",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ru",
+          "name": "Умбрелуцэ Николае",
+          "title": "Анализ данных про коллекцию старых марок на Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Umbreluță Nicolae",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Umbreluță Nicolae",
+          "title": "Analiza datelor despre colecția de timbre vechi în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Umbreluță Nicolae",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Umbreluță Nicolae",
+          "title": "Analiza datelor despre colecția de timbre vechi în Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Umbreluță Nicolae",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 5,
+          "kind": "titlePage",
+          "language": "ru",
+          "name": "Умбрелуцэ Николае",
+          "title": "Анализ данных про коллекцию старых марок на Rust",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Umbreluță Nicolae",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_011.pdf",
+      "case": "duplicatePage",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Bostăneanu Pavel",
+          "title": "Proiectarea unei baze de date despre programul unei grădini zoologice în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Bostăneanu Pavel",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Bostăneanu Pavel",
+          "title": "Proiectarea unei baze de date despre programul unei grădini zoologice în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Bostăneanu Pavel",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Bostăneanu Pavel",
+          "title": "Proiectarea unei baze de date despre programul unei grădini zoologice în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Bostăneanu Pavel",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Bostăneanu Pavel",
+          "title": "Proiectarea unei baze de date despre programul unei grădini zoologice în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Bostăneanu Pavel",
+          "candidates": [],
+          "duplicateOf": 2
+        },
+        {
+          "number": 5,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Bostăneanu Pavel",
+          "title": "Proiectarea unei baze de date despre programul unei grădini zoologice în TypeScript",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Bostăneanu Pavel",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_012.pdf",
+      "case": "russian",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Curcubeanu Vasile",
+          "title": "Proiectarea unei baze de date despre recunoașterea norilor după formă în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Curcubeanu Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "titlePage",
+          "language": "ru",
+          "name": "Куркубяну Василе",
+          "title": "Проектирование базы данных про распознавание облаков по форме на C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Curcubeanu Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "aviz",
+          "language": "ru",
+          "name": "Куркубяну Василе",
+          "title": "Проектирование базы данных про распознавание облаков по форме на C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Curcubeanu Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Curcubeanu Vasile",
+          "title": "Proiectarea unei baze de date despre recunoașterea norilor după formă în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Curcubeanu Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 5,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Curcubeanu Vasile",
+          "title": "Proiectarea unei baze de date despre recunoașterea norilor după formă în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Curcubeanu Vasile",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_013.pdf",
+      "case": "missingPage",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Furnicescu Olga",
+          "title": "Analiza datelor despre evidența borcanelor cu dulceață în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Furnicescu Olga",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Furnicescu Olga",
+          "title": "Analiza datelor despre evidența borcanelor cu dulceață în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Furnicescu Olga",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Furnicescu Olga",
+          "title": "Analiza datelor despre evidența borcanelor cu dulceață în C#",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Furnicescu Olga",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_014.pdf",
+      "case": "plain",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Șoricelescu Radu",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Șoricelescu Radu",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Șoricelescu Radu",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Șoricelescu Radu",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Șoricelescu Radu",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Șoricelescu Radu",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Șoricelescu Radu",
+          "title": "Analiza datelor despre programul unei grădini zoologice în Java",
+          "clockwiseDegrees": 0,
+          "isNoisy": false,
+          "owner": "Șoricelescu Radu",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    },
+    {
+      "file": "scan_015.pdf",
+      "case": "noisy",
+      "pages": [
+        {
+          "number": 1,
+          "kind": "titlePage",
+          "language": "ro",
+          "name": "Veverițeanu Ion",
+          "title": "Crearea unui joc educativ despre inventarul unui magazin de umbrele în Python",
+          "clockwiseDegrees": 0,
+          "isNoisy": true,
+          "owner": "Veverițeanu Ion",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 2,
+          "kind": "aviz",
+          "language": "ro",
+          "name": "Veverițeanu Ion",
+          "title": "Crearea unui joc educativ despre inventarul unui magazin de umbrele în Python",
+          "clockwiseDegrees": 0,
+          "isNoisy": true,
+          "owner": "Veverițeanu Ion",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 3,
+          "kind": "formular",
+          "language": "ro",
+          "name": "Veverițeanu Ion",
+          "title": "Crearea unui joc educativ despre inventarul unui magazin de umbrele în Python",
+          "clockwiseDegrees": 0,
+          "isNoisy": true,
+          "owner": "Veverițeanu Ion",
+          "candidates": [],
+          "duplicateOf": null
+        },
+        {
+          "number": 4,
+          "kind": "declaration",
+          "language": "ro",
+          "name": "Veverițeanu Ion",
+          "title": "Crearea unui joc educativ despre inventarul unui magazin de umbrele în Python",
+          "clockwiseDegrees": 0,
+          "isNoisy": true,
+          "owner": "Veverițeanu Ion",
+          "candidates": [],
+          "duplicateOf": null
+        }
+      ]
+    }
+  ],
+  "expected": [
+    {
+      "student": "Ariciuc Ion-Andrei",
+      "thesisPdf": "teza_002.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_006.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_006.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_006.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [],
+      "missing": [
+        "declaration"
+      ]
+    },
+    {
+      "student": "Ariciuc Ion-Vasile",
+      "thesisPdf": "teza_004.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_004.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_004.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_004.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [],
+      "missing": [
+        "declaration"
+      ]
+    },
+    {
+      "student": "Curcubeanu Vasile",
+      "thesisPdf": "teza_009.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_012.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [
+        {
+          "file": "scan_012.pdf",
+          "number": 2
+        }
+      ],
+      "aviz": [
+        {
+          "file": "scan_012.pdf",
+          "number": 3
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_012.pdf",
+          "number": 4
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_012.pdf",
+          "number": 5
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Trifoiescu Maria",
+      "thesisPdf": "teza_014.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_009.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_009.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_009.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_009.pdf",
+          "number": 4
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Furnicescu Olga",
+      "thesisPdf": "teza_001.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_013.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_013.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [],
+      "declaration": [
+        {
+          "file": "scan_013.pdf",
+          "number": 3
+        }
+      ],
+      "missing": [
+        "formular"
+      ]
+    },
+    {
+      "student": "Bostăneanu Pavel",
+      "thesisPdf": "teza_015.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_011.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_011.pdf",
+          "number": 2
+        },
+        {
+          "file": "scan_011.pdf",
+          "number": 4
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_011.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_011.pdf",
+          "number": 5
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Pisicescu Elena",
+      "thesisPdf": "teza_007.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_005.pdf",
+          "number": 2
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_005.pdf",
+          "number": 1
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_005.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_005.pdf",
+          "number": 4
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Țestoseanu Iana",
+      "thesisPdf": "teza_005.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_005.pdf",
+          "number": 8
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_005.pdf",
+          "number": 7
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_005.pdf",
+          "number": 9
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_005.pdf",
+          "number": 6
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Umbreluță Nicolae",
+      "thesisPdf": null,
+      "titlePageRo": [
+        {
+          "file": "scan_010.pdf",
+          "number": 4
+        }
+      ],
+      "titlePageRu": [
+        {
+          "file": "scan_010.pdf",
+          "number": 5
+        }
+      ],
+      "aviz": [
+        {
+          "file": "scan_010.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_010.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_010.pdf",
+          "number": 1
+        }
+      ],
+      "missing": [
+        "thesisPdf"
+      ]
+    },
+    {
+      "student": "Șoricelescu Radu",
+      "thesisPdf": "teza_013.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_014.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_014.pdf",
+          "number": 4
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_014.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_014.pdf",
+          "number": 2
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Brânzoianu Ana",
+      "thesisPdf": "teza_010.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_002.pdf",
+          "number": 3
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_002.pdf",
+          "number": 4
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_002.pdf",
+          "number": 2
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_002.pdf",
+          "number": 1
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Ghemotoceanu Valentina",
+      "thesisPdf": "teza_011.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_007.pdf",
+          "number": 5
+        }
+      ],
+      "titlePageRu": [
+        {
+          "file": "scan_007.pdf",
+          "number": 4
+        }
+      ],
+      "aviz": [
+        {
+          "file": "scan_007.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_007.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_007.pdf",
+          "number": 1
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Gutuiescu Grigore",
+      "thesisPdf": "teza_006.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_003.pdf",
+          "number": 2
+        }
+      ],
+      "titlePageRu": [
+        {
+          "file": "scan_003.pdf",
+          "number": 1
+        }
+      ],
+      "aviz": [
+        {
+          "file": "scan_003.pdf",
+          "number": 4
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_003.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_003.pdf",
+          "number": 5
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Veverițeanu Ion",
+      "thesisPdf": "teza_012.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_015.pdf",
+          "number": 1
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_015.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_015.pdf",
+          "number": 3
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_015.pdf",
+          "number": 4
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Morcovescu Mihail",
+      "thesisPdf": "teza_003.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_005.pdf",
+          "number": 10
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_005.pdf",
+          "number": 11
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_005.pdf",
+          "number": 12
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_005.pdf",
+          "number": 13
+        }
+      ],
+      "missing": []
+    },
+    {
+      "student": "Broscuțeanu Natalia",
+      "thesisPdf": "teza_008.pdf",
+      "titlePageRo": [
+        {
+          "file": "scan_008.pdf",
+          "number": 3
+        }
+      ],
+      "titlePageRu": [],
+      "aviz": [
+        {
+          "file": "scan_008.pdf",
+          "number": 2
+        }
+      ],
+      "formular": [
+        {
+          "file": "scan_008.pdf",
+          "number": 4
+        }
+      ],
+      "declaration": [
+        {
+          "file": "scan_008.pdf",
+          "number": 1
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "lastYearTheses": [
+    {
+      "type": "an",
+      "student": "Licuriceanu Radu",
+      "group": "IA2301",
+      "supervisor": "Cucuveanu Elena",
+      "titleRo": "Dezvoltarea unei aplicații mobile despre îngrijirea cactușilor de apartament în Kotlin",
+      "titleRu": "Разработка мобильного приложения про уход за домашними кактусами на Kotlin",
+      "titleEn": "Development of a mobile application about the care of indoor cacti in Kotlin"
+    },
+    {
+      "type": "an",
+      "student": "Ghemotoceanu Victor",
+      "group": "IA2301",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Analiza datelor despre colecția de timbre vechi în Kotlin",
+      "titleRu": "Анализ данных про коллекцию старых марок на Kotlin",
+      "titleEn": "Analysis of data about a collection of old stamps in Kotlin"
+    },
+    {
+      "type": "an",
+      "student": "Zmeurescu Irina",
+      "group": "IA2301",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Proiectarea unei baze de date despre prognoza vremii pe Lună în Rust",
+      "titleRu": "Проектирование базы данных про прогноз погоды на Луне на Rust",
+      "titleEn": "Design of a database about the weather forecast on the Moon in Rust"
+    },
+    {
+      "type": "an",
+      "student": "Cireșescu Natalia",
+      "group": "IA2301",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Proiectarea unei baze de date despre recunoașterea norilor după formă în TypeScript",
+      "titleRu": "Проектирование базы данных про распознавание облаков по форме на TypeScript",
+      "titleEn": "Design of a database about recognising clouds by shape in TypeScript"
+    },
+    {
+      "type": "an",
+      "student": "Ursulețeanu Dumitru",
+      "group": "IA2301",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Proiectarea unei baze de date despre biblioteca unui far în TypeScript",
+      "titleRu": "Проектирование базы данных про библиотеку маяка на TypeScript",
+      "titleEn": "Design of a database about the library of a lighthouse in TypeScript"
+    },
+    {
+      "type": "an",
+      "student": "Greierescu Cristina",
+      "group": "IA2301",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Analiza datelor despre inventarul unui magazin de umbrele în Python",
+      "titleRu": "Анализ данных про инвентарь магазина зонтов на Python",
+      "titleEn": "Analysis of data about the inventory of an umbrella shop in Python"
+    },
+    {
+      "type": "licenta",
+      "student": "Vrăbiescu Andrei",
+      "group": "IA2201",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Dezvoltarea unei aplicații web despre prognoza vremii pe Lună în Rust",
+      "titleRu": "Разработка веб-приложения про прогноз погоды на Луне на Rust",
+      "titleEn": "Development of a web application about the weather forecast on the Moon in Rust"
+    },
+    {
+      "type": "licenta",
+      "student": "Dovlecescu Mihail",
+      "group": "IA2201",
+      "supervisor": "Cucuveanu Elena",
+      "titleRo": "Crearea unui joc educativ despre orarul trenurilor de jucărie în Python",
+      "titleRu": "Создание обучающей игры про расписание игрушечных поездов на Python",
+      "titleEn": "Creation of an educational game about the timetable of toy trains in Python"
+    },
+    {
+      "type": "licenta",
+      "student": "Mămăligescu Valentina",
+      "group": "IA2201",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Proiectarea unei baze de date despre colecția de timbre vechi în Java",
+      "titleRu": "Проектирование базы данных про коллекцию старых марок на Java",
+      "titleEn": "Design of a database about a collection of old stamps in Java"
+    },
+    {
+      "type": "licenta",
+      "student": "Trifoiescu Corina",
+      "group": "IA2201",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Dezvoltarea unei aplicații web despre evidența borcanelor cu dulceață în Python",
+      "titleRu": "Разработка веб-приложения про учёт банок с вареньем на Python",
+      "titleEn": "Development of a web application about counting jam jars in Python"
+    },
+    {
+      "type": "licenta",
+      "student": "Morcovescu Ion",
+      "group": "IA2201",
+      "supervisor": "Barzescu Victor",
+      "titleRo": "Dezvoltarea unei aplicații mobile despre programul unei grădini zoologice în C#",
+      "titleRu": "Разработка мобильного приложения про расписание зоопарка на C#",
+      "titleEn": "Development of a mobile application about the schedule of a zoo in C#"
+    },
+    {
+      "type": "master",
+      "student": "Pisicescu Nicolae",
+      "group": "SD2301",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Analiza datelor despre colecția de timbre vechi în Python",
+      "titleRu": "Анализ данных про коллекцию старых марок на Python",
+      "titleEn": "Analysis of data about a collection of old stamps in Python"
+    },
+    {
+      "type": "master",
+      "student": "Gutuiescu Ana",
+      "group": "SD2301",
+      "supervisor": "Bufnițescu Andrei",
+      "titleRo": "Analiza datelor despre traseele melcilor de curse în TypeScript",
+      "titleRu": "Анализ данных про маршруты гоночных улиток на TypeScript",
+      "titleEn": "Analysis of data about the routes of racing snails in TypeScript"
+    },
+    {
+      "type": "master",
+      "student": "Furnicescu Daniela",
+      "group": "SD2301",
+      "supervisor": "Caracatițeanu Irina",
+      "titleRo": "Proiectarea unei baze de date despre inventarul unui magazin de umbrele în Kotlin",
+      "titleRu": "Проектирование базы данных про инвентарь магазина зонтов на Kotlin",
+      "titleEn": "Design of a database about the inventory of an umbrella shop in Kotlin"
+    },
+    {
+      "type": "master",
+      "student": "Melcușoru Alexandru",
+      "group": "SD2301",
+      "supervisor": "Cucuveanu Elena",
+      "titleRo": "Crearea unui joc educativ despre biblioteca unui far în TypeScript",
+      "titleRu": "Создание обучающей игры про библиотеку маяка на TypeScript",
+      "titleEn": "Creation of an educational game about the library of a lighthouse in TypeScript"
+    },
+    {
+      "type": "master",
+      "student": "Umbreluță Grigore",
+      "group": "SD2301",
+      "supervisor": "Pinguineanu Maria",
+      "titleRo": "Dezvoltarea unei aplicații mobile despre îngrijirea cactușilor de apartament în Rust",
+      "titleRu": "Разработка мобильного приложения про уход за домашними кактусами на Rust",
+      "titleEn": "Development of a mobile application about the care of indoor cacti in Rust"
+    }
+  ]
+}
