@@ -101,6 +101,8 @@ recorded and later replaced, the table of `Pdf` holds:
 - A fact's id is the id of its first version, so both rows have fact 1.
 - Version ids are counted across the whole database, not for each kind.
 - Recording an input fact with the same values adds nothing.
+- Each version stores its time, and the attempt or run it was saved through, if any.
+- Recording the same values with a new note adds nothing either.
 - A version can carry a note, such as why it was entered. Notes never make anything stale.
 
 Next: [Rules and jobs](03-rules-and-jobs.md)

@@ -26,3 +26,5 @@ to keep and publish job files (ADR 0020) and to lock runs (ADR 0019).
   picks live only in the engine. They must stay expressible across a C ABI. Built-in SQLite also
   implements hard-coded specialized queries that push joins into SQL. Query trees that any storage
   could translate are a later idea (#32).
+
+Behaviour: [Storage](../guide/19-storage.md).

@@ -17,13 +17,12 @@ continues propagation. Slow work never runs inside an engine-held transaction.
 
 ## Consequences
 
-- Committing a result needs optimistic concurrency: the engine rejects or re-queues work whose
-  observations, recorded when it resolved the job's inputs, no longer match (a projection it read
-  changed, or a fact appeared or was retracted).
-- v1 has at most one open chunk per partition (ADR 0019), so concurrent commits cannot conflict. The
-  host may execute the jobs of that chunk in parallel.
-- Every step the engine takes for the host (such as checking whether a job's inputs really
-  changed) is also available as plain data, so "sync everything" helpers are conveniences, never
-  the only path.
-- The C# package offers such a helper, `ExecuteAll` (ADR 0021). It runs on the host's side of the
-  boundary, so the Rust core still never calls host code to execute jobs.
+- Committing a result needs optimistic concurrency, since the inputs may change while the host
+  works.
+- v1 has at most one open chunk per partition (ADR 0019), so concurrent commits cannot conflict.
+- Every step the engine takes for the host is also available as plain data, so "sync everything"
+  helpers are conveniences, never the only path. The C# helper `ExecuteAll` (ADR 0021) runs on the
+  host's side of the boundary, so the Rust core never calls host code to execute jobs.
+
+Behaviour: [Running](../guide/04-running.md),
+[Running part of the work](../guide/13-running-part-of-the-work.md).

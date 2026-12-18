@@ -20,15 +20,6 @@ until an attempt claimed after the request is accepted, and its old outputs stay
 
 - Staleness still comes from persisted state alone (ADR 0009). The request stores the job's latest
   attempt at that moment, so deciding whether a later one answered it needs no clock.
-- A result from an attempt that was already running when the request was made is accepted as usual,
-  but does not answer the request.
-- A request only marks the job. The next pass runs it, or the host limits a pass to it with a
-  closure and a choice of rules (ADR 0021).
-- Jobs downstream are potentially affected meanwhile. If the new result is the same where they read
-  it, they do not run.
-- A request ends the failed state, like a changed input. If the new attempt fails too, the job is
-  failed again and waits like any other failure.
-- A request also runs a job whose output is held back or lies under a manual entry.
-- Requests take several job keys of one rule at once and an optional note, and work while a run is
-  open. Asking for a job that does not exist, because its anchor is not current, is an error.
-- Requests are kept, so why an attempt ran can still be worked out later.
+- The host can limit a pass to the job with a closure and a choice of rules (ADR 0021).
+
+Behaviour: [Corrections and reruns](../guide/12-corrections.md).

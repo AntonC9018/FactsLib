@@ -25,19 +25,10 @@ by matching the facts an earlier dependency found, such as the classification of
 
 ## Consequences
 
-- Finding nothing is a valid result, as is finding one fact.
-- A match finds the facts that hold the key of a fact the earlier dependency found. It is equality
-  on the key's properties, so a fact entered by hand matches like any other. A fact that matches
-  several times is in the set once.
-- Only a match may build on a set. A lookup that searches with a property of a set's facts is
-  rejected at declaration, since the property has no single value.
-- An observation of a set records each fact it found with its projection, or that it found none. The
-  job is stale when a fact joins or leaves the set, or the projection of one changes.
-- A set has no guaranteed order, and order never makes a job stale, so a job that needs an order
-  sorts. For tests, a host can open the engine with a shuffle seed: every set then comes in a random
-  order that the same seed repeats.
-- Facts several jobs output need no special handling: a set holds the version consumers get (ADR
-  0025).
-- A list that could lack an item should say so in the data. A classify job outputs "useless" for a
-  blank page instead of nothing, so a missing classification always means it is not done yet.
-- Rules cannot declare an order in v1 (#62).
+- A match is equality on the key's properties, so a fact entered by hand matches like any other.
+- A set holds the version consumers get, so facts that several jobs output need no special
+  handling (ADR 0025).
+- Rules cannot declare an order in v1 (#62). Order never makes a job stale, so a job that needs one
+  sorts.
+
+Behaviour: [Set lookups and blocking conditions](../guide/07-set-lookups.md).

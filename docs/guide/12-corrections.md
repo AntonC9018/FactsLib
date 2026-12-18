@@ -31,7 +31,8 @@ graph LR
   year.EnterRetraction<Classification>(page, note: "junk");   // draft name
   ```
 
-- Entering again replaces the entry.
+- Other jobs can anchor on a fact entered by hand.
+- Each call is saved at once. Entering again replaces the entry.
 - If the fact has a file, the engine copies it into a folder of its own.
 - The entry stays when its sources are gone. After the PDF is removed, the typed-in name and
   everything made from it remain until the user withdraws it.

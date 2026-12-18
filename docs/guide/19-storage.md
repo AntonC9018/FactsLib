@@ -38,6 +38,7 @@ erDiagram
   place.
 - One counter numbers the versions of all kinds and the partitions, so an id is unique in the
   database.
+- A derived fact's row names its job, or none if it was entered by hand.
 - Unique indexes allow one current row for each fact and job, and one manual entry for each fact.
 - An observation has fixed columns for the values a lookup searched for: two, and more if a
   declaration needs them.

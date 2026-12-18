@@ -22,13 +22,10 @@ retracted.
 ## Consequences
 
 - Every read of current facts (lookups, anchor listing, `ListCurrent`, EF) goes through a view per
-  derived kind that `Migrate` generates. It joins up the anchor chain to an input fact or a
-  manual entry (ADR 0006), with a fixed maximum depth taken from the kind graph, and picks one
-  version per fact (ADR 0025). Reading `is_current` alone leaks dead facts.
-- Retracting an input writes one row and hides its whole subtree, except manual entries and
-  what is built from them.
-- An anchor that reappears with its job up to date makes the old outputs current again.
-- Failures retract nothing.
-- Publishing removes files whose facts are no longer current (ADR 0020). Other host reactions are
-  not in v1; an engine-internal record of retired outputs is a possible later optimisation.
+  derived kind that `Migrate` generates. It joins up the anchor chain with a fixed maximum depth
+  taken from the kind graph, and picks one version per fact (ADR 0025).
+- Host reactions to retired outputs are not in v1. An engine-internal record of them is a possible
+  later optimisation.
 - Retraction as a version is the least settled part; revisit it if it complicates storage.
+
+Behaviour: [Removal](../guide/08-removal.md), [Storage](../guide/19-storage.md).

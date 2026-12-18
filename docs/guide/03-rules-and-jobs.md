@@ -72,6 +72,7 @@ engine knows about jobs that have never run.
 - A rule without an anchor has one job for each partition.
 - Jobs never come from combinations of two kinds. All other inputs are
   [lookups](06-lookups.md).
+- To make jobs from either of two kinds, write two rules that output the same kind.
 - If choosing the jobs needs your own logic, let one rule output facts for another to anchor on.
 - A fact kind cannot depend on itself, even through other rules. This is checked when the engine
   opens.
@@ -94,7 +95,8 @@ job.Complete(new SplitOutputs(info, pages));
 ```
 
 The result of a job is accepted as a whole or not at all, and the
-same key twice in one result is an error.
+same key twice in one result is an error. The number of facts of each kind is checked when the job
+completes. An output's key need not contain the key of its job.
 
 The job groups its outputs, so the engine has no lists: there is no "pages of `ion.pdf`" fact. A
 job that needs them all uses a [set lookup](07-set-lookups.md).

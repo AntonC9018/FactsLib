@@ -17,7 +17,9 @@ first), not a reimplementation.
 
 ## Consequences
 
-- The ABI is data-oriented (handles, byte buffers, stable integer IDs); host objects, closures and
+- The ABI is data-oriented (handles, byte buffers, stable integer IDs). Host objects, closures and
   CLR types cross it only through explicit callbacks.
 - Anything persisted or compared across the boundary needs stable identifiers and byte codecs (no
   `System.HashCode`, no CLR type names).
+
+Behaviour: [The C interface](../guide/20-c-interface.md).

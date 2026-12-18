@@ -22,34 +22,17 @@ a crash.
 
 ## Consequences
 
-- Reading needs no run; `QueryFrontier` claims nothing. Only a frontier obtained from a run can be
-  claimed from.
-- A partition has at most one open run and one open chunk. A second `StartRun` fails at once and
-  names the open run. Several at once is a later idea (#40).
-- An open run holds a lock file in the engine folder (ADR 0020), one per partition. The operating
-  system releases it when the process dies, so a run without an end whose lock is free is
-  interrupted. The database and the engine folder must be on a local disk.
-- The host may execute a chunk's jobs in parallel, so recording results is thread-safe. Recording
-  after the chunk ended is an error.
-- `Finish` on a chunk flushes all its results and failures. A job with nothing recorded failed with
-  "no result recorded", or was cancelled if the claim's token was. Leaving the chunk without
-  `Finish` flushes the same way and cancels the rest; if that flush fails, the error that ended the
-  chunk is still the one the host sees.
-- `Finish` on a run means the pass reached its end, even if jobs failed; leaving without it means
-  cancelled. A run's ending never affects staleness, and its counts come from its attempts.
-- Later runs offer cancelled and interrupted jobs again; the same run does so only if their inputs
-  changed. The frontier's option for failed jobs covers only failed ones. Records of cancelled and
-  interrupted attempts are kept.
-- A failure has a kind, a message and optional plain-text details. Only the engine sets the kind:
-  host failure, no result recorded, or several matches. A job whose lookup finds several facts
-  gets an attempt that fails at the claim and never reaches the host. Typed failures are a later
-  idea (#48).
-- Why a job ran is worked out on request, by comparing its observations and rule versions with
-  those of the job's previous attempt. When that one was pruned, the reason is unknown.
-- Every fact version stores its time, its attempt or the run it was written through, if any, and an
-  optional plain-text note from the host, such as why a manual entry was made. A note never affects
-  staleness, and a note on an unchanged value creates no version.
-- V1 trace queries are the runs of a partition, the attempts of a run by how they ended, the
-  attempts of a job, and one attempt by id.
-- `attempt.LogScope` holds the run id, attempt id and rule name for the host's logger. It leaves out
-  the job key, which may contain private data.
+- A partition has at most one open run and one open chunk. Several at once is a later idea (#40).
+  The lock file is in the engine folder (ADR 0020), one per partition.
+- Recording results is thread-safe, since the host may run a chunk's jobs in parallel. Recording
+  after the chunk ended is an error. If the flush when leaving a chunk without `Finish` fails, the
+  host still sees the error that ended the chunk.
+- A run's ending never affects staleness, and its counts come from its attempts.
+- Only the engine sets a failure's kind: host failure, no result recorded, or several matches. A
+  job whose lookup finds several facts gets an attempt that fails at the claim and never reaches
+  the host. Typed failures are a later idea (#48).
+- If the previous attempt of a job was pruned, why the job ran is unknown.
+- Every fact version stores its time and the attempt or run it was written through, if any.
+- `attempt.LogScope` leaves out the job key, which may contain private data.
+
+Behaviour: [Running](../guide/04-running.md), [Queries](../guide/11-queries.md).

@@ -24,10 +24,6 @@ groups its outputs, and a summary fact such as `Pages(ivanov.pdf)` is just anoth
 
 ## Consequences
 
-- An empty result for a many-kind is valid and retracts every old output of that kind (ADR 0013);
-  a failure records no outputs at all.
 - A result applies as one unit; per-output failure is a later idea.
-- Output keys need not contain the job key. A duplicate key within one result is rejected; two
-  jobs writing one key queue for it (ADR 0025).
-- A consumer that needs a whole list finds it by its properties, such as every page of one PDF, not
-  as one job's output set (ADR 0027).
+
+Behaviour: [Rules and jobs](../guide/03-rules-and-jobs.md), [Removal](../guide/08-removal.md).

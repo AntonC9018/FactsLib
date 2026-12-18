@@ -52,7 +52,7 @@ public static Task Classify(Chunk<ClassifyInputs, Classification> chunk, Cancell
 - Jobs of one chunk may run in parallel. Chunks do not.
 - Catch only exceptions that concern one job. Any other one, such as when the OCR service is down,
   should escape: it ends the chunk, stops the pass and reaches the caller of `ExecuteAll`.
-- The first result or failure of a job is final.
+- The first result or failure of a job is final. Recording one after the chunk ended is an error.
 - Each input is an accessor that reads from the engine's memory. `Value` makes a plain object.
 
 ## What happens in a chunk
@@ -133,7 +133,8 @@ job's key is left out, because it may be private.
 | 11 | 1 | `classify` | fact 2 | 1 | accepted | |
 | 12 | 1 | `classify` | fact 3 | 1 | failed | The image is unreadable |
 
-A failure has a kind set by the engine, a message and optional details. What each attempt read is in
+A failure has a kind (the host reported it, nothing was recorded, or a lookup found several facts), a
+message and optional details. What each attempt read is in
 [the next chapter](05-staleness.md).
 
 Next: [Staleness](05-staleness.md)

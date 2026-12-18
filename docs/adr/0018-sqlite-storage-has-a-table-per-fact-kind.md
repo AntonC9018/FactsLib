@@ -17,47 +17,33 @@ views directly (#30).
 
 ## Consequences
 
-- The engine saves its declarations in the database and compares them on open, for every host. An
-  explicit `Migrate` call creates tables and columns for added fact kinds and properties; until
-  the declarations match, every other call fails. Existing versions read an added property as
-  missing (ADR 0011); to fill it in, the host raises the implementation version of the rules that
-  output it, or rescans an input kind. Other changes to fact kinds are refused in v1 (#31).
-- A changed rule declaration is saved by `Migrate` as the rule's next declaration version, so
-  shared host code that changes many declarations needs no manual bumps. The host's
-  implementation version covers only the rule's code. Changed blocking conditions are saved without
-  a new version (ADR 0028).
-- One counter numbers the versions of all kinds and the partitions, so an id is unique in the
-  database. A fact's id is its first version's id. A pointer into a kind's table needs no kind when
-  a declaration already names it.
-- When a rule's anchor moves to another kind, its old jobs therefore match no fact of the new kind,
-  so they and their outputs are orphaned instead of passing to unrelated new jobs.
-- `Migrate` accepts a removed rule and orphans all its jobs, since outputs that nothing updates
-  would look current. Their rows stay, so adding the rule back makes them current again. Renaming a
-  rule removes it and adds a new one, so all its jobs run again.
-- A derived kind's row also names its job (rule and anchor id, see below), or none for a manual
-  entry. Unique indexes allow one current row per key and job, and one manual entry per key.
-- Attempts share one table across rules, since every attempt has the same columns. An attempt
-  names its job by its rule and its anchor's fact id, which stays the same across the anchor's
-  versions. A singleton's anchor id is its partition's id, so every job is a rule and an anchor id
-  and no table needs a special case. Jobs have no table of their own.
-- Observations share one table, with fixed columns for the fingerprints a lookup searched with:
-  two in v1, more added when a declaration needs them. A set lookup takes a row per fact it found
-  (ADR 0027). The declaration version of the observing attempt says what each column holds, so every
-  declaration version is kept until pruning removes it with its observations.
-- Indexes that search by values, including lookups and the current rows of a key, start with the
-  partition, since the same key in two partitions is two facts. Indexes on ids do not.
+- The engine compares its saved declarations with the code's on open, for every host. Other
+  changes to fact kinds are refused in v1 (#31).
+- `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
+  host code that changes many declarations needs no manual bumps. The host's implementation
+  version covers only the rule's code.
+- One counter numbers the versions of all kinds and the partitions. A fact's id is its first
+  version's id. A pointer into a kind's table needs no kind when a declaration already names it.
+- A job is a rule and an anchor id, so a rule whose anchor moves to another kind matches none of
+  its old jobs. They are orphaned instead of passing to unrelated new jobs. A singleton uses its
+  partition's id, so no table needs a special case.
+- A removed rule orphans all its jobs, since outputs that nothing updates would look current.
+  Their rows stay, so adding the rule back makes them current again.
+- A derived kind's row names its job, or none for a manual entry. Jobs have no table.
+- Every declaration version is kept, because an observation's columns are read by the declaration
+  of its attempt. A set lookup takes a row per fact it found (ADR 0027).
+- Indexes that search by values start with the partition, since the same key in two partitions is
+  two facts. Indexes on ids do not.
 - Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
   compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
-  the engine hashes them; both paths call the same Rust function.
-- `ListCurrent` may filter on any property; without an index it scans the kind's current rows in
-  the partition. A kind can optionally declare extra indexed properties, which `Migrate` creates.
-- A process holds one copy of SQLite, so host queries (EF or raw SQL) on the same file cannot
-  clear the engine's locks. The engine calls SQLite only through a function table: by default its
-  own bundled, hidden copy; when the host supplies one (the C# package loads the engine as an
-  extension of the SQLite .NET already uses), the host's. The engine refuses a host SQLite older
-  than its minimum. A spike verified both modes in one binary (`research/host-supplied-sqlite`).
-- The engine opens its own connections and never takes part in a host's transaction, whose rollback
-  would undo the engine's writes. The host's rows and facts therefore cannot be saved together in
-  v1; data that must agree with the facts should be a fact. Running host SQL inside a flush could be
-  added later without changing anything else.
+  the engine hashes them. Both paths call the same Rust function.
+- The engine calls SQLite only through a function table: by default its own bundled, hidden copy,
+  or the host's when the host supplies one. The C# package loads the engine as an extension of the
+  SQLite .NET already uses. A spike verified both modes in one binary
+  (`research/host-supplied-sqlite`).
+- The engine never takes part in a host's transaction, whose rollback would undo the engine's
+  writes. Running host SQL inside a flush could be added later without changing anything else.
 - Custom storage chooses its own layout.
+
+Behaviour: [Storage](../guide/19-storage.md),
+[Changing the declarations](../guide/17-changing-declarations.md).

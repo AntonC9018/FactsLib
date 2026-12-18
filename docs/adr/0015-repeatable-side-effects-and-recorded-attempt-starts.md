@@ -25,13 +25,10 @@ up-to-date job.
   records; custom storage implements them too. No rule opts out (ADR 0019): without the record, a
   job that changes something outside and then crashes before the flush can look up to date later,
   and no write order prevents that.
-- Effects that are not files, such as emails or uploads, are made idempotent by the host or run
-  after the flush; the engine adds nothing for them.
-- An edited published file never becomes a manual entry by itself; the host records one, perhaps
-  after asking the user.
 - Changes upstream during a pass need nothing new: the flush check covers a job's own
   observations, and the next frontier query finds the stale upstream job and blocks what depends
   on it.
-- The claim records the starts and issues the attempt ids (ADR 0019).
 - Jobs that patch their previous files, given their previous outputs and the dependencies that
   changed since the last accepted attempt, are a later idea.
+
+Behaviour: [Running](../guide/04-running.md), [Files](../guide/09-files.md).

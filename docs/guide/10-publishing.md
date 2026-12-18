@@ -40,7 +40,7 @@ never becomes a manual entry by itself.
 
 - A file whose job is stale is published, and reported as outdated.
 - If two current facts have the same file name, ignoring case, neither is published, and both are
-  reported.
+  reported. An unedited file already there is removed.
 - A file that cannot be written is reported, and the others continue.
 - A check-only mode gives the same report without changing anything. Only these two find edits,
   since only then is the folder known.
