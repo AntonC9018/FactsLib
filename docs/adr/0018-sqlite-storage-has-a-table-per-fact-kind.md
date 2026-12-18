@@ -56,4 +56,8 @@ views directly (#30).
   own bundled, hidden copy; when the host supplies one (the C# package loads the engine as an
   extension of the SQLite .NET already uses), the host's. The engine refuses a host SQLite older
   than its minimum. A spike verified both modes in one binary (`research/host-supplied-sqlite`).
+- The engine opens its own connections and never takes part in a host's transaction, whose rollback
+  would undo the engine's writes. The host's rows and facts therefore cannot be saved together in
+  v1; data that must agree with the facts should be a fact. Running host SQL inside a flush could be
+  added later without changing anything else.
 - Custom storage chooses its own layout.
