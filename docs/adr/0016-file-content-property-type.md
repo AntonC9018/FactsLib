@@ -39,6 +39,10 @@ reports changed or missing files as drift. Edits in a published folder are found
   told to re-hash every file, as a full rescan used as a consistency check (ADR 0004) must.
 - A file changed within one clock tick of being checked looks unchanged; the helper re-hashes
   files whose modification time is too close to when it was read.
+- Known limitation: an input file replaced after it was recorded, but before a job reads it, gives a
+  result made from the new content and recorded against the old hash. The next rescan finds the new
+  content and the job runs again, unless the old file was put back in between. Only giving each job
+  its own checked copy would prevent this, and copying every input is too expensive.
 - The helpers are conveniences: a host may fill in the value itself, using the streaming hasher
   (ADR 0005).
 - The startup check runs in chunks, so the host can report progress and cancel it.
