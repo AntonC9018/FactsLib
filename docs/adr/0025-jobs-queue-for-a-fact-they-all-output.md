@@ -34,6 +34,11 @@ and compare the two in a rule.
   hand does not cost the jobs below it their place.
 - The kind's view already joins up the anchor chain, so it works out the places on read and takes
   the smallest. Ties go to rule order, then job key.
+- An input fact's place is its own `joined_at`, and so is the place of a singleton's candidate.
+- A candidate can move back without dropping out: when its anchor fact passes from a holder at place
+  3 to one at 6, its own place becomes at least 6. This is rare and accepted, since preventing it
+  would mean writing rows when a job is orphaned. In the same way, withdrawing a manual entry without
+  content gives the jobs below it their old places back.
 - For example, A joined at flush 3 and B at 6, so A holds. Removing `ivanov.pdf` writes nothing
   to `Title`, yet B now holds. The PDF returns at flush 8, so A's place is 8 and B keeps the fact.
   A rerun that changes a title never changes the holder.

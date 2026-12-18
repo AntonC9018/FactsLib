@@ -151,8 +151,8 @@ _Avoid_: alternative, proposal
 
 **Holder**:
 The live candidate whose version consumers get unless there is a manual entry: the one that joined
-first and has not dropped out since. One that drops out and returns joins last. The others are held
-back.
+first. One that drops out and returns joins last, and one whose anchor fact passes to a later holder
+moves back with it. The others are held back.
 _Avoid_: winner, owner
 
 **Collision**:
