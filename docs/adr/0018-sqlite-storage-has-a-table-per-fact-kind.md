@@ -19,8 +19,9 @@ views directly (#30).
 
 - The engine saves its declarations in the database and compares them on open, for every host. An
   explicit `Migrate` call creates tables and columns for added fact kinds and properties; until
-  the declarations match, every other call fails. Other changes to fact kinds are refused in v1
-  (#31).
+  the declarations match, every other call fails. Existing versions read an added property as
+  missing (ADR 0011); to fill it in, the host raises the implementation version of the rules that
+  output it, or rescans an input kind. Other changes to fact kinds are refused in v1 (#31).
 - A changed rule declaration is saved by `Migrate` as the rule's next declaration version, so
   shared host code that changes many declarations needs no manual bumps. The host's
   implementation version covers only the rule's code.

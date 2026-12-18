@@ -43,8 +43,8 @@ _Avoid_: shadow property, virtual column
 
 **Fingerprint**:
 What the engine compares for one property value: the value itself when it is short, otherwise its
-hash. A private property's fingerprint is always its hash. Equal values have equal fingerprints in
-any property of any fact kind.
+hash. A private property's fingerprint is always its hash. Equal values have equal fingerprints
+across fact kinds, as long as both properties are private or neither is.
 _Avoid_: comparison value, hash (a hash is only the long case)
 
 **Input fact**:
@@ -170,7 +170,8 @@ A dependency that finds its fact by matching a fact kind's properties against co
 properties the job already read, such as "the thesis assignment whose student name is the
 extraction's student name". The engine resolves lookups and adds the matched properties to their
 projection. Several matches fail the job unless the lookup declares a pick: the greatest or
-least by an integer or timestamp property, such as the latest submission date.
+least by an integer or timestamp property, such as the latest submission date. Facts that tie for
+the pick count as several.
 
 **Observation**:
 What one attempt of a job recorded about one dependency: the fact version it read, or that nothing

@@ -42,10 +42,15 @@ passed through the streaming hasher is never stored.
   Bindings show the choice in the type (C# `Hash<T>` for private properties).
 - Fingerprints are kept for each version, so a projection declared later needs no
   re-recording.
+- A value may be missing, which differs from empty text. Key properties cannot be. A missing value
+  matches nothing in a lookup, and a lookup that searches with one finds nothing. It adds nothing to
+  a projection's hash, so adding a property to a fact kind leaves the jobs that depend on the whole
+  fact up to date.
 - Large content reaches the engine through a streaming hasher in the ABI or a file content
   property (ADR 0016).
 - Integers and timestamps are stored so that their byte order is their numeric order, so a
-  lookup's pick (the greatest or least by such a property) is one index step. Picks by other
+  lookup's pick (the greatest or least by such a property) is one index step. A missing value loses
+  to any other, and facts that tie for the pick count as several matches. Picks by other
   types, or by recording order, are not offered in v1: string bytes sort unlike human order,
   hashes have no order, and recording order can flip between rescans.
 - A timestamp is an instant: 64-bit ticks of 100 ns since 1970 in UTC, matching .NET ticks. An
