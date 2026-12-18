@@ -4,8 +4,7 @@ status: proposed
 
 # Staleness is derived from persisted state; flushing only persists
 
-Execution uses two queues: jobs to run (the frontier) and pending updates (new input facts and job
-results). A flush writes pending updates to storage and computes nothing. Staleness is always
+Execution uses two queues: jobs to run (the frontier) and pending updates (job results). A flush writes pending updates to storage and computes nothing. Staleness is always
 derivable from persisted state alone; any in-memory record of what changed is a disposable,
 rebuildable cache.
 
@@ -22,6 +21,9 @@ rebuildable cache.
 - A flush is all-or-nothing. In v1 it checks that each result's observations still match current
   state (a new version with an unchanged projection still matches); a stale result is kept as a
   historical version but not made current. A host-configurable check comes later.
+- Only job results wait for a flush, at the end of their chunk (ADR 0019). A call that records input
+  facts, rescans, or enters or withdraws a manual entry is a flush of its own, so the next query
+  sees the change.
 - A flush handles its results in kind-graph order, upstream rules first, so each result is
   checked against the outputs written earlier in the same flush.
 - Each pass of execution is recorded as a run (start, end, status), so interrupted runs are

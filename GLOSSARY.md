@@ -285,7 +285,8 @@ the user edited or added are left alone. Jobs never write to that folder themsel
 _Avoid_: export, deploy, sync
 
 **Pending update**:
-A new input fact version or a job's outputs, held in memory and not yet persisted.
+A job's recorded outputs, held in memory until its chunk ends. Input facts and manual entries are
+never pending: the call that records them saves them.
 
 **Flush**:
 The all-or-nothing write of pending updates to storage.
