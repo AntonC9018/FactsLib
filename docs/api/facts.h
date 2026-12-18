@@ -26,15 +26,22 @@ typedef uint32_t FactsStatus;
 #define FACTS_ALL_KINDS UINT32_MAX
 #define FACTS_PARTITION_KEY (UINT32_MAX - 1u) /* used as the kind of a partition key */
 
-/* Handles: 0 is never valid, and using a closed one is an error, not a crash. */
-typedef uint64_t FactsEngine;
-typedef uint64_t FactsPartition;
-typedef uint64_t FactsRun;
-typedef uint64_t FactsFrontier;
-typedef uint64_t FactsChunk;
-typedef uint64_t FactsQuery;
-typedef uint64_t FactsHasher;
-typedef uint64_t FactsCancel; /* 0 where a function takes one: cannot be cancelled */
+/* Handles and saved ids are structs, so that mixing them up does not compile. Positions, such as
+ * rows and properties, are plain integers.
+ *
+ * Handles: id 0 is never valid, and using a closed one is an error, not a crash. */
+typedef struct { uint64_t id; } FactsEngine;
+typedef struct { uint64_t id; } FactsPartition;
+typedef struct { uint64_t id; } FactsRun;
+typedef struct { uint64_t id; } FactsFrontier;
+typedef struct { uint64_t id; } FactsChunk;
+typedef struct { uint64_t id; } FactsQuery;
+typedef struct { uint64_t id; } FactsHasher;
+typedef struct { uint64_t id; } FactsCancel; /* id 0: cannot be cancelled */
+
+/* Ids saved in the database. Queries return them as integers. */
+typedef struct { uint64_t id; } FactsRunId;
+typedef struct { uint64_t id; } FactsAttemptId;
 
 /* Objects the caller frees. */
 typedef struct FactsError FactsError;
@@ -44,7 +51,7 @@ typedef struct FactsData FactsData;       /* facts coming out */
 typedef struct FactsOptions FactsOptions; /* what a frontier or jobs query returns */
 typedef struct FactsFilter FactsFilter;
 
-/* The only visible structs. */
+/* The other visible structs. */
 typedef struct { const uint8_t *data; size_t length; } FactsText;
 typedef struct { uint8_t bytes[32]; } FactsHash;
 typedef struct { int64_t size; int64_t modified; FactsHash hash; } FactsFile;
@@ -87,7 +94,7 @@ void facts_data_free(FactsData *data);
 
 /* The data of a claimed chunk. Jobs are numbered from 0. */
 FactsStatus facts_job_count(const FactsData *data, uint32_t *count);
-FactsStatus facts_job_attempt(const FactsData *data, uint32_t job, uint64_t *attempt,
+FactsStatus facts_job_attempt(const FactsData *data, uint32_t job, FactsAttemptId *attempt,
                               FactsText *folder);
 /* How many facts the job reads for an input: 0 or 1 unless it is a set. */
 FactsStatus facts_input_count(const FactsData *data, uint32_t job, uint32_t input,
@@ -319,10 +326,10 @@ FactsStatus facts_frontier_close(FactsFrontier frontier, FactsError **error);
 
 /* A job's whole result: facts of any of the rule's output kinds. The first result or failure
  * recorded for a job is final. */
-FactsStatus facts_complete(FactsChunk chunk, uint64_t attempt, const FactsRows *facts,
+FactsStatus facts_complete(FactsChunk chunk, FactsAttemptId attempt, const FactsRows *facts,
                            FactsError **error);
-FactsStatus facts_fail(FactsChunk chunk, uint64_t attempt, FactsText message, FactsText details,
-                       FactsError **error);
+FactsStatus facts_fail(FactsChunk chunk, FactsAttemptId attempt, FactsText message,
+                       FactsText details, FactsError **error);
 /* Saves everything recorded. Jobs without a result are cancelled if `cancelled`, else failed. */
 FactsStatus facts_chunk_finish(FactsChunk chunk, uint32_t cancelled, FactsChunkCounts *counts,
                                FactsError **error);
@@ -334,7 +341,7 @@ FactsStatus facts_input_file(FactsPartition partition, FactsText folder, FactsTe
                              const FactsFile *previous, uint32_t always_hash, FactsCancel cancel,
                              FactsFile *file, FactsError **error);
 /* Hashes a file a job wrote; `path` is relative to the attempt's folder. */
-FactsStatus facts_attempt_file(FactsChunk chunk, uint64_t attempt, FactsText path,
+FactsStatus facts_attempt_file(FactsChunk chunk, FactsAttemptId attempt, FactsText path,
                                FactsCancel cancel, FactsFile *file, FactsError **error);
 
 FactsStatus facts_hasher_create(FactsHasher *hasher, FactsError **error);
@@ -403,12 +410,12 @@ FactsStatus facts_query_collisions(FactsPartition partition, uint32_t kind, Fact
                                    FactsError **error);
 
 FactsStatus facts_query_runs(FactsPartition partition, FactsQuery *query, FactsError **error);
-FactsStatus facts_query_run_attempts(FactsPartition partition, uint64_t run_id, FactsQuery *query,
+FactsStatus facts_query_run_attempts(FactsPartition partition, FactsRunId run_id, FactsQuery *query,
                                      FactsError **error);
 /* `key` has one row, or is NULL for a rule without an anchor. */
 FactsStatus facts_query_job_attempts(FactsPartition partition, uint32_t rule, const FactsRows *key,
                                      FactsQuery *query, FactsError **error);
-FactsStatus facts_query_attempt(FactsPartition partition, uint64_t attempt, FactsQuery *query,
+FactsStatus facts_query_attempt(FactsPartition partition, FactsAttemptId attempt, FactsQuery *query,
                                 FactsError **error);
 
 /* ---- Lineage: everything some facts were made from, returned whole ---- */
