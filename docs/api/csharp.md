@@ -101,14 +101,19 @@ year.Retract<Pdf>("old.pdf");
 0021). Leaving out a rule that has work is an error before anything runs. Progress handlers are not
 shown.
 
+The host keeps the chunk sizes in its own settings: how many jobs to run before saving.
+
 ```csharp
+record ThesisSettings(ChunkSizes ChunkSizes);
+record ChunkSizes(int Split, int Classify, int Attribute);
+
 using (var run = year.StartRun())
 {
     await run.ExecuteAll(pass =>
     {
-        pass.Run(rules.Split, chunkSize: 10, ThesisJobs.Split);
-        pass.Run(rules.Classify, chunkSize: 50, ThesisJobs.Classify);
-        pass.Run(rules.Attribute, chunkSize: 100, ThesisJobs.Attribute);
+        pass.Run(rules.Split, settings.ChunkSizes.Split, ThesisJobs.Split);
+        pass.Run(rules.Classify, settings.ChunkSizes.Classify, ThesisJobs.Classify);
+        pass.Run(rules.Attribute, settings.ChunkSizes.Attribute, ThesisJobs.Attribute);
     }, ct);
     run.Finish();
 }
@@ -124,7 +129,7 @@ using (var run = year.StartRun())
         BlockingMode = BlockingMode.Possible,
         Closure = Closure.Downstream<Pdf>("ion.pdf"),
     });
-    while (frontier.Claim(maxJobs: 50, ct) is { } chunk)
+    while (frontier.Claim(settings.ChunkSizes.Classify, ct) is { } chunk)
     {
         using (chunk)
         {
@@ -138,7 +143,7 @@ using (var run = year.StartRun())
 
 ## Jobs
 
-`job.Inputs` is a `FactAccessor<T>`: each property reads one item from the engine's memory. Text
+`job.Inputs` is an `Accessor<T>`: each property reads one item from the engine's memory. Text
 stays UTF-8 until `ToString`, and `Value` builds the whole plain object.
 
 A job with many outputs returns an array. A forgotten result counts as a failure.
@@ -190,7 +195,7 @@ public static Task Attribute(Chunk<AttributeInputs, PageOwner[]> chunk, Cancella
 {
     foreach (var job in chunk.Jobs)
     {
-        var byPage = new Dictionary<FactAccessor<PageKey>, FactAccessor<Classification>>();
+        var byPage = new Dictionary<Accessor<PageKey>, Accessor<Classification>>();
         foreach (var classification in job.Inputs.Classifications)
             byPage[classification.Page] = classification;
 
@@ -216,15 +221,104 @@ Facts and jobs from a query stay readable after it ends. Only a chunk's accessor
 that a forgotten task cannot work on finished jobs.
 
 ```csharp
+// Facts as they are now, not their old versions.
 foreach (var owner in year.Current<PageOwner>(o => o.Student == "Ion"))
     Console.WriteLine($"{owner.Page.Pdf}, page {owner.Page.Number}");
 
+// Each job once, as it is now. Only the key of its anchor can be read from its inputs.
 foreach (var job in year.Jobs(rules.Classify, JobStates.Failed | JobStates.Blocked))
     Console.WriteLine($"{job.Inputs.Page.Key}: {job.State}, {job.Reason}, {job.Error}");
 
-foreach (var read in year.Lineage<PageOwner>(new PageKey("ion.pdf", 3)).Reads)
-    Console.WriteLine($"{read.Job} read {read.Fact}");
+// The history of one job: every time it was tried.
+foreach (var attempt in year.Attempts(rules.Classify, new PageKey("ion.pdf", 2)))
+    Console.WriteLine($"{attempt.StartedAt}: {attempt.Result}, {attempt.Error}");
 ```
+
+`Current` returns the version that counts now, which is a correction entered by hand if there is
+one.
+
+### Where a fact came from
+
+`Lineage` returns a graph of everything a fact was made from. It is not generic, because it holds
+facts of every kind; `As<T>` reads one of them.
+
+```csharp
+class Lineage
+{
+    public LineageFact Start { get; }
+    public IReadOnlyList<LineageFact> Facts { get; }
+    public IReadOnlyList<LineageJob> Jobs { get; }   // each after the jobs it depends on
+}
+class LineageFact
+{
+    public string Kind { get; }
+    public LineageJob? MadeBy { get; }               // null if recorded or entered by hand
+    public bool IsManual { get; }
+    public Accessor<T> As<T>();
+}
+class LineageJob
+{
+    public string Rule { get; }
+    public IReadOnlyList<LineageRead> Reads { get; }
+}
+class LineageRead
+{
+    public string Input { get; }                     // such as "Pages"
+    public IReadOnlyList<LineageFact> Facts { get; } // empty if it found nothing
+}
+```
+
+Say `ion.pdf` has three pages. OCR misread the name on page 1, so the user typed in "Ion". Pages 2
+and 3 have no name. Why does page 3 belong to Ion?
+
+```mermaid
+graph LR
+    pdf[Pdf ion.pdf] --> split([split])
+    split --> p1[Page 1] & p2[Page 2] & p3[Page 3]
+    p2 --> classify2([classify]) --> c2[Classification 2]
+    p3 --> classify3([classify]) --> c3[Classification 3]
+    c1[Classification 1, by hand]
+    pdf & p1 & p2 & p3 & c1 & c2 & c3 --> attribute([attribute])
+    attribute --> owner[PageOwner 3]
+```
+
+```csharp
+if (year.Lineage<PageOwner>(new PageKey("ion.pdf", 3)) is { } graph)
+{
+    Console.WriteLine($"{graph.Start} is {graph.Start.As<PageOwner>().Student}'s");
+
+    foreach (var job in graph.Jobs)
+    {
+        Console.WriteLine(job);
+        foreach (var read in job.Reads)
+            Console.WriteLine($"    {read.Input}: {string.Join(", ", read.Facts)}");
+    }
+
+    foreach (var fact in graph.Facts.Where(f => f.MadeBy == null))
+        Console.WriteLine($"{fact} was {(fact.IsManual ? "entered by hand" : "recorded")}");
+}
+```
+
+```text
+PageOwner(ion.pdf, 3) is Ion's
+split(ion.pdf)
+    Pdf: Pdf(ion.pdf)
+classify(ion.pdf, 2)
+    Page: Page(ion.pdf, 2)
+classify(ion.pdf, 3)
+    Page: Page(ion.pdf, 3)
+attribute(ion.pdf)
+    Pdf: Pdf(ion.pdf)
+    Pages: Page(ion.pdf, 1), Page(ion.pdf, 2), Page(ion.pdf, 3)
+    Classifications: Classification(ion.pdf, 1), Classification(ion.pdf, 2), ...
+Pdf(ion.pdf) was recorded
+Classification(ion.pdf, 1) was entered by hand
+```
+
+- It starts from the fact's current version, and is null if there is none. From there it shows the
+  versions each job really read, even if newer ones exist now.
+- The job that classified page 1 is missing, because nothing read its result.
+- A job that ran twice appears twice if results of both runs were used.
 
 ## Corrections and reruns
 

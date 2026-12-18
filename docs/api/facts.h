@@ -392,9 +392,6 @@ FactsStatus facts_column(const FactsData *data, uint32_t table, FactsText name,
 /* Table 0 holds the anchors' keys; table 1 the state, reason, what blocks it and last error. */
 FactsStatus facts_query_jobs(FactsPartition partition, uint32_t rule, uint32_t states,
                              const FactsOptions *options, FactsQuery *query, FactsError **error);
-/* Everything the start keys were made from: fact versions, jobs, and what each job read. */
-FactsStatus facts_query_lineage(FactsPartition partition, const FactsRows *start_keys,
-                                FactsQuery *query, FactsError **error);
 /* Files changed or missing on disk; checks one page of files per facts_query_next. */
 FactsStatus facts_query_files(FactsPartition partition, uint32_t always_hash, FactsQuery *query,
                               FactsError **error);
@@ -413,6 +410,26 @@ FactsStatus facts_query_job_attempts(FactsPartition partition, uint32_t rule, co
                                      FactsQuery *query, FactsError **error);
 FactsStatus facts_query_attempt(FactsPartition partition, uint64_t attempt, FactsQuery *query,
                                 FactsError **error);
+
+/* ---- Lineage: everything some facts were made from, returned whole ---- */
+
+/* Jobs, what they read and the facts are read as in a chunk's data. A job is here one attempt, and
+ * comes after the jobs it depends on. Each table holds the versions of one fact kind. */
+FactsStatus facts_lineage(FactsPartition partition, const FactsRows *start_keys,
+                          FactsCancel cancel, FactsData **graph, FactsError **error);
+/* Where the fact of a start key is; `present` is 0 if it has no current version. */
+FactsStatus facts_lineage_start(const FactsData *graph, uint32_t start_key, uint32_t *table,
+                                uint32_t *row, uint32_t *present);
+/* `present` is 0 for an input fact or a manual entry. */
+FactsStatus facts_lineage_made_by(const FactsData *graph, uint32_t table, uint32_t row,
+                                  uint32_t *job, uint32_t *present);
+FactsStatus facts_lineage_table_count(const FactsData *graph, uint32_t *count);
+/* Names, because a later schema may have dropped the kind, rule or input. */
+FactsStatus facts_lineage_kind(const FactsData *graph, uint32_t table, FactsText *kind);
+FactsStatus facts_lineage_rule(const FactsData *graph, uint32_t job, FactsText *rule);
+FactsStatus facts_lineage_input_count(const FactsData *graph, uint32_t job, uint32_t *count);
+FactsStatus facts_lineage_input_name(const FactsData *graph, uint32_t job, uint32_t input,
+                                     FactsText *name);
 
 #ifdef __cplusplus
 }
