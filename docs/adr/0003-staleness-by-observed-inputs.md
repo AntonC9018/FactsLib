@@ -37,7 +37,8 @@ the changed property is not one the consumer reads.
 - A rule has an implementation version the host increments when its code changes, and a
   declaration version the engine increments when its declaration changes (ADR 0018); a change to
   either makes its jobs stale even with unchanged inputs.
-- The one exception is a user's saved request to run a job again (ADR 0022).
+- A job is also stale, whatever its inputs, when its latest attempt has no accepted result (ADR
+  0015), a user asked for a rerun (ADR 0022) or one of its rows is unreadable (ADR 0024).
 - A failed attempt is recorded with its run and observations like a successful one, so it goes
   stale by the same comparison: only a changed projection, an appearance, a retraction, a new rule
   version (either one) or a rerun request ends the failed state.

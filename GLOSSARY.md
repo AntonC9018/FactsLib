@@ -189,7 +189,7 @@ _Avoid_: effective input, view, field set
 ### Staleness
 
 **Up to date**:
-A job none of whose observations could have changed.
+A job that is neither stale nor potentially affected.
 _Avoid_: clean, current
 
 **Potentially affected**:
@@ -207,8 +207,8 @@ _Avoid_: dirty, invalid
 **Staleness reason**:
 Why a job is stale: never run; an input changed, appeared or was retracted; a lookup now picks
 another fact or finds several; its rule's version changed; its latest attempt has no accepted
-result; an output or a record of it is unreadable; or a user requested a rerun. Whether any reason,
-such as "never run", becomes a state of its own is open.
+result; an output or a record of it is unreadable; or a user requested a rerun. A reason
+explains the state and is not a state of its own.
 
 **Rerun request**:
 A user's saved request to run one job again although nothing it read changed, such as OCR that

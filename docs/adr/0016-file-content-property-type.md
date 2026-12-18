@@ -29,7 +29,7 @@ reports changed or missing files as drift. Edits in a published folder are found
 ## Consequences
 
 - Moving an input file within its folder changes its path but not its hash, so consumers stay up to
-  date.
+  date. If the path is the fact's key, the moved file is a new fact instead and its jobs run again.
 - A changed modification time with the same content is not a change. The engine updates the
   remembered time in place, so the next check can skip hashing again.
 - Storage indexes paths, so a known file maps back to its fact. A file the engine never recorded,

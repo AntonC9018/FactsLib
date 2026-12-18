@@ -4,7 +4,8 @@ status: proposed
 
 # Immutable fact versions with explicit current pointers
 
-Every fact version is immutable and has its own identity; its fact kind and key name the fact it
+Every fact version is immutable, apart from a file's remembered modification time (ADR 0016), and has
+its own identity; its fact kind and key name the fact it
 belongs to. Explicit marks say which versions are current, one per job that outputs the fact and
 one for a manual entry, and the version consumers get is picked from those on read (ADR 0025). It
 is never "latest by creation time". Jobs record the exact versions they read as observations.
