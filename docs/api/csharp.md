@@ -146,6 +146,9 @@ using (var run = year.StartRun())
 `job.Inputs` is an `Accessor<T>`: each property reads one item from the engine's memory. Text
 stays UTF-8 until `ToString`, and `Value` builds the whole plain object.
 
+An accessor holds no data, only where to find it: a reference to the C# object that owns the native
+pointer, then the numbers of the table, the row and the first property.
+
 A job with many outputs returns an array. A forgotten result counts as a failure.
 
 ```csharp
@@ -319,6 +322,47 @@ Classification(ion.pdf, 1) was entered by hand
   versions each job really read, even if newer ones exist now.
 - The job that classified page 1 is missing, because nothing read its result.
 - A job that ran twice appears twice if results of both runs were used.
+
+The same graph depth first, from the fact back to what it came from. A fact version is one object in
+the graph, so a set is enough to visit each once:
+
+```csharp
+Walk(graph.Start, seen: []);
+
+static void Walk(LineageFact fact, HashSet<LineageFact> seen, int depth = 0)
+{
+    var indent = new string(' ', depth * 4);
+    if (!seen.Add(fact))
+    {
+        Console.WriteLine($"{indent}{fact}, seen above");
+        return;
+    }
+
+    var origin = fact.MadeBy is { } job ? $"made by {job.Rule}"
+        : fact.IsManual ? "entered by hand" : "recorded";
+    Console.WriteLine($"{indent}{fact}, {origin}");
+
+    foreach (var read in fact.MadeBy?.Reads ?? [])
+        foreach (var input in read.Facts)
+            Walk(input, seen, depth + 1);
+}
+```
+
+```text
+PageOwner(ion.pdf, 3), made by attribute
+    Pdf(ion.pdf), recorded
+    Page(ion.pdf, 1), made by split
+        Pdf(ion.pdf), seen above
+    Page(ion.pdf, 2), made by split
+        Pdf(ion.pdf), seen above
+    Page(ion.pdf, 3), made by split
+        Pdf(ion.pdf), seen above
+    Classification(ion.pdf, 1), entered by hand
+    Classification(ion.pdf, 2), made by classify
+        Page(ion.pdf, 2), seen above
+    Classification(ion.pdf, 3), made by classify
+        Page(ion.pdf, 3), seen above
+```
 
 ## Corrections and reruns
 
