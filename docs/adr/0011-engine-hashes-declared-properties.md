@@ -11,8 +11,9 @@ BLAKE3-256 hash. A private property is always hashed. The fingerprint depends on
 not on its type or property, so equal values compare equal across fact kinds; the projection's hash
 mixes in each property's identity with its fingerprint. Observations keep the projection hash
 they saw, so staleness is one fixed-size equality test and never needs old values. Long values are
-also stored readable by default, for debugging; a property can opt out (large content), and content
-passed through the streaming hasher is never stored.
+also stored readable by default, since jobs read their inputs from the engine. A property can opt
+out (large content), and content passed through the streaming hasher is never stored; jobs then get
+only its fingerprint.
 
 ## Considered Options
 
