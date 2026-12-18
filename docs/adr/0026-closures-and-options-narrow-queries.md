@@ -23,12 +23,14 @@ the query returns, never what a job reads or whether it is blocked.
   What is still needed upstream of such a job is a separate question (#35).
 - One jobs query takes a closure and the wanted job states. `QueryLineage` returns an upstream
   closure as one graph: the fact versions, the jobs and what each job read.
-- `BlockedJobs` is `Exclude` (default) or `Include`.
+- `BlockedJobs` is `Exclude` (default) or `Include`. `Include` also lets blocked jobs run, except
+  those their own rule blocks (ADR 0028).
 - `FailedJobs` is `ExcludeFailedInRun` (default), `ExcludeAllFailed` or `Include`. By default, jobs
   that failed in an earlier run are therefore tried again once per run.
 - `BlockingMode` says which upstream jobs block: `Current` (default), those behind the facts the job
-  would read now; `Possible`, also non-failed jobs whose output a lookup could newly find (ADR
-  0009); `PossibleWithFailed`, also failed ones.
+  would read now; `Possible`, also unfinished jobs that could lead to a fact a lookup would newly
+  find, unless they are stuck behind a failure (ADR 0009); `PossibleWithFailed`, those too. A rule
+  can require a mode for one lookup (ADR 0028).
 - `ListCurrent` filters compare properties of one kind with constants, joined by "and" and "or".
   They cross the ABI as a small data tree that lookups share, though lookups allow only "and" (ADR
   0002). Each binding translates its own expressions and rejects what does not fit.

@@ -34,10 +34,13 @@ state alone; any in-memory record of what changed is a disposable, rebuildable c
   find another fact. From an up-to-date upstream job the walk follows observations, which still
   match. Each upstream job is checked at most once per query, and jobs the queried ones do not
   depend on are never checked.
-- With `BlockingMode.Possible`, a lookup that might newly find a fact has no version to walk up
-  from, so the query asks once per searched kind whether any non-failed producer of it is stale,
-  stopping at the first. Cheap checks run first (never run, attempt not accepted, old rule
-  version); observations are re-checked only when those find nothing.
+- With the `Possible` modes, a lookup that might newly find a fact has no version to walk up from,
+  so the query asks once per searched kind about the jobs of every rule that leads to it, stopping
+  at the first that blocks. Asking only its direct producers would miss a PDF that is not split yet,
+  since its pages have no jobs. `PossibleWithFailed` looks for any stale job. `Possible` looks for
+  one that could run now, neither failed nor blocked, so work stuck behind a failure does not count.
+  Cheap checks run first (never run, attempt not accepted, old rule version); observations are
+  re-checked only when those find nothing.
 - A frontier query checks all jobs of its rule in one short read, counts them by state (ADR 0021)
   and keeps the ids of the stale ones in memory. WAL keeps no snapshot open across a run. Claiming
   a chunk checks its jobs again and drops those the query would no longer return. Jobs that become

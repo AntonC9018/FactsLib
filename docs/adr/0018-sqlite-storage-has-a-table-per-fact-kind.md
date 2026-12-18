@@ -24,7 +24,8 @@ views directly (#30).
   output it, or rescans an input kind. Other changes to fact kinds are refused in v1 (#31).
 - A changed rule declaration is saved by `Migrate` as the rule's next declaration version, so
   shared host code that changes many declarations needs no manual bumps. The host's
-  implementation version covers only the rule's code.
+  implementation version covers only the rule's code. Changed blocking conditions are saved without
+  a new version (ADR 0028).
 - One counter numbers the versions of all kinds and the partitions, so an id is unique in the
   database. A fact's id is its first version's id. A pointer into a kind's table needs no kind when
   a declaration already names it.
@@ -40,9 +41,9 @@ views directly (#30).
   versions. A singleton's anchor id is its partition's id, so every job is a rule and an anchor id
   and no table needs a special case. Jobs have no table of their own.
 - Observations share one table, with fixed columns for the fingerprints a lookup searched with:
-  two in v1, more added when a declaration needs them. The declaration version of the observing
-  attempt says what each column holds, so every declaration version is kept until pruning removes
-  it with its observations.
+  two in v1, more added when a declaration needs them. A set lookup takes a row per fact it found
+  (ADR 0027). The declaration version of the observing attempt says what each column holds, so every
+  declaration version is kept until pruning removes it with its observations.
 - Indexes that search by values, including lookups and the current rows of a key, start with the
   partition, since the same key in two partitions is two facts. Indexes on ids do not.
 - Built-in storage registers the engine's projection hash as a SQL function, so a staleness check

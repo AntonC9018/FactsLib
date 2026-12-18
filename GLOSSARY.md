@@ -112,8 +112,8 @@ _Avoid_: callback, UDF
 **Rule**:
 A declaration of what a job reads and which fact kinds it outputs, plus an implementation: the
 host code that produces those derived facts. The host increments the implementation version when
-the code changes; the engine increments the declaration version when the declaration does. A
-change to either makes the rule's jobs stale.
+the code changes; the engine increments the declaration version when the declaration does, except
+for its blocking conditions. A change to either version makes the rule's jobs stale.
 _Avoid_: derivation, transformation, builder, procedure; code version, rule version (say which)
 
 **Job**:
@@ -173,10 +173,21 @@ projection. Several matches fail the job unless the lookup declares a pick: the 
 least by an integer or timestamp property, such as the latest submission date. Facts that tie for
 the pick count as several.
 
+**Set lookup**:
+A lookup that gives the job every fact it finds, such as all pages of one PDF, in no guaranteed
+order. It may find none.
+_Avoid_: collection, list, multi-lookup
+
+**Match**:
+A way for a lookup to find the facts that hold the key of a fact an earlier dependency found, such
+as the classification of each page. An unmatched fact is one without a match.
+_Avoid_: join, pair
+
 **Observation**:
 What one attempt of a job recorded about one dependency: the fact version it read, or that nothing
 was found, with the content of the dependency's projection. A lookup's observation also records the
-searched values and the outcome: nothing, the fact found or picked, or several.
+searched values and the outcome: nothing, the fact found or picked, or several. A set lookup's
+records each fact it found.
 Failed attempts record observations too. New versions never rewrite observations; only pruning
 rebinds them.
 
@@ -200,15 +211,15 @@ _Avoid_: possibly affected, suspect, dirty
 
 **Stale**:
 A job that must run: it has never run, what it observed no longer matches, its rule changed, its
-latest attempt has no accepted result, one of its outputs or its records is unreadable, or a rerun
-request is unanswered.
+latest attempt has no accepted result, one of its outputs or its records is unreadable, a rerun
+request is unanswered, or it ran although a blocking condition its rule has since gained is not met.
 _Avoid_: dirty, invalid
 
 **Staleness reason**:
 Why a job is stale: never run; an input changed, appeared or was retracted; a lookup now picks
 another fact or finds several; its rule's version changed; its latest attempt has no accepted
-result; an output or a record of it is unreadable; or a user requested a rerun. A reason
-explains the state and is not a state of its own.
+result; an output or a record of it is unreadable; a user requested a rerun; or its rule gained a
+blocking condition that is not met. A reason explains the state and is not a state of its own.
 
 **Rerun request**:
 A user's saved request to run one job again although nothing it read changed, such as OCR that
@@ -221,10 +232,15 @@ only its orientation leaves the assignment, and everything below, up to date.
 
 **Blocked**:
 A stale job with a stale or potentially affected job upstream, so running it now may be wasted, or
-one that would read an unreadable fact.
+one that would read an unreadable fact, or one whose rule has a blocking condition that is not met.
 Upstream is judged by what the job would read now, so a job that never ran can be blocked too. Only
 the holder's job counts as upstream; held-back jobs and those under a manual entry do not.
 _Avoid_: waiting, pending
+
+**Blocking condition**:
+A rule's statement that a job must not run while a lookup finds nothing, leaves a fact unmatched, or
+could still find more, such as while a page has no classification. Queries cannot loosen it.
+_Avoid_: requirement, precondition
 
 **Failed**:
 A stale job whose latest attempt failed in a run, with no change since to that attempt's

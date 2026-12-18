@@ -7,9 +7,9 @@ status: accepted
 The engine records facts and their dependencies, and tells the host what is stale. It never runs
 domain logic: selectors, completeness criteria and transformations live in host code. Lookups only
 test equality between a fact kind's properties and constants or properties the job already read,
-as the rule declares. The engine resolves them, records what each job observed (which fact
-versions, found by which lookups), and reasons only over those observations, hashing the declared
-properties itself (ADR 0011).
+as the rule declares; a set lookup reads every match (ADR 0027). The engine resolves them, records
+what each job observed (which fact versions, found by which lookups), and reasons only over those
+observations, hashing the declared properties itself (ADR 0011).
 
 ## Considered Options
 
@@ -19,6 +19,8 @@ properties itself (ADR 0011).
 
 ## Consequences
 
+- A rule may declare that a job is blocked while a lookup finds nothing or leaves a fact unmatched
+  (ADR 0028). The engine checks only that; any other idea of "complete" is host code.
 - Finding and verifying candidates after a change uses persisted observations and their hashes
   (plain joins and equality), never callbacks into host code other than the pure host functions
   of computed properties (ADR 0023).

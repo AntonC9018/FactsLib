@@ -19,8 +19,8 @@ groups its outputs, and a summary fact such as `Pages(ivanov.pdf)` is just anoth
 - **Fixed fan-out declared on the rule**: the page count is unknown until the PDF is opened, and
   every page job re-parses the same PDF.
 - **List fact with linked entries**: a second grouping beside the job, with its own retraction and
-  orphaning rules, needed only to project "entry n" or to read the whole set; the first is a lookup
-  by key, the second is not in v1.
+  orphaning rules, needed only to project "entry n" or to read the whole list; the first is a lookup
+  by key, the second a set lookup (ADR 0027).
 
 ## Consequences
 
@@ -29,4 +29,5 @@ groups its outputs, and a summary fact such as `Pages(ivanov.pdf)` is just anoth
 - A result applies as one unit; per-output failure is a later idea.
 - Output keys need not contain the job key. A duplicate key within one result is rejected; two
   jobs writing one key queue for it (ADR 0025).
-- Consumers that depend on a whole output set are not in v1.
+- A consumer that needs a whole list finds it by its properties, such as every page of one PDF, not
+  as one job's output set (ADR 0027).
