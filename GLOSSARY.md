@@ -199,14 +199,15 @@ _Avoid_: possibly affected, suspect, dirty
 
 **Stale**:
 A job that must run: it has never run, what it observed no longer matches, its rule changed, its
-latest attempt has no accepted result, or a rerun request is unanswered.
+latest attempt has no accepted result, one of its outputs or its records is unreadable, or a rerun
+request is unanswered.
 _Avoid_: dirty, invalid
 
 **Staleness reason**:
 Why a job is stale: never run; an input changed, appeared or was retracted; a lookup now picks
 another fact or finds several; its rule's version changed; its latest attempt has no accepted
-result; or a user requested a rerun. Whether any reason, such as "never run", becomes a state of
-its own is open.
+result; an output or a record of it is unreadable; or a user requested a rerun. Whether any reason,
+such as "never run", becomes a state of its own is open.
 
 **Rerun request**:
 A user's saved request to run one job again although nothing it read changed, such as OCR that
@@ -218,7 +219,8 @@ Stopping propagation where nothing a consumer read has changed: an extraction re
 only its orientation leaves the assignment, and everything below, up to date.
 
 **Blocked**:
-A stale job with a stale or potentially affected job upstream, so running it now may be wasted.
+A stale job with a stale or potentially affected job upstream, so running it now may be wasted, or
+one that would read an unreadable fact.
 Only the holder's job counts as upstream; held-back jobs and those under a manual entry do not.
 _Avoid_: waiting, pending
 

@@ -38,8 +38,13 @@ touching storage on failure.
 - **Full check on request (`FullCheck`)**: runs `PRAGMA integrity_check`, rehashes every row and
   checks all references (`foreign_key_check` plus an engine pass over its pointers). It reports
   every problem and recovers using the same rules as the running checks.
-- **Unreadable rows (never stored, reported as drift records)**: a broken row is never treated as
-  retracted, so nothing downstream is orphaned or deleted:
+- **Marks for unreadable rows**: the check that finds a broken row saves a mark naming it, in its
+  own short transaction. Staleness and blocking read the marks, since a frontier query compares
+  fingerprints and would not notice a damaged long value itself. A claim checks the values before it
+  records attempts, and drops the jobs that would read a broken one. A mark stops counting once a
+  valid row replaces the one it names; `FullCheck` removes marks of rows that are valid again.
+- **Unreadable rows (reported as drift records)**: a broken row is never treated as retracted, so
+  nothing downstream is orphaned or deleted:
   - a broken derived fact makes its job stale and rerun while consumers wait;
   - a broken input fact is reported while consumers wait for a new version (such as the next
     rescan);
