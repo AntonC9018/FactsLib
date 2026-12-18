@@ -30,6 +30,10 @@ missing. Without conditions, a job runs with what is there.
 
 ## Consequences
 
+- A lookup that blocks when it finds nothing cannot search with a property of a lookup that may be
+  missing, such as a required supervisor found through a `Student?`. Without the student there is
+  no supervisor, so the job would never run and the `?` would mean nothing. This is rejected at
+  declaration.
 - `BlockedJobs.Include` lists jobs that their rule's conditions or blocking mode block, with the
   reason, but a claim never takes them. The host's code can rely on what its rule declares.
 - A blocked job keeps its old outputs current. If a student who left should disappear from them, the
