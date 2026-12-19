@@ -67,12 +67,12 @@ The release check already accepts only a fully successful run, so uploading befo
 Nothing goes to crates.io in v1: the Rust library ships inside the NuGet package,
 and an API for Rust hosts is a later idea (#46).
 
-Proposed improvements to the consumer tests:
+Improvements to the consumer tests:
 
 - **Real projects instead of C# inside Python strings**: `tests/Consumers/<name>/`,
   which the IDE and CodingRules also see. The first is the program from chapter 1 of the guide.
-- **Use `Anton.SourceGeneration.PackageTesting`**, extended to accept packages that are already
-  built. It packs its own now, so it would not test the bytes that get published.
+- **Use `Anton.SourceGeneration.PackageTesting`** 1.1.0 or later. It can test packages that are
+  already built, so CI tests the exact files that get published, and it can block `cargo`.
 - **Check behaviour**: run, kill and run again, then compare what ran.
 - **Later, one shared copy of the release scripts.** `package_artifact.py` and `prepare_release.py`
   exist in both CodingRules and MoodleTestGen, with differences. FactsLib would be the third copy.
@@ -113,9 +113,9 @@ later feature reads current facts.
 
 C#:
 
-- `[Fact]` collides with xunit's `[Fact]`. Rename it, for example to `[FactKind]`.
+- `[Fact]` collides with xunit's `[Fact]`. Rename it to `[FactKind]`.
 - An optional output, `Rule<I, Classification?>`, looks the same as a required one at run time. Add
-  a second factory, such as `OptionalRule`.
+  a second factory, `OptionalRule`.
 - A lookup of an optional input needs another signature, or `s.Name` gives a nullable warning.
 - Say that `job.Inputs` is a generated view and not the record itself, and that the generator sees
   only rules declared in the same project.
