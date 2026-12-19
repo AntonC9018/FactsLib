@@ -27,8 +27,13 @@ therefore have to catch what review misses.
   path. The views that hide orphans are promised to users, so they are tested against the engine.
 - **Rust is the source of `facts.h`.** cbindgen generates it and CI fails if the committed file
   differs. The current draft is the starting point; its section comments are lost.
-- **rusqlite without `modern_sqlite`**, so a host's SQLite may be as old as 3.45.3. `sqlite3.c` is a
+- **The newest SQLite, 3.55.0 or later**, through rusqlite with `modern_sqlite`. A host that brings
+  its own SQLite needs at least this version. Microsoft.Data.Sqlite 11.0.1 brings 3.53.4, so
+  such a host also references the `SQLite` package 3.55.0 (checked on Linux). `sqlite3.c` is a
   pinned copy in the repository.
+- **One memory area per chunk.** What a chunk reads and outputs goes into a few large buffers, freed
+  together when it ends, and facts refer to them by position. Only one type grows these buffers, so
+  a memory limit can be added there after v1. No custom allocator.
 - **C# settings from [MoodleTestGen](https://github.com/AntonC9018/MoodleTestGen)**:
   `Anton.CodingRules`, `.editorconfig`, `AGENTS.md`, `net10.0`, warnings as errors. Only the project
   that calls the C functions allows unsafe code.
@@ -39,17 +44,35 @@ therefore have to catch what review misses.
    step. Random sequences of operations run on it and on the real engine, and must agree.
 2. **Guide examples as tests**, included into the guide from compiled code.
 3. **Crash tests** that kill the process, and storage that fails on the Nth write.
-4. **Strict lints**: no panics, unchecked indexing, silent overflow or undocumented `unsafe`.
-5. **Mutation tests** on the core: code is broken on purpose, and a test must notice.
-6. **A second agent** reviews each ticket against the guide and the ADRs, without having written it.
+4. **Strict lints, all as errors**: clippy's `all` and `pedantic`, plus no panics, unchecked
+   indexing, silent overflow or undocumented `unsafe`. A lint is silenced only with a reason.
+5. **Mutation tests** on the core: code is broken on purpose, and a test must notice. Pull requests
+   test the changed code, a weekly job everything.
+6. **Memory checks**: AddressSanitizer on the C functions, with `sqlite3.c` compiled for it too, and
+   Miri on the `unsafe` code that does not reach SQLite, since Miri cannot run C. Both need the
+   nightly Rust compiler, pinned, in CI only. Releases are built with the stable one.
+7. **A second agent** reviews each ticket against the guide and the ADRs, without having written it.
 
 Left out on purpose: an in-memory storage (SQLite in a temporary file does), a second model in Rust
 (ADR 0024's property tests stay), and coverage targets.
 
 ## Reviewing
 
+The owner approves the interface of each module before it is implemented. A ticket starts with the
+public Rust and C# signatures, their doc comments and an example of use.
+
 Each ticket is one pull request. The change to `facts-core` is kept apart from the rest and small
 enough to read. The owner asks about any Rust that is unclear.
+
+## Rust style
+
+For `AGENTS.md`. Only what the linter cannot check:
+
+- Structs own their data and refer to each other by typed id. No lifetimes, `Rc` or `RefCell`.
+- No async or macros. Generics only for storage.
+- Decisions are pure functions in `facts-core`: state in, decision out.
+- A broken invariant returns an internal error through `invariant(...)`.
+- Keep everything private except the module's approved interface.
 
 ## CI, releases and consumer tests
 
@@ -87,7 +110,7 @@ model.
 
 | # | Ticket | Guide | After |
 | --- | --- | --- | --- |
-| 1 | Fix the API problems found by the research | all | |
+| 1 | Update the guide and `facts.h` to [the new API](api.md) | all | |
 | 2 | Skeleton: one C function called from C#, both SQLite modes, dev shell, lints, CodingRules | 19, 20 | |
 | 3 | CI, package, consumer tests and NuGet publishing | | 2 |
 | 4 | Facts in and out: declarations, generator, partitions, recording, current facts | 2, 16 | 1, 2 |
@@ -111,16 +134,11 @@ later feature reads current facts.
 
 ## Fixes for ticket 1
 
-C#:
+The new C# API is in [api.md](api.md). Other C# fixes:
 
-- `[Fact]` collides with xunit's `[Fact]`. Rename it to `[FactKind]`.
-- An optional output, `Rule<I, Classification?>`, looks the same as a required one at run time. Add
-  a second factory, `OptionalRule`.
 - A lookup of an optional input needs another signature, or `s.Name` gives a nullable warning.
 - Say that `job.Inputs` is a generated view and not the record itself, and that the generator sees
   only rules declared in the same project.
-- `Value` is forbidden as a property of every mapped type, not only of facts. `Year(int Value)` in
-  the guide breaks this.
 - Generated code must be `internal` when the fact is.
 - `SplitOutputs` uses an undeclared `PdfInfo`, and `SubmittedAt` should be a `DateTimeOffset`.
 - List the expressions a condition may use. Others compile, so the engine must refuse them.
