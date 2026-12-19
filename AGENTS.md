@@ -5,13 +5,8 @@ behaves, and the [ADRs](docs/adr) say why.
 
 ## Commands
 
-Run them in `nix develop`.
-
-```sh
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo nextest run --workspace
-```
+`nix develop --command build/check.sh` runs every check. It also says how to update `facts.h`, which
+is generated.
 
 ## Interfaces
 

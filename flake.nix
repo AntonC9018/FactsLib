@@ -14,6 +14,7 @@
         packages = [
           pkgs.cargo
           pkgs.clippy
+          pkgs.llvmPackages.clang-unwrapped
           pkgs.rustc
           pkgs.rustfmt
           pkgs.rust-cbindgen
