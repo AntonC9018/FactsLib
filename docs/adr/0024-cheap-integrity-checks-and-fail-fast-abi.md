@@ -26,8 +26,15 @@ touching storage on failure.
 - **Reject concurrent calls on one engine handle**: forces every host to build its own lock around
   the engine just to read from a UI thread during a run.
 
+- **An error object that the engine allocates**: has no limit on its size, but needs a double
+  pointer and a call to free it, which is easily forgotten.
+
 ## Consequences
 
+- Every fallible function returns its code. The caller creates the `FactsError` that tells more, so
+  nothing has to be freed. Its size is fixed: the data of an error is at most 64 bytes of numbers,
+  and long text is cut off. A released member of its union never changes. An error that needs more
+  data gets a new code and a new member.
 - Validation is never deferred to `Finish`. Dangling pointers and lengths larger than the caller's
   allocation are out of scope: they are the caller's contract. A second result is an error, not a
   replacement.
@@ -40,10 +47,10 @@ touching storage on failure.
 - Chunk recording is lock-isolated from SQLite, database calls serialize safely, `Cancel` is
   lock-free and `Close` invalidates the handle at once. Re-entrant calls from a host function
   (ADR 0023) or a custom storage callback (ADR 0008) fail with wrong state instead of deadlocking.
-- Data, rows, declarations, options and errors are opaque objects behind pointers that the caller
-  frees. Besides handles, only a text, a hash, a file's stamp and plain counts are visible structs.
-  They are pointers rather than handles because a host reads them value by value. C# frees data
-  only when nothing refers to it.
+- Data, rows, declarations and options are opaque objects behind pointers that the caller frees.
+  Besides handles, only a text, a hash, a file's stamp and plain counts are visible structs. They
+  are pointers rather than handles because a host reads them value by value. C# frees data only when
+  nothing refers to it.
 - Testing: `cargo test` runs deterministic SQLite file and row corruption tests, storage-trait
   fault injection (failing on the Nth write to verify rollback), ABI, callback, panic and
   concurrency tests, and bounded `proptest` over call sequences and row edits. Coverage-guided

@@ -68,9 +68,10 @@ A run keeps no transaction open between calls, so other readers are not held up.
 
 Two copies of SQLite in one process can undo each other's locks on the same file. The C# package
 therefore loads the engine into the SQLite that .NET already uses. Elsewhere, the engine uses its
-own copy unless the host supplies one. The engine needs SQLite 3.55.0 or later.
-Microsoft.Data.Sqlite 11.0.1 brings an older one, so a C# program also references the NuGet package
-`SQLite` 3.55.0. A host's SQLite that is too old is refused.
+own copy unless the host supplies one. The first choice stays for the rest of the process: the
+engine refuses any other copy. It needs SQLite 3.55.0 or later. Microsoft.Data.Sqlite 11.0.1 brings
+an older one, so a C# program also references the NuGet package `SQLite` 3.55.0. A host's SQLite
+that is too old is refused.
 
 ## Growth
 
