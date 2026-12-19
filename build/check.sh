@@ -3,15 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ffi=crates/facts-ffi
-header=$ffi/include/facts.h
+header=crates/facts-ffi/include/facts.h
 
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo nextest run --workspace --locked
 
-# To update the header, run this without --verify.
-cbindgen --quiet --config $ffi/cbindgen.toml --crate facts-ffi --output $header --verify
+# To update the header: build/header.sh > crates/facts-ffi/include/facts.h
+build/header.sh | diff $header -
 for standard in c11 c17 c23; do
   cc -x c -std=$standard -Wall -Wextra -Werror -pedantic-errors -fsyntax-only $header
 done

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Prints facts.h. Needs the tools of `nix develop`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# cbindgen writes every number in decimal, which hides the category in an error code.
+cbindgen --quiet --config crates/facts-ffi/cbindgen.toml --crate facts-ffi |
+  awk '/^  FACTS_ERROR_[A-Z_]+ = [0-9]+,$/ { $0 = sprintf("  %s = 0x%08X,", $1, $3) } { print }'

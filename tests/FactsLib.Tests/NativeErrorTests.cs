@@ -40,7 +40,7 @@ public sealed partial class NativeErrorTests
         {
             var name = match.Groups["name"].Value.Replace(oldValue: "_", newValue: "");
             var value = match.Groups["value"].Value;
-            inHeader.Add(name, uint.Parse(value, CultureInfo.InvariantCulture));
+            inHeader.Add(name, uint.Parse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
         }
 
         var inCSharp = new Dictionary<string, uint>();
@@ -75,6 +75,6 @@ public sealed partial class NativeErrorTests
         Assert.Equal(expected: ": here", actual: exception.Message);
     }
 
-    [GeneratedRegex(@"FACTS_(ERROR_(?<name>\w+)|(?<name>OK)) = (?<value>\d+),")]
+    [GeneratedRegex(@"FACTS_(ERROR_(?<name>\w+)|(?<name>OK)) = (0x)?(?<value>[0-9A-F]+),")]
     private static partial Regex ErrorCode();
 }

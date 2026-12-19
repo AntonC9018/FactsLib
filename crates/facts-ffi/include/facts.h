@@ -30,19 +30,19 @@ enum FactsErrorCode
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
   FACTS_OK = 0,
-  FACTS_ERROR_INVALID_ARGUMENT = 65537,
+  FACTS_ERROR_INVALID_ARGUMENT = 0x00010001,
   /**
    * The process already uses another copy of SQLite.
    */
-  FACTS_ERROR_SQLITE_ALREADY_CHOSEN = 131073,
+  FACTS_ERROR_SQLITE_ALREADY_CHOSEN = 0x00020001,
   /**
    * Sets `data.sqlite_too_old`.
    */
-  FACTS_ERROR_SQLITE_TOO_OLD = 196609,
+  FACTS_ERROR_SQLITE_TOO_OLD = 0x00030001,
   /**
    * A bug in the engine.
    */
-  FACTS_ERROR_INTERNAL = 16711681,
+  FACTS_ERROR_INTERNAL = 0x00FF0001,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
