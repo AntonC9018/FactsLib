@@ -115,7 +115,7 @@ FactsStatus facts_rows_set_fingerprint(FactsRows *rows, uint32_t property, Facts
 /* `folder` names an input folder, or is empty for a file the job wrote. */
 FactsStatus facts_rows_set_file(FactsRows *rows, uint32_t property, FactsText folder,
                                 FactsText path, const FactsFile *file);
-/* For facts_enter: the engine copies this file and records the copy. */
+/* For facts_add_manual_entries: the engine copies this file and records the copy. */
 FactsStatus facts_rows_set_file_copy(FactsRows *rows, uint32_t property, FactsText name,
                                      FactsText source_path);
 void facts_rows_clear(FactsRows *rows);
@@ -237,10 +237,11 @@ typedef enum { FACTS_OPEN_OR_CREATE = 0, FACTS_OPEN_EXISTING = 1 } FactsOpenMode
 int sqlite3_facts_init(void *db, char **error_message, const void *api);
 
 /* An empty password means none; one that this SQLite cannot use is an error. `needs_migrate` is set
- * when the saved declarations differ: only facts_migrate works until then. */
+ * when the saved declarations differ: only facts_migrate works until then. `shuffle_seed` 0 leaves
+ * sets in any order; otherwise sets are shuffled the same way each time, for tests. */
 FactsStatus facts_open(FactsText path, FactsText password, FactsOpenMode mode,
-                       uint32_t busy_timeout_ms, const FactsSchema *schema, FactsEngine *engine,
-                       uint32_t *needs_migrate, FactsError **error);
+                       uint32_t busy_timeout_ms, uint64_t shuffle_seed, const FactsSchema *schema,
+                       FactsEngine *engine, uint32_t *needs_migrate, FactsError **error);
 FactsStatus facts_close(FactsEngine engine, FactsError **error);
 FactsStatus facts_migrate(FactsEngine engine, FactsError **error);
 
@@ -282,11 +283,12 @@ FactsStatus facts_retract(FactsPartition partition, const FactsRows *keys, Facts
 FactsStatus facts_rescan(FactsPartition partition, uint32_t kind, const FactsRows *facts,
                          FactsText note, FactsChanges *changes, FactsError **error);
 
-FactsStatus facts_enter(FactsPartition partition, const FactsRows *facts, FactsText note,
-                        FactsError **error);
-FactsStatus facts_enter_retraction(FactsPartition partition, const FactsRows *keys, FactsText note,
-                                   FactsError **error);
-FactsStatus facts_withdraw(FactsPartition partition, const FactsRows *keys, FactsError **error);
+FactsStatus facts_add_manual_entries(FactsPartition partition, const FactsRows *facts,
+                                     FactsText note, FactsError **error);
+FactsStatus facts_add_manual_retractions(FactsPartition partition, const FactsRows *keys,
+                                         FactsText note, FactsError **error);
+FactsStatus facts_withdraw_manual_entries(FactsPartition partition, const FactsRows *keys,
+                                          FactsError **error);
 
 /* `keys` are keys of the rule's anchor, or NULL for a rule without one. */
 FactsStatus facts_request_rerun(FactsPartition partition, uint32_t rule, const FactsRows *keys,
@@ -400,8 +402,11 @@ FactsStatus facts_column(const FactsData *data, uint32_t table, FactsText name,
 FactsStatus facts_query_jobs(FactsPartition partition, uint32_t rule, uint32_t states,
                              const FactsOptions *options, FactsQuery *query, FactsError **error);
 /* Files changed or missing on disk; checks one page of files per facts_query_next. */
-FactsStatus facts_query_files(FactsPartition partition, uint32_t always_hash, FactsQuery *query,
-                              FactsError **error);
+FactsStatus facts_query_changed_files(FactsPartition partition, uint32_t always_hash,
+                                      FactsQuery *query, FactsError **error);
+/* The facts whose file is at `full_path`; an unknown path gives none. */
+FactsStatus facts_query_facts_by_file(FactsPartition partition, FactsText full_path,
+                                      FactsQuery *query, FactsError **error);
 FactsStatus facts_query_drift(FactsPartition partition, uint32_t kind, FactsQuery *query,
                               FactsError **error);
 FactsStatus facts_query_manual_entries(FactsPartition partition, uint32_t kind, FactsQuery *query,
@@ -427,9 +432,9 @@ FactsStatus facts_lineage(FactsPartition partition, const FactsRows *start_keys,
 /* Where the fact of a start key is; `present` is 0 if it has no current version. */
 FactsStatus facts_lineage_start(const FactsData *graph, uint32_t start_key, uint32_t *table,
                                 uint32_t *row, uint32_t *present);
-/* `present` is 0 for an input fact or a manual entry. */
+/* `present` is 0 for an input fact or a manual entry; `is_manual` is 1 if entered by hand. */
 FactsStatus facts_lineage_made_by(const FactsData *graph, uint32_t table, uint32_t row,
-                                  uint32_t *job, uint32_t *present);
+                                  uint32_t *job, uint32_t *present, uint32_t *is_manual);
 FactsStatus facts_lineage_table_count(const FactsData *graph, uint32_t *count);
 /* Names, because a later schema may have dropped the kind, rule or input. */
 FactsStatus facts_lineage_kind(const FactsData *graph, uint32_t table, FactsText *kind);

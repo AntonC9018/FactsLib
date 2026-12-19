@@ -20,25 +20,29 @@ class ThesisRules
     public Rule<SplitInputs, Page[]> Split { get; }
     public Rule<ClassifyInputs, Classification> Classify { get; }
     public Rule<AttributeInputs, PageOwner[]> Attribute { get; }
+    public InputFolder Theses { get; }
 
     public ThesisRules(FactsBuilder facts)
     {
         facts.PartitionKey<Year>();
-        facts.InputFolder("theses");
+        Theses = facts.InputFolder("theses");
         facts.Kind<Pdf>();
         facts.Kind<Page>();
         facts.Kind<Classification>();
         facts.Kind<PageOwner>();
 
-        Split = facts.Rule<SplitInputs, Page[]>("split", version: 1);
+        Split = facts.Rule<SplitInputs>().Producing<Page[]>()
+            .Create("split", version: 1);
         Split.Anchor(i => i.Pdf);
 
-        Classify = facts.Rule<ClassifyInputs, Classification>("classify", version: 1);
+        Classify = facts.Rule<ClassifyInputs>().Producing<Classification>()
+            .Create("classify", version: 1);
         Classify.Anchor(i => i.Page);
 
-        Attribute = facts.Rule<AttributeInputs, PageOwner[]>("attribute", version: 1);
+        Attribute = facts.Rule<AttributeInputs>().Producing<PageOwner[]>()
+            .Create("attribute", version: 1);
         Attribute.Anchor(i => i.Pdf)
-            .DependsOn(p => p.Path);               // draft name, chapter 5
+            .DependsOn(p => p.Path);               // chapter 5
         Attribute.LookupSet(i => i.Pages)
             .Where((i, p) => p.Key.Pdf == i.Pdf.Path)
             .DependsOn(p => p.Key)
@@ -79,17 +83,18 @@ engine knows about jobs that have never run.
 
 ## Outputs
 
-The output type says how many facts a job makes:
+The output call says how many facts a job makes:
 
-| C# type | Result |
+| Call | Result |
 | --- | --- |
-| `Classification` | Exactly one |
-| `Classification?` | One or none |
-| `Page[]` | Any number, also none |
+| `Producing<Classification>` | Exactly one |
+| `ProducingOptional<Classification>` | One or none |
+| `Producing<Page[]>` | Any number, also none |
 
-A rule with several output kinds has a type for them, whose members follow the same table:
+A rule with several output kinds has a type for them, whose members follow the same pattern:
 
 ```csharp
+[FactKind] record PdfInfo([FactKey] string Pdf, int PageCount);
 record SplitOutputs(PdfInfo Info, Page[] Pages);
 job.Complete(new SplitOutputs(info, pages));
 ```

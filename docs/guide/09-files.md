@@ -10,12 +10,15 @@ Input files stay where they are. The host declares named folders, and says where
 opens a partition:
 
 ```csharp
-facts.InputFolder("theses");
+Theses = facts.InputFolder("theses");
 
-using var year = engine.OpenPartition(
-    new Year(2026), PartitionMode.OpenOrCreate, folders => folders["theses"] = scans);
+await using var year = await engine.OpenPartition(new Year(2026), new PartitionOptions
+{
+    Mode = PartitionMode.OpenOrCreate,
+    InputFolders = { [rules.Theses] = scans },
+}, ct);
 
-year.Record(new Pdf("ion.pdf", year.InputFile("theses", "ion.pdf", ct)));
+await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
 ```
 
 Facts store the folder's name and the path inside it, so moving the folder changes a setting and no
@@ -46,13 +49,13 @@ public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationTok
                     await image.CopyToAsync(file, ct);
                 pages.Add(new Page(
                     new PageKey(pdf.Path.ToString(), number),
-                    job.OutputFile($"{number}.png", ct)));
+                    await job.OutputFile($"{number}.png", ct)));
             }
             job.Complete(pages.ToArray());
         }
         catch (InvalidDataException e)
         {
-            job.Fail(e.Message);
+            job.Fail(e);
         }
     }
 }
@@ -82,17 +85,18 @@ The user should not browse this folder. [Publishing](10-publishing.md) makes one
 Someone may edit or delete a file behind the engine's back. A check on startup reports it:
 
 ```csharp
-foreach (var file in year.CheckFiles(ct))                         // draft name
+await foreach (FileProblem file in year.QueryChangedFiles(new() { HashAll = false }, ct))
     Console.WriteLine($"{file.Path}: {file.Problem}, made by {file.Job}");
 ```
 
-It only reports. For a file made by a job, the host can
-[request a rerun](12-corrections.md), perhaps after asking the user. The engine does not do it by
-itself, because the job may be slow. A file from a manual entry can only be supplied again by the
-user. The check goes page by page, so the host can show progress or cancel.
+`HashAll` also finds edits that kept the size and time. The check only reports. For a file made by
+a job, the host can [request a rerun](12-corrections.md), perhaps after asking the user. The
+engine does not do it by itself, because the job may be slow. A file from a manual entry can only
+be supplied again by the user. The check goes page by page, so the host can show progress or
+cancel.
 
-The engine can also tell which fact a path belongs to. A file it never recorded, such as one the
-user dropped in, stays unknown.
+The engine can also tell which fact a path belongs to with `year.QueryFactsByFile(fullPath, ct)`.
+A file it never recorded, such as one the user dropped in, stays unknown.
 
 ## Cleaning up
 
@@ -100,7 +104,7 @@ Every rerun leaves the old files behind, even when the content is the same. `Del
 removes them:
 
 ```csharp
-engine.DeleteUnusedFiles(ct);
+await engine.DeleteUnusedFiles(ct);
 ```
 
 | Kept | Deleted |

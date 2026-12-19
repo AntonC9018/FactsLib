@@ -4,20 +4,22 @@ Besides its anchor, a job can read facts it finds by their properties. The examp
 students and a rule that makes one ZIP for each:
 
 ```csharp
-[Fact] record Student([FactKey] int Id, string Name, string? Supervisor);
-[Fact] record Supervisor([FactKey] string Name, string Email);
-[Fact] record Submission([FactKey] int Id, int Student, DateTime SubmittedAt, FileContent Thesis);
-[Fact] record Package([FactKey] int Student, FileContent Zip);
+[FactKind] record Student([FactKey] int Id, string Name, string? Supervisor);
+[FactKind] record Supervisor([FactKey] string Name, string Email);
+[FactKind] record Submission([FactKey] int Id, int Student, DateTimeOffset SubmittedAt,
+    FileContent Thesis);
+[FactKind] record Package([FactKey] int Student, FileContent Zip);
 
 record PackageInputs(Student Student, Submission Submission, Supervisor? Supervisor);
 ```
 
 ```csharp
-Package = facts.Rule<PackageInputs, Package>("package", version: 1);
+Package = facts.Rule<PackageInputs>().Producing<Package>()
+    .Create("package", version: 1);
 Package.Anchor(i => i.Student);
-Package.Lookup(i => i.Submission)                       // draft name
+Package.Lookup(i => i.Submission)
     .Where((i, s) => s.Student == i.Student.Id)
-    .PickGreatest(s => s.SubmittedAt);                  // draft name
+    .PickGreatest(s => s.SubmittedAt);
 Package.Lookup(i => i.Supervisor)
     .Where((i, s) => s.Name == i.Student.Supervisor);
 ```
@@ -25,8 +27,16 @@ Package.Lookup(i => i.Supervisor)
 ## Conditions
 
 A condition compares a property with a constant or with a property of an earlier input. Several are
-joined with `&&`. Nothing else is allowed: for a calculated value, use a
-[computed property](15-computed-properties.md).
+joined with `&&`. An expression may hold:
+
+- `==`
+- `&&`
+- properties of the fact and of earlier inputs
+- constants and variables
+- `Facts.GetProperty`
+
+Anything else compiles but is an error when the rule is declared. For a calculated value, use a
+[computed property](15-computed-properties.md). Filters of queries may also use `||`.
 
 - Both sides must have the same type, and both or neither must be private (`Hash<T>`).
 - A missing value matches nothing.

@@ -52,7 +52,7 @@ that counts. The "current" column of the table alone does not. EF Core can map t
 views.
 
 You may add your own indexes to the engine's tables, if their names do not start with `facts_`. For
-filters in `Current`, a kind can also declare indexed properties. Without an index, a filter
+filters in `QueryCurrent`, a kind can also declare indexed properties. Without an index, a filter
 reads all current facts of the kind in the partition.
 
 Never write to these tables.
@@ -68,10 +68,12 @@ A run keeps no transaction open between calls, so other readers are not held up.
 
 Two copies of SQLite in one process can undo each other's locks on the same file. The C# package
 therefore loads the engine into the SQLite that .NET already uses. Elsewhere, the engine uses its
-own copy unless the host supplies one. A host's SQLite that is too old is refused.
+own copy unless the host supplies one. The engine needs SQLite 3.55.0 or later.
+Microsoft.Data.Sqlite 11.0.1 brings an older one, so a C# program also references the NuGet package
+`SQLite` 3.55.0. A host's SQLite that is too old is refused.
 
 ## Growth
 
 V1 never deletes old versions, only their files ([chapter 9](09-files.md)).
 
-Next: [The C interface](21-c-interface.md)
+Next: [Declaring by hand](20-declaring-by-hand.md)

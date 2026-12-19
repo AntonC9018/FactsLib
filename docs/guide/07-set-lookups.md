@@ -4,7 +4,8 @@ A page without a name belongs to the last student named before it, however far b
 therefore needs every page of the PDF. A **set lookup** gives a job all the facts that match:
 
 ```csharp
-Attribute = facts.Rule<AttributeInputs, PageOwner[]>("attribute", version: 1);
+Attribute = facts.Rule<AttributeInputs>().Producing<PageOwner[]>()
+    .Create("attribute", version: 1);
 Attribute.Anchor(i => i.Pdf)
     .DependsOn(p => p.Path);
 Attribute.LookupSet(i => i.Pages)
@@ -37,7 +38,7 @@ public static Task Attribute(Chunk<AttributeInputs, PageOwner[]> chunk, Cancella
             if (classification.Name is { } name)
                 student = name.ToString();
             if (student != null && classification.Type != DocType.Useless)
-                owners.Add(new PageOwner(page.Key.Value, student));
+                owners.Add(new PageOwner(page.Key.GetValue(), student));
         }
         job.Complete(owners.ToArray());
     }

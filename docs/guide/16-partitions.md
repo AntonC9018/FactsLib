@@ -6,10 +6,16 @@ A partition is a separate set of facts and jobs, such as the theses of one year:
 record struct Year(int Value);
 facts.PartitionKey<Year>();
 
-using var current = engine.OpenPartition(new Year(2026), PartitionMode.OpenOrCreate,
-    folders => folders["theses"] = scans2026);
-using var last = engine.OpenPartition(new Year(2025), PartitionMode.Open,
-    folders => folders["theses"] = scans2025);
+await using var current = await engine.OpenPartition(new Year(2026), new PartitionOptions
+{
+    Mode = PartitionMode.OpenOrCreate,
+    InputFolders = { [rules.Theses] = scans2026 },
+}, ct);
+await using var last = await engine.OpenPartition(new Year(2025), new PartitionOptions
+{
+    Mode = PartitionMode.Open,
+    InputFolders = { [rules.Theses] = scans2025 },
+}, ct);
 ```
 
 The same key in two partitions names two different facts. Nothing in one partition depends on

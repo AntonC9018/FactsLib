@@ -63,11 +63,10 @@ key.Set(ofNumber, 1);
 await year.WithdrawManualEntry(key, ct);
 ```
 
-- A fact and a key know their kind, so every call that takes `<T>` and a key also takes a `FactKey`
-  alone: `Retract`, `AddManualRetraction`, `RequestRerun`, `QueryAttempts`, `Lineage` and
-  `Closure.Downstream`.
-- Other calls take the kind in place of `<T>`. So does `Rescan(page, facts, ct)`, since an empty
-  list does not say which facts to retract.
+- Every call that takes a key also takes a `FactKey`. The key knows its kind, so `Retract<Pdf>(...)`
+  becomes `Retract(key, ct)`.
+- Calls without a key take the kind in place of `<T>`. So does `Rescan(page, facts, ct)`, since an
+  empty list does not say which facts to retract.
 - `Set` is an error for a property of another kind and, on a key, for one that is not in the key.
   Passing a fact without one of its required properties is an error too.
 
