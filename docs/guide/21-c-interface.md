@@ -1,4 +1,4 @@
-# 20. The C interface
+# 21. The C interface
 
 The engine is written in Rust and used through the C functions in [facts.h](../api/facts.h). C#
 programs can skip this chapter, except for the parts on memory and errors.

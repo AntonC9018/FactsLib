@@ -17,4 +17,4 @@ always pass one explicitly, using `CancellationToken.None` only deliberately.
 - Missing cancellation propagation is a compile-time error, not a silent runtime bug.
 - Applies to all public and internal C# binding and storage interfaces.
 
-Behaviour: [The C interface](../guide/20-c-interface.md).
+Behaviour: [The C interface](../guide/21-c-interface.md).

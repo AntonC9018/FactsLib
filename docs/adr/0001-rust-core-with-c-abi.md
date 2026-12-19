@@ -22,4 +22,4 @@ first), not a reimplementation.
 - Anything persisted or compared across the boundary needs stable identifiers and byte codecs (no
   `System.HashCode`, no CLR type names).
 
-Behaviour: [The C interface](../guide/20-c-interface.md).
+Behaviour: [The C interface](../guide/21-c-interface.md).
