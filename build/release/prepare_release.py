@@ -65,7 +65,7 @@ def select_artifact(artifacts, run, commit):
     attempt = max(by_attempt)
     require(attempt <= run["run_attempt"], "The package is from a later attempt than the run")
     artifact = by_attempt[attempt]
-    require(not artifact["expired"], "The package has expired; run CI again for the commit")
+    require(not artifact["expired"], "The package has expired; release a new commit")
     require(artifact["workflow_run"]["id"] == run["id"], "The package is from another run")
     require(artifact["workflow_run"]["head_sha"] == commit, "The package is from another commit")
     return artifact, attempt

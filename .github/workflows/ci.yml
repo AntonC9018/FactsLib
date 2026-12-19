@@ -37,7 +37,7 @@ jobs:
           path: target/portable/release/libfacts.so
           if-no-files-found: error
           overwrite: true
-          retention-days: 1
+          retention-days: 30
 
   engine-windows:
     name: Engine (Windows)
@@ -57,7 +57,7 @@ jobs:
           path: target/release/facts.dll
           if-no-files-found: error
           overwrite: true
-          retention-days: 1
+          retention-days: 30
 
   package:
     name: Package
@@ -90,7 +90,7 @@ jobs:
           name: ${{ steps.artifact.outputs.name }}
           path: artifacts/package
           if-no-files-found: error
-          retention-days: ${{ github.event_name == 'push' && 90 || 1 }}
+          retention-days: 90
 
   test:
     name: Test the package (${{ matrix.os }})

@@ -18,7 +18,7 @@ jobs:
       actions: read
       id-token: write
     steps:
-      # The scripts of main, not those of the released commit
+      # The scripts are those of main, but this workflow is the one of the released commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -37,6 +37,6 @@ jobs:
       - run: >-
           dotnet nuget push "artifacts/publish/*.nupkg"
           --source https://api.nuget.org/v3/index.json
-          --api-key "$NUGET_API_KEY" --skip-duplicate
+          --api-key "$NUGET_API_KEY"
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
