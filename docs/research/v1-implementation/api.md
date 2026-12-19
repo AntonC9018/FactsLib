@@ -26,7 +26,7 @@ this on 2026-12-19, except the details of kinds without a class, which were adde
 - Everything in v1 works without the source generator, by declaring with the builder and reading
   with explicit ids. Tests cover this.
 - A fact kind does not need a C# class.
-- A key of the wrong type, as in `Retract<Pdf>(5, ct)`, is an error at run time, not a build error.
+- A key of the wrong type, as in `Retract<Pdf>(5)`, is an error at run time, not a build error.
 - Declaring with attributes, where the generator registers kinds and rules, is for v2.
 
 ## Details
@@ -47,8 +47,9 @@ job.GetInput(page).GetProperty(number)         // without it
 job.GetInput(page).GetValue().Key.Number       // without it, makes the whole object
 ```
 
-- The name is the path of a member of the class, which `Record` and `GetValue` use. A name without a
-  member, or a member that was not registered, is an error when the engine opens.
+- A name that is the path of a member stands for that member. Any other name adds a property the
+  class does not have, set through `kind.NewFact(new Page(...))`. A member that was not registered
+  is an error when the engine opens.
 - An id is the property's position in its kind. The generator writes the same calls behind
   `facts.Kind<Page>()` and the ids as fixed values. At startup the package checks that they match
   what the engine returned.
@@ -65,7 +66,7 @@ PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
 Fact fact = page.NewFact();                    // Set returns nothing. Rules can still be chained
 fact.Set(pdf, "ion.pdf");
 fact.Set(number, 1);
-await year.Record(fact, ct);
+changes.Record(fact);
 ```
 
 The first draft missed these:
@@ -73,7 +74,7 @@ The first draft missed these:
 | Missing | Now |
 | --- | --- |
 | A key for `Retract`, `RequestRerun`, closures and so on | `page.NewKey()`, a `FactKey` |
-| An empty `Rescan` does not say which kind | `Rescan(page, facts, ct)` |
+| An empty `Rescan` does not say which kind | `Rescan(page, facts)` |
 | Filters in queries | `type.Is(DocType.Title)`, joined with `&` and `\|` |
 | Optional and many, which the C# types said | `ProducingOptional`, `ProducingMany`, `LookupOptional` |
 | `Match`, `DependsOn`, picks | Take ids |
@@ -106,10 +107,21 @@ await using var year = await engine.OpenPartition(new Year(2026), new PartitionO
 var file = await year.InputFile(rules.Theses, "ion.pdf", ct);
 ```
 
-### Recording
+### Change sets
 
-Each call is one transaction. Closing a partition saves nothing. `Record` and `AddManualEntry` also
-take several facts of one kind and save them together.
+No call writes by itself. Changes are collected in memory and saved in one transaction:
+
+```csharp
+var changes = year.NewChangeSet();
+changes.Record(new Pdf("ion.pdf", file));
+changes.Retract<Pdf>("old.pdf");
+changes.AddManualEntry(new Classification(page, DocType.Title, "Ion"), note: "typo");
+changes.RequestRerun(rules.Classify, page, note: "bad OCR");
+await changes.Save(ct);
+```
+
+`Rescan` and `WithdrawManualEntry` are on it too. `Retract` works on derived facts as well, where it
+is a manual entry without content. There is no separate name for that.
 
 ### Running
 
@@ -163,7 +175,7 @@ enum PublishStatus { Unchanged, Added, Replaced, Deleted, Edited, NameCollision,
 ### Other names
 
 `QueryRuns`, `QueryRunAttempts`, `QueryDrift`, `QueryManualEntries`, `QueryCollisions`.
-`EnterRetraction` becomes `AddManualRetraction`. Queries return `IAsyncEnumerable<T>`.
+`EnterRetraction` becomes `Retract`. Queries return `IAsyncEnumerable<T>`.
 
 ### Computed properties
 
