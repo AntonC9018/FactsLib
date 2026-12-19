@@ -70,8 +70,14 @@ Two copies of SQLite in one process can undo each other's locks on the same file
 therefore loads the engine into the SQLite that .NET already uses. Elsewhere, the engine uses its
 own copy unless the host supplies one. The first choice stays for the rest of the process: the
 engine refuses any other copy. It needs SQLite 3.55.0 or later. Microsoft.Data.Sqlite 11.0.1 brings
-an older one, so a C# program also references the NuGet package `SQLite` 3.55.0. A host's SQLite
-that is too old is refused.
+an older one, so a C# program also references the NuGet package `SQLite` 3.55.0.
+
+A host's SQLite that is too old is refused. That stays for the rest of the process too, even if a
+newer one is offered later: replace the SQLite and restart.
+
+The engine cannot see other copies of SQLite, nor those used by a second copy of its own library. A
+process must therefore load only one copy of the engine, and open a database only with the SQLite
+that the engine uses.
 
 ## Growth
 

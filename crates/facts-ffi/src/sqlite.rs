@@ -33,7 +33,7 @@ pub struct FactsSqliteVersion {
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL. If it is `error`, nothing is set.
-/// @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
+/// @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused, until the process ends.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -64,7 +64,7 @@ pub extern "C" fn facts_sqlite_info(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_SQLITE_ALREADY_CHOSEN The engine uses the host's SQLite.
-/// @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
+/// @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused, until the process ends.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]

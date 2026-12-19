@@ -27,8 +27,11 @@ default:
 ```
 
 Every function that can fail returns `FACTS_OK` or an error code. A call checks all its arguments
-first, so one that fails changes nothing. C functions block their caller. C# runs them on a
-background thread, since SQLite has no async calls.
+first, so one that fails changes nothing. The exception is [refusing an old
+SQLite](19-storage.md#one-copy-of-sqlite), which stays for the rest of the process.
+
+C functions block their caller. C# will run those that use a database on a background thread, since
+SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call loads the engine.
 
 ## Handles and objects
 

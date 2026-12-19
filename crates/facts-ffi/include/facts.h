@@ -130,7 +130,7 @@ extern "C" {
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL. If it is `error`, nothing is set.
- * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
+ * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused, until the process ends.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -144,7 +144,7 @@ FactsErrorCode facts_sqlite_info(FactsSqliteSource *source,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_SQLITE_ALREADY_CHOSEN The engine uses the host's SQLite.
- * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
+ * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused, until the process ends.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE FactsErrorCode facts_use_bundled_sqlite(FactsError *error);

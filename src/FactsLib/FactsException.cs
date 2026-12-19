@@ -9,7 +9,10 @@ public abstract class FactsException : Exception
     }
 }
 
-/// <summary>The SQLite of this program is too old for the engine.</summary>
+/// <summary>
+/// The SQLite of this program is too old for the engine. The engine then refuses every SQLite until
+/// the process ends.
+/// </summary>
 public sealed class SqliteTooOldException : FactsException
 {
     internal SqliteTooOldException(string message, SqliteVersion found, SqliteVersion required)
@@ -19,7 +22,7 @@ public sealed class SqliteTooOldException : FactsException
         Required = required;
     }
 
-    /// <summary>The version of this program's SQLite.</summary>
+    /// <summary>The version of the SQLite that was refused.</summary>
     public SqliteVersion Found { get; }
 
     /// <summary>The oldest version that the engine can use.</summary>
