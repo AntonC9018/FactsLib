@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Version>0.1.0</Version>
+    <Version>0.1.0-alpha.1</Version>
     <Description>An embeddable incremental computation engine on SQLite.</Description>
     <Authors>Anton C.</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -48,6 +48,7 @@
     <Error Condition="'$(EngineFile)' == ''" Text="The engine does not support this operating system." />
     <!-- Cargo finds out by itself whether there is anything to do. -->
     <Exec
+      Condition="'$(NoBuild)' != 'true'"
       Command="cargo build --locked --package facts-ffi --profile $(CargoProfile) --target-dir target"
       WorkingDirectory="$(RepositoryRoot)" />
     <ItemGroup>
@@ -69,7 +70,7 @@
     <ItemGroup>
       <Content Include="@(Engine)" Pack="true" PackagePath="runtimes/%(Runtime)/native/">
         <Link>%(Filename)%(Extension)</Link>
-        <CopyToOutputDirectory Condition="'%(Runtime)' == '$(NETCoreSdkPortableRuntimeIdentifier)'">PreserveNewest</CopyToOutputDirectory>
+        <CopyToOutputDirectory Condition="'%(Runtime)' == '$(NETCoreSdkPortableRuntimeIdentifier)'">IfDifferent</CopyToOutputDirectory>
       </Content>
     </ItemGroup>
   </Target>
