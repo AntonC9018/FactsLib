@@ -19,14 +19,14 @@ internal enum FactsErrorCode : uint
 
 /// <summary><c>FactsError</c> in facts.h. It means something only together with its code.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeError
+internal struct NativeError
 {
     internal const int DetailSize = 424;
 
     internal NativeText Message;
     internal NativeErrorData Data;
     internal nuint DetailLength;
-    internal fixed byte Detail[DetailSize];
+    internal NativeDetail Detail;
 
     internal readonly Exception ToException(FactsErrorCode code)
     {
@@ -52,11 +52,15 @@ internal unsafe struct NativeError
         {
             return message;
         }
-        fixed (byte* detail = Detail)
-        {
-            return $"{message}: {Encoding.UTF8.GetString(detail, checked((int) DetailLength))}";
-        }
+        ReadOnlySpan<byte> detail = Detail;
+        return $"{message}: {Encoding.UTF8.GetString(detail[..checked((int) DetailLength)])}";
     }
+}
+
+[InlineArray(NativeError.DetailSize)]
+internal struct NativeDetail
+{
+    private byte _first;
 }
 
 /// <summary><c>FactsErrorData</c> in facts.h. The returned code tells which member is set.</summary>

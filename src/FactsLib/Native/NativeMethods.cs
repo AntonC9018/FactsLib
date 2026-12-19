@@ -7,14 +7,7 @@ namespace FactsLib.Native;
 /// </summary>
 internal static partial class NativeMethods
 {
-    private const string Library = "facts";
-
-    static NativeMethods()
-    {
-        NativeLibrary.SetDllImportResolver(
-            typeof(NativeMethods).Assembly,
-            (name, _, _) => name == Library ? Engine.Library.Handle : 0);
-    }
+    internal const string Library = "facts";
 
     [LibraryImport(Library, EntryPoint = "facts_sqlite_info")]
     internal static partial FactsErrorCode SqliteInfo(

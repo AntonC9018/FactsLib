@@ -55,7 +55,24 @@ public sealed partial class NativeErrorTests
     [Fact]
     public void SizeIsThatOfTheHeader()
     {
+        var path = Path.Combine(AppContext.BaseDirectory, "facts.h");
+        var header = File.ReadAllText(path);
+        Assert.Contains(
+            expectedSubstring: $"#define FACTS_DETAIL_SIZE {NativeError.DetailSize}\n",
+            actualString: header,
+            StringComparison.Ordinal);
+        // The Rust code checks the same number.
         Assert.Equal(expected: 512, actual: Unsafe.SizeOf<NativeError>());
+    }
+
+    [Fact]
+    public void DetailIsPartOfTheMessage()
+    {
+        var error = default(NativeError);
+        "here, not this"u8.CopyTo(error.Detail);
+        error.DetailLength = 4;
+        var exception = error.ToException(FactsErrorCode.Internal);
+        Assert.Equal(expected: ": here", actual: exception.Message);
     }
 
     [GeneratedRegex(@"FACTS_(ERROR_(?<name>\w+)|(?<name>OK)) = (?<value>\d+),")]
