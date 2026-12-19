@@ -74,4 +74,4 @@ own copy unless the host supplies one. A host's SQLite that is too old is refuse
 
 V1 never deletes old versions, only their files ([chapter 9](09-files.md)).
 
-Next: [The C interface](20-c-interface.md)
+Next: [The C interface](21-c-interface.md)

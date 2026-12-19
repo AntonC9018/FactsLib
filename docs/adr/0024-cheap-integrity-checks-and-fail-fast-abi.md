@@ -51,4 +51,4 @@ touching storage on failure.
   smoke-runs. Custom SQLite VFS fault injection is skipped in v1.
 
 Behaviour: [Damaged data](../guide/18-damaged-data.md),
-[The C interface](../guide/20-c-interface.md).
+[The C interface](../guide/21-c-interface.md).

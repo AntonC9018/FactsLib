@@ -39,7 +39,7 @@ Advanced:
 17. [Changing the declarations](17-changing-declarations.md): versions and migration
 18. [Damaged data](18-damaged-data.md): what is checked and how it recovers
 19. [Storage](19-storage.md): the SQLite tables
-20. [The C interface](20-c-interface.md): errors, handles and memory
+20. [The C interface](21-c-interface.md): errors, handles and memory
 
 Words such as *fact*, *job* and *stale* have exact meanings, given in the
 [glossary](../../GLOSSARY.md). The reasons behind the design are in the [ADRs](../adr), and the C
