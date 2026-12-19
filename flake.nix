@@ -11,6 +11,7 @@
     in
     {
       devShells.${system}.default = pkgs.mkShell {
+        RUST_LIB_SRC = pkgs.rustPlatform.rustLibSrc;
         packages = [
           pkgs.cargo
           pkgs.clippy

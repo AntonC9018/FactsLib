@@ -24,8 +24,8 @@ done
 c++ -x c++ -std=c++17 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only $header
 clang -x c -std=c11 -ffreestanding -Wdocumentation -Werror -fsyntax-only $header
 
-# To update the licenses: build/notices.sh > src/FactsLib/THIRD-PARTY-NOTICES.txt
-build/notices.sh | diff src/FactsLib/THIRD-PARTY-NOTICES.txt -
+# To update the licenses: build/notices/notices.py > src/FactsLib/THIRD-PARTY-NOTICES.txt
+build/notices/notices.py | diff src/FactsLib/THIRD-PARTY-NOTICES.txt -
 
 dotnet test --solution FactsLib.slnx
 dotnet format FactsLib.slnx --verify-no-changes --severity warn
