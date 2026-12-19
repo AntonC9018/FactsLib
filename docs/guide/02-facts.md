@@ -63,13 +63,18 @@ Large content can be hashed in parts and never stored.
 
 ## Recording
 
-Facts from outside, such as files or settings, are **input facts**. The host records them:
+Facts from outside, such as files or settings, are **input facts**. The host collects what changed
+in a **change set** and saves it:
 
 ```csharp
 // Only what changed.
-await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
-await year.Retract<Pdf>("old.pdf", ct);
+var changes = year.NewChangeSet();
+changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
+changes.Retract<Pdf>("old.pdf");
+await changes.Save(ct);
+```
 
+```csharp
 // Everything in the folder: PDFs that are gone are retracted.
 var pdfs = new List<Pdf>();
 foreach (var path in Directory.EnumerateFiles(scans, "*.pdf"))
@@ -77,18 +82,28 @@ foreach (var path in Directory.EnumerateFiles(scans, "*.pdf"))
     var name = Path.GetFileName(path);
     pdfs.Add(new Pdf(name, await year.InputFile(rules.Theses, name, ct)));
 }
-await year.Rescan(pdfs, ct);
+var changes = year.NewChangeSet();
+changes.Rescan(pdfs);
+await changes.Save(ct);
 ```
 
 Both ways lead to the same result. A rescan covers one fact kind in one partition, and also catches
 changes the host missed while it was not running.
 
-A call with a kind and a key, such as `Retract<Pdf>("old.pdf", ct)`, checks the key's type when it
-runs. The compiler cannot.
+- Adding to a change set only uses memory. `Save` writes everything in one transaction, or nothing
+  if it fails. What is never saved is lost.
+- A change set can hold facts of several kinds, [corrections and rerun
+  requests](12-corrections.md). Queries do not see it until it is saved.
+- The changes apply in the order they were added. If several concern the same fact, the last one
+  counts, and at most one version is saved.
+- `Record` also takes several facts of one kind.
+- `Save` returns how many facts were added, changed, retracted and unchanged. It can be tried again
+  after an error, but a saved change set cannot be used any more.
+- A call with a kind and a key, such as `Retract<Pdf>("old.pdf")`, checks the key's type when it
+  runs. The compiler cannot.
 
-Each call is one transaction, and closing a partition saves nothing. `Record` also takes several
-facts of one kind and saves them together. If some of a source could not be read, record what was
-read instead of rescanning, since a rescan would retract the rest.
+If some of a source could not be read, record what was read instead of rescanning, since a rescan
+would retract the rest.
 
 A source without stable keys, such as rows of a workbook, needs the host to decide first which row
 continues which fact.

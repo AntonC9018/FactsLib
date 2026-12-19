@@ -21,8 +21,34 @@ job.GetInput(page).GetProperty(number)         // without it
 job.GetInput(page).GetValue().Key.Number       // without it, makes the whole object
 ```
 
-The name is the path of a member of the class, which `Record` and `GetValue` use. A name without a
-member, or a member that was not registered, is an error when the engine opens.
+A name that is the path of a member of the class, such as `Key.Pdf`, stands for that member.
+`Record` and `GetValue` use it. A member that was not registered is an error when the engine opens,
+since its value would be lost.
+
+### Properties the class does not have
+
+Any other name adds a property to the kind that the class does not have. This also works with the
+generator:
+
+```csharp
+var kind = facts.Kind<Page>();
+PropertyId<Page, string> scanner = kind.AddProperty<string>("Scanner", PropertyFlags.Optional);
+```
+
+```csharp
+Fact<Page> fact = kind.NewFact(new Page(key, image));
+fact.Set(scanner, "Canon");
+job.Complete(fact);
+
+if (page.TryGetProperty(scanner, out var text))
+    Console.WriteLine(text);
+```
+
+- `Record`, `Rescan` and `AddManualEntry` also take a `Fact<Page>`. `Complete` takes any number of
+  them in place of the rule's output type.
+- A plain `Page` leaves such a property missing. If it is required, that is an error.
+- `GetValue()` leaves it out, since the class has no place for it.
+- In conditions and projections it is read with `Facts.GetProperty(p, scanner)`.
 
 ## Without a class
 
@@ -55,18 +81,24 @@ Fact fact = classification.NewFact();
 fact.Set(ofPdf, "ion.pdf");
 fact.Set(ofNumber, 1);
 fact.Set(type, DocType.Title);
-await year.AddManualEntry(fact, ct);
+
+var changes = year.NewChangeSet();
+changes.AddManualEntry(fact);
+await changes.Save(ct);
+```
+
+```csharp
 
 FactKey key = classification.NewKey();
 key.Set(ofPdf, "ion.pdf");
 key.Set(ofNumber, 1);
-await year.WithdrawManualEntry(key, ct);
+changes.WithdrawManualEntry(key);
 ```
 
 - Every call that takes a key also takes a `FactKey`. The key knows its kind, so `Retract<Pdf>(...)`
-  becomes `Retract(key, ct)`.
-- Calls without a key take the kind in place of `<T>`. So does `Rescan(page, facts, ct)`, since an
-  empty list does not say which facts to retract.
+  becomes `Retract(key)`.
+- Calls without a key take the kind in place of `<T>`. So does `Rescan(page, facts)`, since an empty
+  list does not say which facts to retract.
 - `Set` is an error for a property of another kind and, on a key, for one that is not in the key.
   Passing a fact without one of its required properties is an error too.
 

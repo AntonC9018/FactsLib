@@ -18,7 +18,9 @@ await using var year = await engine.OpenPartition(new Year(2026), new PartitionO
     InputFolders = { [rules.Theses] = scans },
 }, ct);
 
-await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
+var changes = year.NewChangeSet();
+changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
+await changes.Save(ct);
 ```
 
 Facts store the folder's name and the path inside it, so moving the folder changes a setting and no
