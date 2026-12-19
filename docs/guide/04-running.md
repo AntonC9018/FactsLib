@@ -59,6 +59,9 @@ public static Task Classify(Chunk<ClassifyInputs, Classification> chunk, Cancell
   should escape: it ends the chunk, stops the pass and reaches the caller of `ExecuteAll`.
 - The first result or failure of a job is final. Recording one after the chunk ended is an error.
 - Each input is an accessor that reads from the engine's memory. `GetValue()` makes a plain object.
+- A `string` property reads as `Utf8Text`, which stays in the engine's memory as UTF-8. It can be
+  compared with a `string` and printed, and only `ToString()` makes a `string`
+  ([chapter 21](21-c-interface.md)).
 - `job.Inputs` is a generated view, not the `ClassifyInputs` record itself. The generator sees only
   rules declared in the same project.
 - `job.Fail` takes an exception or a message.

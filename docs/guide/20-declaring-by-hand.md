@@ -9,7 +9,7 @@ only kinds and properties, with names and numbers.
 
 ```csharp
 var kind = facts.AddKind<Page>("Page");
-PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
+PropertyId<Page, Utf8Text> pdf = kind.AddProperty<Utf8Text>("Key.Pdf", PropertyFlags.Key);
 PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
 PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
 InputId<ClassifyInputs, Page> page = Classify.Anchor(i => i.Page).Input;
@@ -20,6 +20,9 @@ job.Inputs.Page.Key.Number                     // with the generator
 job.GetInput(page).GetProperty(number)         // without it
 job.GetInput(page).GetValue().Key.Number       // without it, makes the whole object
 ```
+
+The type is the one you read, so text is `Utf8Text` and `byte[]` is `Bytes`, also when the member
+of the class is a `string`. `AddProperty<string>` does not compile.
 
 A name that is the path of a member of the class, such as `Key.Pdf`, stands for that member.
 `Record` and `GetValue` use it. A member that was not registered is an error when the engine opens,
@@ -32,7 +35,7 @@ generator:
 
 ```csharp
 var kind = facts.Kind<Page>();
-PropertyId<Page, string> scanner = kind.AddProperty<string>("Scanner", PropertyFlags.Optional);
+PropertyId<Page, Utf8Text?> scanner = kind.AddOptionalProperty<Utf8Text>("Scanner");
 ```
 
 ```csharp
@@ -40,7 +43,7 @@ Fact<Page> fact = kind.NewFact(new Page(key, image));
 fact.Set(scanner, "Canon");
 job.Complete(fact);
 
-if (page.TryGetProperty(scanner, out var text))
+if (page.GetProperty(scanner) is { } text)
     Console.WriteLine(text);
 ```
 
@@ -48,7 +51,8 @@ if (page.TryGetProperty(scanner, out var text))
   them in place of the rule's output type.
 - A plain `Page` leaves such a property missing. If it is required, that is an error.
 - `GetValue()` leaves it out, since the class has no place for it.
-- In conditions and projections it is read with `Facts.GetProperty(p, scanner)`.
+- In conditions and projections it is read with `Facts.GetProperty`, such as
+  `.Where((i, p) => Facts.GetProperty(p, scanner) == "Canon")`.
 
 ## Without a class
 
@@ -56,20 +60,19 @@ A kind can also have no class, for data whose shape is known only when the progr
 
 ```csharp
 FactKind page = facts.AddKind("Page");
-PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
+PropertyId<Utf8Text> pdf = page.AddProperty<Utf8Text>("Pdf", PropertyFlags.Key);
 PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
 PropertyId<FileContent> image = page.AddProperty<FileContent>("Image");
 
 FactKind classification = facts.AddKind("Classification");
-PropertyId<string> ofPdf = classification.AddProperty<string>("Pdf", PropertyFlags.Key);
+PropertyId<Utf8Text> ofPdf = classification.AddProperty<Utf8Text>("Pdf", PropertyFlags.Key);
 PropertyId<int> ofNumber = classification.AddProperty<int>("Number", PropertyFlags.Key);
 PropertyId<DocType> type = classification.AddProperty<DocType>("Type");
-PropertyId<string> name = classification.AddProperty<string>("Name", PropertyFlags.Optional);
+PropertyId<Utf8Text?> name = classification.AddOptionalProperty<Utf8Text>("Name");
 ```
 
 - The names are free, since nothing has to match a member.
-- An `int?` property may be missing without the flag. Text needs it, because C# does not keep the
-  difference between `string` and `string?` at run time.
+- `AddOptionalProperty` is for a property that may be missing. `GetProperty` then returns null.
 - The engine saves only names, types and flags. Giving a kind a class later, or taking it away,
   changes nothing if these stay the same.
 - A partition key always has a type, which can be as simple as `int`.
@@ -99,6 +102,7 @@ changes.WithdrawManualEntry(key);
   becomes `Retract(key)`.
 - Calls without a key take the kind in place of `<T>`. So does `Rescan(page, facts)`, since an empty
   list does not say which facts to retract.
+- `Set` takes text as a `Utf8Text`, a `string`, or a span of characters or of UTF-8 bytes.
 - `Set` is an error for a property of another kind and, on a key, for one that is not in the key.
   Passing a fact without one of its required properties is an error too.
 
@@ -108,14 +112,12 @@ changes.WithdrawManualEntry(key);
 await foreach (Accessor fact in year.QueryCurrent(classification, type.Is(DocType.Title), ct))
 {
     Console.WriteLine(fact.GetProperty(ofNumber));
-    if (fact.TryGetProperty(name, out var text))
+    if (fact.GetProperty(name) is { } text)
         Console.WriteLine(text);
 }
 ```
 
 - `Accessor` has no `GetValue()`, since there is no class to build.
-- `GetProperty` is an error for a missing value, unless the type is one like `int?`, which gives
-  null.
 - `Is` makes a filter. Filters are joined with `&` and `|`.
 - In a [lineage](11-queries.md), `fact.As(classification)` gives the accessor.
 
@@ -163,7 +165,7 @@ static void Classify(Job job)
 {
     Accessor page = job.GetInput(pageInput);
     Fact result = classification.NewFact();
-    result.Set(ofPdf, page.GetProperty(pdf).ToString());
+    result.Set(ofPdf, page.GetProperty(pdf));   // text stays UTF-8
     result.Set(ofNumber, page.GetProperty(number));
     result.Set(type, DocType.Other);
     job.Complete(result);

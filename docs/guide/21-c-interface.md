@@ -81,12 +81,32 @@ engine. It needs C# 14.
 - `job.Inputs` and the results of queries do not copy the data. Each is an `Accessor<T>`: a
   reference to the C# object that owns the engine's memory, and the position of the value. Reading
   one value takes about 3 ns.
-- Text stays UTF-8 until `ToString`. `GetValue()` builds the whole plain object.
+- `GetValue()` builds the whole plain object, which holds ordinary strings and arrays.
 - The memory is freed once nothing refers to it, so an accessor can never read freed memory.
 - Ending a chunk makes its accessors throw.
 - Accessors compare by content, so they work as keys of a dictionary.
 - The lambda of a computed property is called through one native function. An exception in it
   becomes an error of the query.
+
+### Text and bytes
+
+A `string` property reads as `Utf8Text`, and a `byte[]` property as `Bytes`. Both are small structs
+that only say where the value is, like an accessor:
+
+```csharp
+Utf8Text path = job.Inputs.Pdf.Path;       // nothing is copied
+if (path == "ion.pdf")                     // compares without making a string
+    Console.WriteLine($"Reading {path}");
+ReadOnlySpan<byte> bytes = path.Span;      // the engine's own memory
+string text = path.ToString();             // makes a string
+```
+
+- They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
+  ended.
+- `Span` is the one thing here that is not checked. Do not use it after the chunk ended. The
+  compiler already refuses to keep it across an `await`, in a field or in a lambda.
+- For a query, use `Span` inside the body of the `await foreach`. If you keep facts for later, take
+  it again each time, and keep the fact in use while you read it.
 
 No C# method gives a `CancellationToken` a default value, so forgetting to pass one on does not
 compile.
