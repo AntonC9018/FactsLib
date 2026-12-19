@@ -26,6 +26,7 @@ this on 2026-12-19, except the details of kinds without a class, which were adde
 - Everything in v1 works without the source generator, by declaring with the builder and reading
   with explicit ids. Tests cover this.
 - A fact kind does not need a C# class.
+- A key of the wrong type, as in `Retract<Pdf>(5, ct)`, is an error at run time, not a build error.
 - Declaring with attributes, where the generator registers kinds and rules, is for v2.
 
 ## Details
