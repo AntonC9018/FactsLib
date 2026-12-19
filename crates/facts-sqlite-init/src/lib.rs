@@ -3,11 +3,14 @@
 //! Two copies of SQLite in one process can undo each other's file locks, so the first choice stays
 //! for the rest of the process. All of rusqlite then calls the chosen copy.
 
+mod version;
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::ffi::{self, InitError};
 
 pub use rusqlite::ffi::sqlite3_api_routines;
+pub use version::SqliteVersion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqliteSource {
@@ -15,17 +18,16 @@ pub enum SqliteSource {
     Host,
 }
 
-/// Versions are numbers such as 3055000.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SqliteInfo {
     pub source: SqliteSource,
-    pub version: u32,
+    pub version: SqliteVersion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SqliteTooOld {
-    pub found: u32,
-    pub required: u32,
+    pub found: SqliteVersion,
+    pub required: SqliteVersion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +75,7 @@ pub fn info() -> Result<Option<SqliteInfo>, SqliteTooOld> {
     };
     Ok(Some(SqliteInfo {
         source,
-        version: rusqlite::version_number().unsigned_abs(),
+        version: SqliteVersion::from_number(rusqlite::version_number()),
     }))
 }
 
@@ -122,8 +124,8 @@ pub unsafe fn connect_host(api: *mut sqlite3_api_routines) -> Result<(), Connect
             runtime,
         }) => {
             let too_old = SqliteTooOld {
-                found: runtime.unsigned_abs(),
-                required: compile_time.unsigned_abs(),
+                found: SqliteVersion::from_number(runtime),
+                required: SqliteVersion::from_number(compile_time),
             };
             *choice = Choice::HostRefused(too_old);
             Err(ConnectHostError::TooOld(too_old))

@@ -5,7 +5,7 @@ mod common;
 use std::ffi::c_int;
 
 use facts_sqlite_init::{
-    ConnectHostError, SqliteInfo, SqliteSource, connect_host, info, use_bundled,
+    ConnectHostError, SqliteInfo, SqliteSource, SqliteVersion, connect_host, info, use_bundled,
 };
 
 unsafe extern "C" fn version() -> c_int {
@@ -28,7 +28,7 @@ fn the_bundled_copy_stays_chosen() {
 
     let bundled = SqliteInfo {
         source: SqliteSource::Bundled,
-        version: 3_055_000,
+        version: SqliteVersion::from_number(3_055_000),
     };
     assert_eq!(info(), Ok(Some(bundled)));
     let sum: i64 = rusqlite::Connection::open_in_memory()

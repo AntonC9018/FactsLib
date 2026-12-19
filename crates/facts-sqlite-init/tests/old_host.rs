@@ -5,7 +5,7 @@ mod common;
 use std::ffi::c_int;
 
 use facts_sqlite_init::{
-    ConnectHostError, SqliteTooOld, UseBundledError, connect_host, info, use_bundled,
+    ConnectHostError, SqliteTooOld, SqliteVersion, UseBundledError, connect_host, info, use_bundled,
 };
 
 unsafe extern "C" fn version() -> c_int {
@@ -15,8 +15,8 @@ unsafe extern "C" fn version() -> c_int {
 #[test]
 fn an_old_host_is_refused_for_good() {
     let too_old = SqliteTooOld {
-        found: 3_054_999,
-        required: 3_055_000,
+        found: SqliteVersion::from_number(3_054_999),
+        required: SqliteVersion::from_number(3_055_000),
     };
     let mut host = common::fake_host(version);
     for _ in 0..2 {

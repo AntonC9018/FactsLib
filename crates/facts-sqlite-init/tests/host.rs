@@ -5,7 +5,8 @@ mod common;
 use std::ffi::c_int;
 
 use facts_sqlite_init::{
-    ConnectHostError, SqliteInfo, SqliteSource, UseBundledError, connect_host, info, use_bundled,
+    ConnectHostError, SqliteInfo, SqliteSource, SqliteVersion, UseBundledError, connect_host, info,
+    use_bundled,
 };
 
 unsafe extern "C" fn version() -> c_int {
@@ -30,7 +31,7 @@ fn the_first_copy_of_the_host_stays_chosen() {
 
     let host = SqliteInfo {
         source: SqliteSource::Host,
-        version: 3_056_000,
+        version: SqliteVersion::from_number(3_056_000),
     };
     assert_eq!(info(), Ok(Some(host)));
 }

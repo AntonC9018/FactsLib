@@ -44,7 +44,7 @@ public sealed class OldSqliteTests
 
     private static void AssertRefused(SqliteTooOldException exception)
     {
-        Assert.Equal(expected: new Version(major: 3, minor: 53, build: 4), actual: exception.Found);
-        Assert.Equal(expected: new Version(major: 3, minor: 55, build: 0), actual: exception.Required);
+        Assert.Equal(expected: new SqliteVersion(major: 3, minor: 53, patch: 4), actual: exception.Found);
+        Assert.Equal(expected: new SqliteVersion(major: 3, minor: 55, patch: 0), actual: exception.Required);
     }
 }

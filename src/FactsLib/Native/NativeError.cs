@@ -38,8 +38,8 @@ internal struct NativeError
             FactsErrorCode.SqliteAlreadyChosen => new InvalidOperationException(message),
             FactsErrorCode.SqliteTooOld => new SqliteTooOldException(
                 message,
-                found: SqliteVersion.FromNumber(Data.SqliteTooOld.Found),
-                required: SqliteVersion.FromNumber(Data.SqliteTooOld.Required)),
+                found: Data.SqliteTooOld.Found,
+                required: Data.SqliteTooOld.Required),
             FactsErrorCode.Internal => new EngineBugException(message),
             _ => new UnknownErrorCodeException(message, (uint) code),
         };
@@ -74,8 +74,8 @@ internal struct NativeErrorData
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeSqliteTooOld
 {
-    internal uint Found;
-    internal uint Required;
+    internal SqliteVersion Found;
+    internal SqliteVersion Required;
 }
 
 /// <summary><c>FactsText</c> in facts.h.</summary>

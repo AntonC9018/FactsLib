@@ -3,7 +3,9 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 
-use facts_sqlite_init::{ConnectHostError, SqliteSource, UseBundledError, sqlite3_api_routines};
+use facts_sqlite_init::{
+    ConnectHostError, SqliteSource, SqliteVersion, UseBundledError, sqlite3_api_routines,
+};
 use rusqlite::ffi::{SQLITE_ERROR, SQLITE_OK_LOAD_PERMANENTLY};
 
 use crate::error::{FactsError, FactsErrorCode, Failure};
@@ -17,9 +19,17 @@ pub enum FactsSqliteSource {
     FactsSqliteHost = 2,
 }
 
+/// A version of SQLite. Newer ones have a greater `packed`. Bits 20 to 31 are the major version, 10
+/// to 19 the minor one, and 0 to 9 the patch. All are 0 if no SQLite is chosen yet.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsSqliteVersion {
+    pub packed: u32,
+}
+
 /// @brief Reports which SQLite the engine uses.
 /// @param[out] source `FACTS_SQLITE_NONE` if none is chosen yet.
-/// @param[out] version A number such as 3055000, or 0 if none is chosen yet.
+/// @param[out] version Its version.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL. If it is `error`, nothing is set.
@@ -29,7 +39,7 @@ pub enum FactsSqliteSource {
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_sqlite_info(
     source: Option<&mut MaybeUninit<FactsSqliteSource>>,
-    version: Option<&mut MaybeUninit<u32>>,
+    version: Option<&mut MaybeUninit<FactsSqliteVersion>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -38,11 +48,11 @@ pub extern "C" fn facts_sqlite_info(
         match facts_sqlite_init::info()? {
             None => {
                 source.write(FactsSqliteSource::FactsSqliteNone);
-                version.write(0);
+                version.write(FactsSqliteVersion { packed: 0 });
             }
             Some(info) => {
                 source.write(info.source.into());
-                version.write(info.version);
+                version.write(info.version.into());
             }
         }
         Ok(())
@@ -136,6 +146,14 @@ impl From<SqliteSource> for FactsSqliteSource {
         match source {
             SqliteSource::Bundled => Self::FactsSqliteBundled,
             SqliteSource::Host => Self::FactsSqliteHost,
+        }
+    }
+}
+
+impl From<SqliteVersion> for FactsSqliteVersion {
+    fn from(version: SqliteVersion) -> Self {
+        Self {
+            packed: version.packed(),
         }
     }
 }

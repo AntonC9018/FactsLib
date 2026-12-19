@@ -14,7 +14,7 @@ public static class FactsSqlite
     /// This program's SQLite could not load the engine.
     /// </exception>
     /// <exception cref="DllNotFoundException">The file of the engine is missing.</exception>
-    public static Version GetVersion()
+    public static SqliteVersion GetVersion()
     {
         Engine.ConnectSqlite();
         var code = NativeMethods.SqliteInfo(out _, out var version, out var error);
@@ -22,6 +22,6 @@ public static class FactsSqlite
         {
             throw error.ToException(code);
         }
-        return SqliteVersion.FromNumber(version);
+        return version;
     }
 }

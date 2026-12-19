@@ -19,5 +19,6 @@ pub use error::{
     FACTS_DETAIL_SIZE, FactsError, FactsErrorCode, FactsErrorData, FactsSqliteTooOld, FactsText,
 };
 pub use sqlite::{
-    FactsSqliteSource, facts_sqlite_info, facts_use_bundled_sqlite, sqlite3_facts_init,
+    FactsSqliteSource, FactsSqliteVersion, facts_sqlite_info, facts_use_bundled_sqlite,
+    sqlite3_facts_init,
 };

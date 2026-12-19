@@ -12,7 +12,7 @@ public abstract class FactsException : Exception
 /// <summary>The SQLite of this program is too old for the engine.</summary>
 public sealed class SqliteTooOldException : FactsException
 {
-    internal SqliteTooOldException(string message, Version found, Version required)
+    internal SqliteTooOldException(string message, SqliteVersion found, SqliteVersion required)
         : base($"{message}: it is {found}, but {required} or later is needed")
     {
         Found = found;
@@ -20,10 +20,10 @@ public sealed class SqliteTooOldException : FactsException
     }
 
     /// <summary>The version of this program's SQLite.</summary>
-    public Version Found { get; }
+    public SqliteVersion Found { get; }
 
     /// <summary>The oldest version that the engine can use.</summary>
-    public Version Required { get; }
+    public SqliteVersion Required { get; }
 }
 
 /// <summary>A bug in the engine. Please report it with the message.</summary>

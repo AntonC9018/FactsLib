@@ -5,6 +5,8 @@ use std::mem::MaybeUninit;
 
 use facts_sqlite_init::SqliteTooOld;
 
+use crate::sqlite::FactsSqliteVersion;
+
 /// UTF-8 with a length and no terminating zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -38,12 +40,11 @@ pub enum FactsErrorCode {
     FactsErrorInternal = 0x00FF_0001,
 }
 
-/// Versions are numbers such as 3055000.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsSqliteTooOld {
-    pub found: u32,
-    pub required: u32,
+    pub found: FactsSqliteVersion,
+    pub required: FactsSqliteVersion,
 }
 
 /// The code that the function returned tells which member is set. Most errors set none.
@@ -131,7 +132,10 @@ impl From<SqliteTooOld> for Failure {
     fn from(SqliteTooOld { found, required }: SqliteTooOld) -> Self {
         Self {
             data: FactsErrorData {
-                sqlite_too_old: FactsSqliteTooOld { found, required },
+                sqlite_too_old: FactsSqliteTooOld {
+                    found: found.into(),
+                    required: required.into(),
+                },
             },
             ..Self::new(
                 FactsErrorCode::FactsErrorSqliteTooOld,

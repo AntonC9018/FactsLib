@@ -12,7 +12,7 @@ internal static partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_sqlite_info")]
     internal static partial FactsErrorCode SqliteInfo(
         out SqliteSource source,
-        out uint version,
+        out SqliteVersion version,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_use_bundled_sqlite")]

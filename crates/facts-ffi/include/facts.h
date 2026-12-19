@@ -70,6 +70,14 @@ typedef uint32_t FactsSqliteSource;
 #endif // __cplusplus
 
 /**
+ * A version of SQLite. Newer ones have a greater `packed`. Bits 20 to 31 are the major version, 10
+ * to 19 the minor one, and 0 to 9 the patch. All are 0 if no SQLite is chosen yet.
+ */
+typedef struct {
+  uint32_t packed;
+} FactsSqliteVersion;
+
+/**
  * UTF-8 with a length and no terminating zero.
  */
 typedef struct {
@@ -77,12 +85,9 @@ typedef struct {
   size_t length;
 } FactsText;
 
-/**
- * Versions are numbers such as 3055000.
- */
 typedef struct {
-  uint32_t found;
-  uint32_t required;
+  FactsSqliteVersion found;
+  FactsSqliteVersion required;
 } FactsSqliteTooOld;
 
 /**
@@ -121,7 +126,7 @@ extern "C" {
 /**
  * @brief Reports which SQLite the engine uses.
  * @param[out] source `FACTS_SQLITE_NONE` if none is chosen yet.
- * @param[out] version A number such as 3055000, or 0 if none is chosen yet.
+ * @param[out] version Its version.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL. If it is `error`, nothing is set.
@@ -130,7 +135,7 @@ extern "C" {
  */
 FACTS_MUST_USE
 FactsErrorCode facts_sqlite_info(FactsSqliteSource *source,
-                                 uint32_t *version,
+                                 FactsSqliteVersion *version,
                                  FactsError *error);
 
 /**
