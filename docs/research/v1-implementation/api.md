@@ -54,35 +54,43 @@ job.GetInput(page).GetValue().Key.Number       // without it, makes the whole ob
 
 ### Kinds without a class
 
-For tools, and for data whose shape is known only at run time:
+Described in full in the guide's new chapter "Declaring by hand".
 
 ```csharp
-var page = facts.AddKind("Page");
+FactKind page = facts.AddKind("Page");
 PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
 PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
 
-await year.Record(page.NewFact().Set(pdf, "ion.pdf").Set(number, 1), ct);
-
-await foreach (Accessor fact in year.QueryCurrent(page, ct))
-    Console.WriteLine(fact.GetProperty(number));
+Fact fact = page.NewFact();                    // Set returns nothing. Rules can still be chained
+fact.Set(pdf, "ion.pdf");
+fact.Set(number, 1);
+await year.Record(fact, ct);
 ```
 
-- `Accessor` has `GetProperty` but no `GetValue()`, since there is no class to build.
-  `Accessor<T>` and `PropertyId<TFact, T>` convert to the forms without a fact type.
-- Property names are free here: nothing has to match a member.
-- Rules can use such kinds. Their inputs and conditions are then declared with ids too, since there
-  is no class for a lambda:
+The first draft missed these:
 
-  ```csharp
-  var classify = facts.Rule().Producing(classification).Create("classify", version: 1);
-  InputId pageInput = classify.Anchor("Page", page);
-  InputId pdfInput = classify.Lookup("Pdf", pdfKind).Where(pdfPath, pageInput, pdf).Input;
+| Missing | Now |
+| --- | --- |
+| A key for `Retract`, `RequestRerun`, closures and so on | `page.NewKey()`, a `FactKey` |
+| An empty `Rescan` does not say which kind | `Rescan(page, facts, ct)` |
+| Filters in queries | `type.Is(DocType.Title)`, joined with `&` and `\|` |
+| Optional and many, which the C# types said | `ProducingOptional`, `ProducingMany`, `LookupOptional` |
+| `Match`, `DependsOn`, picks | Take ids |
+| Reading sets and optional inputs | `GetInputSet`, `TryGetInput` |
+| Optional text, as `string?` is unknown at run time | `PropertyFlags.Optional`, `TryGetProperty` |
+| What a computed property reads | `Computed("Slot", reads: [type], ...)` |
+| Publishing | `new PublishOptions { File = zip }` |
+| Lineage | `fact.As(page)` |
 
-  job.GetInput(pageInput).GetProperty(number);
-  job.Complete(classification.NewFact().Set(type, DocType.Title));
-  ```
+- An id without a fact type holds its kind. One converted from `PropertyId<TFact, T>` holds the
+  class instead, which is enough to find the kind.
+- Partition keys keep a type, which can be `int`.
+- A tool cannot open a database whose declarations it does not know. It reads the SQL views.
 
-- Setting a property of another kind, or leaving out a required one, is an error.
+### Optional lookups
+
+`Lookup(Expression<Func<TInputs, TFact?>> input)` accepts both `i => i.Submission` and
+`i => i.Supervisor` without a nullable warning. Structs need a second overload.
 
 ### Input folders and opening a partition
 
