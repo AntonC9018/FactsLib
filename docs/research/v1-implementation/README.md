@@ -4,7 +4,8 @@ Plan for [Build the v1 prototype](https://github.com/AntonC9018/FactsLib/issues/
 [rust.md](rust.md) and [csharp.md](csharp.md), with the spikes next to them. Where this plan
 differs from those findings, this plan is the recommendation.
 
-The owner knows C# and no Rust, so the plan makes the Rust checkable without reading it.
+The owner can read Rust but has not written any, and wants to learn it here. The automatic checks
+therefore have to catch what review misses, and each ticket also teaches some Rust.
 
 ## Structure
 
@@ -26,10 +27,13 @@ The owner knows C# and no Rust, so the plan makes the Rust checkable without rea
   path. The views that hide orphans are promised to users, so they are tested against the engine.
 - **Rust is the source of `facts.h`.** cbindgen generates it and CI fails if the committed file
   differs. The current draft is the starting point; its section comments are lost.
-- **rusqlite without `modern_sqlite`**, so a host's SQLite may be as old as 3.45.3, and with a pinned
-  copy of `sqlite3.c` in the repository.
+- **rusqlite without `modern_sqlite`**, so a host's SQLite may be as old as 3.45.3. `sqlite3.c` is a
+  pinned copy in the repository.
+- **C# settings from [MoodleTestGen](https://github.com/AntonC9018/MoodleTestGen)**:
+  `Anton.CodingRules`, `.editorconfig`, `AGENTS.md`, `net10.0`, warnings as errors. Only the project
+  that calls the C functions allows unsafe code.
 
-## What replaces reviewing the Rust
+## Catching mistakes
 
 1. **A reference model in C#**: a small, slow engine that works everything out again after each
    step. Random sequences of operations run on it and on the real engine, and must agree.
@@ -42,31 +46,72 @@ The owner knows C# and no Rust, so the plan makes the Rust checkable without rea
 Left out on purpose: an in-memory storage (SQLite in a temporary file does), a second model in Rust
 (ADR 0024's property tests stay), and coverage targets.
 
+## Learning Rust on the way
+
+- Each ticket is one pull request. The change to `facts-core` is kept apart from the rest and small
+  enough to read.
+- The pull request explains the Rust that is new in it, next to the C# equivalent.
+- It may leave one or two functions for the owner to write, with failing tests ready. Nothing else
+  waits for them.
+- Ideas come in this order: ownership, enums and `Result` (ticket 4), traits and iterators (5), and
+  `unsafe`, with what it must promise (2, then 16).
+
+## CI, releases and consumer tests
+
+Same shape as MoodleTestGen: `ci.yml` on pull requests and `main`, actions pinned by commit, tested
+packages kept as an artifact, and a GitHub release that publishes those exact bytes to NuGet with
+trusted publishing. Differences, because the package contains native code:
+
+1. `natives`: build the Rust library on Linux (glibc 2.28) and Windows, and run all tests on each.
+2. `pack`: one job puts both libraries into one package and uploads it.
+3. `consumer`: Linux and Windows each install that package and run a program. `cargo` is blocked, as
+   `npm` is in MoodleTestGen, so a package that still needs Rust fails.
+
+The release check already accepts only a fully successful run, so uploading before step 3 is safe.
+
+Nothing goes to crates.io in v1: the Rust library ships inside the NuGet package,
+and an API for Rust hosts is a later idea (#46).
+
+Proposed improvements to the consumer tests:
+
+- **Real projects instead of C# inside Python strings**: `tests/Consumers/<name>/`,
+  which the IDE and CodingRules also see. The first is the program from chapter 1 of the guide.
+- **Use `Anton.SourceGeneration.PackageTesting`**, extended to accept packages that are already
+  built. It packs its own now, so it would not test the bytes that get published.
+- **Check behaviour**: run, kill and run again, then compare what ran.
+- **Later, one shared copy of the release scripts.** `package_artifact.py` and `prepare_release.py`
+  exist in both CodingRules and MoodleTestGen, with differences. FactsLib would be the third copy.
+
+thesis_automation gets the same CodingRules and `.editorconfig`, but no CI. Its `AGENTS.md` already
+has the same standards, with a few of its own.
+
 ## Order
 
-Each ticket goes through every layer, makes its guide chapters' examples pass, and extends the model.
+Each ticket goes through every layer, makes the examples of its guide chapters pass, and extends the
+model.
 
 | # | Ticket | Guide | After |
 | --- | --- | --- | --- |
 | 1 | Fix the API problems found by the research | all | |
-| 2 | Skeleton: one C function called from C#, both SQLite modes, dev shell, CI on Linux and Windows, package installed into an empty app | 19, 20 | |
-| 3 | Facts in and out: declarations, generator, partitions, recording, current facts | 2, 16 | 1, 2 |
-| 4 | Running: anchors, runs, chunks, staleness, early cutoff, `ExecuteAll`, crashes | 1, 3, 4, 5 | 3 |
-| 5 | Removal: retraction, orphans, views | 8 | 4 |
-| 6 | Manual entries, reruns and collisions | 12, 14 | 5 |
-| 7 | Lookups and picks | 6 | 6 |
-| 8 | Set lookups and blocking conditions | 7 | 7 |
-| 9 | Files, attempt folders, cleanup | 9 | 6 |
-| 10 | Publishing | 10 | 9 |
-| | **The thesis pipeline can be built from here** | | 8, 10 |
-| 11 | Job queries, history and lineage | 11 | 8 |
-| 12 | Closures, options, blocking modes, progress | 13 | 8 |
-| 13 | Computed properties | 15 | 8 |
-| 14 | Changing the declarations | 17 | 8 |
-| 15 | Damaged data, hostile calls, fuzzing | 18, 20 | 10 to 14 |
-| 16 | The whole pipeline on the mock cohort, speed, release | all | 15 |
+| 2 | Skeleton: one C function called from C#, both SQLite modes, dev shell, lints, CodingRules | 19, 20 | |
+| 3 | CI, package, consumer tests and NuGet publishing | | 2 |
+| 4 | Facts in and out: declarations, generator, partitions, recording, current facts | 2, 16 | 1, 2 |
+| 5 | Running: anchors, runs, chunks, staleness, early cutoff, `ExecuteAll`, crashes | 1, 3, 4, 5 | 4 |
+| 6 | Removal: retraction, orphans, views | 8 | 5 |
+| 7 | Manual entries, reruns and collisions | 12, 14 | 6 |
+| 8 | Lookups and picks | 6 | 7 |
+| 9 | Set lookups and blocking conditions | 7 | 8 |
+| 10 | Files, attempt folders, cleanup | 9 | 7 |
+| 11 | Publishing to a folder | 10 | 10 |
+| | **The thesis pipeline can be built from here** | | 9, 11 |
+| 12 | Job queries, history and lineage | 11 | 9 |
+| 13 | Closures, options, blocking modes, progress | 13 | 9 |
+| 14 | Computed properties | 15 | 9 |
+| 15 | Changing the declarations | 17 | 9 |
+| 16 | Damaged data, hostile calls, fuzzing | 18, 20 | 11 to 15 |
+| 17 | The whole pipeline on the mock cohort, speed, release | all | 16 |
 
-Tickets 5 and 6 come before lookups because together they decide which facts are current, and every
+Tickets 6 and 7 come before lookups because together they decide which facts are current, and every
 later feature reads current facts.
 
 ## Fixes for ticket 1
@@ -93,10 +138,12 @@ C header:
 
 ## Risks
 
-- A bug deep in the Rust will depend on agents to fix. Stepping from C# into Rust is documented only
+- Bugs deep in the Rust are hard to step into. Stepping from C# into Rust is documented only
   for Visual Studio on Windows, so errors carry their Rust location, and the engine can log to
   `ILogger`.
-- Recalculating in Rust may miss the target of about a second for a cohort. Ticket 4 adds a
+- Recalculating in Rust may miss the target of about a second for a cohort. Ticket 5 adds a
   benchmark, so this shows early.
+- CodingRules will also check the guide's examples once they are compiled, so some may need another
+  style, such as named arguments.
 - Not tested yet: the Windows build, mutation tests, and the tool that puts examples into the guide.
-  Ticket 2 tries each of them.
+  Tickets 2 and 3 try each of them.
