@@ -37,7 +37,7 @@ Properties can be registered by hand. `AddProperty`, `Anchor` and `Lookup` retur
 
 ```csharp
 var kind = facts.AddKind<Page>("Page");
-PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
+PropertyId<Page, Utf8Text> pdf = kind.AddProperty<Utf8Text>("Key.Pdf", PropertyFlags.Key);
 PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
 PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
 InputId<ClassifyInputs, Page> page = Classify.Anchor(i => i.Page).Input;
@@ -60,7 +60,7 @@ Described in full in the guide's new chapter "Declaring by hand".
 
 ```csharp
 FactKind page = facts.AddKind("Page");
-PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
+PropertyId<Utf8Text> pdf = page.AddProperty<Utf8Text>("Pdf", PropertyFlags.Key);
 PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
 
 Fact fact = page.NewFact();                    // Set returns nothing. Rules can still be chained
@@ -79,7 +79,7 @@ The first draft missed these:
 | Optional and many, which the C# types said | `ProducingOptional`, `ProducingMany`, `LookupOptional` |
 | `Match`, `DependsOn`, picks | Take ids |
 | Reading sets and optional inputs | `GetInputSet`, `TryGetInput` |
-| Optional text, as `string?` is unknown at run time | `PropertyFlags.Optional`, `TryGetProperty` |
+| Optional properties | `AddOptionalProperty<T>`, whose id is a `PropertyId<T?>` |
 | What a computed property reads | `Computed("Slot", reads: [type], ...)` |
 | Publishing | `new PublishOptions { File = zip }` |
 | Lineage | `fact.As(page)` |
@@ -88,6 +88,23 @@ The first draft missed these:
   class instead, which is enough to find the kind.
 - Partition keys keep a type, which can be `int`.
 - A tool cannot open a database whose declarations it does not know. It reads the SQL views.
+
+### Text and bytes
+
+Decided in #61 and lost from the guide until now: text is not turned into a `string` by itself. The
+guide's chapter on the C interface describes the result.
+
+- `Utf8Text` and `Bytes` are ordinary structs that say where the value is. Only their `Span`, which
+  points into the engine's memory, must not outlive the chunk. Nothing is copied.
+- Not a `ref struct`: `Utf8Text?` would not be allowed, `is { } name` would always be true, and
+  expression trees cannot hold one, so `Facts.GetProperty` would not work in conditions.
+- `T` in `AddProperty<T>` is the type that is read, with `where T : struct`, so `string` does not
+  compile.
+- Comparing with a `string` needs `operator ==(Utf8Text?, string?)` with
+  `[OverloadResolutionPriority(1)]`, or `name == null` is ambiguous. `Set` on an optional text needs
+  the same on its `string?` overload.
+- Formatting implements `ISpanFormattable` and `IUtf8SpanFormattable`, so `$"{path}"` makes no
+  string for the text.
 
 ### Optional lookups
 
