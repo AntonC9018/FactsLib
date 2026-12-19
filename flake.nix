@@ -19,8 +19,11 @@
           pkgs.rustfmt
           pkgs.rust-cbindgen
           pkgs.cargo-nextest
+          pkgs.cargo-about
           pkgs.cargo-deny
           pkgs.dotnetCorePackages.sdk_10_0
+          pkgs.actionlint
+          pkgs.python3
         ];
       };
     };

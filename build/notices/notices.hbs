@@ -1,0 +1,16 @@
+The engine (libfacts.so and facts.dll) contains the software below.
+
+SQLite is in the public domain: https://sqlite.org/copyright.html
+
+The Rust standard library is used under the MIT license:
+https://github.com/rust-lang/rust/blob/main/LICENSE-MIT
+Copyright (c) The Rust Project Contributors
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{#each used_by}}
+{{crate.name}} {{crate.version}}: {{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}
