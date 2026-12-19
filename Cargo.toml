@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 publish = false
 
 [workspace.lints.rust]
@@ -57,3 +57,7 @@ missing_errors_doc = "allow"
 codegen-units = 1
 lto = "thin"
 overflow-checks = true
+
+[workspace.dependencies]
+facts-sqlite-init = { path = "crates/facts-sqlite-init" }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["loadable_extension", "modern_sqlite"] }
