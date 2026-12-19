@@ -17,8 +17,8 @@ engine's own bytes.
 - **Make `Utf8Text` a `ref struct`**: `Utf8Text?` is not allowed, and `name is { }` is then true
   even when the name is missing. Expression trees cannot hold one, so conditions could not read a
   text property by its id.
-- **Let `Facts.GetProperty` return a `string` in conditions only**: the same id would give two types.
-  Comparing a `Utf8Text` with a `string` makes it unnecessary.
+- **Let `Facts.GetProperty` return a `string` in conditions only**: the same id would give two
+  types. Comparing a `Utf8Text` with a `string` makes it unnecessary.
 
 ## Consequences
 
