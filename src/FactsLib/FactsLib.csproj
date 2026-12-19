@@ -7,6 +7,22 @@
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Description>An embeddable incremental computation engine on SQLite.</Description>
+    <Authors>Anton C.</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/AntonC9018/FactsLib</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <InternalsVisibleTo Include="FactsLib.Tests" />
@@ -24,17 +40,37 @@
     <EngineFile Condition="$([MSBuild]::IsOSPlatform('Linux'))">libfacts.so</EngineFile>
   </PropertyGroup>
 
-  <!-- Cargo finds out by itself whether there is anything to do. -->
-  <Target Name="BuildEngine" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+  <!--
+    Without EnginesDirectory, cargo builds the engine for this computer, and a package works only here.
+    With it, the engines are <EnginesDirectory>/<runtime>/<file>, built before, and all are packed.
+  -->
+  <Target Name="BuildEngine" Condition="'$(EnginesDirectory)' == '' and '$(DesignTimeBuild)' != 'true'">
     <Error Condition="'$(EngineFile)' == ''" Text="The engine does not support this operating system." />
+    <!-- Cargo finds out by itself whether there is anything to do. -->
     <Exec
       Command="cargo build --locked --package facts-ffi --profile $(CargoProfile) --target-dir target"
       WorkingDirectory="$(RepositoryRoot)" />
     <ItemGroup>
-      <Content
+      <Engine
         Include="$(RepositoryRoot)target/$(CARGO_BUILD_TARGET)/$(CargoOutput)/$(EngineFile)"
-        Link="$(EngineFile)"
-        CopyToOutputDirectory="PreserveNewest" />
+        Runtime="$(NETCoreSdkPortableRuntimeIdentifier)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="FindEngines" Condition="'$(EnginesDirectory)' != ''">
+    <ItemGroup>
+      <Engine Include="$(EnginesDirectory)/linux-x64/libfacts.so" Runtime="linux-x64" />
+      <Engine Include="$(EnginesDirectory)/win-x64/facts.dll" Runtime="win-x64" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(Engine.FullPath)')" Text="There is no engine at %(Engine.FullPath)" />
+  </Target>
+
+  <Target Name="AddEngines" BeforeTargets="AssignTargetPaths" DependsOnTargets="BuildEngine;FindEngines">
+    <ItemGroup>
+      <Content Include="@(Engine)" Pack="true" PackagePath="runtimes/%(Runtime)/native/">
+        <Link>%(Filename)%(Extension)</Link>
+        <CopyToOutputDirectory Condition="'%(Runtime)' == '$(NETCoreSdkPortableRuntimeIdentifier)'">PreserveNewest</CopyToOutputDirectory>
+      </Content>
     </ItemGroup>
   </Target>
 </Project>
