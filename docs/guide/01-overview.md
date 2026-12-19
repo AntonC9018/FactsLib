@@ -47,7 +47,9 @@ await using var year = await engine.OpenPartition(new Year(2026), new PartitionO
     InputFolders = { [rules.Theses] = scans },
 }, ct);
 
-await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
+var changes = year.NewChangeSet();
+changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
+await changes.Save(ct);
 
 await using (var run = await year.StartRun(ct))
 {

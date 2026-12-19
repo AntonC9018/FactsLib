@@ -50,6 +50,7 @@ typedef struct FactsRows FactsRows;       /* facts or keys going in */
 typedef struct FactsData FactsData;       /* facts coming out */
 typedef struct FactsOptions FactsOptions; /* what a frontier or jobs query returns */
 typedef struct FactsFilter FactsFilter;
+typedef struct FactsChangeSet FactsChangeSet;
 
 /* The other visible structs. */
 typedef struct { const uint8_t *data; size_t length; } FactsText;
@@ -115,7 +116,7 @@ FactsStatus facts_rows_set_fingerprint(FactsRows *rows, uint32_t property, Facts
 /* `folder` names an input folder, or is empty for a file the job wrote. */
 FactsStatus facts_rows_set_file(FactsRows *rows, uint32_t property, FactsText folder,
                                 FactsText path, const FactsFile *file);
-/* For facts_add_manual_entries: the engine copies this file and records the copy. */
+/* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
 FactsStatus facts_rows_set_file_copy(FactsRows *rows, uint32_t property, FactsText name,
                                      FactsText source_path);
 void facts_rows_clear(FactsRows *rows);
@@ -273,26 +274,33 @@ FactsStatus facts_partition_open(FactsEngine engine, const FactsRows *key, Facts
                                  FactsPartition *partition, FactsError **error);
 FactsStatus facts_partition_close(FactsPartition partition, FactsError **error);
 
-/* ---- Input facts, manual entries and rerun requests. `note` may be empty. ---- */
+/* ---- Change sets: input facts, manual entries and rerun requests ---- */
 
-FactsStatus facts_record(FactsPartition partition, const FactsRows *facts, FactsText note,
-                         FactsChanges *changes, FactsError **error);
-FactsStatus facts_retract(FactsPartition partition, const FactsRows *keys, FactsText note,
-                          FactsChanges *changes, FactsError **error);
-/* `facts` holds every input fact of the kind: keys it omits are retracted. */
-FactsStatus facts_rescan(FactsPartition partition, uint32_t kind, const FactsRows *facts,
-                         FactsText note, FactsChanges *changes, FactsError **error);
-
-FactsStatus facts_add_manual_entries(FactsPartition partition, const FactsRows *facts,
+/* The functions that add to a change set copy their arguments and only use memory. The changes
+ * apply in order: of several to one fact, the last counts. `note` may be empty. */
+FactsStatus facts_change_set_create(FactsPartition partition, FactsChangeSet **changes,
+                                    FactsError **error);
+FactsStatus facts_change_set_record(FactsChangeSet *changes, const FactsRows *facts,
+                                    FactsText note, FactsError **error);
+/* For derived facts, this is a manual entry without content. */
+FactsStatus facts_change_set_retract(FactsChangeSet *changes, const FactsRows *keys,
                                      FactsText note, FactsError **error);
-FactsStatus facts_add_manual_retractions(FactsPartition partition, const FactsRows *keys,
-                                         FactsText note, FactsError **error);
-FactsStatus facts_withdraw_manual_entries(FactsPartition partition, const FactsRows *keys,
-                                          FactsError **error);
-
+/* `facts` holds every input fact of the kind: keys it omits are retracted. */
+FactsStatus facts_change_set_rescan(FactsChangeSet *changes, uint32_t kind, const FactsRows *facts,
+                                    FactsText note, FactsError **error);
+FactsStatus facts_change_set_add_manual_entries(FactsChangeSet *changes, const FactsRows *facts,
+                                                FactsText note, FactsError **error);
+FactsStatus facts_change_set_withdraw_manual_entries(FactsChangeSet *changes, const FactsRows *keys,
+                                                     FactsError **error);
 /* `keys` are keys of the rule's anchor, or NULL for a rule without one. */
-FactsStatus facts_request_rerun(FactsPartition partition, uint32_t rule, const FactsRows *keys,
-                                FactsText note, FactsError **error);
+FactsStatus facts_change_set_request_rerun(FactsChangeSet *changes, uint32_t rule,
+                                           const FactsRows *keys, FactsText note,
+                                           FactsError **error);
+/* Saves everything in one transaction. After a failure it can be called again; after success the
+ * change set can only be freed. */
+FactsStatus facts_change_set_save(FactsChangeSet *changes, FactsChanges *counts,
+                                  FactsError **error);
+void facts_change_set_free(FactsChangeSet *changes);
 
 /* ---- Running ---- */
 

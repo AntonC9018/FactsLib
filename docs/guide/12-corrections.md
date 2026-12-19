@@ -6,8 +6,13 @@ OCR misread a name. The user types in the right one:
 
 ```csharp
 var page = new PageKey("ion.pdf", 1);
-await year.AddManualEntry(new Classification(page, DocType.Title, "Ion"), note: "typo", ct);
-await year.WithdrawManualEntry<Classification>(page, ct);
+var changes = year.NewChangeSet();
+changes.AddManualEntry(new Classification(page, DocType.Title, "Ion"), note: "typo");
+await changes.Save(ct);
+```
+
+```csharp
+changes.WithdrawManualEntry<Classification>(page);   // in a later change set
 ```
 
 A **manual entry** counts instead of whatever jobs output for that fact, until it is withdrawn.
@@ -24,16 +29,16 @@ graph LR
   soon as the entry is withdrawn.
 - No job has to output the fact. A name can be typed in after OCR failed.
 - Jobs that read the entry are not blocked by the job underneath, even if it fails.
-- An entry may say that a fact does not apply, such as "this page is junk". This is the only way for
-  a user to remove a derived fact:
+- `Retract` on a derived fact is also a manual entry. It says that the fact does not apply, such as
+  for a junk page, until `WithdrawManualEntry` undoes it:
 
   ```csharp
-  await year.AddManualRetraction<Classification>(page, note: "junk", ct);
+  changes.Retract<Classification>(page, note: "junk");
   ```
 
 - Other jobs can anchor on a fact entered by hand.
-- Each call is saved at once, and can take several facts. Entering again replaces the entry.
-- If the fact has a file, the engine copies it into a folder of its own.
+- Entering again replaces the entry.
+- If the fact has a file, `Save` copies it into a folder of its own.
 - The entry stays when its sources are gone. After the PDF is removed, the typed-in name and
   everything made from it remain until the user withdraws it.
 
@@ -51,7 +56,7 @@ entry. Entering the value again clears the report.
 Sometimes a result is poor although nothing failed:
 
 ```csharp
-await year.RequestRerun(rules.Classify, new PageKey("ion.pdf", 2), note: "bad OCR", ct);
+changes.RequestRerun(rules.Classify, new PageKey("ion.pdf", 2), note: "bad OCR");
 ```
 
 The job is stale until an attempt claimed after the request is accepted. Its old result counts until
@@ -63,7 +68,7 @@ then.
   running does not answer it.
 - If the new result is the same where others read it, nothing below runs.
 - It also ends the failed state, and works for a job whose output lies under a manual entry.
-- The job must exist: its anchor has to be current.
+- The job must exist when the change set is saved: its anchor has to be current.
 
 ## What is saved
 

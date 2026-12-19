@@ -73,6 +73,12 @@ A folder of files the host records as input facts, such as the year's scans. Dec
 name; its location is given per partition and can change without changing any fact.
 _Avoid_: root, base path
 
+**Change set**:
+Changes from the host that are saved together in one transaction: input facts, retractions, rescans,
+manual entries and rerun requests. It is only in memory until saved. Results of jobs are not part of
+one; they are saved with their chunk.
+_Avoid_: batch, unit of work, transaction
+
 **Retraction**:
 A fact version without content: the fact no longer applies and nothing is current in its place.
 The host retracts input facts, a job retracts outputs its latest result omits, and a user retracts

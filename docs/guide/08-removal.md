@@ -1,6 +1,7 @@
 # 8. Removal
 
-Nothing is ever deleted from the history. There are two ways for a fact to stop being current.
+Nothing is ever deleted from the history. A fact can stop being current in two ways: it is
+retracted, or its job is orphaned.
 
 ## Retraction
 
@@ -9,6 +10,7 @@ A **retraction** is a version without content: it says the fact no longer applie
 - The host retracts an input fact, with `Retract` or by leaving it out of a `Rescan`.
 - A job retracts an output by leaving it out of its new result. When `ion.pdf` shrinks from ten
   pages to eight, the new result of `split` retracts pages 9 and 10.
+- A user retracts a derived fact [by hand](12-corrections.md), also with `Retract`.
 
 A job that fails retracts nothing.
 

@@ -47,7 +47,9 @@ graph LR
 You declare the facts and rules, and write the code of each step. The engine finds the work:
 
 ```csharp
-await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
+var changes = year.NewChangeSet();
+changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
+await changes.Save(ct);
 
 await using (var run = await year.StartRun(ct))
 {
