@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Has only the SQLite of Microsoft.Data.Sqlite, which is too old for the engine. -->
+</Project>

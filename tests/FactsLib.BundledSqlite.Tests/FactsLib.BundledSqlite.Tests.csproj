@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Separate because a process can use only one SQLite. -->
+  <ItemGroup>
+    <PackageReference Include="SQLite" Version="3.55.0" />
+  </ItemGroup>
+</Project>
