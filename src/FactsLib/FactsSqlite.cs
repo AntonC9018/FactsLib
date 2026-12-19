@@ -13,6 +13,9 @@ public static class FactsSqlite
     /// <exception cref="Microsoft.Data.Sqlite.SqliteException">
     /// This program's SQLite could not load the engine.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// An import resolver of this program made .NET use two copies of the engine.
+    /// </exception>
     /// <exception cref="DllNotFoundException">The file of the engine is missing.</exception>
     public static SqliteVersion GetVersion()
     {

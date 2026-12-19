@@ -21,6 +21,7 @@ internal static class Engine
                 return;
             }
             LoadIntoSqlite();
+            CheckThatCallsReachTheSameEngine();
             _sqliteConnected = true;
         }
     }
@@ -42,6 +43,24 @@ internal static class Engine
                 throw error.ToException(code);
             }
             throw;
+        }
+    }
+
+    /// <summary>
+    /// .NET asks the import resolvers of the program where the C functions are, but not where the
+    /// library is that SQLite loads.
+    /// </summary>
+    private static void CheckThatCallsReachTheSameEngine()
+    {
+        var code = NativeMethods.SqliteInfo(out var source, out _, out var error);
+        if (code != FactsErrorCode.Ok)
+        {
+            throw error.ToException(code);
+        }
+        if (source != SqliteSource.Host)
+        {
+            throw new InvalidOperationException(
+                "An import resolver of this program leads to another copy of the engine");
         }
     }
 
