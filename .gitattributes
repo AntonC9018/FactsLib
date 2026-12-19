@@ -1,0 +1,2 @@
+* text=auto eol=lf
+vendor/sqlite/*.[ch] -text linguist-vendored -diff

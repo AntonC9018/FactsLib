@@ -1,0 +1,15 @@
+[package]
+name = "facts-sqlite-init"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+
+[build-dependencies]
+cc = "1"

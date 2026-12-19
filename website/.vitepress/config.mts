@@ -49,7 +49,15 @@ export default withMermaid({
   title: 'FactsLib',
   description: 'An embeddable engine that keeps results up to date without redoing work.',
   srcDir: '..',
-  srcExclude: ['README.md', 'tests/**', '.agents/**', 'website/node_modules/**'],
+  srcExclude: [
+    'README.md',
+    'AGENTS.md',
+    'tests/**',
+    'vendor/**',
+    'target/**',
+    '.agents/**',
+    'website/node_modules/**',
+  ],
   rewrites: {
     'website/index.md': 'index.md',
     'docs/guide/README.md': 'docs/guide/index.md',

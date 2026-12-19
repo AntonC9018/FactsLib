@@ -1,25 +1,37 @@
 # 21. The C interface
 
-The engine is written in Rust and used through the C functions in [facts.h](../api/facts.h). C#
-programs can skip this chapter, except for the parts on memory and errors.
+The engine is written in Rust and used through C functions. C# programs can skip this chapter,
+except for the parts on memory and errors.
+
+The functions that exist are in [facts.h](../../crates/facts-ffi/include/facts.h), which is
+generated from the Rust code. The others are still in a [draft](../api/facts.h). The comments in
+`facts.h` use the tags of Doxygen, so that generators for other languages can read them.
 
 ## A call
 
 ```c
-FactsError *error = NULL;
-FactsRun run;
-FactsStatus status = facts_run_start(partition, &run, &error);
-if (status != FACTS_OK) {
-    FactsText message;
-    facts_error_message(error, &message);
-    fprintf(stderr, "%.*s\n", (int)message.length, (const char *)message.data);
-    facts_error_free(error);
+FactsError error;
+FactsSqliteSource source;
+FactsSqliteVersion version;
+switch (facts_sqlite_info(&source, &version, &error)) {
+case FACTS_OK:
+    printf("SQLite %u.%u\n", version.packed >> 20, version.packed >> 10 & 0x3FF);
+    break;
+case FACTS_ERROR_SQLITE_TOO_OLD:
+    version = error.data.sqlite_too_old.found;
+    printf("SQLite %u.%u is too old\n", version.packed >> 20, version.packed >> 10 & 0x3FF);
+    break;
+default:
+    printf("%.*s\n", (int)error.message.length, (const char *)error.message.data);
 }
 ```
 
-Every function returns 0 or an error code. A call checks all its arguments first, so one that fails
-changes nothing. C functions block their caller. C# runs them on a background thread, since SQLite
-has no async calls.
+Every function that can fail returns `FACTS_OK` or an error code. A call checks all its arguments
+first, so one that fails changes nothing. The exception is [refusing an old
+SQLite](19-storage.md#one-copy-of-sqlite), which stays for the rest of the process.
+
+C functions block their caller. C# will run those that use a database on a background thread, since
+SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call loads the engine.
 
 ## Handles and objects
 
@@ -39,18 +51,29 @@ has no async calls.
 
 ## Errors
 
+The caller creates a `FactsError`, usually on the stack, and has nothing to free. Only a call that
+fails sets it. It must not be `NULL`: such a call does nothing and returns
+`FACTS_ERROR_INVALID_ARGUMENT`.
+
+| Part of `FactsError` | Contents |
+| --- | --- |
+| `message` | What went wrong: a fixed text of the library |
+| `data` | Numbers for programs. The returned code tells which member is set, if any |
+| `detail` | What the message is about, such as a path. Cut off if it is too long |
+
+The code consists of:
+
 | Bits | Meaning |
 | --- | --- |
-| 31 | A bug in the engine |
-| 16 to 23 | The category |
+| 16 to 23 | The category. `0xFF` is a bug in the engine |
 | 0 to 15 | The exact error |
 
 Once released, a code never changes its meaning. If the engine hits a bug, it returns such a code,
 and the engine handle must be opened again. The database stays consistent.
 
 C# turns codes into exceptions: `ArgumentException`, `ObjectDisposedException`,
-`OperationCanceledException` and `InvalidOperationException` where they fit, otherwise
-`FactsException` with a `Code`.
+`OperationCanceledException` and `InvalidOperationException` where they fit. Every other error has a
+class of its own below `FactsException`, such as `SqliteTooOldException`.
 
 Malformed input is an error: a null pointer with a length, invalid UTF-8, an unknown number. So is a
 result that does not fit the job: an unknown attempt, a second result, a kind the rule does not

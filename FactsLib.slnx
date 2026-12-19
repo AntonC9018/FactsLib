@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FactsLib/FactsLib.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FactsLib.BundledSqlite.Tests/FactsLib.BundledSqlite.Tests.csproj" />
+    <Project Path="tests/FactsLib.OldSqlite.Tests/FactsLib.OldSqlite.Tests.csproj" />
+    <Project Path="tests/FactsLib.Tests/FactsLib.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="SQLite" Version="3.55.0" />
+    <None Include="../../crates/facts-ffi/include/facts.h" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
