@@ -90,7 +90,7 @@ const _: () = assert!(std::mem::offset_of!(FactsError, data) == 16);
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) code: FactsErrorCode,
-    pub(crate) message: &'static str,
+    message: &'static str,
     data: FactsErrorData,
     detail: String,
 }
@@ -114,6 +114,16 @@ impl Failure {
             detail,
             ..Self::new(FactsErrorCode::FactsErrorInternal, "A bug in the engine")
         }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message)?;
+        if !self.detail.is_empty() {
+            write!(formatter, ": {}", self.detail)?;
+        }
+        Ok(())
     }
 }
 

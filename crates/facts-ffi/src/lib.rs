@@ -12,6 +12,8 @@
 mod error;
 mod guard;
 mod sqlite;
+#[cfg(windows)]
+mod windows;
 
 pub use error::{
     FACTS_DETAIL_SIZE, FactsError, FactsErrorCode, FactsErrorData, FactsSqliteTooOld, FactsText,

@@ -93,7 +93,7 @@ pub unsafe extern "C" fn sqlite3_facts_init(
         Err(failure) => {
             if let Some(error_message) = error_message {
                 // SAFETY: the caller promises the same.
-                *error_message = unsafe { copy_for_host(api, failure.message) };
+                *error_message = unsafe { copy_for_host(api, &failure.to_string()) };
             }
             SQLITE_ERROR
         }
@@ -105,8 +105,12 @@ pub unsafe extern "C" fn sqlite3_facts_init(
 /// # Safety
 /// `api` must be null or the table that SQLite passes to an extension.
 unsafe fn copy_for_host(api: *const sqlite3_api_routines, text: &str) -> *mut c_char {
-    // SAFETY: the caller promises that the table is valid unless it is null.
-    let malloc = unsafe { api.as_ref() }.and_then(|api| api.malloc);
+    if api.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the table is not null. Older ones are shorter, so this must not make a reference to the
+    // whole table, but every version has this field.
+    let malloc = unsafe { (*api).malloc };
     let size = text
         .len()
         .checked_add(1)
@@ -162,5 +166,24 @@ impl From<ConnectHostError> for Failure {
             ConnectHostError::TooOld(too_old) => too_old.into(),
             ConnectHostError::Unusable(error) => Self::internal(error.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_pointers_are_refused() {
+        let mut source = MaybeUninit::uninit();
+        let mut version = MaybeUninit::uninit();
+        let mut error = MaybeUninit::uninit();
+        let codes = [
+            facts_sqlite_info(None, Some(&mut version), Some(&mut error)),
+            facts_sqlite_info(Some(&mut source), None, Some(&mut error)),
+            facts_sqlite_info(Some(&mut source), Some(&mut version), None),
+            facts_use_bundled_sqlite(None),
+        ];
+        assert_eq!(codes, [FactsErrorCode::FactsErrorInvalidArgument; 4]);
     }
 }
