@@ -5,7 +5,7 @@ Plan for [Build the v1 prototype](https://github.com/AntonC9018/FactsLib/issues/
 differs from those findings, this plan is the recommendation.
 
 The owner can read Rust but has not written any, and wants to learn it here. The automatic checks
-therefore have to catch what review misses, and each ticket also teaches some Rust.
+therefore have to catch what review misses.
 
 ## Structure
 
@@ -46,15 +46,10 @@ therefore have to catch what review misses, and each ticket also teaches some Ru
 Left out on purpose: an in-memory storage (SQLite in a temporary file does), a second model in Rust
 (ADR 0024's property tests stay), and coverage targets.
 
-## Learning Rust on the way
+## Reviewing
 
-- Each ticket is one pull request. The change to `facts-core` is kept apart from the rest and small
-  enough to read.
-- The pull request explains the Rust that is new in it, next to the C# equivalent.
-- It may leave one or two functions for the owner to write, with failing tests ready. Nothing else
-  waits for them.
-- Ideas come in this order: ownership, enums and `Result` (ticket 4), traits and iterators (5), and
-  `unsafe`, with what it must promise (2, then 16).
+Each ticket is one pull request. The change to `facts-core` is kept apart from the rest and small
+enough to read. The owner asks about any Rust that is unclear.
 
 ## CI, releases and consumer tests
 
