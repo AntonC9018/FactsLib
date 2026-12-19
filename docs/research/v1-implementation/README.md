@@ -20,8 +20,8 @@ therefore have to catch what review misses.
 
 `facts-sqlite-init` is separate because the tests of `facts-sqlite` need a connected SQLite too.
 
-- **Simple Rust only**: owned data, ids instead of references, no async, no macros, and no generics
-  except for the storage trait.
+- **Simple Rust**: no async, since SQLite and the C functions block and the slow work runs in C#.
+  The rest is under [Rust style](#rust-style).
 - **Decisions in Rust first, not SQL.** Storage starts with simple batched row operations. A
   specialized query is added only when a measurement needs it, and is tested against the simple
   path. The views that hide orphans are promised to users, so they are tested against the engine.
@@ -68,8 +68,10 @@ enough to read. The owner asks about any Rust that is unclear.
 
 For `AGENTS.md`. Only what the linter cannot check:
 
-- Structs own their data and refer to each other by typed id. No lifetimes, `Rc` or `RefCell`.
-- No async or macros. Generics only for storage.
+- Borrow (`&T`, or a view such as `JobView<'a>`) for anything used within one call or chunk. Use a
+  typed id only for what is saved, held by C#, or refers into its own owner. No `Rc` or `RefCell`.
+- No async. Write a macro only where a function cannot remove the repetition.
+- Generics only for storage.
 - Decisions are pure functions in `facts-core`: state in, decision out.
 - A broken invariant returns an internal error through `invariant(...)`.
 - Keep everything private except the module's approved interface.

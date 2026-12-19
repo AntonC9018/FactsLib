@@ -31,16 +31,25 @@ asked for; **Proposed** fills the gaps and waits for approval.
 
 ### Without the generator
 
-`Anchor`, `Lookup` and `Property` return ids. The generator only adds shorter syntax on top.
+Properties can be registered by hand. `AddProperty`, `Anchor` and `Lookup` return ids.
 
 ```csharp
-PropertyId<Page, int> number = kind.Property(p => p.Key.Number);
+var kind = facts.AddKind<Page>("Page");
+PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
+PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
+PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
 InputId<ClassifyInputs, Page> page = Classify.Anchor(i => i.Page).Input;
 
 job.Inputs.Page.Key.Number                     // with the generator
 job.GetInput(page).GetProperty(number)         // without it
 job.GetInput(page).GetValue().Key.Number       // without it, makes the whole object
 ```
+
+- The name is the path of a member of the class, which `Record` and `GetValue` use. A name without a
+  member, or a member that was not registered, is an error when the engine opens.
+- An id is the property's position in its kind. The generator writes the same calls behind
+  `facts.Kind<Page>()` and the ids as fixed values. At startup the package checks that they match
+  what the engine returned.
 
 ### Input folders and opening a partition
 
