@@ -47,17 +47,20 @@ graph LR
 You declare the facts and rules, and write the code of each step. The engine finds the work:
 
 ```csharp
-year.Record(new Pdf("ion.pdf", year.InputFile("theses", "ion.pdf", ct)));
+await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
 
-using (var run = year.StartRun())
+await using (var run = await year.StartRun(ct))
 {
-    await run.ExecuteAll(pass =>
+    await run.ExecuteAll(new ExecuteAllOptions
     {
-        pass.Run(rules.Split, 10, ThesisJobs.Split);
-        pass.Run(rules.Classify, 100, ThesisJobs.Classify);
-        pass.Run(rules.Attribute, 10, ThesisJobs.Attribute);
+        Rules =
+        [
+            rules.Split.RunWith(ThesisJobs.Split, chunkSize: 10),
+            rules.Classify.RunWith(ThesisJobs.Classify, chunkSize: 100),
+            rules.Attribute.RunWith(ThesisJobs.Attribute, chunkSize: 10),
+        ],
     }, ct);
-    run.Finish();
+    await run.Finish(ct);
 }
 ```
 

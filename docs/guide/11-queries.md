@@ -4,24 +4,26 @@ Queries need no run and change nothing.
 
 ```csharp
 // Facts as they are now, not their old versions.
-foreach (var owner in year.Current<PageOwner>(o => o.Student == "Ion"))
+await foreach (var owner in year.QueryCurrent<PageOwner>(o => o.Student == "Ion", ct))
     Console.WriteLine($"{owner.Page.Pdf}, page {owner.Page.Number}");
 
 // Each job once, as it is now. Only the key of its anchor can be read from its inputs.
-foreach (var job in year.Jobs(rules.Classify, JobStates.Failed | JobStates.Blocked))
+await foreach (var job in year.QueryJobs(
+    rules.Classify, JobStates.Failed | JobStates.Blocked, ct))
     Console.WriteLine($"{job.Inputs.Page.Key}: {job.State}, {job.Reason}, {job.Error}");
 
 // The history of one job: every time it was tried.
-foreach (var attempt in year.Attempts(rules.Classify, new PageKey("ion.pdf", 2)))
+await foreach (var attempt in year.QueryAttempts(
+    rules.Classify, new PageKey("ion.pdf", 2), ct))
     Console.WriteLine($"{attempt.StartedAt}: {attempt.Result}, {attempt.Error}");
 ```
 
-- `Current` returns the version that counts now, which is a correction entered by hand if there is
-  one. Filters compare properties with constants, joined with `&&` and `||`.
+- `QueryCurrent` returns the version that counts now, which is a correction entered by hand if
+  there is one. Filters compare properties with constants, joined with `&&` and `||`.
 - Results come page by page and stay readable afterwards, even after the engine is closed. Only the
   inputs of a chunk stop working, when the chunk ends, so that a forgotten task cannot go on.
-- There are also queries for the runs of a partition, the attempts of a run and one attempt by its
-  id.
+- There are also `QueryRuns` and `QueryRunAttempts` for the runs of a partition and the attempts of
+  a run, and a query for one attempt by its id.
 
 ## Reports
 
@@ -29,10 +31,13 @@ These list things that may need attention. They are worked out when asked for, n
 
 | Report | Lists |
 | --- | --- |
-| Files | Files [changed or missing on disk](09-files.md) |
-| Drift | Manual entries whose [jobs now say something else](12-corrections.md), and [damaged](18-damaged-data.md) facts |
-| Manual entries | All facts entered by hand |
-| Collisions | Facts that [several jobs output](14-collisions.md) |
+| `QueryChangedFiles` | Files [changed or missing on disk](09-files.md) |
+| `QueryDrift` | Manual entries whose [jobs now say something else][12], and [damaged][18] facts |
+| `QueryManualEntries` | All facts entered by hand |
+| `QueryCollisions` | Facts that [several jobs output](14-collisions.md) |
+
+[12]: 12-corrections.md
+[18]: 18-damaged-data.md
 
 ## Why a job ran
 
@@ -85,7 +90,7 @@ graph LR
 ```
 
 ```csharp
-if (year.Lineage<PageOwner>(new PageKey("ion.pdf", 3)) is { } graph)
+if (await year.Lineage<PageOwner>(new PageKey("ion.pdf", 3), ct) is { } graph)
 {
     Console.WriteLine($"{graph.Start} is {graph.Start.As<PageOwner>().Student}'s");
 

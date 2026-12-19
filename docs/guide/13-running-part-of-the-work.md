@@ -6,12 +6,16 @@ A **closure** is everything reachable from some facts in one direction: downstre
 from them, or upstream, what they were made from. This runs only what `ion.pdf` affects:
 
 ```csharp
-await run.ExecuteAll(pass =>
+await run.ExecuteAll(new ExecuteAllOptions
 {
-    pass.Closure = Closure.Downstream<Pdf>("ion.pdf");   // draft name
-    pass.Run(rules.Split, 10, ThesisJobs.Split);
-    pass.Run(rules.Classify, 100, ThesisJobs.Classify);
-    pass.Run(rules.Attribute, 10, ThesisJobs.Attribute);
+    Rules =
+    [
+        rules.Split.RunWith(ThesisJobs.Split, chunkSize: 10),
+        rules.Classify.RunWith(ThesisJobs.Classify, chunkSize: 100),
+        rules.Attribute.RunWith(ThesisJobs.Attribute, chunkSize: 10),
+    ],
+    Closure = Closure.Downstream<Pdf>("ion.pdf"),
+    Progress = progress,
 }, ct);
 ```
 
@@ -30,22 +34,22 @@ A pass can also be limited to some rules.
 `ExecuteAll` uses only public calls. For another order, or one rule, write the loop:
 
 ```csharp
-using (var run = year.StartRun())
+await using (var run = await year.StartRun(ct))
 {
-    using var frontier = run.Frontier(rules.Classify, new FrontierOptions
+    await using var frontier = await run.Frontier(rules.Classify, new FrontierOptions
     {
         BlockingMode = BlockingMode.Possible,
         Closure = Closure.Downstream<Pdf>("ion.pdf"),
-    });
-    while (frontier.Claim(settings.ChunkSizes.Classify, ct) is { } chunk)
+    }, ct);
+    while (await frontier.Claim(settings.ChunkSizes.Classify, ct) is { } chunk)
     {
-        using (chunk)
+        await using (chunk)
         {
             await ThesisJobs.Classify(chunk, ct);
-            chunk.Finish();
+            await chunk.Finish(ct);
         }
     }
-    run.Finish();
+    await run.Finish(ct);
 }
 ```
 
@@ -53,7 +57,7 @@ The frontier is the list of jobs to run. It is read once, when it is opened. Eac
 jobs again and leaves out those that no longer need to run. Jobs that become stale later are found
 by the next frontier.
 
-`chunk.Finish()` saves the results. Without it, which is what happens when an exception escapes,
+`chunk.Finish(ct)` saves the results. Without it, which is what happens when an exception escapes,
 the results so far are still saved, and the remaining jobs are cancelled.
 
 Run rules in the order they depend on each other. A rule that comes too early finds its jobs blocked
@@ -91,8 +95,9 @@ another student.
 
 ## Progress
 
-`ExecuteAll` calls a handler at the start and end of each rule and chunk, with numbers for the run,
-the rule and the chunk. When a rule starts, its jobs are counted:
+`ExecuteAll` calls the `Progress` handler given in `ExecuteAllOptions` at the start and end of each
+rule and chunk, with numbers for the run, the rule and the chunk. When a rule starts, its jobs are
+counted:
 
 | Count | Meaning |
 | --- | --- |

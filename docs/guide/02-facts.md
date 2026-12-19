@@ -8,10 +8,10 @@ A fact is one piece of data with a kind and a key, such as the classification of
 Fact kinds are plain classes or structs. `[FactKey]` marks the properties that identify a fact.
 
 ```csharp
-[Fact] record Pdf([FactKey] string Path, FileContent File);
-[Fact] record Page([FactKey] PageKey Key, FileContent Image);
-[Fact] record Classification([FactKey] PageKey Page, DocType Type, string? Name);
-[Fact] record PageOwner([FactKey] PageKey Page, string Student);
+[FactKind] record Pdf([FactKey] string Path, FileContent File);
+[FactKind] record Page([FactKey] PageKey Key, FileContent Image);
+[FactKind] record Classification([FactKey] PageKey Page, DocType Type, string? Name);
+[FactKind] record PageOwner([FactKey] PageKey Page, string Student);
 
 record struct PageKey(string Pdf, int Number);
 enum DocType { Title = 1, Other = 2, Useless = 3 }
@@ -67,20 +67,28 @@ Facts from outside, such as files or settings, are **input facts**. The host rec
 
 ```csharp
 // Only what changed.
-year.Record(new Pdf("ion.pdf", year.InputFile("theses", "ion.pdf", ct)));
-year.Retract<Pdf>("old.pdf");
+await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
+await year.Retract<Pdf>("old.pdf", ct);
 
 // Everything in the folder: PDFs that are gone are retracted.
-year.Rescan(Directory.EnumerateFiles(scans, "*.pdf")
-    .Select(path => Path.GetFileName(path))
-    .Select(name => new Pdf(name, year.InputFile("theses", name, ct))));
+var pdfs = new List<Pdf>();
+foreach (var path in Directory.EnumerateFiles(scans, "*.pdf"))
+{
+    var name = Path.GetFileName(path);
+    pdfs.Add(new Pdf(name, await year.InputFile(rules.Theses, name, ct)));
+}
+await year.Rescan(pdfs, ct);
 ```
 
 Both ways lead to the same result. A rescan covers one fact kind in one partition, and also catches
 changes the host missed while it was not running.
 
-Each call is saved at once. If some of a source could not be read, record what was read instead of
-rescanning, since a rescan would retract the rest.
+A call with a kind and a key, such as `Retract<Pdf>("old.pdf", ct)`, checks the key's type when it
+runs. The compiler cannot.
+
+Each call is one transaction, and closing a partition saves nothing. `Record` also takes several
+facts of one kind and saves them together. If some of a source could not be read, record what was
+read instead of rescanning, since a rescan would retract the rest.
 
 A source without stable keys, such as rows of a workbook, needs the host to decide first which row
 continues which fact.

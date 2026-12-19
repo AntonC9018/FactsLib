@@ -16,5 +16,7 @@ always pass one explicitly, using `CancellationToken.None` only deliberately.
 
 - Missing cancellation propagation is a compile-time error, not a silent runtime bug.
 - Applies to all public and internal C# binding and storage interfaces.
+- Everything that touches the database or disk is async, with no synchronous version and no `Async`
+  suffix.
 
 Behaviour: [The C interface](../guide/21-c-interface.md).

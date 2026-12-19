@@ -35,9 +35,11 @@ choose.
 ## Finding collisions
 
 ```csharp
-foreach (var collision in year.Collisions<Title>())   // draft name
+await foreach (var collision in year.QueryCollisions<Title>(ct))
     Console.WriteLine($"{collision.Key}: {collision.Holder}, values differ: {collision.Differs}");
 ```
+
+`collision.Key` is an accessor from which only the key can be read.
 
 The report names the holder and the held-back candidates, and says whether their values differ and
 whether a manual entry covers them.

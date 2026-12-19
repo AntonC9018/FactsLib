@@ -37,24 +37,30 @@ The engine never runs your jobs or interprets your data.
 var facts = new FactsBuilder();
 var rules = new ThesisRules(facts);            // chapters 2 and 3
 
-using var engine = facts.Open("Data Source=theses.db");
+await using var engine = await facts.Open("Data Source=theses.db", ct);
 if (engine.NeedsMigration)
-    engine.Migrate();                          // creates the tables
+    await engine.Migrate(ct);                  // creates the tables
 
-using var year = engine.OpenPartition(
-    new Year(2026), PartitionMode.OpenOrCreate, folders => folders["theses"] = scans);
-
-year.Record(new Pdf("ion.pdf", year.InputFile("theses", "ion.pdf", ct)));
-
-using (var run = year.StartRun())
+await using var year = await engine.OpenPartition(new Year(2026), new PartitionOptions
 {
-    await run.ExecuteAll(pass =>               // chapter 4
+    Mode = PartitionMode.OpenOrCreate,
+    InputFolders = { [rules.Theses] = scans },
+}, ct);
+
+await year.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)), ct);
+
+await using (var run = await year.StartRun(ct))
+{
+    await run.ExecuteAll(new ExecuteAllOptions
     {
-        pass.Run(rules.Split, 10, ThesisJobs.Split);
-        pass.Run(rules.Classify, 100, ThesisJobs.Classify);
-        pass.Run(rules.Attribute, 10, ThesisJobs.Attribute);
-    }, ct);
-    run.Finish();
+        Rules =
+        [
+            rules.Split.RunWith(ThesisJobs.Split, chunkSize: 10),
+            rules.Classify.RunWith(ThesisJobs.Classify, chunkSize: 100),
+            rules.Attribute.RunWith(ThesisJobs.Attribute, chunkSize: 10),
+        ],
+    }, ct);                                    // chapter 4
+    await run.Finish(ct);
 }
 ```
 

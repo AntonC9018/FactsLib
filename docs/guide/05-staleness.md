@@ -10,7 +10,7 @@ By default a job depends on the whole fact. An input can name the properties tha
 ```csharp
 Attribute.LookupSet(i => i.Classifications)
     .Match(i => i.Pages)
-    .DependsOn(c => new { c.Type, c.Name })   // draft name
+    .DependsOn(c => new { c.Type, c.Name })
     .BlockedIfUnmatched();
 ```
 

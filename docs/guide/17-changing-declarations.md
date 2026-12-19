@@ -3,9 +3,9 @@
 The engine saves the declarations and compares them with the code's when it opens:
 
 ```csharp
-using var engine = facts.Open(connectionString);
+await using var engine = await facts.Open(connectionString, ct);
 if (engine.NeedsMigration)
-    engine.Migrate();
+    await engine.Migrate(ct);
 ```
 
 Until `Migrate` is called, every other call fails. It runs in one transaction and refuses to start

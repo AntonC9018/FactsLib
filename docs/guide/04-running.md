@@ -9,15 +9,20 @@ function for each chunk of jobs:
 record ThesisSettings(ChunkSizes ChunkSizes);
 record ChunkSizes(int Split, int Classify, int Attribute);
 
-using (var run = year.StartRun())
+await using (var run = await year.StartRun(ct))
 {
-    await run.ExecuteAll(pass =>
+    await run.ExecuteAll(new ExecuteAllOptions
     {
-        pass.Run(rules.Split, settings.ChunkSizes.Split, ThesisJobs.Split);
-        pass.Run(rules.Classify, settings.ChunkSizes.Classify, ThesisJobs.Classify);
-        pass.Run(rules.Attribute, settings.ChunkSizes.Attribute, ThesisJobs.Attribute);
+        Rules =
+        [
+            rules.Split.RunWith(ThesisJobs.Split, chunkSize: settings.ChunkSizes.Split),
+            rules.Classify.RunWith(
+                ThesisJobs.Classify, chunkSize: settings.ChunkSizes.Classify),
+            rules.Attribute.RunWith(
+                ThesisJobs.Attribute, chunkSize: settings.ChunkSizes.Attribute),
+        ],
     }, ct);
-    run.Finish();
+    await run.Finish(ct);
 }
 ```
 
@@ -40,11 +45,11 @@ public static Task Classify(Chunk<ClassifyInputs, Classification> chunk, Cancell
         {
             var page = job.Inputs.Page;
             var (type, name) = await Ocr.Classify(page.Image.OpenRead(), ct);
-            job.Complete(new Classification(page.Key.Value, type, name));
+            job.Complete(new Classification(page.Key.GetValue(), type, name));
         }
         catch (UnreadableImageException e)
         {
-            job.Fail(e.Message);
+            job.Fail(e);
         }
     });
 ```
@@ -53,7 +58,10 @@ public static Task Classify(Chunk<ClassifyInputs, Classification> chunk, Cancell
 - Catch only exceptions that concern one job. Any other one, such as when the OCR service is down,
   should escape: it ends the chunk, stops the pass and reaches the caller of `ExecuteAll`.
 - The first result or failure of a job is final. Recording one after the chunk ended is an error.
-- Each input is an accessor that reads from the engine's memory. `Value` makes a plain object.
+- Each input is an accessor that reads from the engine's memory. `GetValue()` makes a plain object.
+- `job.Inputs` is a generated view, not the `ClassifyInputs` record itself. The generator sees only
+  rules declared in the same project.
+- `job.Fail` takes an exception or a message.
 
 ## What happens in a chunk
 
@@ -105,8 +113,8 @@ it.
 A **run** is one pass over the work, and every claim belongs to one.
 
 - A partition has at most one open run. Starting another fails at once and names the open one.
-- `Finish` means the pass reached its end, even if jobs failed. Leaving the `using` without it means
-  the run was cancelled.
+- `Finish` means the pass reached its end, even if jobs failed. Leaving the `await using` without it
+  means the run was cancelled.
 - An open run holds a lock file that the operating system releases when the process dies. A run
   without an end whose lock is free was therefore interrupted. The database must be on a local
   disk.
@@ -115,7 +123,7 @@ A **run** is one pass over the work, and every claim belongs to one.
 ## Logging
 
 ```csharp
-using (logger.BeginScope(job.Attempt.LogScope))   // draft name: run id, attempt id, rule name
+using (logger.BeginScope(job.Attempt.LogScope))   // run id, attempt id, rule name
     logger.LogInformation("Reading the page");
 ```
 

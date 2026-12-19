@@ -4,8 +4,9 @@ Conditions can only compare properties. To search by something calculated, decla
 property:
 
 ```csharp
+// A property of the class. The engine calls the function, never the getter.
 var kind = facts.Kind<Classification>();
-kind.Computed<Slot?>("Slot", x => MapSlot(x.Type, x.Language), version: 1);
+kind.Computed(c => c.Slot, c => MapSlot(c.Type, c.Language), version: 1);
 
 static Slot? MapSlot(DocType type, Language language) => (type, language) switch
 {
@@ -17,11 +18,21 @@ static Slot? MapSlot(DocType type, Language language) => (type, language) switch
 
 ```csharp
 package.Lookup(i => i.TitlePage)
-    .Where((i, c) => Facts.Property<Slot?>(c, "Slot") == Slot.TitleRo);
+    .Where((i, c) => c.Slot == Slot.TitleRo);
+```
+
+Under a name alone, the id has the same type as for an ordinary property:
+
+```csharp
+PropertyId<Classification, Slot?> slot =
+    kind.Computed("Slot", c => MapSlot(c.Type, c.Language), version: 1);
+
+package.Lookup(i => i.TitlePage)
+    .Where((i, c) => Facts.GetProperty(c, slot) == Slot.TitleRo);
 ```
 
 Here `Classification` also has a `Language`. The value can be a property of the class, or exist only
-under its name, as here.
+under its name, as in the second form.
 
 - The function gets only properties of the same fact. A private property is passed as its hash.
 - It must always give the same result for the same arguments, and may run on several threads. The

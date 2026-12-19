@@ -3,8 +3,7 @@
 Every v1 feature, from the basics to the advanced parts. Each chapter builds on the ones before it.
 
 **Nothing here is built yet.** The guide describes how v1 will work and serves as its spec. The
-C# API is a draft: names marked `// draft name` have not been reviewed. The tables that show saved
-data are simplified, so their column names are only examples.
+tables that show saved data are simplified, so their column names are only examples.
 
 Basics:
 
@@ -39,7 +38,8 @@ Advanced:
 17. [Changing the declarations](17-changing-declarations.md): versions and migration
 18. [Damaged data](18-damaged-data.md): what is checked and how it recovers
 19. [Storage](19-storage.md): the SQLite tables
-20. [The C interface](21-c-interface.md): errors, handles and memory
+20. [Declaring by hand](20-declaring-by-hand.md): without the generator, or without classes
+21. [The C interface](21-c-interface.md): errors, handles and memory
 
 Words such as *fact*, *job* and *stale* have exact meanings, given in the
 [glossary](../../GLOSSARY.md). The reasons behind the design are in the [ADRs](../adr), and the C

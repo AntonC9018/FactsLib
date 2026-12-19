@@ -14,7 +14,7 @@ the engine does not crash, and does not delete results because one row is broken
 | On request | Everything |
 
 ```csharp
-foreach (var problem in engine.FullCheck(ct))
+await foreach (var problem in engine.FullCheck(ct))
     Console.WriteLine(problem);
 ```
 

@@ -6,8 +6,8 @@ OCR misread a name. The user types in the right one:
 
 ```csharp
 var page = new PageKey("ion.pdf", 1);
-year.Enter(new Classification(page, DocType.Title, "Ion"), note: "typo");
-year.Withdraw<Classification>(page);
+await year.AddManualEntry(new Classification(page, DocType.Title, "Ion"), note: "typo", ct);
+await year.WithdrawManualEntry<Classification>(page, ct);
 ```
 
 A **manual entry** counts instead of whatever jobs output for that fact, until it is withdrawn.
@@ -28,11 +28,11 @@ graph LR
   a user to remove a derived fact:
 
   ```csharp
-  year.EnterRetraction<Classification>(page, note: "junk");   // draft name
+  await year.AddManualRetraction<Classification>(page, note: "junk", ct);
   ```
 
 - Other jobs can anchor on a fact entered by hand.
-- Each call is saved at once. Entering again replaces the entry.
+- Each call is saved at once, and can take several facts. Entering again replaces the entry.
 - If the fact has a file, the engine copies it into a folder of its own.
 - The entry stays when its sources are gone. After the PDF is removed, the typed-in name and
   everything made from it remain until the user withdraws it.
@@ -51,7 +51,7 @@ entry. Entering the value again clears the report.
 Sometimes a result is poor although nothing failed:
 
 ```csharp
-year.RequestRerun(rules.Classify, new PageKey("ion.pdf", 2), note: "bad OCR");
+await year.RequestRerun(rules.Classify, new PageKey("ion.pdf", 2), note: "bad OCR", ct);
 ```
 
 The job is stale until an attempt claimed after the request is accepted. Its old result counts until

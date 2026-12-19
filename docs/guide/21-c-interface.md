@@ -18,7 +18,8 @@ if (status != FACTS_OK) {
 ```
 
 Every function returns 0 or an error code. A call checks all its arguments first, so one that fails
-changes nothing.
+changes nothing. C functions block their caller. C# runs them on a background thread, since SQLite
+has no async calls.
 
 ## Handles and objects
 
@@ -68,7 +69,8 @@ never appears in errors or logs.
 A source generator writes the properties of accessors and the code that passes facts to the
 engine. It needs C# 14.
 
-- `[Fact]` without a `[FactKey]`, and a fact property named `Value`, are build errors.
+- `[FactKind]` without a `[FactKey]` is a build error.
+- The generated code is `internal` when the fact is `internal`.
 - The generated code numbers the properties. The numbers are checked when the engine opens and never
   saved, so reordering properties is harmless.
 - Other languages and tools can find a property by its name.
@@ -79,7 +81,7 @@ engine. It needs C# 14.
 - `job.Inputs` and the results of queries do not copy the data. Each is an `Accessor<T>`: a
   reference to the C# object that owns the engine's memory, and the position of the value. Reading
   one value takes about 3 ns.
-- Text stays UTF-8 until `ToString`. `Value` builds the whole plain object.
+- Text stays UTF-8 until `ToString`. `GetValue()` builds the whole plain object.
 - The memory is freed once nothing refers to it, so an accessor can never read freed memory.
 - Ending a chunk makes its accessors throw.
 - Accessors compare by content, so they work as keys of a dictionary.

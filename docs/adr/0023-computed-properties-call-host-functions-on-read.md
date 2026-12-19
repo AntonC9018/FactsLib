@@ -27,9 +27,9 @@ the jobs whose answer changed.
 - Answering what is stale needs the host's functions registered, so ADR 0002's "never callbacks into
   host code" now excludes host functions only.
 - C# declares the call and its inputs explicitly, such as
-  `kind.Computed<Slot?>("Slot", x => MapDocumentSlot(x.Type, x.Language))`. The engine never calls
-  the record's getter. Extension properties cannot appear in expression trees (CS9296, checked on
-  .NET 10 and 11 RC1).
+  `kind.Computed("Slot", x => MapDocumentSlot(x.Type, x.Language), version: 1)`. A property of the
+  class may carry the value too, and the engine never calls its getter. Extension properties cannot
+  appear in expression trees (CS9296, checked on .NET 10 and 11 RC1).
 - A computed property has an implementation version the host raises when the function's body
   changes, and a declaration version that `Migrate` raises (ADR 0018).
 
