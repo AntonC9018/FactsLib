@@ -4,3 +4,4 @@ obj/
 TestResults/
 artifacts/
 *.user
+__pycache__/
