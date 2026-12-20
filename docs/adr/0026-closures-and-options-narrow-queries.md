@@ -23,7 +23,7 @@ the query returns, never what a job reads or whether it is blocked.
   each job read.
 - The `Possible` blocking modes extend `Current` to unfinished jobs, unless they are stuck behind a
   failure (ADR 0009). A rule can require a mode for one lookup (ADR 0028).
-- `ListCurrent` filters cross the ABI as a small data tree that lookups share, though lookups
+- `QueryCurrent` filters cross the ABI as a small data tree that lookups share, though lookups
   allow only "and" (ADR 0002). Each binding translates its own expressions and rejects what does
   not fit.
 - Drift records and manual entries narrow by fact kind only.

@@ -21,7 +21,7 @@ retracted.
 
 ## Consequences
 
-- Every read of current facts (lookups, anchor listing, `ListCurrent`, EF) goes through a view per
+- Every read of current facts (lookups, anchor listing, `QueryCurrent`, EF) goes through a view per
   derived kind that `Migrate` generates. It joins up the anchor chain with a fixed maximum depth
   taken from the kind graph, and picks one version per fact (ADR 0025).
 - Host reactions to retired outputs are not in v1. An engine-internal record of them is a possible

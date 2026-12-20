@@ -30,7 +30,8 @@ wrong.
 - Size and modification time only let the helper skip hashing. Staleness is decided by the hash
   (ADR 0003). The helper can be told to re-hash everything, as a full rescan used as a consistency
   check (ADR 0004) must.
-- The helpers are conveniences. A host may fill in the value itself, using the streaming hasher
-  (ADR 0005).
+- In C the helpers are conveniences: a host may fill in the value itself, using the streaming hasher
+  (ADR 0005). In C# a `FileContent` comes only from the helpers or from a saved fact, so its hash
+  always comes from a real file.
 
 Behaviour: [Files](../guide/09-files.md), [Publishing](../guide/10-publishing.md).

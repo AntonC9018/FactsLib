@@ -4,29 +4,34 @@ status: accepted
 
 # Text is read in place as UTF-8
 
-In C#, a `string` property of a fact reads as `Utf8Text` and a `byte[]` property as `Bytes`. Both
-are ordinary structs that say where the value is in the engine's memory, like an accessor. Nothing
-is copied or converted until the host asks, with `ToString()` or `GetValue()`. `Span` gives the
-engine's own bytes.
+In C#, a property is declared with its plain type, such as `AddProperty<string>` or
+`AddProperty<byte[]>`, and read in place through `Accessor<T>`. It is an ordinary struct that says
+where the value is in the engine's memory. Nothing is copied or converted until the host asks, with
+`GetValue()` or `ToString()`. `Utf8` gives the engine's own bytes of a text, and `Span` those of a
+`byte[]`. Generated members give numbers and other small values as themselves, and text, bytes,
+files and records as accessors.
 
 ## Considered Options
 
 - **Return a `string`**: converts every value that is read, without the host asking for it.
-- **Copy the text of each chunk into .NET memory**: makes `Span` safe forever, but copies text that
+- **Copy the text of each chunk into .NET memory**: makes spans safe forever, but copies text that
   may never be read.
-- **Make `Utf8Text` a `ref struct`**: `Utf8Text?` is not allowed, and `name is { }` is then true
-  even when the name is missing. Expression trees cannot hold one, so conditions could not read a
-  text property by its id.
-- **Let `Facts.GetProperty` return a `string` in conditions only**: the same id would give two
-  types. Comparing a `Utf8Text` with a `string` makes it unnecessary.
+- **Separate types for text and bytes, such as `Utf8Text`**: `AddProperty<string>` then had to be
+  refused, so that the declared type was the type read, and optional text needed its own method. One
+  generic accessor works the same way for every type.
+- **Make the accessor a `ref struct`**: `Accessor<string>?` is not allowed, and `name is { }` is
+  then true even when the name is missing. It also could not be kept in a field or a list.
 
 ## Consequences
 
-- A `Utf8Text` throws once its chunk has ended. A `Span` taken before is not checked, so the host
+- An `Accessor<T>` throws once its chunk has ended. A span taken before is not checked, so the host
   must not use it after that. This is the only way to read freed memory from C#.
-- The type given to `AddProperty<T>` is the type that is read. `string` does not compile there.
-- `Set` and comparisons take strings and spans directly, so there is no implicit conversion from
-  `string`, which would hide a copy.
+- `GetValue` returns the declared type and `GetAccessor` reads it in place. Optional properties have
+  their own id, `OptionalPropertyId<T>`, so optional text works like an optional number.
+- `Set` and `EqualTo` take strings and spans directly, so there is no implicit conversion from
+  `string`, which would hide a copy. Accessors have no `==` with a value.
+- Conditions written as lambdas use the fact class, so they compare plain values. The engine
+  translates them and copies nothing.
 - Fact classes keep `string` and `byte[]`, since the object from `GetValue()` outlives the chunk.
 
 Behaviour: [The C interface](../guide/21-c-interface.md),
