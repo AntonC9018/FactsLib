@@ -13,7 +13,9 @@ is generated.
 Show the owner the public Rust, C and C# interface of a module, and wait for approval before writing
 any of it. Keep everything else private.
 
-Never make something public only for tests, whether they are ours or a host's.
+Never make a constructor or method public only so that tests can create or mock something. Keep it
+internal, or put it in a test package. An option that changes how the engine runs, such as the
+shuffle seed, may be public even if it is mostly for tests.
 
 ## Rust
 
