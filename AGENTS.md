@@ -13,6 +13,8 @@ is generated.
 Show the owner the public Rust, C and C# interface of a module, and wait for approval before writing
 any of it. Keep everything else private.
 
+Never make something public only for tests, whether they are ours or a host's.
+
 ## Rust
 
 - The owner is new to Rust. Prefer simple code.

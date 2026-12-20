@@ -97,7 +97,6 @@ engine. It needs C# 14.
 - The generated code numbers the properties. The numbers are checked when the engine opens and never
   saved, so reordering properties is harmless.
 - Other languages and tools can find a property by its name.
-- A helper makes accessors from plain objects, so that job code can be tested without the engine.
 
 ## Memory in C#
 
