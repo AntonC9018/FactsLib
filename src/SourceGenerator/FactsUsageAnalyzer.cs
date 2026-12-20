@@ -91,8 +91,9 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             : invocation.Syntax.GetLocation();
 
         string displayName = TypeClassification.GetShortTypeName(factType);
+        ITypeSymbol underlying = TypeClassification.UnwrapNullableType(factType).Underlying;
 
-        if (TypeClassification.IsUntypedFact(factType))
+        if (TypeClassification.IsUntypedFact(underlying))
         {
             if (method.Name is "Rescan" or "RecordRange")
             {
@@ -105,7 +106,7 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (TypeClassification.IsAccessorType(factType))
+        if (TypeClassification.IsAccessorType(underlying))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 FactsDiagnostics.AccessorPassedAsFact,
@@ -114,7 +115,7 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (TypeClassification.ImplementsIFactKey(factType))
+        if (TypeClassification.ImplementsIFactKey(underlying))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 FactsDiagnostics.FactKeyPassedAsFact,
@@ -123,16 +124,19 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (method.Name == "Record" && TypeClassification.IsCollectionType(factType))
+        if (TypeClassification.IsCollectionType(underlying))
         {
+            DiagnosticDescriptor descriptor = method.Name == "Record"
+                ? FactsDiagnostics.CollectionPassedToRecord
+                : FactsDiagnostics.NotAFactKind;
             context.ReportDiagnostic(Diagnostic.Create(
-                FactsDiagnostics.CollectionPassedToRecord,
+                descriptor,
                 location,
                 displayName));
             return;
         }
 
-        if (TypeClassification.IsKnownNonFactType(factType))
+        if (TypeClassification.IsKnownNonFactType(underlying))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 FactsDiagnostics.NotAFactKind,

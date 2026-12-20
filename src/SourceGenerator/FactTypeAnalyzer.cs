@@ -109,6 +109,11 @@ internal static class FactTypeAnalyzer
             return null;
         }
 
+        if (build.Model.Leaves.Any(static l => l.IsOptional || l.GlobalTypeName == "global::FactsLib.FileContent"))
+        {
+            return null;
+        }
+
         ImmutableArray<LeafPropertyModel> keyLeaves = build.Model.Leaves
             .Select(static l => l with
             {

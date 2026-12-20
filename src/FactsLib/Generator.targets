@@ -14,9 +14,16 @@
 
   <Target Name="AddGeneratorPackageFiles">
     <MSBuild
+      Condition="'$(NoBuild)' != 'true'"
+      Projects="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
+      Targets="Build"
+      Properties="Configuration=$(Configuration)"
+      RemoveProperties="TargetFramework;TargetFrameworks" />
+    <MSBuild
       Projects="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
       Targets="GetGeneratorPackageFiles"
-      Properties="Configuration=$(Configuration)">
+      Properties="Configuration=$(Configuration)"
+      RemoveProperties="TargetFramework;TargetFrameworks">
       <Output TaskParameter="TargetOutputs" ItemName="_GeneratorPackageFile" />
     </MSBuild>
     <ItemGroup>
