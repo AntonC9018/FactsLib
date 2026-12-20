@@ -1,0 +1,15 @@
+Required text set to null|pages.AddProperty<string>("Name"); p1.Set(required, null);
+Text property given a number|p1.Set(required, 5);
+Optional int read as int|int n = a.GetValue(count);
+Optional property in a key|key.Set(scanner, "x");
+Optional property read as required|string s = a.GetValue(name);
+Save without a token|changes.Save();
+Rescan of untyped facts without a kind|changes.Rescan(new List<Fact>());
+Retract by a bare value|changes.Retract("old.pdf");
+Partition key passed to Retract|changes.Retract(batches.NewKey());
+Mixed kinds in one Retract|changes.Retract(Pdf.NewKey("a"), Page.NewKey(new PageKey("a", 1)));
+Wrong partition key type|engine.OpenPartition(years, "2026", options, ct);
+Fact key passed to OpenPartition|engine.OpenPartition(Pdf.NewKey("a"), options, ct);
+Property of another kind|pdfFact.Set(dpi, 1);
+File compared by content|year.QueryCurrent(kind, image.EqualTo(file), ct);
+Constructing FileContent|var f = new FileContent();

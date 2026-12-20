@@ -1,0 +1,12 @@
+CS0453|page.AddProperty<string>("x");
+CS0453|page.AddProperty<FileContent>("x");
+CS1501 CS7036|changes.Save();
+CS0619|changes.Rescan(new List<Fact>());
+CS0315 CS0311|changes.Retract("old.pdf");
+CS0315 CS0311|changes.Retract(batches.NewKey());
+CS0411|changes.Retract(Pdf.NewKey("a"), Page.NewKey(new PageKey("a", 1)));
+CS0411 CS1503|_ = engine.OpenPartition(years, "2026", options, ct);
+CS1503 CS0411 CS1501|_ = engine.OpenPartition(page.NewKey(), options, ct);
+CS1503 CS0411 CS7036 CS1501|_ = engine.OpenPartition(new Year(2026), options, ct);
+CS1503 CS1929 CS0411|pages.NewFact(null!).Set(number, 1);
+CS0122 CS1729|_ = new FileContent();
