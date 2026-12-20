@@ -1,0 +1,28 @@
+<Project>
+  <!-- Builds the source generator and analyzer, and packs them under analyzers/dotnet/cs. -->
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddGeneratorPackageFiles</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference
+      Include="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all" />
+  </ItemGroup>
+
+  <Target Name="AddGeneratorPackageFiles">
+    <MSBuild
+      Projects="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
+      Targets="GetGeneratorPackageFiles"
+      Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_GeneratorPackageFile" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_GeneratorPackageFile)">
+        <PackagePath>analyzers/dotnet/cs</PackagePath>
+      </TfmSpecificPackageFile>
+    </ItemGroup>
+  </Target>
+</Project>

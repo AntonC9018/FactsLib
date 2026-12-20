@@ -13,4 +13,5 @@
   </ItemGroup>
 
   <Import Project="Engine.targets" />
+  <Import Project="Generator.targets" />
 </Project>
