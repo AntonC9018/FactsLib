@@ -1,0 +1,14 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../../'))" />
+
+  <!-- In the repository the consumers use the project, so that the IDE and CodingRules see them.
+       The package tests copy only a consumer's own folder, so there it uses the package. -->
+  <PropertyGroup>
+    <UsesFactsLibProject>true</UsesFactsLibProject>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(RepositoryRoot)src/FactsLib/FactsLib.csproj" />
+  </ItemGroup>
+</Project>

@@ -11,6 +11,7 @@
     in
     {
       devShells.${system}.default = pkgs.mkShell {
+        RUST_LIB_SRC = pkgs.rustPlatform.rustLibSrc;
         packages = [
           pkgs.cargo
           pkgs.clippy
@@ -19,8 +20,11 @@
           pkgs.rustfmt
           pkgs.rust-cbindgen
           pkgs.cargo-nextest
+          pkgs.cargo-about
           pkgs.cargo-deny
           pkgs.dotnetCorePackages.sdk_10_0
+          pkgs.actionlint
+          pkgs.python3
         ];
       };
     };

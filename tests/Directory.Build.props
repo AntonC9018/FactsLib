@@ -9,6 +9,6 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <Using Include="Xunit" />
-    <ProjectReference Include="$(MSBuildThisFileDirectory)../src/FactsLib/FactsLib.csproj" />
+    <ProjectReference Include="$(RepositoryRoot)src/FactsLib/FactsLib.csproj" />
   </ItemGroup>
 </Project>

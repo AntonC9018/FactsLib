@@ -1,0 +1,4 @@
+# For rustup, which CI uses. The dev shell brings its own Rust, and check.sh compares the two.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"

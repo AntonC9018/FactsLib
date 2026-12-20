@@ -1,10 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <Description>An embeddable incremental computation engine on SQLite.</Description>
     <!-- Calls the C functions. No other project may. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <!-- Visual Studio would not notice changes to the Rust code. -->
-    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
 
   <ItemGroup>
@@ -14,27 +12,5 @@
     <InternalsVisibleTo Include="FactsLib.OldSqlite.Tests" />
   </ItemGroup>
 
-  <PropertyGroup>
-    <RepositoryRoot>$(MSBuildThisFileDirectory)../../</RepositoryRoot>
-    <CargoProfile Condition="'$(Configuration)' == 'Release'">release</CargoProfile>
-    <CargoProfile Condition="'$(Configuration)' != 'Release'">dev</CargoProfile>
-    <CargoOutput Condition="'$(Configuration)' == 'Release'">release</CargoOutput>
-    <CargoOutput Condition="'$(Configuration)' != 'Release'">debug</CargoOutput>
-    <EngineFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">facts.dll</EngineFile>
-    <EngineFile Condition="$([MSBuild]::IsOSPlatform('Linux'))">libfacts.so</EngineFile>
-  </PropertyGroup>
-
-  <!-- Cargo finds out by itself whether there is anything to do. -->
-  <Target Name="BuildEngine" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Error Condition="'$(EngineFile)' == ''" Text="The engine does not support this operating system." />
-    <Exec
-      Command="cargo build --locked --package facts-ffi --profile $(CargoProfile) --target-dir target"
-      WorkingDirectory="$(RepositoryRoot)" />
-    <ItemGroup>
-      <Content
-        Include="$(RepositoryRoot)target/$(CARGO_BUILD_TARGET)/$(CargoOutput)/$(EngineFile)"
-        Link="$(EngineFile)"
-        CopyToOutputDirectory="PreserveNewest" />
-    </ItemGroup>
-  </Target>
+  <Import Project="Engine.targets" />
 </Project>
