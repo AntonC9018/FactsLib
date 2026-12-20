@@ -12,6 +12,19 @@ internal static class Engine
     private static readonly Lock Gate = new();
     private static bool _sqliteConnected;
 
+    internal static void EnsureSqliteConnected()
+    {
+        var code = NativeMethods.SqliteInfo(out var source, out _, out var error);
+        if (code != FactsErrorCode.Ok)
+        {
+            throw error.ToException(code);
+        }
+        if (source == SqliteSource.None)
+        {
+            ConnectSqlite();
+        }
+    }
+
     internal static void ConnectSqlite()
     {
         lock (Gate)

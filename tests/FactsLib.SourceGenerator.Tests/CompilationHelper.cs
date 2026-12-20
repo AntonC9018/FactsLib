@@ -19,16 +19,8 @@ internal static class CompilationHelper
         global using System.Linq;
         global using System.Threading;
         global using System.Threading.Tasks;
-
-        namespace CodingRules
-        {
-            [AttributeUsage(AttributeTargets.Struct | AttributeTargets.Class)]
-            internal sealed class ConfigurationBuilderAttribute : Attribute;
-        }
         """;
 
-    private static readonly Lazy<string> DraftLibSource = new(() => ReadRepoFile("docs/api/draft/lib/Lib.cs"));
-    private static readonly Lazy<string> DraftShapeSource = new(() => ReadRepoFile("docs/api/draft/lib/Shape.cs"));
     private static readonly Lazy<ImmutableArray<MetadataReference>> BaseReferences = new(CreateBaseReferences);
 
     public static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default
@@ -56,8 +48,6 @@ internal static class CompilationHelper
         var trees = new List<SyntaxTree>
         {
             CSharpSyntaxTree.ParseText(text: GlobalUsingsAndStubs, options: ParseOptions, path: "GlobalStubs.cs"),
-            CSharpSyntaxTree.ParseText(text: DraftLibSource.Value, options: ParseOptions, path: "Lib.cs"),
-            CSharpSyntaxTree.ParseText(text: DraftShapeSource.Value, options: ParseOptions, path: "Shape.cs"),
         };
 
         for (int i = 0; i < sources.Length; i++)
@@ -122,6 +112,7 @@ internal static class CompilationHelper
         return trustedAssemblies
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Select(static path => (MetadataReference) MetadataReference.CreateFromFile(path))
+            .Append(MetadataReference.CreateFromFile(typeof(FactsBuilder).Assembly.Location))
             .ToImmutableArray();
     }
 }

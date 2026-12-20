@@ -3,6 +3,7 @@
     <PackageReference Include="Anton.SourceGeneration" Version="1.0.0" />
     <PackageReference Include="Anton.Utils.Shared" Version="1.0.1" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <ProjectReference Include="$(RepositoryRoot)src/FactsLib/FactsLib.csproj" />
     <ProjectReference Include="$(RepositoryRoot)src/SourceGenerator/FactsLib.SourceGenerator.csproj" />
     <ProjectReference Include="$(RepositoryRoot)src/Shared/FactsLib.Shared.csproj" />
   </ItemGroup>
