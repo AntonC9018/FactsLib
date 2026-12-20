@@ -160,6 +160,9 @@ static class Use
         using ChangeSet changes = year.NewChangeSet();
         changes.Record(fact);
         changes.RecordRange([fact, fact]);
+        Fact[] factArray = [fact];
+        changes.RecordRange(factArray);
+        changes.RecordRange(new List<Fact> { fact });
         changes.Rescan(page, []);
         FactKeyBuilder key = page.NewKey()
             .Set(pdf, "ion.pdf")
@@ -167,6 +170,8 @@ static class Use
         changes.Retract(key);
         var keys = new List<FactKey> { key };
         changes.RetractRange(keys);
+        FactKey[] keyArray = [key];
+        changes.RetractRange(keyArray);
         await changes.Save(ct);
 
         Filter titled = type.EqualTo(DocType.Title) & name.EqualTo("Ion");
