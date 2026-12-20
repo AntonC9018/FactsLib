@@ -47,7 +47,7 @@ static class Use
         FileContent file = await year.InputFile(theses, "ion.pdf", ct);
         using ChangeSet changes = year.NewChangeSet();
         changes.Record(new Pdf("ion.pdf", file), note: "first scan");
-        changes.Record(new List<Pdf>());
+        changes.RecordRange(new List<Pdf>());
         changes.Rescan(new List<Pdf>());
 
         var ion = new Page(new PageKey("ion.pdf", 1), file);
@@ -55,7 +55,7 @@ static class Use
             .Set(scanner, "Canon")
             .Set(dpi, 300);
         changes.Record(page.Set(scanner, null));
-        changes.Record(new List<Fact<Page>> { page });
+        changes.RecordRange(new List<Fact<Page>> { page });
 
         // Retracting
         changes.Retract(Pdf.NewKey("old.pdf"));
@@ -159,7 +159,7 @@ static class Use
 
         using ChangeSet changes = year.NewChangeSet();
         changes.Record(fact);
-        changes.Record([fact, fact]);
+        changes.RecordRange([fact, fact]);
         changes.Rescan(page, []);
         FactKeyBuilder key = page.NewKey()
             .Set(pdf, "ion.pdf")

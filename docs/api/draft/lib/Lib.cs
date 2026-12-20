@@ -551,20 +551,16 @@ public sealed class ChangeSet : IDisposable
 {
     internal ChangeSet() { }
     // The generator's analyzer refuses what is never a fact, judging by the argument's own type:
-    // a string (which would bind as IEnumerable<char>), a number, an accessor, Fact or a key, with
-    // a message that says what to pass instead. A kind declared by AddKind<TFact> without
-    // [FactKind], or a TFact that is the caller's type parameter, is checked when Record is called:
-    // a type that is not a declared kind throws.
+    // a string, a number, a collection, an accessor, Fact or a key, with a message that says what
+    // to pass instead, such as RecordRange for a collection. A kind declared by AddKind<TFact>
+    // without [FactKind], or a TFact that is the caller's type parameter, is checked when Record
+    // is called: a type that is not a declared kind throws.
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull { }
     public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull { }
     public void Record(Fact fact, string? note = null) { }
-    // Without the priority, a list would bind as one fact: Record<List<Pdf>>(TFact).
-    [OverloadResolutionPriority(1)]
-    public void Record<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(1)]
-    public void Record<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(1)]
-    public void Record(IEnumerable<Fact> facts, string? note = null) { }
+    public void RecordRange<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
+    public void RecordRange<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
+    public void RecordRange(IEnumerable<Fact> facts, string? note = null) { }
     public void Rescan<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
     public void Rescan<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
     public void Rescan(FactKind kind, IEnumerable<Fact> facts, string? note = null) { }
