@@ -78,7 +78,7 @@ static class Use
             Accessor<string> pdf = p.Key.Pdf;
             int number = p.Key.Number;
             int resolution = p.GetValue(dpi);
-            if (pdf == "ion.pdf" && p.GetAccessor(scanner) is { } text)
+            if (p.GetAccessor(scanner) is { } text)
             {
                 Accessor<string> imagePath = p.Image.Path;
                 Console.WriteLine($"{pdf} {number} {text} {resolution} {imagePath}");
@@ -98,13 +98,14 @@ static class Use
             changes.Retract(Pdf.NewKey(p.Path));
         }
 
-        await foreach (Accessor<Classification> c in year.QueryCurrent<Classification>(ct))
+        Filter<Page> canon = scanner.EqualTo("Canon") | scanner.IsMissing();
+        await foreach (Accessor<Page> p in year.QueryCurrent(canon & dpi.EqualTo(300), ct))
         {
-            if (c.Name == "Ion")
-            {
-                Console.WriteLine(c);
-            }
+            Console.WriteLine(p);
+        }
 
+        await foreach (Accessor<Classification> c in year.QueryAllCurrent<Classification>(ct))
+        {
             if (c.Name == null && c.Count > 2 && c.Type == DocType.Title)
             {
                 Console.WriteLine(c);

@@ -85,11 +85,18 @@ public readonly record struct OptionalPropertyId<TFact, T> where TFact : notnull
     public static implicit operator PropertyId(OptionalPropertyId<TFact, T> property) => throw null!;
 }
 
-// Filters by id, for kinds without a class. Kinds with a class are filtered by a lambda.
+// Filters by id, for kinds without a class.
 public readonly struct Filter
 {
     public static Filter operator &(Filter left, Filter right) => throw null!;
     public static Filter operator |(Filter left, Filter right) => throw null!;
+}
+
+// Built from the ids of properties added to a kind with a class, such as one it does not have.
+public readonly struct Filter<TFact> where TFact : notnull
+{
+    public static Filter<TFact> operator &(Filter<TFact> left, Filter<TFact> right) => throw null!;
+    public static Filter<TFact> operator |(Filter<TFact> left, Filter<TFact> right) => throw null!;
 }
 
 [EditorBrowsable(EditorBrowsableState.Never)]
@@ -127,6 +134,56 @@ public static class Filters
     extension(OptionalPropertyId<byte[]> property)
     {
         public Filter EqualTo(ReadOnlySpan<byte> value) => throw null!;
+    }
+
+    extension<TFact, T>(PropertyId<TFact, T> property) where TFact : notnull where T : notnull
+    {
+        public Filter<TFact> EqualTo(T value) => throw null!;
+        public Filter<TFact> EqualTo(Accessor<T> value) => throw null!;
+    }
+
+    extension<TFact, T>(OptionalPropertyId<TFact, T> property) where TFact : notnull where T : notnull
+    {
+        public Filter<TFact> EqualTo(T value) => throw null!;
+        public Filter<TFact> EqualTo(Accessor<T> value) => throw null!;
+        public Filter<TFact> IsMissing() => throw null!;
+    }
+
+    extension<TFact>(PropertyId<TFact, string> property) where TFact : notnull
+    {
+        public Filter<TFact> EqualTo(ReadOnlySpan<char> value) => throw null!;
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8) => throw null!;
+    }
+
+    extension<TFact>(OptionalPropertyId<TFact, string> property) where TFact : notnull
+    {
+        public Filter<TFact> EqualTo(ReadOnlySpan<char> value) => throw null!;
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8) => throw null!;
+    }
+
+    extension<TFact>(PropertyId<TFact, byte[]> property) where TFact : notnull
+    {
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> value) => throw null!;
+    }
+
+    extension<TFact>(OptionalPropertyId<TFact, byte[]> property) where TFact : notnull
+    {
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> value) => throw null!;
+    }
+
+    // Files are compared by their hash.
+    extension<TFact>(PropertyId<TFact, FileContent> property) where TFact : notnull
+    {
+        public Filter<TFact> EqualTo(Hash<byte[]> hash) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter<TFact> EqualTo(FileContent file) => throw null!;
+    }
+
+    extension<TFact>(OptionalPropertyId<TFact, FileContent> property) where TFact : notnull
+    {
+        public Filter<TFact> EqualTo(Hash<byte[]> hash) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter<TFact> EqualTo(FileContent file) => throw null!;
     }
 
     // Files are compared by their hash.
@@ -360,19 +417,6 @@ public static class TextAccessors
     extension(Accessor<string> text)
     {
         public ReadOnlySpan<byte> Utf8 => throw null!;
-        public static bool operator ==(Accessor<string> left, string? right) => throw null!;
-        public static bool operator !=(Accessor<string> left, string? right) => throw null!;
-        public static bool operator ==(string? left, Accessor<string> right) => throw null!;
-        public static bool operator !=(string? left, Accessor<string> right) => throw null!;
-    }
-
-    // A missing optional text equals only null.
-    extension(Accessor<string>? text)
-    {
-        public static bool operator ==(Accessor<string>? left, string? right) => throw null!;
-        public static bool operator !=(Accessor<string>? left, string? right) => throw null!;
-        public static bool operator ==(string? left, Accessor<string>? right) => throw null!;
-        public static bool operator !=(string? left, Accessor<string>? right) => throw null!;
     }
 }
 
@@ -474,11 +518,17 @@ public sealed class Partition : IAsyncDisposable
     internal Partition() { }
     public ChangeSet NewChangeSet() => throw null!;
     public Task<FileContent> InputFile(InputFolder folder, string path, CancellationToken ct) => throw null!;
-    public IAsyncEnumerable<Accessor<TFact>> QueryCurrent<TFact>(CancellationToken ct) where TFact : notnull
+    public IAsyncEnumerable<Accessor<TFact>> QueryAllCurrent<TFact>(CancellationToken ct) where TFact : notnull
         => throw null!;
+
+    // A filter is either a lambda or built from property ids; both are wanted.
+#pragma warning disable CR1001
+    public IAsyncEnumerable<Accessor<TFact>> QueryCurrent<TFact>(Filter<TFact> filter, CancellationToken ct)
+        where TFact : notnull => throw null!;
     public IAsyncEnumerable<Accessor<TFact>> QueryCurrent<TFact>(
         Expression<Func<TFact, bool>> filter, CancellationToken ct) where TFact : notnull => throw null!;
-    public IAsyncEnumerable<Accessor> QueryCurrent(FactKind kind, CancellationToken ct) => throw null!;
+#pragma warning restore CR1001
+    public IAsyncEnumerable<Accessor> QueryAllCurrent(FactKind kind, CancellationToken ct) => throw null!;
     public IAsyncEnumerable<Accessor> QueryCurrent(FactKind kind, Filter filter, CancellationToken ct)
         => throw null!;
     public ValueTask DisposeAsync() => throw null!;
@@ -487,7 +537,8 @@ public sealed class Partition : IAsyncDisposable
 public readonly record struct ChangeCounts(int Added, int Changed, int Retracted, int Unchanged);
 
 // Collects changes; Save writes them in one transaction.
-[CodingRules.ConfigurationBuilder]
+// Each overload takes the same thing in a different form, so CR1001 does not apply.
+#pragma warning disable CR1001
 public sealed class ChangeSet : IDisposable
 {
     internal ChangeSet() { }
@@ -505,6 +556,7 @@ public sealed class ChangeSet : IDisposable
     public Task<ChangeCounts> Save(CancellationToken ct) => throw null!;
     public void Dispose() { }
 }
+#pragma warning restore CR1001
 
 public sealed class PartitionNotFoundException : FactsException
 {
