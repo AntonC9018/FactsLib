@@ -45,7 +45,7 @@ typedef struct { uint64_t id; } FactsAttemptId;
 
 /* Objects the caller frees. */
 typedef struct FactsSchema FactsSchema;   /* declarations */
-typedef struct FactsRows FactsRows;       /* facts or keys going in */
+typedef struct FactsBatch FactsBatch;       /* facts or keys going in */
 typedef struct FactsData FactsData;       /* facts coming out */
 typedef struct FactsOptions FactsOptions; /* what a frontier or jobs query returns */
 typedef struct FactsFilter FactsFilter;
@@ -96,23 +96,24 @@ FactsErrorCode facts_input_row(const FactsData *data, uint32_t job, uint32_t inp
 
 /* ---- Passing facts or keys in ---- */
 
-FactsErrorCode facts_rows_create(FactsEngine engine, FactsRows **rows, FactsError *error);
+FactsErrorCode facts_batch_create(FactsEngine engine, FactsBatch **batch, FactsError *error);
 /* Starts a row. The setters copy a value into the last one, and what is not set is missing. Where a
  * function takes keys, only the key properties are set. */
-FactsErrorCode facts_rows_add(FactsRows *rows, uint32_t kind);
-FactsErrorCode facts_rows_set_integer(FactsRows *rows, uint32_t property, int64_t value);
-FactsErrorCode facts_rows_set_timestamp(FactsRows *rows, uint32_t property, FactsTimestamp value);
-FactsErrorCode facts_rows_set_text(FactsRows *rows, uint32_t property, FactsText value);
-FactsErrorCode facts_rows_set_hash(FactsRows *rows, uint32_t property, const FactsHash *value);
-FactsErrorCode facts_rows_set_fingerprint(FactsRows *rows, uint32_t property, FactsText value);
+FactsErrorCode facts_batch_add(FactsBatch *batch, uint32_t kind);
+FactsErrorCode facts_batch_set_integer(FactsBatch *batch, uint32_t property, int64_t value);
+FactsErrorCode facts_batch_set_timestamp(FactsBatch *batch, uint32_t property,
+                                         FactsTimestamp value);
+FactsErrorCode facts_batch_set_text(FactsBatch *batch, uint32_t property, FactsText value);
+FactsErrorCode facts_batch_set_hash(FactsBatch *batch, uint32_t property, const FactsHash *value);
+FactsErrorCode facts_batch_set_fingerprint(FactsBatch *batch, uint32_t property, FactsText value);
 /* `folder` names an input folder, or is empty for a file the job wrote. */
-FactsErrorCode facts_rows_set_file(FactsRows *rows, uint32_t property, FactsText folder,
+FactsErrorCode facts_batch_set_file(FactsBatch *batch, uint32_t property, FactsText folder,
                                    FactsText path, const FactsFile *file);
 /* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
-FactsErrorCode facts_rows_set_file_copy(FactsRows *rows, uint32_t property, FactsText name,
+FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, uint32_t property, FactsText name,
                                         FactsText source_path);
-void facts_rows_clear(FactsRows *rows);
-void facts_rows_free(FactsRows *rows);
+void facts_batch_clear(FactsBatch *batch);
+void facts_batch_free(FactsBatch *batch);
 
 /* ---- Declarations ---- */
 
@@ -259,7 +260,7 @@ typedef enum {
 } FactsPartitionMode;
 
 /* `key` has one row of FACTS_PARTITION_KEY. `folders` locates the input folders in schema order. */
-FactsErrorCode facts_partition_open(FactsEngine engine, const FactsRows *key,
+FactsErrorCode facts_partition_open(FactsEngine engine, const FactsBatch *key,
                                     FactsPartitionMode mode, const FactsText *folders,
                                     uint32_t folder_count, FactsPartition *partition,
                                     FactsError *error);
@@ -271,21 +272,21 @@ FactsErrorCode facts_partition_close(FactsPartition partition, FactsError *error
  * apply in order: of several to one fact, the last counts. `note` may be empty. */
 FactsErrorCode facts_change_set_create(FactsPartition partition, FactsChangeSet **changes,
                                        FactsError *error);
-FactsErrorCode facts_change_set_record(FactsChangeSet *changes, const FactsRows *facts,
+FactsErrorCode facts_change_set_record(FactsChangeSet *changes, const FactsBatch *facts,
                                        FactsText note, FactsError *error);
 /* For derived facts, this is a manual entry without content. */
-FactsErrorCode facts_change_set_retract(FactsChangeSet *changes, const FactsRows *keys,
+FactsErrorCode facts_change_set_retract(FactsChangeSet *changes, const FactsBatch *keys,
                                         FactsText note, FactsError *error);
 /* `facts` holds every input fact of the kind: keys it omits are retracted. */
 FactsErrorCode facts_change_set_rescan(FactsChangeSet *changes, uint32_t kind,
-                                       const FactsRows *facts, FactsText note, FactsError *error);
-FactsErrorCode facts_change_set_add_manual_entries(FactsChangeSet *changes, const FactsRows *facts,
+                                       const FactsBatch *facts, FactsText note, FactsError *error);
+FactsErrorCode facts_change_set_add_manual_entries(FactsChangeSet *changes, const FactsBatch *facts,
                                                    FactsText note, FactsError *error);
 FactsErrorCode facts_change_set_withdraw_manual_entries(FactsChangeSet *changes,
-                                                        const FactsRows *keys, FactsError *error);
+                                                        const FactsBatch *keys, FactsError *error);
 /* `keys` are keys of the rule's anchor, or NULL for a rule without one. */
 FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes, uint32_t rule,
-                                              const FactsRows *keys, FactsText note,
+                                              const FactsBatch *keys, FactsText note,
                                               FactsError *error);
 /* Saves everything in one transaction. After a failure it can be called again; after success the
  * change set can only be freed. */
@@ -305,7 +306,7 @@ typedef enum {
 
 /* NULL options mean the defaults of ADR 0026. */
 FactsErrorCode facts_options_create(FactsOptions **options, FactsError *error);
-FactsErrorCode facts_options_set_closure(FactsOptions *options, const FactsRows *start_keys,
+FactsErrorCode facts_options_set_closure(FactsOptions *options, const FactsBatch *start_keys,
                                          FactsDirection direction);
 FactsErrorCode facts_options_set_failed_jobs(FactsOptions *options, FactsFailedJobs failed_jobs);
 FactsErrorCode facts_options_set_blocking_mode(FactsOptions *options, FactsBlockingMode mode);
@@ -327,7 +328,7 @@ FactsErrorCode facts_frontier_close(FactsFrontier frontier, FactsError *error);
 
 /* A job's whole result: facts of any of the rule's output kinds. The first result or failure
  * recorded for a job is final. */
-FactsErrorCode facts_complete(FactsChunk chunk, FactsAttemptId attempt, const FactsRows *facts,
+FactsErrorCode facts_complete(FactsChunk chunk, FactsAttemptId attempt, const FactsBatch *facts,
                               FactsError *error);
 FactsErrorCode facts_fail(FactsChunk chunk, FactsAttemptId attempt, FactsText message,
                           FactsText details, FactsError *error);
@@ -425,7 +426,7 @@ FactsErrorCode facts_query_run_attempts(FactsPartition partition, FactsRunId run
                                         FactsQuery *query, FactsError *error);
 /* `key` has one row, or is NULL for a rule without an anchor. */
 FactsErrorCode facts_query_job_attempts(FactsPartition partition, uint32_t rule,
-                                        const FactsRows *key, FactsQuery *query, FactsError *error);
+                                        const FactsBatch *key, FactsQuery *query, FactsError *error);
 FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId attempt,
                                    FactsQuery *query, FactsError *error);
 
@@ -433,7 +434,7 @@ FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId atte
 
 /* Jobs, what they read and the facts are read as in a chunk's data. A job is here one attempt, and
  * comes after the jobs it depends on. Each table holds the versions of one fact kind. */
-FactsErrorCode facts_lineage(FactsPartition partition, const FactsRows *start_keys,
+FactsErrorCode facts_lineage(FactsPartition partition, const FactsBatch *start_keys,
                              FactsCancel cancel, FactsData **graph, FactsError *error);
 /* Where the fact of a start key is; `present` is 0 if it has no current version. */
 FactsErrorCode facts_lineage_start(const FactsData *graph, uint32_t start_key, uint32_t *table,

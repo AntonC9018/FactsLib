@@ -61,11 +61,6 @@ public static class Parts
         where T : notnull where TValue : notnull => throw null!;
     public static Accessor<TValue>? GetOptionalAccessorAt<T, TValue>(Accessor<T> accessor, int position)
         where T : notnull where TValue : notnull => throw null!;
-    public static void Record<TFact>(ChangeSet changes, TFact fact, string? note) where TFact : notnull { }
-    public static void RecordMany<TFact>(ChangeSet changes, IEnumerable<TFact> facts, string? note)
-        where TFact : notnull { }
-    public static void Rescan<TFact>(ChangeSet changes, IEnumerable<TFact> facts, string? note)
-        where TFact : notnull { }
     public static FactKey<TFact, TKey> NewKey<TFact, TKey>(TKey key, KeyShape<TKey> shape)
         where TFact : notnull where TKey : notnull => throw null!;
 }

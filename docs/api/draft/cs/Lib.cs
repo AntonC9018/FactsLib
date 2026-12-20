@@ -542,11 +542,22 @@ public readonly record struct ChangeCounts(int Added, int Changed, int Retracted
 public sealed class ChangeSet : IDisposable
 {
     internal ChangeSet() { }
-    // Record(Pdf), Record(IEnumerable<Pdf>) and Rescan(IEnumerable<Pdf>) are generated per kind.
+    // The generator's analyzer refuses a TFact that is not a declared kind, such as a string,
+    // an accessor or Fact, with a message that says what to pass instead.
+    public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull { }
+    [OverloadResolutionPriority(1)]
+    public void Record<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
+    [OverloadResolutionPriority(1)]
     public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull { }
+    [OverloadResolutionPriority(2)]
     public void Record<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
+    [OverloadResolutionPriority(1)]
     public void Record(Fact fact, string? note = null) { }
+    [OverloadResolutionPriority(2)]
     public void Record(IEnumerable<Fact> facts, string? note = null) { }
+    [OverloadResolutionPriority(1)]
+    public void Rescan<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
+    [OverloadResolutionPriority(2)]
     public void Rescan<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
     public void Rescan(FactKind kind, IEnumerable<Fact> facts, string? note = null) { }
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey { }

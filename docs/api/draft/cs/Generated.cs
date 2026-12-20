@@ -92,13 +92,6 @@ file static class Init
 // enums, ids, hashes and fingerprints are given as values, because reading them copies nothing.
 static class GeneratedFacts
 {
-    extension(ChangeSet changes)
-    {
-        public void Record(Pdf fact, string? note = null) => Parts.Record(changes, fact, note);
-        public void Record(IEnumerable<Pdf> facts, string? note = null) => Parts.RecordMany(changes, facts, note);
-        public void Rescan(IEnumerable<Pdf> facts, string? note = null) => Parts.Rescan(changes, facts, note);
-    }
-
     extension(Pdf)
     {
         public static FactKey<Pdf, string> NewKey(string path)

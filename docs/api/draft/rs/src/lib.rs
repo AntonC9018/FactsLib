@@ -94,8 +94,8 @@ pub enum RowKind { Kind(KindId), PartitionKey }
 
 /// Facts or keys of any kinds. Inside, each kind has one array per property.
 #[derive(Debug)]
-pub struct Rows;
-impl Rows {
+pub struct FactBatch;
+impl FactBatch {
     /// Copies the property types, so it does not depend on the schema afterwards.
     pub fn new(schema: &Schema) -> Self { todo!() }
     pub fn add(&mut self, kind: RowKind) {}
@@ -107,18 +107,18 @@ impl Rows {
     pub fn get(&self, row: usize, property: PropertyId) -> Option<Value<'_>> { todo!() }
 }
 
-/// One row of `Rows`.
+/// One fact or key in a `FactBatch`.
 #[derive(Debug, Clone, Copy)]
-pub struct RowRef<'a> { pub rows: &'a Rows, pub row: usize }
+pub struct BatchRow<'a> { pub batch: &'a FactBatch, pub row: usize }
 
 /// Copies what it is given. Facts and keys of a kind are kept in separate tables.
 #[derive(Debug)]
 pub struct ChangeSet;
 impl ChangeSet {
     pub fn new(schema: &Schema) -> Self { todo!() }
-    pub fn record(&mut self, facts: &Rows, note: &str) -> Result<(), ValueError> { todo!() }
-    pub fn retract(&mut self, keys: &Rows, note: &str) -> Result<(), ValueError> { todo!() }
-    pub fn rescan(&mut self, kind: KindId, facts: &Rows, note: &str) -> Result<(), ValueError> { todo!() }
+    pub fn record(&mut self, facts: &FactBatch, note: &str) -> Result<(), ValueError> { todo!() }
+    pub fn retract(&mut self, keys: &FactBatch, note: &str) -> Result<(), ValueError> { todo!() }
+    pub fn rescan(&mut self, kind: KindId, facts: &FactBatch, note: &str) -> Result<(), ValueError> { todo!() }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChangeCounts { pub added: u32, pub changed: u32, pub retracted: u32, pub unchanged: u32 }
@@ -141,7 +141,7 @@ pub struct StoredFact {
 }
 #[derive(Debug)]
 pub enum VersionContent<'a> {
-    Values(RowRef<'a>),
+    Values(BatchRow<'a>),
     Retraction,
 }
 #[derive(Debug)]
@@ -159,25 +159,25 @@ pub enum Filter {
     Or(Box<Filter>, Box<Filter>),
 }
 #[derive(Debug)]
-pub struct Page { pub rows: Rows, pub next_after: Option<FactId> }
+pub struct Page { pub facts: FactBatch, pub next_after: Option<FactId> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionMode { Open, Create, OpenOrCreate }
 #[derive(Debug)]
-pub enum StorageError { Busy, Failed { code: i32, message: String }, Damaged { what: String }, Cancelled }
+pub enum DatabaseError { Busy, Failed { code: i32, message: String }, Damaged { what: String }, Cancelled }
 
-pub trait Storage {
-    fn begin(&mut self) -> Result<(), StorageError>;
-    fn commit(&mut self) -> Result<(), StorageError>;
-    fn roll_back(&mut self) -> Result<(), StorageError>;
-    fn read_schema(&mut self) -> Result<Option<Schema>, StorageError>;
-    fn create_tables(&mut self, schema: &Schema) -> Result<(), StorageError>;
-    fn find_partition(&mut self, key: &Rows) -> Result<Option<PartitionId>, StorageError>;
-    fn insert_partition(&mut self, id: PartitionId, key: &Rows) -> Result<(), StorageError>;
-    fn take_ids(&mut self, count: u32) -> Result<i64, StorageError>;
-    fn facts_by_key(&mut self, partition: PartitionId, kind: KindId, keys: &[RowRef<'_>]) -> Result<Vec<Option<StoredFact>>, StorageError>;
-    fn facts_of_kind(&mut self, partition: PartitionId, kind: KindId) -> Result<Vec<StoredFact>, StorageError>;
-    fn insert_versions(&mut self, partition: PartitionId, kind: KindId, versions: &[NewVersion<'_>]) -> Result<(), StorageError>;
-    fn current_page(&mut self, partition: PartitionId, kind: KindId, filter: Option<&Filter>, after: Option<FactId>, max_rows: u32, cancelled: Option<&AtomicBool>) -> Result<Page, StorageError>;
+pub trait Database {
+    fn begin(&mut self) -> Result<(), DatabaseError>;
+    fn commit(&mut self) -> Result<(), DatabaseError>;
+    fn roll_back(&mut self) -> Result<(), DatabaseError>;
+    fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError>;
+    fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError>;
+    fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError>;
+    fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError>;
+    fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError>;
+    fn facts_by_key(&mut self, partition: PartitionId, kind: KindId, keys: &[BatchRow<'_>]) -> Result<Vec<Option<StoredFact>>, DatabaseError>;
+    fn facts_of_kind(&mut self, partition: PartitionId, kind: KindId) -> Result<Vec<StoredFact>, DatabaseError>;
+    fn insert_versions(&mut self, partition: PartitionId, kind: KindId, versions: &[NewVersion<'_>]) -> Result<(), DatabaseError>;
+    fn current_page(&mut self, partition: PartitionId, kind: KindId, filter: Option<&Filter>, after: Option<FactId>, max_rows: u32, cancelled: &AtomicBool) -> Result<Page, DatabaseError>;
 }
 
 #[derive(Debug)]
@@ -189,17 +189,17 @@ pub enum EngineError {
     PartitionNotFound,
     PartitionExists,
     Cancelled,
-    Storage(StorageError),
+    Database(DatabaseError),
     Internal(String),
 }
 #[derive(Debug)]
-pub struct Engine<S> { s: S }
-impl<S: Storage> Engine<S> {
-    pub fn open(storage: S, schema: Schema) -> Result<Self, EngineError> { todo!() }
+pub struct Engine<D> { database: D }
+impl<D: Database> Engine<D> {
+    pub fn open(database: D, schema: Schema) -> Result<Self, EngineError> { todo!() }
     pub fn schema(&self) -> &Schema { todo!() }
     pub fn needs_migration(&self) -> bool { todo!() }
     pub fn migrate(&mut self) -> Result<(), EngineError> { todo!() }
-    pub fn open_partition(&mut self, key: &Rows, mode: PartitionMode) -> Result<PartitionId, EngineError> { todo!() }
-    pub fn current_page(&mut self, partition: PartitionId, kind: KindId, filter: Option<&Filter>, after: Option<FactId>, max_rows: u32, cancelled: Option<&AtomicBool>) -> Result<Page, EngineError> { todo!() }
-    pub fn save(&mut self, partition: PartitionId, changes: &ChangeSet, recorded_at: Timestamp, cancelled: Option<&AtomicBool>) -> Result<ChangeCounts, EngineError> { todo!() }
+    pub fn open_partition(&mut self, key: &FactBatch, mode: PartitionMode) -> Result<PartitionId, EngineError> { todo!() }
+    pub fn current_page(&mut self, partition: PartitionId, kind: KindId, filter: Option<&Filter>, after: Option<FactId>, max_rows: u32, cancelled: &AtomicBool) -> Result<Page, EngineError> { todo!() }
+    pub fn save(&mut self, partition: PartitionId, changes: &ChangeSet, recorded_at: Timestamp, cancelled: &AtomicBool) -> Result<ChangeCounts, EngineError> { todo!() }
 }

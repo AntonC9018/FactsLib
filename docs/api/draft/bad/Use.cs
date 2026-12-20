@@ -15,9 +15,6 @@ static class Bad
         key.Set(scanner, "x"); // Optional property in a key
         string s = a.GetValue(name); // Optional property read as required
         changes.Save(); // Save without a token
-        changes.Rescan(new List<Fact>()); // Rescan of untyped facts without a kind
-        changes.Record("oops"); // Recording something that is not a fact
-        changes.Record(pdfAccessor); // Recording an accessor
         bool b = pdfAccessor.Path == null; // Non-optional text compared to null
         Accessor x = pdfAccessor.Path; // Untyped accessor from a text accessor
         changes.Retract("old.pdf"); // Retract by a bare value
