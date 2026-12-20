@@ -10,7 +10,7 @@ static class Bad
         OptionalPropertyId<string> scanner, FactKind kind, PropertyId<FileContent> image, Fact p1,
         Fact<Pdf> pdfFact, Accessor a, Accessor<Pdf> pdfAccessor, FactKeyBuilder key, ChangeSet changes,
         PartitionKey batches, PartitionKey<Year> years, FactsEngine engine, PartitionOptions options,
-        Partition year, FileContent file, CancellationToken ct)
+        Partition year, FileContent file, Accessor<FileContent> fileAccessor, CancellationToken ct)
     {{
 {body}
     }}

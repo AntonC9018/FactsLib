@@ -14,3 +14,5 @@ Fact key passed to OpenPartition|engine.OpenPartition(Pdf.NewKey("a"), options, 
 Property of another kind|pdfFact.Set(dpi, 1);
 File compared by content|year.QueryCurrent(kind, image.EqualTo(file), ct);
 Constructing FileContent|var f = new FileContent();
+Required property checked for missing|year.QueryCurrent(pages, dpi.IsMissing(), ct);
+File accessor compared|year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct);

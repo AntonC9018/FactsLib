@@ -68,7 +68,8 @@ impl Fingerprint {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> { todo!() }
     pub fn as_bytes(&self) -> &[u8] { &self.bytes[..usize::from(self.len)] }
 }
-/// A point in time: 100 ns ticks since 1970 UTC, as in C# `DateTimeOffset`.
+/// A point in time: 100 ns ticks since 1970 UTC. C# counts from year 1, so it subtracts
+/// `DateTimeOffset.UnixEpoch.Ticks`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

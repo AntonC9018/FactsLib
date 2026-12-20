@@ -17,7 +17,7 @@
 #ifndef FACTS_DRAFT_H
 #define FACTS_DRAFT_H
 
-#include "../../crates/facts-ffi/include/facts.h"
+#include "../../../crates/facts-ffi/include/facts.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,7 +55,7 @@ typedef struct FactsChangeSet FactsChangeSet;
 typedef struct { uint8_t bytes[32]; } FactsHash;
 /* A point in time: 100 ns ticks since 1970 UTC. */
 typedef struct { int64_t ticks; } FactsTimestamp;
-typedef struct { int64_t size; FactsTimestamp modified; FactsHash hash; } FactsFile;
+typedef struct { int64_t size; FactsTimestamp modified_at; FactsHash hash; } FactsFile;
 typedef struct { uint32_t added, changed, retracted, unchanged; } FactsChanges;
 typedef struct { uint32_t to_run, unchanged, blocked, failed_before, up_to_date; } FactsJobCounts;
 typedef struct { uint32_t accepted, rejected, failed, cancelled; } FactsChunkCounts;
@@ -213,6 +213,9 @@ FactsErrorCode facts_input_where_integer(FactsSchema *schema, uint32_t rule, uin
                                          uint32_t property, int64_t value, FactsError *error);
 FactsErrorCode facts_input_where_text(FactsSchema *schema, uint32_t rule, uint32_t input,
                                       uint32_t property, FactsText value, FactsError *error);
+FactsErrorCode facts_input_where_timestamp(FactsSchema *schema, uint32_t rule, uint32_t input,
+                                           uint32_t property, FactsTimestamp value,
+                                           FactsError *error);
 FactsErrorCode facts_input_where_hash(FactsSchema *schema, uint32_t rule, uint32_t input,
                                       uint32_t property, const FactsHash *value, FactsError *error);
 FactsErrorCode facts_input_pick(FactsSchema *schema, uint32_t rule, uint32_t input, FactsPick pick,
@@ -290,8 +293,8 @@ FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes, uint32_t 
                                               FactsError *error);
 /* Saves everything in one transaction. After a failure it can be called again; after success the
  * change set can only be freed. */
-FactsErrorCode facts_change_set_save(FactsChangeSet *changes, FactsChanges *counts,
-                                     FactsError *error);
+FactsErrorCode facts_change_set_save(FactsChangeSet *changes, FactsCancel cancel,
+                                     FactsChanges *counts, FactsError *error);
 void facts_change_set_free(FactsChangeSet *changes);
 
 /* ---- Running ---- */

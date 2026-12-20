@@ -81,6 +81,7 @@ public readonly record struct PropertyId<TFact, T> where TFact : notnull where T
 public readonly record struct OptionalPropertyId<TFact, T> where TFact : notnull where T : notnull
 {
     public string Name => throw null!;
+    public Filter<TFact> IsMissing() => throw null!;
     public static implicit operator OptionalPropertyId<T>(OptionalPropertyId<TFact, T> property) => throw null!;
     public static implicit operator PropertyId(OptionalPropertyId<TFact, T> property) => throw null!;
 }
@@ -146,7 +147,6 @@ public static class Filters
     {
         public Filter<TFact> EqualTo(T value) => throw null!;
         public Filter<TFact> EqualTo(Accessor<T> value) => throw null!;
-        public Filter<TFact> IsMissing() => throw null!;
     }
 
     extension<TFact>(PropertyId<TFact, string> property) where TFact : notnull
@@ -177,6 +177,8 @@ public static class Filters
         public Filter<TFact> EqualTo(Hash<byte[]> hash) => throw null!;
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
         public Filter<TFact> EqualTo(FileContent file) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter<TFact> EqualTo(Accessor<FileContent> file) => throw null!;
     }
 
     extension<TFact>(OptionalPropertyId<TFact, FileContent> property) where TFact : notnull
@@ -184,6 +186,8 @@ public static class Filters
         public Filter<TFact> EqualTo(Hash<byte[]> hash) => throw null!;
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
         public Filter<TFact> EqualTo(FileContent file) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter<TFact> EqualTo(Accessor<FileContent> file) => throw null!;
     }
 
     // Files are compared by their hash.
@@ -192,6 +196,8 @@ public static class Filters
         public Filter EqualTo(Hash<byte[]> hash) => throw null!;
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
         public Filter EqualTo(FileContent file) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter EqualTo(Accessor<FileContent> file) => throw null!;
     }
 
     extension(OptionalPropertyId<FileContent> property)
@@ -199,6 +205,8 @@ public static class Filters
         public Filter EqualTo(Hash<byte[]> hash) => throw null!;
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
         public Filter EqualTo(FileContent file) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter EqualTo(Accessor<FileContent> file) => throw null!;
     }
 }
 
@@ -542,8 +550,11 @@ public readonly record struct ChangeCounts(int Added, int Changed, int Retracted
 public sealed class ChangeSet : IDisposable
 {
     internal ChangeSet() { }
-    // The generator's analyzer refuses a TFact that is not a declared kind, such as a string,
-    // an accessor or Fact, with a message that says what to pass instead.
+    // The generator's analyzer refuses what is never a fact, judging by the argument's own type:
+    // a string (which would bind as IEnumerable<char>), a number, an accessor, Fact or a key, with
+    // a message that says what to pass instead. A kind declared by AddKind<TFact> without
+    // [FactKind], or a TFact that is the caller's type parameter, is checked when Record is called:
+    // a type that is not a declared kind throws.
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull { }
     [OverloadResolutionPriority(1)]
     public void Record<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }

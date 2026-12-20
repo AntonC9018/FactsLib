@@ -7,7 +7,7 @@ static class Bad
         OptionalPropertyId<string> scanner, FactKind kind, PropertyId<FileContent> image, Fact p1,
         Fact<Pdf> pdfFact, Accessor a, Accessor<Pdf> pdfAccessor, FactKeyBuilder key, ChangeSet changes,
         PartitionKey batches, PartitionKey<Year> years, FactsEngine engine, PartitionOptions options,
-        Partition year, FileContent file, CancellationToken ct)
+        Partition year, FileContent file, Accessor<FileContent> fileAccessor, CancellationToken ct)
     {
         pages.AddProperty<string>("Name"); p1.Set(required, null); // Required text set to null
         p1.Set(required, 5); // Text property given a number
@@ -25,5 +25,7 @@ static class Bad
         pdfFact.Set(dpi, 1); // Property of another kind
         year.QueryCurrent(kind, image.EqualTo(file), ct); // File compared by content
         var f = new FileContent(); // Constructing FileContent
+        year.QueryCurrent(pages, dpi.IsMissing(), ct); // Required property checked for missing
+        year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct); // File accessor compared
     }
 }

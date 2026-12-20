@@ -3,6 +3,7 @@
     <NoWarn>CS0168;CS0219;CS1998;CA1050</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../cs/Lib.cs;../cs/Shape.cs;../cs/Generated.cs" />
+    <ProjectReference Include="../lib/Lib.csproj" />
+    <Compile Include="../cs/Generated.cs" />
   </ItemGroup>
 </Project>
