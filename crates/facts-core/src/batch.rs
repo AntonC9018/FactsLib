@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::schema::{Keep, KindId, Property, PropertyId, PropertyType, Schema};
+use crate::schema::{Keep, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema};
 use crate::value::{FileMeta, Fingerprint, Hash, Timestamp, Value, value_matches};
 
 /// An error returned when a fact batch, change set, filter, or partition key is invalid.
@@ -35,17 +35,21 @@ pub enum RowKind {
     PartitionKey,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PropertySpec {
+    name: String,
     property_type: PropertyType,
     keep: Keep,
+    role: PropertyRole,
 }
 
 impl PropertySpec {
     fn from_property(property: &Property) -> Self {
         Self {
+            name: property.name.clone(),
             property_type: property.property_type,
             keep: property.keep,
+            role: property.role,
         }
     }
 }
@@ -76,7 +80,7 @@ enum Column {
 }
 
 impl Column {
-    fn for_spec(spec: PropertySpec) -> Self {
+    fn for_spec(spec: &PropertySpec) -> Self {
         match (spec.property_type, spec.keep) {
             (PropertyType::Timestamp, _) => Self::Timestamp(Vec::new()),
             (PropertyType::Boolean, _) => Self::Boolean(Vec::new()),
@@ -267,7 +271,7 @@ struct KindTable {
 impl KindTable {
     fn from_properties(properties: &[Property]) -> Self {
         let specs: Vec<PropertySpec> = properties.iter().map(PropertySpec::from_property).collect();
-        let columns = specs.iter().copied().map(Column::for_spec).collect();
+        let columns = specs.iter().map(Column::for_spec).collect();
         Self {
             specs,
             columns,

@@ -126,15 +126,15 @@ impl<D: Database> Engine<D> {
         if !self.needs_migration {
             return Ok(());
         }
-        if let Some(saved) = self.database.read_schema()? {
-            if saved == self.schema {
-                self.needs_migration = false;
-                return Ok(());
-            }
-            return Err(EngineError::MigrationRefused);
-        }
         self.database.begin()?;
         let result = (|| -> Result<(), EngineError> {
+            if let Some(saved) = self.database.read_schema()? {
+                if saved == self.schema {
+                    self.database.commit()?;
+                    return Ok(());
+                }
+                return Err(EngineError::MigrationRefused);
+            }
             self.database.create_tables(&self.schema)?;
             self.database.commit()?;
             Ok(())
@@ -216,6 +216,9 @@ impl<D: Database> Engine<D> {
 
         let per_kind = collect_desired_by_kind(&self.schema, changes.ops())?;
         let touched_kinds = sorted_touched_kinds(&per_kind)?;
+        if touched_kinds.is_empty() {
+            return Ok(ChangeCounts::default());
+        }
 
         self.database.begin()?;
         let result = self.save_in_tx(partition, &per_kind, &touched_kinds, recorded_at, cancelled);
