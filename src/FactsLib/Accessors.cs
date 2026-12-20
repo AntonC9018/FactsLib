@@ -1211,39 +1211,29 @@ internal static class CompositeLayout
                 var message = $"Type '{type.FullName}' exceeds maximum nesting depth ({MaxNestingDepth}).";
                 throw new ArgumentException(message);
             }
-            var properties = type
-                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0)
-                .ToDictionary(
-                    keySelector: static p => p.Name,
-                    elementSelector: static p => p,
-                    comparer: StringComparer.OrdinalIgnoreCase);
+            var members = CollectAccessibleMembers(type);
 
-            var ctor = SelectConstructor(type, properties);
-            var usedProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ctor = SelectConstructor(type, members);
+            var usedMembers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var count = 0;
 
             if (ctor is not null)
             {
                 foreach (var param in ctor.GetParameters())
                 {
-                    var prop = properties[param.Name!];
-                    usedProps.Add(prop.Name);
-                    count += CountPropertyLeaves(prop.PropertyType, ancestors, depth);
+                    var member = members[param.Name!];
+                    usedMembers.Add(member.Name);
+                    count += CountPropertyLeaves(member.Type, ancestors, depth);
                 }
             }
 
-            foreach (var prop in properties.Values)
+            foreach (var member in members.Values)
             {
-                if (usedProps.Contains(prop.Name) || !prop.CanWrite)
+                if (usedMembers.Contains(member.Name) || !member.IsSettable)
                 {
                     continue;
                 }
-                if (prop.GetSetMethod(nonPublic: false) is null)
-                {
-                    continue;
-                }
-                count += CountPropertyLeaves(prop.PropertyType, ancestors, depth);
+                count += CountPropertyLeaves(member.Type, ancestors, depth);
             }
 
             return count;
@@ -1253,6 +1243,68 @@ internal static class CompositeLayout
             ancestors.Remove(type);
         }
     }
+
+    private readonly record struct CompositeMember(string Name, Type Type, bool IsSettable);
+
+    private static Dictionary<string, CompositeMember> CollectAccessibleMembers(Type type)
+    {
+        var chain = new List<Type>();
+        for (var current = type; current is not null && current != typeof(object) && current != typeof(ValueType); current = current.BaseType)
+        {
+            chain.Add(current);
+        }
+        chain.Reverse();
+
+        var members = new Dictionary<string, CompositeMember>(StringComparer.OrdinalIgnoreCase);
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        foreach (var current in chain)
+        {
+            foreach (var prop in current.GetProperties(flags))
+            {
+                if (!prop.CanRead || prop.GetIndexParameters().Length > 0)
+                {
+                    continue;
+                }
+                var getter = prop.GetGetMethod(nonPublic: true);
+                if (getter is null || !IsAccessible(getter))
+                {
+                    continue;
+                }
+                if (prop.Name == "EqualityContract" && prop.PropertyType == typeof(Type))
+                {
+                    continue;
+                }
+                var setter = prop.GetSetMethod(nonPublic: true);
+                var isSettable = setter is not null && IsAccessible(setter);
+                members[prop.Name] = new CompositeMember(prop.Name, prop.PropertyType, isSettable);
+            }
+
+            foreach (var field in current.GetFields(flags))
+            {
+                if (!IsAccessible(field) || field.IsSpecialName)
+                {
+                    continue;
+                }
+                if (field.Name.StartsWith('<'))
+                {
+                    continue;
+                }
+                if (field.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+                {
+                    continue;
+                }
+                members[field.Name] = new CompositeMember(field.Name, field.FieldType, IsSettable: !field.IsInitOnly);
+            }
+        }
+
+        return members;
+    }
+
+    private static bool IsAccessible(MethodBase method) =>
+        method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
+
+    private static bool IsAccessible(FieldInfo field) =>
+        field.IsPublic || field.IsAssembly || field.IsFamilyOrAssembly;
 
     private static int CountPropertyLeaves(Type propertyType, HashSet<Type> ancestors, int depth)
     {
@@ -1266,11 +1318,11 @@ internal static class CompositeLayout
 
     private static ConstructorInfo? SelectConstructor(
         Type type,
-        Dictionary<string, PropertyInfo> properties)
+        Dictionary<string, CompositeMember> members)
     {
         var ctors = type
             .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-            .Where(static c => c.IsPublic || c.IsAssembly)
+            .Where(static c => c.IsPublic || c.IsAssembly || c.IsFamilyOrAssembly)
             .OrderByDescending(static c => c.GetParameters().Length)
             .ToArray();
 
@@ -1288,17 +1340,25 @@ internal static class CompositeLayout
             var allMatch = true;
             foreach (var p in parameters)
             {
-                if (p.Name is null)
+                if (p.Name is null || p.IsOut)
                 {
                     allMatch = false;
                     break;
                 }
-                if (!properties.TryGetValue(p.Name, out var prop))
+                if (p.ParameterType.IsByRef && !p.IsIn)
                 {
                     allMatch = false;
                     break;
                 }
-                if (prop.PropertyType != p.ParameterType)
+                var paramType = p.ParameterType.IsByRef
+                    ? p.ParameterType.GetElementType()!
+                    : p.ParameterType;
+                if (!members.TryGetValue(p.Name, out var member))
+                {
+                    allMatch = false;
+                    break;
+                }
+                if (member.Type != paramType)
                 {
                     allMatch = false;
                     break;

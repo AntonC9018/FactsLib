@@ -279,6 +279,10 @@ public sealed class ChangeSet : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+            if (_inFlightSaves > 0)
+            {
+                throw new InvalidOperationException("A save is already in progress on this change set.");
+            }
             ct.ThrowIfCancellationRequested();
             _inFlightSaves++;
             handle = _handle;

@@ -414,7 +414,7 @@ public sealed class FactsGeneratorTests
             errors.IsEmpty,
             $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
 
-        string generated = run.GeneratedSource;
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
         Assert.Contains("FactShape<global::Sample.Child>.Register(", generated);
         Assert.Contains("NestedShape<global::Sample.Child>.Register(", generated);
 
@@ -468,7 +468,7 @@ public sealed class FactsGeneratorTests
             errors.IsEmpty,
             $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
 
-        string generated = run.GeneratedSource;
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
         Assert.DoesNotContain("Constant", generated);
         Assert.DoesNotContain("ReadOnlyField", generated);
         Assert.Contains("p.Add<string>(\"Name\", global::FactsLib.PropertyFlags.None);", generated);
@@ -553,7 +553,7 @@ public sealed class FactsGeneratorTests
             errors.IsEmpty,
             $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
 
-        string generated = run.GeneratedSource;
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
         Assert.DoesNotContain("return new global::Sample.Entry(", generated);
         Assert.Contains("return new global::Sample.Entry\n", generated);
         Assert.DoesNotContain("return new global::Sample.EntryWithRef(", generated);
@@ -598,7 +598,7 @@ public sealed class FactsGeneratorTests
             errors.IsEmpty,
             $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
 
-        string generated = run.GeneratedSource;
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
         Assert.Contains(
             expectedSubstring: "p.Add<string>(\"Value\", global::FactsLib.PropertyFlags.None);",
             actualString: generated);

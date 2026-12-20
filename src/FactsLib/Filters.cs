@@ -847,13 +847,6 @@ internal static class LambdaFilterCompiler
         {
             return true;
         }
-        if (toCore != typeof(object) && !fromCore.IsValueType && !toCore.IsValueType)
-        {
-            if (toCore.IsAssignableFrom(fromCore))
-            {
-                return true;
-            }
-        }
         return false;
     }
 
