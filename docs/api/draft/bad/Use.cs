@@ -1,10 +1,13 @@
 using FactsLib;
+
 static class Bad
 {
-    static void M(FactsBuilder facts, FactKind<Page> pages, FactKind<Pdf> pdfs, PropertyId<Page, int> dpi, PropertyId<string> required,
-        OptionalPropertyId<int> count, OptionalPropertyId<string> name, OptionalPropertyId<string> scanner, FactKind kind, PropertyId<FileContent> image,
-        Fact p1, Fact<Pdf> pdfFact, Accessor a, FactKeyBuilder key, ChangeSet changes, PartitionKey batches, PartitionKey<Year> years,
-        FactsEngine engine, PartitionOptions options, Partition year, FileContent file, CancellationToken ct)
+    static void M(FactsBuilder facts, FactKind<Page> pages, PropertyId<Page, int> dpi,
+        PropertyId<string> required, OptionalPropertyId<int> count, OptionalPropertyId<string> name,
+        OptionalPropertyId<string> scanner, FactKind kind, PropertyId<FileContent> image, Fact p1,
+        Fact<Pdf> pdfFact, Accessor a, Accessor<Pdf> pdfAccessor, FactKeyBuilder key, ChangeSet changes,
+        PartitionKey batches, PartitionKey<Year> years, FactsEngine engine, PartitionOptions options,
+        Partition year, FileContent file, CancellationToken ct)
     {
         pages.AddProperty<string>("Name"); p1.Set(required, null); // Required text set to null
         p1.Set(required, 5); // Text property given a number
@@ -13,6 +16,10 @@ static class Bad
         string s = a.GetValue(name); // Optional property read as required
         changes.Save(); // Save without a token
         changes.Rescan(new List<Fact>()); // Rescan of untyped facts without a kind
+        changes.Record("oops"); // Recording something that is not a fact
+        changes.Record(pdfAccessor); // Recording an accessor
+        bool b = pdfAccessor.Path == null; // Non-optional text compared to null
+        Accessor x = pdfAccessor.Path; // Untyped accessor from a text accessor
         changes.Retract("old.pdf"); // Retract by a bare value
         changes.Retract(batches.NewKey()); // Partition key passed to Retract
         changes.Retract(Pdf.NewKey("a"), Page.NewKey(new PageKey("a", 1))); // Mixed kinds in one Retract

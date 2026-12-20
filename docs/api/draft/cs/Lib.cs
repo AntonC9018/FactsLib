@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 
@@ -60,16 +61,12 @@ public readonly record struct PropertyId
 public readonly record struct PropertyId<T> where T : notnull
 {
     public string Name => throw null!;
-    public Filter EqualTo(T value) => throw null!;
-    public Filter EqualTo(Accessor<T> value) => throw null!;
     public static implicit operator PropertyId(PropertyId<T> property) => throw null!;
 }
 
 public readonly record struct OptionalPropertyId<T> where T : notnull
 {
     public string Name => throw null!;
-    public Filter EqualTo(T value) => throw null!;
-    public Filter EqualTo(Accessor<T> value) => throw null!;
     public Filter IsMissing() => throw null!;
     public static implicit operator PropertyId(OptionalPropertyId<T> property) => throw null!;
 }
@@ -77,8 +74,6 @@ public readonly record struct OptionalPropertyId<T> where T : notnull
 public readonly record struct PropertyId<TFact, T> where TFact : notnull where T : notnull
 {
     public string Name => throw null!;
-    public Filter EqualTo(T value) => throw null!;
-    public Filter EqualTo(Accessor<T> value) => throw null!;
     public static implicit operator PropertyId<T>(PropertyId<TFact, T> property) => throw null!;
     public static implicit operator PropertyId(PropertyId<TFact, T> property) => throw null!;
 }
@@ -86,22 +81,32 @@ public readonly record struct PropertyId<TFact, T> where TFact : notnull where T
 public readonly record struct OptionalPropertyId<TFact, T> where TFact : notnull where T : notnull
 {
     public string Name => throw null!;
-    public Filter EqualTo(T value) => throw null!;
-    public Filter EqualTo(Accessor<T> value) => throw null!;
-    public Filter IsMissing() => throw null!;
     public static implicit operator OptionalPropertyId<T>(OptionalPropertyId<TFact, T> property) => throw null!;
     public static implicit operator PropertyId(OptionalPropertyId<TFact, T> property) => throw null!;
 }
 
-// Filters by id, for kinds without a class. Kinds with a class use a lambda instead.
+// Filters by id, for kinds without a class. Kinds with a class are filtered by a lambda.
 public readonly struct Filter
 {
     public static Filter operator &(Filter left, Filter right) => throw null!;
     public static Filter operator |(Filter left, Filter right) => throw null!;
 }
 
-public static class TextFilters
+[EditorBrowsable(EditorBrowsableState.Never)]
+public static class Filters
 {
+    extension<T>(PropertyId<T> property) where T : notnull
+    {
+        public Filter EqualTo(T value) => throw null!;
+        public Filter EqualTo(Accessor<T> value) => throw null!;
+    }
+
+    extension<T>(OptionalPropertyId<T> property) where T : notnull
+    {
+        public Filter EqualTo(T value) => throw null!;
+        public Filter EqualTo(Accessor<T> value) => throw null!;
+    }
+
     extension(PropertyId<string> property)
     {
         public Filter EqualTo(ReadOnlySpan<char> value) => throw null!;
@@ -113,19 +118,30 @@ public static class TextFilters
         public Filter EqualTo(ReadOnlySpan<char> value) => throw null!;
         public Filter EqualTo(ReadOnlySpan<byte> utf8) => throw null!;
     }
-}
 
-public static class FileFilters
-{
+    extension(PropertyId<byte[]> property)
+    {
+        public Filter EqualTo(ReadOnlySpan<byte> value) => throw null!;
+    }
+
+    extension(OptionalPropertyId<byte[]> property)
+    {
+        public Filter EqualTo(ReadOnlySpan<byte> value) => throw null!;
+    }
+
     // Files are compared by their hash.
     extension(PropertyId<FileContent> property)
     {
         public Filter EqualTo(Hash<byte[]> hash) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter EqualTo(FileContent file) => throw null!;
     }
 
     extension(OptionalPropertyId<FileContent> property)
     {
         public Filter EqualTo(Hash<byte[]> hash) => throw null!;
+        [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
+        public Filter EqualTo(FileContent file) => throw null!;
     }
 }
 
@@ -249,6 +265,7 @@ public static class Facts
         where TFact : notnull where T : notnull => throw null!;
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class OptionalStructFacts
 {
     extension(Facts)
@@ -258,6 +275,7 @@ public static class OptionalStructFacts
     }
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class OptionalClassFacts
 {
     extension(Facts)
@@ -268,7 +286,8 @@ public static class OptionalClassFacts
 }
 
 // Reads a fact or a value in place, valid until the query moves to its next chunk.
-// GetValue() copies, and the copy never refers to the engine's memory.
+// GetValue() copies, and the copy never refers to the engine's memory. Formatting a record or
+// a file builds the copy first.
 public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, IUtf8SpanFormattable
     where T : notnull
 {
@@ -284,12 +303,6 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     public override int GetHashCode() => throw null!;
     public static bool operator ==(Accessor<T> left, Accessor<T> right) => throw null!;
     public static bool operator !=(Accessor<T> left, Accessor<T> right) => throw null!;
-    // Compares the value; a missing optional value equals only null.
-    [OverloadResolutionPriority(1)]
-    public static bool operator ==(Accessor<T>? left, T? right) => throw null!;
-    [OverloadResolutionPriority(1)]
-    public static bool operator !=(Accessor<T>? left, T? right) => throw null!;
-    public static implicit operator Accessor(Accessor<T> accessor) => throw null!;
     string IFormattable.ToString(string? format, IFormatProvider? provider) => throw null!;
     bool ISpanFormattable.TryFormat(Span<char> d, out int w, ReadOnlySpan<char> f, IFormatProvider? p)
         => throw null!;
@@ -313,6 +326,7 @@ public readonly struct Accessor : IEquatable<Accessor>
 }
 
 // GetValue for optional properties: T? means Nullable<T> for structs, so they need two methods.
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class OptionalStructValues
 {
     extension(Accessor accessor)
@@ -326,6 +340,7 @@ public static class OptionalStructValues
     }
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class OptionalClassValues
 {
     extension(Accessor accessor)
@@ -339,14 +354,29 @@ public static class OptionalClassValues
     }
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class TextAccessors
 {
     extension(Accessor<string> text)
     {
         public ReadOnlySpan<byte> Utf8 => throw null!;
+        public static bool operator ==(Accessor<string> left, string? right) => throw null!;
+        public static bool operator !=(Accessor<string> left, string? right) => throw null!;
+        public static bool operator ==(string? left, Accessor<string> right) => throw null!;
+        public static bool operator !=(string? left, Accessor<string> right) => throw null!;
+    }
+
+    // A missing optional text equals only null.
+    extension(Accessor<string>? text)
+    {
+        public static bool operator ==(Accessor<string>? left, string? right) => throw null!;
+        public static bool operator !=(Accessor<string>? left, string? right) => throw null!;
+        public static bool operator ==(string? left, Accessor<string>? right) => throw null!;
+        public static bool operator !=(string? left, Accessor<string>? right) => throw null!;
     }
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class BytesAccessors
 {
     extension(Accessor<byte[]> bytes)
@@ -355,6 +385,7 @@ public static class BytesAccessors
     }
 }
 
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class FileAccessors
 {
     extension(Accessor<FileContent> file)
@@ -460,24 +491,13 @@ public readonly record struct ChangeCounts(int Added, int Changed, int Retracted
 public sealed class ChangeSet : IDisposable
 {
     internal ChangeSet() { }
-    public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(1)]
-    public void Record<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(1)]
+    // Record(Pdf), Record(IEnumerable<Pdf>) and Rescan(IEnumerable<Pdf>) are generated per kind.
     public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(2)]
     public void Record<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(1)]
     public void Record(Fact fact, string? note = null) { }
-    [OverloadResolutionPriority(2)]
     public void Record(IEnumerable<Fact> facts, string? note = null) { }
-    [OverloadResolutionPriority(1)]
-    public void Rescan<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(2)]
     public void Rescan<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
     public void Rescan(FactKind kind, IEnumerable<Fact> facts, string? note = null) { }
-    [Obsolete("Say which kind: Rescan(kind, facts).", error: true), OverloadResolutionPriority(3)]
-    public void Rescan(IEnumerable<Fact> facts, string? note = null) { }
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey { }
     public void Retract<TKey>(params ReadOnlySpan<TKey> keys) where TKey : IFactKey { }
     public void Retract<TKey>(ReadOnlySpan<TKey> keys, string? note) where TKey : IFactKey { }
