@@ -556,19 +556,16 @@ public sealed class ChangeSet : IDisposable
     // [FactKind], or a TFact that is the caller's type parameter, is checked when Record is called:
     // a type that is not a declared kind throws.
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull { }
+    public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull { }
+    public void Record(Fact fact, string? note = null) { }
+    // Without the priority, a list would bind as one fact: Record<List<Pdf>>(TFact).
     [OverloadResolutionPriority(1)]
     public void Record<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
     [OverloadResolutionPriority(1)]
-    public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(2)]
     public void Record<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
     [OverloadResolutionPriority(1)]
-    public void Record(Fact fact, string? note = null) { }
-    [OverloadResolutionPriority(2)]
     public void Record(IEnumerable<Fact> facts, string? note = null) { }
-    [OverloadResolutionPriority(1)]
     public void Rescan<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
-    [OverloadResolutionPriority(2)]
     public void Rescan<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
     public void Rescan(FactKind kind, IEnumerable<Fact> facts, string? note = null) { }
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey { }
