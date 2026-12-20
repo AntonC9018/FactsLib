@@ -16,6 +16,9 @@ after_includes = """
 #define FACTS_MUST_USE
 #endif"""
 
+[export]
+include = ["FactsPropertyFlags"]
+
 [enum]
 rename_variants = "ScreamingSnakeCase"
 

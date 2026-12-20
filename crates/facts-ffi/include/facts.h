@@ -209,6 +209,26 @@ typedef uint32_t FactsSqliteSource;
 #endif // __cplusplus
 
 /**
+ * Flags describing a declared property.
+ */
+enum FactsPropertyFlags
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_PROPERTY_KEY = 1,
+  FACTS_PROPERTY_OPTIONAL = 2,
+  FACTS_PROPERTY_INDEXED = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsPropertyFlags FactsPropertyFlags;
+#else
+typedef uint32_t FactsPropertyFlags;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Facts or partition keys built by the caller and freed with `facts_batch_free`.
  */
 typedef struct FactsBatch FactsBatch;

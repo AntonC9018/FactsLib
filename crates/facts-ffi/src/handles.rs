@@ -144,7 +144,7 @@ pub(crate) struct EngineState {
     #[expect(dead_code, reason = "stored for later run/frontier shuffling steps")]
     pub(crate) shuffle_seed: u64,
     pub(crate) child_partitions: Vec<u64>,
-    pub(crate) child_queries: Vec<u64>,
+    pub(crate) child_queries: Vec<(u64, u64)>,
 }
 
 #[derive(Debug)]

@@ -129,7 +129,7 @@ pub extern "C" fn facts_close(
                 partition.open.store(false, Ordering::Release);
             }
         }
-        for query_id in child_queries {
+        for (query_id, _) in child_queries {
             let _ = lock(&QUERIES)?.remove(query_id);
         }
         Ok(())
@@ -439,8 +439,23 @@ pub extern "C" fn facts_partition_close(
                 "Invalid or closed partition handle",
             ));
         }
-        let mut state = lock(&handle.engine.state)?;
-        state.child_partitions.retain(|&id| id != partition.id);
+        let removed_queries = {
+            let mut state = lock(&handle.engine.state)?;
+            state.child_partitions.retain(|&id| id != partition.id);
+            let mut removed = Vec::new();
+            state.child_queries.retain(|&(query_id, part_id)| {
+                if part_id == partition.id {
+                    removed.push(query_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
+        };
+        for query_id in removed_queries {
+            let _ = lock(&QUERIES)?.remove(query_id);
+        }
         Ok(())
     })
 }

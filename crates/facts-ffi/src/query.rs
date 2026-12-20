@@ -408,6 +408,7 @@ pub extern "C" fn facts_query_current(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let query_out = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
+        let partition_handle_id = partition.id;
         let partition = get_partition(partition)?;
         let kind_id = KindId(kind);
 
@@ -451,6 +452,7 @@ pub extern "C" fn facts_query_current(
         };
 
         let engine = Arc::clone(&partition.engine);
+        let partition_ref = Arc::clone(&partition);
         let handle = Arc::new(QueryHandle {
             partition,
             kind: kind_id,
@@ -463,12 +465,12 @@ pub extern "C" fn facts_query_current(
         let id = lock(&QUERIES)?.insert(handle)?;
         {
             let mut state = lock(&engine.state)?;
-            if !state.open {
+            if !state.open || !partition_ref.is_open() {
                 drop(state);
                 let _ = lock(&QUERIES)?.remove(id);
-                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
+                return Err(Failure::invalid_handle("Invalid or closed handle"));
             }
-            state.child_queries.push(id);
+            state.child_queries.push((id, partition_handle_id));
         }
         query_out.write(FactsQuery { id });
         Ok(())
@@ -502,6 +504,11 @@ pub extern "C" fn facts_query_next(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let data_out = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
+        if max_rows == 0 {
+            return Err(Failure::invalid_value(
+                "max_rows must be greater than zero".to_owned(),
+            ));
+        }
         let handle = get_query(query)?;
         let cancel_flag = get_cancel_flag(cancel)?;
         let default_cancel = AtomicBool::new(false);
@@ -575,11 +582,13 @@ pub extern "C" fn facts_query_close(
         let handle = lock(&QUERIES)?
             .remove(query.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
+        {
+            let mut state = lock(&handle.partition.engine.state)?;
+            state.child_queries.retain(|&(id, _)| id != query.id);
+        }
         if !handle.partition.is_open() {
             return Err(Failure::invalid_handle("Invalid or closed query handle"));
         }
-        let mut state = lock(&handle.partition.engine.state)?;
-        state.child_queries.retain(|&id| id != query.id);
         Ok(())
     })
 }
