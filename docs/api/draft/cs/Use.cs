@@ -61,9 +61,9 @@ static class Use
         changes.Retract(Pdf.NewKey("old.pdf"));
         FactKey<Pdf, string> a = Pdf.NewKey("a.pdf");
         FactKey<Pdf, string> b = Pdf.NewKey("b.pdf");
-        changes.Retract(a, b);
-        changes.Retract([a, b], note: "junk");
-        changes.Retract(new List<string>().Select(Pdf.NewKey), note: "junk");
+        changes.RetractRange([a, b]);
+        changes.RetractRange([a, b], note: "junk");
+        changes.RetractRange(new List<string>().Select(Pdf.NewKey), note: "junk");
         FactKey<Page> kept = Page.NewKey(new PageKey("ion.pdf", 1));
         FactKey any = kept;
         changes.Retract(kept);
@@ -166,7 +166,7 @@ static class Use
             .Set(number, 1);
         changes.Retract(key);
         var keys = new List<FactKey> { key };
-        changes.Retract(keys);
+        changes.RetractRange(keys);
         await changes.Save(ct);
 
         Filter titled = type.EqualTo(DocType.Title) & name.EqualTo("Ion");

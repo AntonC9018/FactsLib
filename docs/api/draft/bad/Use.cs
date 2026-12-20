@@ -19,7 +19,7 @@ static class Bad
         Accessor x = pdfAccessor.Path; // Untyped accessor from a text accessor
         changes.Retract("old.pdf"); // Retract by a bare value
         changes.Retract(batches.NewKey()); // Partition key passed to Retract
-        changes.Retract(Pdf.NewKey("a"), Page.NewKey(new PageKey("a", 1))); // Mixed kinds in one Retract
+        changes.RetractRange([Pdf.NewKey("a"), Page.NewKey(new PageKey("a", 1))]); // Mixed kinds in one RetractRange
         engine.OpenPartition(years, "2026", options, ct); // Wrong partition key type
         engine.OpenPartition(Pdf.NewKey("a"), options, ct); // Fact key passed to OpenPartition
         pdfFact.Set(dpi, 1); // Property of another kind
@@ -27,5 +27,6 @@ static class Bad
         var f = new FileContent(); // Constructing FileContent
         year.QueryCurrent(pages, dpi.IsMissing(), ct); // Required property checked for missing
         year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct); // File accessor compared
+        changes.Retract(new List<FactKey>()); // List passed to Retract
     }
 }
