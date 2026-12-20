@@ -25,7 +25,6 @@ internal readonly record struct NativeFileData(NativeText Folder, NativeText Pat
 internal sealed class DataPage : IDisposable
 {
     private nint _ptr;
-    private bool _disposed;
 
     internal DataPage(nint ptr, KindSchema kindSchema)
     {
@@ -42,10 +41,6 @@ internal sealed class DataPage : IDisposable
 
     internal nint CheckAlive()
     {
-        if (_disposed)
-        {
-            throw new ObjectDisposedException("Accessor", "The query has moved past this page.");
-        }
         var ptr = Volatile.Read(ref _ptr);
         if (ptr == 0)
         {
@@ -56,7 +51,6 @@ internal sealed class DataPage : IDisposable
 
     public void Dispose()
     {
-        _disposed = true;
         var ptr = Interlocked.Exchange(location1: ref _ptr, value: 0);
         if (ptr != 0)
         {
@@ -727,22 +721,16 @@ public readonly struct Accessor : IEquatable<Accessor>
     /// <inheritdoc />
     public bool Equals(Accessor other)
     {
-        if (_page is null && other._page is null)
-        {
-            return true;
-        }
-        if (_page is null || other._page is null)
-        {
-            return false;
-        }
-        if (!ReferenceEquals(objA: _page.KindSchema, objB: other._page.KindSchema))
+        var locA = RequireAlive();
+        var locB = other.RequireAlive();
+        var dataA = locA.Page.CheckAlive();
+        var dataB = locB.Page.CheckAlive();
+        if (!ReferenceEquals(objA: locA.Page.KindSchema, objB: locB.Page.KindSchema))
         {
             return false;
         }
-        var dataA = _page.CheckAlive();
-        var dataB = other._page.CheckAlive();
-        var schema = _page.KindSchema.OwnerSchema;
-        foreach (var prop in _page.KindSchema.Properties)
+        var schema = locA.Page.KindSchema.OwnerSchema;
+        foreach (var prop in locA.Page.KindSchema.Properties)
         {
             var presentA = PropertyCodec.IsPresent(
                 dataA,

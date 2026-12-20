@@ -638,7 +638,7 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (property.Descriptor.Type == FactsType.File)
+        if (property.Descriptor.Type == FactsType.File || value is byte[])
         {
             return false;
         }

@@ -108,10 +108,10 @@ public static class Hash
         ArgumentNullException.ThrowIfNull(bytes);
         ct.ThrowIfCancellationRequested();
 
-        var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
         NativeCall.ThrowIfError(
             NativeMethods.HasherCreate(out var hasher, out var error),
             in error);
+        var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
         try
         {
             while (true)
@@ -254,10 +254,10 @@ public static class Fingerprint
             filled += read;
         }
 
-        var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
         NativeCall.ThrowIfError(
             NativeMethods.HasherCreate(out var hasher, out var error),
             in error);
+        var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
         try
         {
             Hash.UpdateHasher(hasher, prefix);

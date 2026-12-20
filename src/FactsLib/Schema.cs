@@ -124,9 +124,17 @@ public sealed class FactsBuilder
 
         var openMode = csb.Mode switch
         {
+            SqliteOpenMode.ReadWriteCreate => FactsOpenMode.OpenOrCreate,
             SqliteOpenMode.ReadWrite => FactsOpenMode.OpenExisting,
-            SqliteOpenMode.ReadOnly => FactsOpenMode.OpenExisting,
-            _ => FactsOpenMode.OpenOrCreate,
+            SqliteOpenMode.ReadOnly => throw new ArgumentException(
+                message: "Mode=ReadOnly is not supported by FactsEngine.",
+                paramName: nameof(connectionString)),
+            SqliteOpenMode.Memory => throw new ArgumentException(
+                message: "Mode=Memory is not supported; use Data Source=:memory: instead.",
+                paramName: nameof(connectionString)),
+            _ => throw new ArgumentException(
+                message: "Unsupported SQLite open mode.",
+                paramName: nameof(connectionString)),
         };
         var password = csb.Password ?? string.Empty;
         var timeoutSeconds = Math.Max(val1: 0, val2: csb.DefaultTimeout);

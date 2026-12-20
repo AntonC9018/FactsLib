@@ -64,7 +64,7 @@ internal struct NativeError
                 found: Data.SqliteTooOld.Found,
                 required: Data.SqliteTooOld.Required),
             FactsErrorCode.Database => new DatabaseException(message, Data.Database.SqliteErrorCode),
-            FactsErrorCode.DatabaseBusy => new DatabaseException(message, Data.Database.SqliteErrorCode),
+            FactsErrorCode.DatabaseBusy => new DatabaseException(message, sqliteErrorCode: 0),
             FactsErrorCode.DamagedData => new DamagedDataException(message),
             FactsErrorCode.InputFile => new InputFileException(message: message, path: GetDetail()),
             FactsErrorCode.Cancelled => new OperationCanceledException(message),

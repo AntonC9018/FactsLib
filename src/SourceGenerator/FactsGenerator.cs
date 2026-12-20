@@ -582,20 +582,29 @@ public sealed class FactsGenerator : IIncrementalGenerator
             for (int i = 0; i < leaves.Length; i++)
             {
                 LeafPropertyModel leaf = leaves[i];
-                ImmutableArray<AccessStepModel> path = ImmutableArray<AccessStepModel>.Empty;
                 if (single.IsNested)
                 {
-                    path = leaf.AccessPath.AsImmutableArray();
-                }
-
-                string expr = BuildAccessExpression("k", path);
-                if (leaf.IsInPlace)
-                {
-                    sb.AppendLine($"        t.SetAccessor<{leaf.GlobalTypeName}>({i}, {expr});");
+                    if (leaf.IsInPlace)
+                    {
+                        string read = $"global::FactsLib.Generated.Parts.GetAccessorAt<{entry.KeyTypeName}, {leaf.GlobalTypeName}>(k, {i})";
+                        sb.AppendLine($"        t.SetAccessor<{leaf.GlobalTypeName}>({i}, {read});");
+                    }
+                    else
+                    {
+                        string read = $"global::FactsLib.Generated.Parts.GetValueAt<{entry.KeyTypeName}, {leaf.GlobalTypeName}>(k, {i})";
+                        sb.AppendLine($"        t.Set({i}, {read});");
+                    }
                 }
                 else
                 {
-                    sb.AppendLine($"        t.Set({i}, {expr});");
+                    if (leaf.IsInPlace)
+                    {
+                        sb.AppendLine($"        t.SetAccessor<{leaf.GlobalTypeName}>({i}, k);");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"        t.Set({i}, k);");
+                    }
                 }
             }
 
