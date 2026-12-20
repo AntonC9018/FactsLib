@@ -11,6 +11,10 @@ REQUIRED_FILES = {
     "THIRD-PARTY-NOTICES.txt",
     "lib/net10.0/FactsLib.dll",
     "lib/net10.0/FactsLib.xml",
+    "analyzers/dotnet/cs/FactsLib.SourceGenerator.dll",
+    "analyzers/dotnet/cs/FactsLib.Shared.dll",
+    "analyzers/dotnet/cs/Anton.SourceGeneration.dll",
+    "analyzers/dotnet/cs/Anton.Utils.Shared.dll",
     LINUX_ENGINE,
     WINDOWS_ENGINE,
 }

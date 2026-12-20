@@ -2,5 +2,6 @@
   <ItemGroup>
     <PackageReference Include="SQLite" Version="3.55.0" />
     <None Include="$(RepositoryRoot)crates/facts-ffi/include/facts.h" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="$(RepositoryRoot)src/SourceGenerator/FactsLib.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

@@ -26,24 +26,12 @@ internal static class CompilationHelper
     public static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default
         .WithLanguageVersion(LanguageVersion.CSharp14);
 
-    public static string ReadRepoFile(string relativePath)
+    public static CSharpCompilation CreateCompilation(params string[] sources)
     {
-        string? dir = AppContext.BaseDirectory;
-        while (dir is not null)
-        {
-            string candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return File.ReadAllText(candidate);
-            }
-
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        throw new FileNotFoundException(message: "Could not locate repository file.", fileName: relativePath);
+        return CreateCompilation(treatWarningsAsErrors: false, sources);
     }
 
-    public static CSharpCompilation CreateCompilation(params string[] sources)
+    public static CSharpCompilation CreateCompilation(bool treatWarningsAsErrors, params string[] sources)
     {
         var trees = new List<SyntaxTree>
         {
@@ -57,9 +45,17 @@ internal static class CompilationHelper
             trees.Add(tree);
         }
 
+        ReportDiagnostic generalOption = ReportDiagnostic.Default;
+        if (treatWarningsAsErrors)
+        {
+            generalOption = ReportDiagnostic.Error;
+        }
+
         var options = new CSharpCompilationOptions(
             OutputKind.DynamicallyLinkedLibrary,
-            nullableContextOptions: NullableContextOptions.Enable);
+            nullableContextOptions: NullableContextOptions.Enable,
+            generalDiagnosticOption: generalOption,
+            warningLevel: 10);
 
         return CSharpCompilation.Create(
             assemblyName: "FactsLibGeneratorTestAssembly",
@@ -70,7 +66,12 @@ internal static class CompilationHelper
 
     public static GeneratorRunOutput RunGenerator(params string[] sources)
     {
-        CSharpCompilation input = CreateCompilation(sources);
+        return RunGenerator(treatWarningsAsErrors: false, sources);
+    }
+
+    public static GeneratorRunOutput RunGenerator(bool treatWarningsAsErrors, params string[] sources)
+    {
+        CSharpCompilation input = CreateCompilation(treatWarningsAsErrors, sources);
         var generator = new FactsGenerator();
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             generators: [generator.AsSourceGenerator()],

@@ -9,6 +9,7 @@ namespace FactsLib.Package.Tests;
 public sealed class ConsumerTests
 {
     private const string ExpectedOutput = "The engine uses SQLite 3.55.0";
+    private const string ExpectedGreetingOutput = "Round-tripped greeting: hello from source generator";
 
     [Fact]
     public Task ProgramRuns()
@@ -20,6 +21,9 @@ public sealed class ConsumerTests
                 var result = await consumer.RunDotNetAsync(["run"]);
                 Assert.Contains(
                     expectedSubstring: ExpectedOutput,
+                    actualString: result.StandardOutput);
+                Assert.Contains(
+                    expectedSubstring: ExpectedGreetingOutput,
                     actualString: result.StandardOutput);
             });
     }
@@ -42,6 +46,9 @@ public sealed class ConsumerTests
                 var result = await consumer.RunDotNetAsync(["exec", "published/SqliteVersion.dll"]);
                 Assert.Contains(
                     expectedSubstring: ExpectedOutput,
+                    actualString: result.StandardOutput);
+                Assert.Contains(
+                    expectedSubstring: ExpectedGreetingOutput,
                     actualString: result.StandardOutput);
             });
     }

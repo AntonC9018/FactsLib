@@ -6,10 +6,49 @@ namespace FactsLib.SourceGenerator.Tests;
 
 public sealed class FactsUsageAnalyzerTests
 {
-    [Fact]
-    public async Task DraftAnalyzerCases_ReportExpectedErrors()
+    public static TheoryData<string, string, string, string> AnalyzerCases
     {
-        const string source = """
+        get
+        {
+            return new()
+            {
+                {
+                    "Rescan of untyped facts without a kind",
+                    "changes.Rescan(new List<Fact>());",
+                    DiagnosticIds.UntypedFactWithoutKind,
+                    "Rescan(kind, facts)"
+                },
+                {
+                    "Recording something that is not a fact",
+                    "changes.Record(\"oops\");",
+                    DiagnosticIds.NotAFactKind,
+                    "string"
+                },
+                {
+                    "Recording an accessor",
+                    "changes.Record(pdfAccessor);",
+                    DiagnosticIds.AccessorPassedAsFact,
+                    "GetValue()"
+                },
+                {
+                    "List recorded as one fact",
+                    "changes.Record(new List<Pdf>());",
+                    DiagnosticIds.CollectionPassedToRecord,
+                    "RecordRange"
+                },
+            };
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(AnalyzerCases))]
+    public async Task AnalyzerCase_CompilesWithoutAnalyzerAndReportsErrorWithAnalyzer(
+        string description,
+        string statement,
+        string expectedDiagnosticId,
+        string expectedMessageSubstring)
+    {
+        string source = $$"""
             using FactsLib;
 
             [FactKind]
@@ -19,10 +58,45 @@ public sealed class FactsUsageAnalyzerTests
             {
                 public static void Run(ChangeSet changes, Accessor<Pdf> pdfAccessor)
                 {
-                    changes.Rescan(new List<Fact>());
-                    changes.Record("oops");
-                    changes.Record(pdfAccessor);
-                    changes.Record(new List<Pdf>());
+                    {{statement}}
+                }
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        // First verify the case compiles cleanly in C# without the analyzer.
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        ImmutableArray<Diagnostic> compileErrors = CompilationHelper.GetErrors(
+            genRun.OutputCompilation.GetDiagnostics(ct));
+        Assert.True(
+            compileErrors.IsEmpty,
+            $"Expected case '{description}' to compile cleanly without analyzer, but got:\n{string.Join("\n", compileErrors)}");
+
+        // Then verify the analyzer refuses it with the expected error diagnostic and message.
+        ImmutableArray<Diagnostic> analyzerDiags = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        Diagnostic diag = Assert.Single(CompilationHelper.GetErrors(analyzerDiags));
+        Assert.Equal(expectedDiagnosticId, diag.Id);
+        Assert.Contains(expectedMessageSubstring, diag.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NestedCollectionsInRecordRangeAndRescan_ReportFL0005()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            public sealed record Pdf([FactKey] string Path);
+
+            public static class BadCollections
+            {
+                public static void Run(ChangeSet changes)
+                {
+                    changes.RecordRange(new List<List<Pdf>>());
+                    changes.Rescan(new List<List<Pdf>>());
+                    changes.RecordRange(new List<Pdf[]>());
                 }
             }
             """;
@@ -32,32 +106,34 @@ public sealed class FactsUsageAnalyzerTests
             source);
 
         ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
-        string[] ids = errors
-            .Select(static d => d.Id)
-            .OrderBy(static id => id, StringComparer.Ordinal)
-            .ToArray();
+        Assert.Equal(3, errors.Length);
+        Assert.All(errors, static d => Assert.Equal(DiagnosticIds.NotAFactKind, d.Id));
+    }
 
-        Assert.Equal(
-            [
-                DiagnosticIds.CollectionPassedToRecord,
-                DiagnosticIds.UntypedFactWithoutKind,
-                DiagnosticIds.AccessorPassedAsFact,
-                DiagnosticIds.NotAFactKind,
-            ],
-            ids);
+    [Fact]
+    public async Task NullableNonFactTypes_ReportFL0005()
+    {
+        const string source = """
+            using FactsLib;
 
-        Assert.Contains(errors, static d => d.Id == DiagnosticIds.CollectionPassedToRecord && d
-            .GetMessage()
-            .Contains("RecordRange", StringComparison.Ordinal));
-        Assert.Contains(errors, static d => d.Id == DiagnosticIds.UntypedFactWithoutKind && d
-            .GetMessage()
-            .Contains("Rescan(kind, facts)", StringComparison.Ordinal));
-        Assert.Contains(errors, static d => d.Id == DiagnosticIds.AccessorPassedAsFact && d
-            .GetMessage()
-            .Contains("GetValue()", StringComparison.Ordinal));
-        Assert.Contains(errors, static d => d.Id == DiagnosticIds.NotAFactKind && d
-            .GetMessage()
-            .Contains("string", StringComparison.Ordinal));
+            public static class BadNullables
+            {
+                public static void Run(ChangeSet changes, string? maybeText, int? maybeInt, Guid? maybeGuid)
+                {
+                    changes.Record(maybeText);
+                    changes.Record(maybeInt);
+                    changes.Record(maybeGuid);
+                }
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(
+            TestContext.Current.CancellationToken,
+            source);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(3, errors.Length);
+        Assert.All(errors, static d => Assert.Equal(DiagnosticIds.NotAFactKind, d.Id));
     }
 
     [Fact]
