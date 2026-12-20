@@ -7,3 +7,10 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+facts-core.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+facts-sqlite-init.workspace = true

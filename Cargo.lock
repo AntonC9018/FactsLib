@@ -79,6 +79,11 @@ dependencies = [
 [[package]]
 name = "facts-sqlite"
 version = "0.1.0"
+dependencies = [
+ "facts-core",
+ "facts-sqlite-init",
+ "rusqlite",
+]
 
 [[package]]
 name = "facts-sqlite-init"
