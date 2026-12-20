@@ -185,8 +185,7 @@ internal static class PropertyCodec
         if (type == typeof(byte[]))
         {
             var bytesAccessor = Unsafe.As<Accessor<T>, Accessor<byte[]>>(ref accessor);
-            var bytes = bytesAccessor.GetBytesSpan().ToArray();
-            return FactValue.FromBytes(bytes);
+            return FactValue.FromBytes(bytesAccessor.GetBytesSpan());
         }
         if (type == typeof(FileContent))
         {
@@ -890,7 +889,10 @@ internal readonly struct FactValue
         return new FactValue(FactValueKind.Text, bytes: Encoding.UTF8.GetBytes(chars.ToString()));
     }
     internal static FactValue FromTextBytes(byte[] utf8) => new(FactValueKind.Text, bytes: utf8);
-    internal static FactValue FromBytes(byte[] bytes) => new(FactValueKind.Bytes, bytes: bytes);
+    internal static FactValue FromBytes(ReadOnlySpan<byte> bytes) =>
+        new(FactValueKind.Bytes, bytes: bytes.ToArray());
+    internal static FactValue FromBytes(byte[] bytes) =>
+        new(FactValueKind.Bytes, bytes: bytes.ToArray());
     internal static FactValue FromGuid(Guid g)
     {
         var bytes = new byte[16];

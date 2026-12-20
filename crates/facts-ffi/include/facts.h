@@ -109,42 +109,20 @@ typedef uint32_t FactsErrorCode;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
-/**
- * Controls whether opening a database creates a missing file.
- */
-enum FactsOpenMode
+enum FactsSqliteSource
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint32_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
-  FACTS_OPEN_OR_CREATE = 0,
-  FACTS_OPEN_EXISTING = 1,
+  FACTS_SQLITE_NONE = 0,
+  FACTS_SQLITE_BUNDLED = 1,
+  FACTS_SQLITE_HOST = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
-typedef enum FactsOpenMode FactsOpenMode;
+typedef enum FactsSqliteSource FactsSqliteSource;
 #else
-typedef uint32_t FactsOpenMode;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * Controls whether opening a partition requires it to exist, be new, or either.
- */
-enum FactsPartitionMode
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  FACTS_PARTITION_OPEN = 0,
-  FACTS_PARTITION_CREATE = 1,
-  FACTS_PARTITION_OPEN_OR_CREATE = 2,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsPartitionMode FactsPartitionMode;
-#else
-typedef uint32_t FactsPartitionMode;
+typedef uint32_t FactsSqliteSource;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -191,23 +169,6 @@ typedef uint32_t FactsKeep;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
-enum FactsSqliteSource
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  FACTS_SQLITE_NONE = 0,
-  FACTS_SQLITE_BUNDLED = 1,
-  FACTS_SQLITE_HOST = 2,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsSqliteSource FactsSqliteSource;
-#else
-typedef uint32_t FactsSqliteSource;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
 /**
  * Flags describing a declared property.
  */
@@ -225,6 +186,45 @@ enum FactsPropertyFlags
 typedef enum FactsPropertyFlags FactsPropertyFlags;
 #else
 typedef uint32_t FactsPropertyFlags;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Controls whether opening a database creates a missing file.
+ */
+enum FactsOpenMode
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_OPEN_OR_CREATE = 0,
+  FACTS_OPEN_EXISTING = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsOpenMode FactsOpenMode;
+#else
+typedef uint32_t FactsOpenMode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Controls whether opening a partition requires it to exist, be new, or either.
+ */
+enum FactsPartitionMode
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_PARTITION_OPEN = 0,
+  FACTS_PARTITION_CREATE = 1,
+  FACTS_PARTITION_OPEN_OR_CREATE = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsPartitionMode FactsPartitionMode;
+#else
+typedef uint32_t FactsPartitionMode;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -767,7 +767,7 @@ void facts_data_free(FactsData *data);
  * @brief Opens or creates a FactsLib database and returns an engine handle.
  * @param path Database file path as UTF-8, or `:memory:`.
  * @param password Encryption password as UTF-8, or empty for none.
- * @param mode Whether to create a missing database file.
+ * @param mode Whether to create a missing database file (a `FactsOpenMode` value).
  * @param busy_timeout_ms SQLite busy timeout in milliseconds.
  * @param shuffle_seed 0 for arbitrary set order, or a fixed seed for deterministic tests.
  * @param schema Declared schema for this engine. Copied during the call.
@@ -775,7 +775,7 @@ void facts_data_free(FactsData *data);
  * @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, path, or UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, path, UTF-8, or unknown `mode`.
  * @retval FACTS_ERROR_INVALID_DECLARATION The schema is invalid.
  * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
  * @retval FACTS_ERROR_DATABASE Opening SQLite failed. Sets `data.database`.
@@ -786,7 +786,7 @@ void facts_data_free(FactsData *data);
 FACTS_MUST_USE
 FactsErrorCode facts_open(FactsText path,
                           FactsText password,
-                          FactsOpenMode mode,
+                          uint32_t mode,
                           uint32_t busy_timeout_ms,
                           uint64_t shuffle_seed,
                           const FactsSchema *schema,
@@ -892,13 +892,13 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
  * @brief Opens or creates a partition matching `key`.
  * @param engine Open engine handle.
  * @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
- * @param mode Whether the partition must exist, be new, or either.
+ * @param mode Whether the partition must exist, be new, or either (a `FactsPartitionMode` value).
  * @param folders Input folder root paths in schema order. Empty entries mark unconfigured folders.
  * @param folder_count Number of entries in `folders`. Must match the schema's input folder count.
  * @param[out] partition Receives the opened partition handle.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, folder count, or UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, folder count, UTF-8, or unknown `mode`.
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
  * @retval FACTS_ERROR_INVALID_VALUE `key` is invalid.
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
@@ -915,7 +915,7 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
 FACTS_MUST_USE
 FactsErrorCode facts_partition_open(FactsEngine engine,
                                     const FactsBatch *key,
-                                    FactsPartitionMode mode,
+                                    uint32_t mode,
                                     const FactsText *folders,
                                     uint32_t folder_count,
                                     FactsPartition *partition,
@@ -1254,13 +1254,13 @@ FactsErrorCode facts_schema_add_kind(FactsSchema *schema,
  * @param schema Schema to update.
  * @param kind Kind number, or `FACTS_PARTITION_KEY`.
  * @param name Property name as UTF-8.
- * @param type Logical value type.
- * @param keep Storage mode for the property.
+ * @param type Logical value type (a `FactsType` value).
+ * @param keep Storage mode for the property (a `FactsKeep` value).
  * @param flags Bitwise combination of `FactsPropertyFlags`.
  * @param[out] property Receives the property number assigned in declaration order.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `name` is invalid UTF-8, or `type`/`keep` is unknown.
  * @retval FACTS_ERROR_INVALID_DECLARATION The property declaration or flags are invalid.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
@@ -1268,8 +1268,8 @@ FACTS_MUST_USE
 FactsErrorCode facts_schema_add_property(FactsSchema *schema,
                                          uint32_t kind,
                                          FactsText name,
-                                         FactsType type,
-                                         FactsKeep keep,
+                                         uint32_t type,
+                                         uint32_t keep,
                                          uint32_t flags,
                                          uint32_t *property,
                                          FactsError *error);

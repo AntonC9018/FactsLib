@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
@@ -190,17 +192,20 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
                 property: loc.Property,
                 loc.Page.KindSchema.OwnerSchema);
         }
-        if (_kind == AccessorKind.Fact && FactShape<T>.Registered is { } factShape)
+        if (_kind == AccessorKind.Fact)
         {
-            return factShape.Read(this);
+            if (loc.Page.KindSchema.HasByHandReader)
+            {
+                return (T) loc.Page.KindSchema.ReadByHand(data, loc.Row);
+            }
+            if (FactShape<T>.Registered is { } factShape)
+            {
+                return factShape.Read(this);
+            }
         }
         if (NestedShape<T>.Registered is { } nestedShape)
         {
             return nestedShape.Read(this);
-        }
-        if (_kind == AccessorKind.Fact && loc.Page.KindSchema.HasByHandReader)
-        {
-            return (T) loc.Page.KindSchema.ReadByHand(data, loc.Row);
         }
         var message = $"No reader is available for '{typeof(T).FullName}'.";
         throw new InvalidOperationException(message);
@@ -286,29 +291,38 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         var loc = RequireAlive();
         var data = loc.Page.CheckAlive();
-        var propIndex = checked(loc.Property + (uint) position);
-        if (propIndex >= loc.Page.KindSchema.Properties.Count)
+        var start = checked(loc.Property + (uint) position);
+        var isLeaf = PropertyCodec.IsSupportedLeafType(typeof(TValue));
+        var leafCount = isLeaf ? 1 : CompositeLayout.GetLeafCount(typeof(TValue));
+        var properties = loc.Page.KindSchema.Properties;
+        var end = (long) start + leafCount;
+        if (end > properties.Count)
         {
-            var message = $"Property index {propIndex} is out of range for kind '{loc.Page.KindSchema.Name}'.";
+            var message = $"Property range [{start}..{end}) is out of range for kind '{loc.Page.KindSchema.Name}'.";
             throw new EngineBugException(message);
         }
-        var prop = loc.Page.KindSchema.Properties[(int) propIndex];
-        var present = PropertyCodec.IsPresent(
-            data,
-            row: loc.Row,
-            property: prop.NativeId,
-            prop.Descriptor.Type,
-            prop.Descriptor.Keep);
-        if (!present)
+        var anyPresent = false;
+        for (var i = 0; i < leafCount; i++)
+        {
+            var prop = properties[(int) start + i];
+            if (PropertyCodec.IsPresent(
+                    data,
+                    row: loc.Row,
+                    property: prop.NativeId,
+                    prop.Descriptor.Type,
+                    prop.Descriptor.Keep))
+            {
+                anyPresent = true;
+                break;
+            }
+        }
+        if (!anyPresent)
         {
             return null;
         }
-        var kind = AccessorKind.Nested;
-        if (PropertyCodec.IsSupportedLeafType(typeof(TValue)))
-        {
-            kind = AccessorKind.Property;
-        }
-        return new Accessor<TValue>(loc.Page, row: loc.Row, property: prop.NativeId, kind);
+        var firstProp = properties[(int) start];
+        var kind = isLeaf ? AccessorKind.Property : AccessorKind.Nested;
+        return new Accessor<TValue>(loc.Page, row: loc.Row, property: firstProp.NativeId, kind);
     }
 
     internal TValue? ReadOptionalStructProperty<TValue>(OptionalPropertyId<T, TValue> property)
@@ -379,27 +393,36 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         {
             var a = GetNativeFile();
             var b = other.GetNativeFile();
-            if (!a.Folder.AsSpan().SequenceEqual(b.Folder.AsSpan()))
+            var fileA = a.File;
+            var fileB = b.File;
+            var sameFile = CompositeLayout.NativeFileEquals(
+                folderA: a.Folder,
+                pathA: a.Path,
+                fileA: in fileA,
+                folderB: b.Folder,
+                pathB: b.Path,
+                fileB: in fileB);
+            if (sameFile)
             {
-                return false;
+                return true;
             }
-            if (!a.Path.AsSpan().SequenceEqual(b.Path.AsSpan()))
-            {
-                return false;
-            }
-            if (a.File.Size != b.File.Size)
-            {
-                return false;
-            }
-            if (a.File.ModifiedAt.Ticks != b.File.ModifiedAt.Ticks)
-            {
-                return false;
-            }
-            var aHash = a.File.Hash;
-            var bHash = b.File.Hash;
-            ReadOnlySpan<byte> hashA = aHash.Bytes;
-            ReadOnlySpan<byte> hashB = bHash.Bytes;
-            if (hashA.SequenceEqual(hashB))
+            return false;
+        }
+        if (!PropertyCodec.IsSupportedLeafType(typeof(T)))
+        {
+            var locA = RequireAlive();
+            var locB = other.RequireAlive();
+            var rowA = new RowLocation(locA.Page, locA.Row);
+            var rowB = new RowLocation(locB.Page, locB.Row);
+            var leafCount = CompositeLayout.GetLeafCount(typeof(T));
+            var sameLeaves = CompositeLayout.LeavesEqual(
+                locA: rowA,
+                startA: locA.Property,
+                locB: rowB,
+                startB: locB.Property,
+                count: leafCount,
+                requireSameKind: false);
+            if (sameLeaves)
             {
                 return true;
             }
@@ -442,14 +465,19 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         if (typeof(T) == typeof(FileContent))
         {
             var a = GetNativeFile();
-            var aHash = a.File.Hash;
+            var file = a.File;
             var hc = new HashCode();
-            hc.AddBytes(a.Folder.AsSpan());
-            hc.AddBytes(a.Path.AsSpan());
-            hc.Add(a.File.Size);
-            hc.Add(a.File.ModifiedAt.Ticks);
-            hc.AddBytes(aHash.Bytes);
+            CompositeLayout.AddNativeFileHash(ref hc, folder: a.Folder, path: a.Path, file: in file);
             return hc.ToHashCode();
+        }
+        if (!PropertyCodec.IsSupportedLeafType(typeof(T)))
+        {
+            var loc = RequireAlive();
+            var leafCount = CompositeLayout.GetLeafCount(typeof(T));
+            return CompositeLayout.HashLeaves(
+                loc: new RowLocation(loc.Page, loc.Row),
+                start: loc.Property,
+                count: leafCount);
         }
         return EqualityComparer<T>.Default.GetHashCode(GetValue());
     }
@@ -723,60 +751,13 @@ public readonly struct Accessor : IEquatable<Accessor>
     {
         var locA = RequireAlive();
         var locB = other.RequireAlive();
-        var dataA = locA.Page.CheckAlive();
-        var dataB = locB.Page.CheckAlive();
-        if (!ReferenceEquals(objA: locA.Page.KindSchema, objB: locB.Page.KindSchema))
-        {
-            return false;
-        }
-        var schema = locA.Page.KindSchema.OwnerSchema;
-        foreach (var prop in locA.Page.KindSchema.Properties)
-        {
-            var presentA = PropertyCodec.IsPresent(
-                dataA,
-                row: _row,
-                property: prop.NativeId,
-                prop.Descriptor.Type,
-                prop.Descriptor.Keep);
-            var presentB = PropertyCodec.IsPresent(
-                dataB,
-                row: other._row,
-                property: prop.NativeId,
-                prop.Descriptor.Type,
-                prop.Descriptor.Keep);
-            if (presentA != presentB)
-            {
-                return false;
-            }
-            if (!presentA)
-            {
-                continue;
-            }
-            var valA = PropertyCodec.ReadValueBoxed(
-                dataA,
-                row: _row,
-                property: prop.NativeId,
-                prop.ClrType,
-                schema);
-            var valB = PropertyCodec.ReadValueBoxed(
-                dataB,
-                row: other._row,
-                property: prop.NativeId,
-                prop.ClrType,
-                schema);
-            if (valA is byte[] ba && valB is byte[] bb)
-            {
-                if (!ba.AsSpan().SequenceEqual(bb))
-                {
-                    return false;
-                }
-            }
-            else if (!Equals(valA, valB))
-            {
-                return false;
-            }
-        }
-        return true;
+        return CompositeLayout.LeavesEqual(
+            locA: locA,
+            startA: 0,
+            locB: locB,
+            startB: 0,
+            count: locA.Page.KindSchema.Properties.Count,
+            requireSameKind: true);
     }
 
     /// <inheritdoc />
@@ -794,38 +775,11 @@ public readonly struct Accessor : IEquatable<Accessor>
     public override int GetHashCode()
     {
         var loc = RequireAlive();
-        var data = loc.Page.CheckAlive();
-        var hc = new HashCode();
-        hc.Add(loc.Page.KindSchema.Name, StringComparer.Ordinal);
-        foreach (var prop in loc.Page.KindSchema.Properties)
-        {
-            var present = PropertyCodec.IsPresent(
-                data,
-                row: loc.Row,
-                property: prop.NativeId,
-                prop.Descriptor.Type,
-                prop.Descriptor.Keep);
-            hc.Add(present);
-            if (!present)
-            {
-                continue;
-            }
-            var val = PropertyCodec.ReadValueBoxed(
-                data,
-                row: loc.Row,
-                property: prop.NativeId,
-                prop.ClrType,
-                loc.Page.KindSchema.OwnerSchema);
-            if (val is byte[] b)
-            {
-                hc.AddBytes(b);
-            }
-            else
-            {
-                hc.Add(val);
-            }
-        }
-        return hc.ToHashCode();
+        return CompositeLayout.HashLeaves(
+            loc,
+            start: 0,
+            count: loc.Page.KindSchema.Properties.Count,
+            kindName: loc.Page.KindSchema.Name);
     }
 
     /// <summary>Compares two accessors by content.</summary>
@@ -943,5 +897,419 @@ public static class FileAccessors
                 return new Hash<byte[]>(in nativeFile.Hash);
             }
         }
+    }
+}
+
+internal static class CompositeLayout
+{
+    private const int MaxNestingDepth = 32;
+    private static readonly ConcurrentDictionary<Type, int> LeafCounts = new();
+
+    internal static int GetLeafCount(Type type)
+    {
+        return LeafCounts.GetOrAdd(
+            type,
+            static t =>
+            {
+                var ancestors = new HashSet<Type>();
+                return CountLeaves(t, ancestors, depth: 0);
+            });
+    }
+
+    internal static bool LeavesEqual(
+        RowLocation locA,
+        uint startA,
+        RowLocation locB,
+        uint startB,
+        int count,
+        bool requireSameKind)
+    {
+        var kindA = locA.Page.KindSchema;
+        var kindB = locB.Page.KindSchema;
+        if (requireSameKind && !ReferenceEquals(objA: kindA, objB: kindB))
+        {
+            return false;
+        }
+        if ((long) startA + count > kindA.Properties.Count)
+        {
+            var message = $"Property range [{startA}..{(long) startA + count}) is out of range for kind '{kindA.Name}'.";
+            throw new EngineBugException(message);
+        }
+        if ((long) startB + count > kindB.Properties.Count)
+        {
+            var message = $"Property range [{startB}..{(long) startB + count}) is out of range for kind '{kindB.Name}'.";
+            throw new EngineBugException(message);
+        }
+        var dataA = locA.Page.CheckAlive();
+        var dataB = locB.Page.CheckAlive();
+        var schemaA = kindA.OwnerSchema;
+        var schemaB = kindB.OwnerSchema;
+        for (var i = 0; i < count; i++)
+        {
+            var propA = kindA.Properties[(int) startA + i];
+            var propB = kindB.Properties[(int) startB + i];
+            if (!requireSameKind
+                && (propA.Descriptor != propB.Descriptor || propA.ClrType != propB.ClrType))
+            {
+                return false;
+            }
+            if (!PropertyEquals(
+                    dataA: dataA,
+                    rowA: locA.Row,
+                    schemaA: schemaA,
+                    propA: propA,
+                    dataB: dataB,
+                    rowB: locB.Row,
+                    schemaB: schemaB,
+                    propB: propB))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    internal static int HashLeaves(RowLocation loc, uint start, int count, string? kindName = null)
+    {
+        var kind = loc.Page.KindSchema;
+        if ((long) start + count > kind.Properties.Count)
+        {
+            var message = $"Property range [{start}..{(long) start + count}) is out of range for kind '{kind.Name}'.";
+            throw new EngineBugException(message);
+        }
+        var data = loc.Page.CheckAlive();
+        var schema = kind.OwnerSchema;
+        var hc = new HashCode();
+        if (kindName is not null)
+        {
+            hc.Add(kindName, StringComparer.Ordinal);
+        }
+        for (var i = 0; i < count; i++)
+        {
+            var prop = kind.Properties[(int) start + i];
+            var present = PropertyCodec.IsPresent(
+                data,
+                row: loc.Row,
+                property: prop.NativeId,
+                prop.Descriptor.Type,
+                prop.Descriptor.Keep);
+            hc.Add(present);
+            if (!present)
+            {
+                continue;
+            }
+            if (prop.Descriptor.Keep == FactsKeep.Value
+                && prop.Descriptor.Type is FactsType.Text or FactsType.Bytes)
+            {
+                var code = NativeMethods.GetText(
+                    data,
+                    table: 0,
+                    property: prop.NativeId,
+                    row: loc.Row,
+                    value: out var text,
+                    present: out _);
+                NativeCall.ThrowIfErrorCode(code);
+                hc.AddBytes(text.AsSpan());
+            }
+            else if (prop.Descriptor.Keep == FactsKeep.Value && prop.Descriptor.Type == FactsType.File)
+            {
+                var code = NativeMethods.GetFile(
+                    data,
+                    table: 0,
+                    property: prop.NativeId,
+                    row: loc.Row,
+                    folder: out var folder,
+                    path: out var path,
+                    fullPath: out _,
+                    file: out var file,
+                    present: out _);
+                NativeCall.ThrowIfErrorCode(code);
+                AddNativeFileHash(ref hc, folder: folder, path: path, file: in file);
+            }
+            else
+            {
+                var val = PropertyCodec.ReadValueBoxed(
+                    data,
+                    row: loc.Row,
+                    property: prop.NativeId,
+                    prop.ClrType,
+                    schema);
+                hc.Add(val);
+            }
+        }
+        return hc.ToHashCode();
+    }
+
+    internal static bool NativeFileEquals(
+        NativeText folderA,
+        NativeText pathA,
+        in NativeFile fileA,
+        NativeText folderB,
+        NativeText pathB,
+        in NativeFile fileB)
+    {
+        if (!folderA.AsSpan().SequenceEqual(folderB.AsSpan()))
+        {
+            return false;
+        }
+        if (!pathA.AsSpan().SequenceEqual(pathB.AsSpan()))
+        {
+            return false;
+        }
+        if (fileA.Size != fileB.Size)
+        {
+            return false;
+        }
+        if (fileA.ModifiedAt.Ticks != fileB.ModifiedAt.Ticks)
+        {
+            return false;
+        }
+        ReadOnlySpan<byte> hashA = fileA.Hash.Bytes;
+        ReadOnlySpan<byte> hashB = fileB.Hash.Bytes;
+        if (hashA.SequenceEqual(hashB))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    internal static void AddNativeFileHash(
+        ref HashCode hc,
+        NativeText folder,
+        NativeText path,
+        in NativeFile file)
+    {
+        hc.AddBytes(folder.AsSpan());
+        hc.AddBytes(path.AsSpan());
+        hc.Add(file.Size);
+        hc.Add(file.ModifiedAt.Ticks);
+        ReadOnlySpan<byte> hash = file.Hash.Bytes;
+        hc.AddBytes(hash);
+    }
+
+    private static bool PropertyEquals(
+        nint dataA,
+        uint rowA,
+        SchemaModel schemaA,
+        PropertySchema propA,
+        nint dataB,
+        uint rowB,
+        SchemaModel schemaB,
+        PropertySchema propB)
+    {
+        var presentA = PropertyCodec.IsPresent(
+            dataA,
+            row: rowA,
+            property: propA.NativeId,
+            propA.Descriptor.Type,
+            propA.Descriptor.Keep);
+        var presentB = PropertyCodec.IsPresent(
+            dataB,
+            row: rowB,
+            property: propB.NativeId,
+            propB.Descriptor.Type,
+            propB.Descriptor.Keep);
+        if (presentA != presentB)
+        {
+            return false;
+        }
+        if (!presentA)
+        {
+            return true;
+        }
+        if (propA.Descriptor.Keep == FactsKeep.Value
+            && propA.Descriptor.Type is FactsType.Text or FactsType.Bytes)
+        {
+            var codeA = NativeMethods.GetText(
+                dataA,
+                table: 0,
+                property: propA.NativeId,
+                row: rowA,
+                value: out var textA,
+                present: out _);
+            NativeCall.ThrowIfErrorCode(codeA);
+            var codeB = NativeMethods.GetText(
+                dataB,
+                table: 0,
+                property: propB.NativeId,
+                row: rowB,
+                value: out var textB,
+                present: out _);
+            NativeCall.ThrowIfErrorCode(codeB);
+            if (textA.AsSpan().SequenceEqual(textB.AsSpan()))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (propA.Descriptor.Keep == FactsKeep.Value && propA.Descriptor.Type == FactsType.File)
+        {
+            var codeA = NativeMethods.GetFile(
+                dataA,
+                table: 0,
+                property: propA.NativeId,
+                row: rowA,
+                folder: out var folderA,
+                path: out var pathA,
+                fullPath: out _,
+                file: out var fileA,
+                present: out _);
+            NativeCall.ThrowIfErrorCode(codeA);
+            var codeB = NativeMethods.GetFile(
+                dataB,
+                table: 0,
+                property: propB.NativeId,
+                row: rowB,
+                folder: out var folderB,
+                path: out var pathB,
+                fullPath: out _,
+                file: out var fileB,
+                present: out _);
+            NativeCall.ThrowIfErrorCode(codeB);
+            if (NativeFileEquals(
+                    folderA: folderA,
+                    pathA: pathA,
+                    fileA: in fileA,
+                    folderB: folderB,
+                    pathB: pathB,
+                    fileB: in fileB))
+            {
+                return true;
+            }
+            return false;
+        }
+        var valA = PropertyCodec.ReadValueBoxed(
+            dataA,
+            row: rowA,
+            property: propA.NativeId,
+            propA.ClrType,
+            schemaA);
+        var valB = PropertyCodec.ReadValueBoxed(
+            dataB,
+            row: rowB,
+            property: propB.NativeId,
+            propB.ClrType,
+            schemaB);
+        if (Equals(objA: valA, objB: valB))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static int CountLeaves(Type type, HashSet<Type> ancestors, int depth)
+    {
+        if (!ancestors.Add(type))
+        {
+            var message = $"Type '{type.FullName}' is recursive and cannot be flattened.";
+            throw new ArgumentException(message);
+        }
+        try
+        {
+            if (depth > MaxNestingDepth)
+            {
+                var message = $"Type '{type.FullName}' exceeds maximum nesting depth ({MaxNestingDepth}).";
+                throw new ArgumentException(message);
+            }
+            var properties = type
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0)
+                .ToDictionary(
+                    keySelector: static p => p.Name,
+                    elementSelector: static p => p,
+                    comparer: StringComparer.OrdinalIgnoreCase);
+
+            var ctor = SelectConstructor(type, properties);
+            var usedProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var count = 0;
+
+            if (ctor is not null)
+            {
+                foreach (var param in ctor.GetParameters())
+                {
+                    var prop = properties[param.Name!];
+                    usedProps.Add(prop.Name);
+                    count += CountPropertyLeaves(prop.PropertyType, ancestors, depth);
+                }
+            }
+
+            foreach (var prop in properties.Values)
+            {
+                if (usedProps.Contains(prop.Name) || !prop.CanWrite)
+                {
+                    continue;
+                }
+                if (prop.GetSetMethod(nonPublic: false) is null)
+                {
+                    continue;
+                }
+                count += CountPropertyLeaves(prop.PropertyType, ancestors, depth);
+            }
+
+            return count;
+        }
+        finally
+        {
+            ancestors.Remove(type);
+        }
+    }
+
+    private static int CountPropertyLeaves(Type propertyType, HashSet<Type> ancestors, int depth)
+    {
+        var nonNull = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+        if (PropertyCodec.IsSupportedLeafType(nonNull))
+        {
+            return 1;
+        }
+        return CountLeaves(nonNull, ancestors, depth + 1);
+    }
+
+    private static ConstructorInfo? SelectConstructor(
+        Type type,
+        Dictionary<string, PropertyInfo> properties)
+    {
+        var ctors = type
+            .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .Where(static c => c.IsPublic || c.IsAssembly)
+            .OrderByDescending(static c => c.GetParameters().Length)
+            .ToArray();
+
+        foreach (var ctor in ctors)
+        {
+            var parameters = ctor.GetParameters();
+            if (parameters.Length == 0)
+            {
+                return ctor;
+            }
+            if (parameters.Length == 1 && parameters[0].ParameterType == type)
+            {
+                continue;
+            }
+            var allMatch = true;
+            foreach (var p in parameters)
+            {
+                if (p.Name is null)
+                {
+                    allMatch = false;
+                    break;
+                }
+                if (!properties.TryGetValue(p.Name, out var prop))
+                {
+                    allMatch = false;
+                    break;
+                }
+                if (prop.PropertyType != p.ParameterType)
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch)
+            {
+                return ctor;
+            }
+        }
+
+        return null;
     }
 }

@@ -853,9 +853,9 @@ fn compile_equals(
 
     let Some(fp) = target else {
         let res = if property.property_type == PropertyType::File {
-            write!(sql, "p{prop_index}_path IS NULL")
+            write!(sql, "v.p{prop_index}_path IS NULL")
         } else {
-            write!(sql, "p{prop_index} IS NULL")
+            write!(sql, "v.p{prop_index} IS NULL")
         };
         return res.map_err(fmt_error);
     };
@@ -867,7 +867,7 @@ fn compile_equals(
                 return Ok(());
             };
             let idx = push_param(params, SqlValue::Integer(i64::from_le_bytes(bytes)));
-            write!(sql, "p{prop_index} = ?{idx}").map_err(fmt_error)
+            write!(sql, "v.p{prop_index} = ?{idx}").map_err(fmt_error)
         }
         (PropertyType::Boolean, Keep::Value) => {
             let value = match fp.as_bytes() {
@@ -879,19 +879,19 @@ fn compile_equals(
                 }
             };
             let idx = push_param(params, SqlValue::Integer(value));
-            write!(sql, "p{prop_index} = ?{idx}").map_err(fmt_error)
+            write!(sql, "v.p{prop_index} = ?{idx}").map_err(fmt_error)
         }
         (PropertyType::Text | PropertyType::Bytes, Keep::Value) => {
             let idx = push_param(params, SqlValue::Blob(fp.as_bytes().to_vec()));
-            write!(sql, "p{prop_index}_fp = ?{idx}").map_err(fmt_error)
+            write!(sql, "v.p{prop_index}_fp = ?{idx}").map_err(fmt_error)
         }
         (PropertyType::Text | PropertyType::Bytes, Keep::Hash | Keep::Fingerprint) => {
             let idx = push_param(params, SqlValue::Blob(fp.as_bytes().to_vec()));
-            write!(sql, "p{prop_index} = ?{idx}").map_err(fmt_error)
+            write!(sql, "v.p{prop_index} = ?{idx}").map_err(fmt_error)
         }
         (PropertyType::File, Keep::Value) => {
             let idx = push_param(params, SqlValue::Blob(fp.as_bytes().to_vec()));
-            write!(sql, "p{prop_index}_hash = ?{idx}").map_err(fmt_error)
+            write!(sql, "v.p{prop_index}_hash = ?{idx}").map_err(fmt_error)
         }
         (
             PropertyType::Integer

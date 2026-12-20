@@ -341,7 +341,7 @@ public readonly struct Fact
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 
@@ -368,7 +368,7 @@ public readonly struct Fact
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 }
@@ -486,7 +486,7 @@ public readonly struct Fact<TFact> where TFact : notnull
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 
@@ -513,7 +513,7 @@ public readonly struct Fact<TFact> where TFact : notnull
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 
@@ -726,7 +726,7 @@ public sealed class FactKeyBuilder : IFactKey, IRetractableKey
     public FactKeyBuilder Set(PropertyId<byte[]> property, ReadOnlySpan<byte> value)
     {
         var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 
@@ -808,7 +808,7 @@ public sealed class FactKeyBuilder<TFact> : IFactKey<TFact>, IRetractableKey whe
     public FactKeyBuilder<TFact> Set(PropertyId<TFact, byte[]> property, ReadOnlySpan<byte> value)
     {
         var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 

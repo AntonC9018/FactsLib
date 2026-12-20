@@ -16,6 +16,8 @@ internal readonly record struct ObjectBuildResult(
 
 internal static class FactTypeAnalyzer
 {
+    private const int MaxNestingDepth = 32;
+
     public static FactKindAnalysisResult AnalyzeFactKind(INamedTypeSymbol type)
     {
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
@@ -167,7 +169,6 @@ internal static class FactTypeAnalyzer
             bool isOptional,
             bool isKey,
             bool isSettable,
-            bool isBacked,
             Location location)
         {
             Name = name;
@@ -175,7 +176,6 @@ internal static class FactTypeAnalyzer
             IsOptional = isOptional;
             IsKey = isKey;
             IsSettable = isSettable;
-            IsBacked = isBacked;
             Location = location;
         }
 
@@ -184,7 +184,6 @@ internal static class FactTypeAnalyzer
         public bool IsOptional { get; }
         public bool IsKey { get; }
         public bool IsSettable { get; }
-        public bool IsBacked { get; }
         public Location Location { get; }
     }
 
@@ -287,8 +286,7 @@ internal static class FactTypeAnalyzer
             else if (unwrapped.Underlying is INamedTypeSymbol nestedSymbol
                 && TypeClassification.IsNestedCompositeCandidate(nestedSymbol))
             {
-                bool added = ancestors.Add(nestedSymbol);
-                if (!added)
+                if (ancestors.Count >= MaxNestingDepth || !ancestors.Add(nestedSymbol))
                 {
                     string shortTypeName = TypeClassification.GetShortTypeName(member.Type);
                     diagnostics.Add(Diagnostic.Create(
@@ -427,7 +425,7 @@ internal static class FactTypeAnalyzer
             foreach (IParameterSymbol param in chosenCtor.Parameters)
             {
                 CollectedMember? matched = collected.FirstOrDefault(
-                    m => string.Equals(m.Name, param.Name, StringComparison.OrdinalIgnoreCase));
+                    m => ParameterMatches(param, m.Name, m.Type));
                 if (matched is not null && memberByName.TryGetValue(matched.Name, out MemberFlags info))
                 {
                     ctorArgs.Add(new CtorArgModel(
@@ -459,6 +457,11 @@ internal static class FactTypeAnalyzer
         {
             foreach (CollectedMember member in collected)
             {
+                if (!member.IsSettable)
+                {
+                    continue;
+                }
+
                 if (memberByName.TryGetValue(member.Name, out MemberFlags info))
                 {
                     initMembers.Add(new CtorArgModel(
@@ -538,8 +541,7 @@ internal static class FactTypeAnalyzer
             bool allMatch = true;
             foreach (IParameterSymbol param in ctor.Parameters)
             {
-                bool found = properties.Any(
-                    p => string.Equals(p.Name, param.Name, StringComparison.OrdinalIgnoreCase));
+                bool found = properties.Any(p => ParameterMatches(param, p.Name, p.Type));
                 if (!found)
                 {
                     allMatch = false;
@@ -562,8 +564,7 @@ internal static class FactTypeAnalyzer
             useObjectInitializer = false;
             foreach (IParameterSymbol param in bestCtor.Parameters)
             {
-                MemberCandidate matched = properties.First(
-                    p => string.Equals(p.Name, param.Name, StringComparison.OrdinalIgnoreCase));
+                MemberCandidate matched = properties.First(p => ParameterMatches(param, p.Name, p.Type));
                 seen.Add(matched.Name);
                 bool isKey = matched.IsKey || TypeClassification.HasAttribute(param, MetadataNames.FactKeyAttribute);
                 bool isOptional = matched.IsOptional || param.NullableAnnotation == NullableAnnotation.Annotated;
@@ -601,7 +602,7 @@ internal static class FactTypeAnalyzer
             useObjectInitializer = true;
             foreach (MemberCandidate candidate in properties)
             {
-                if (!candidate.IsBacked)
+                if (!candidate.IsSettable)
                 {
                     continue;
                 }
@@ -621,13 +622,46 @@ internal static class FactTypeAnalyzer
         return bestCtor;
     }
 
+    private static bool ParameterMatches(IParameterSymbol param, string memberName, ITypeSymbol memberType)
+    {
+        if (param.RefKind is not (RefKind.None or RefKind.In))
+        {
+            return false;
+        }
+
+        if (!string.Equals(memberName, param.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(param.Type, memberType))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     private static List<MemberCandidate> GetReadableCandidateProperties(INamedTypeSymbol type, bool includeFields)
     {
         var result = new List<MemberCandidate>();
-        var seenNames = new HashSet<string>(StringComparer.Ordinal);
-        var backingFieldNames = new HashSet<string>(StringComparer.Ordinal);
+        var indexByName = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        // Walk hierarchy from base to derived so base members precede derived members.
+        void AddOrReplace(MemberCandidate candidate)
+        {
+            if (indexByName.TryGetValue(candidate.Name, out int existingIndex))
+            {
+                result[existingIndex] = candidate;
+            }
+            else
+            {
+                indexByName[candidate.Name] = result.Count;
+                result.Add(candidate);
+            }
+        }
+
+        // Walk hierarchy from base to derived so base members precede derived members
+        // and hiding ('new') members on derived types replace base members.
         var hierarchy = new Stack<INamedTypeSymbol>();
         for (INamedTypeSymbol? current = type;
             current is not null && current.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType);
@@ -639,28 +673,6 @@ internal static class FactTypeAnalyzer
         while (hierarchy.Count > 0)
         {
             INamedTypeSymbol current = hierarchy.Pop();
-            backingFieldNames.Clear();
-
-            foreach (ISymbol member in current.GetMembers())
-            {
-                if (member is not IFieldSymbol field || !field.IsImplicitlyDeclared)
-                {
-                    continue;
-                }
-
-                bool isBackingField = field.Name.StartsWith("<", StringComparison.Ordinal)
-                    && field.Name.EndsWith(">k__BackingField", StringComparison.Ordinal);
-                if (!isBackingField)
-                {
-                    continue;
-                }
-
-                int end = field.Name.IndexOf('>');
-                if (end > 1)
-                {
-                    backingFieldNames.Add(field.Name.Substring(startIndex: 1, length: end - 1));
-                }
-            }
 
             foreach (ISymbol member in current.GetMembers())
             {
@@ -681,23 +693,21 @@ internal static class FactTypeAnalyzer
                         continue;
                     }
 
-                    if (!seenNames.Add(prop.Name))
+                    if (prop.IsOverride && indexByName.ContainsKey(prop.Name))
                     {
                         continue;
                     }
 
                     bool isSettable = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal };
-                    bool isBacked = isSettable || backingFieldNames.Contains(prop.Name);
                     bool isKey = TypeClassification.HasAttribute(prop, MetadataNames.FactKeyAttribute);
                     bool isOptional = prop.NullableAnnotation == NullableAnnotation.Annotated;
 
-                    result.Add(new MemberCandidate(
+                    AddOrReplace(new MemberCandidate(
                         name: prop.Name,
                         type: prop.Type,
                         isOptional: isOptional,
                         isKey: isKey,
                         isSettable: isSettable,
-                        isBacked: isBacked,
                         location: prop.Locations.FirstOrDefault() ?? Location.None));
                 }
                 else if (includeFields && member is IFieldSymbol field)
@@ -712,21 +722,15 @@ internal static class FactTypeAnalyzer
                         continue;
                     }
 
-                    if (!seenNames.Add(field.Name))
-                    {
-                        continue;
-                    }
-
                     bool isKey = TypeClassification.HasAttribute(field, MetadataNames.FactKeyAttribute);
                     bool isOptional = field.NullableAnnotation == NullableAnnotation.Annotated;
 
-                    result.Add(new MemberCandidate(
+                    AddOrReplace(new MemberCandidate(
                         name: field.Name,
                         type: field.Type,
                         isOptional: isOptional,
                         isKey: isKey,
                         isSettable: !field.IsReadOnly,
-                        isBacked: true,
                         location: field.Locations.FirstOrDefault() ?? Location.None));
                 }
             }

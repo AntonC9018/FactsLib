@@ -44,6 +44,7 @@ pub extern "C" fn facts_batch_create(
     guard::call(error, || {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         let engine = get_engine(engine)?;
+        let _guard = engine.gate.enter("Invalid or closed engine handle")?;
         let state = lock(&engine.state)?;
         if !state.open {
             return Err(Failure::invalid_handle("Invalid or closed engine handle"));

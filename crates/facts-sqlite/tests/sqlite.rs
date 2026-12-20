@@ -868,6 +868,40 @@ fn tampering_triggers_damaged_error() -> TestResult {
         .execute_batch("CREATE TABLE _facts_kinds (position INTEGER PRIMARY KEY);")?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Dangling current_version_id must return Damaged instead of hiding the fact.
+    let (temp, part) = seed_simple_db("dangling_ver", &simple)?;
+    Connection::open(temp.path_str()?)?
+        .execute("UPDATE fact_k0_facts SET current_version_id = 999999", [])?;
+    let mut engine = Engine::open(
+        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        simple.schema.clone(),
+    )?;
+    assert!(matches!(
+        engine.current_page(part, simple.kind, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Dropped required index must fail Engine::open with Damaged.
+    let (temp, _) = seed_simple_db("missing_idx", &simple)?;
+    Connection::open(temp.path_str()?)?.execute("DROP INDEX idx_fact_k0_facts_part_id", [])?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Renamed property column must fail Engine::open with Damaged.
+    let (temp, _) = seed_simple_db("renamed_col", &simple)?;
+    Connection::open(temp.path_str()?)?.execute(
+        "ALTER TABLE fact_k0_versions RENAME COLUMN p1 TO p1_gone",
+        [],
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
         Engine::open(db, simple.schema),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));

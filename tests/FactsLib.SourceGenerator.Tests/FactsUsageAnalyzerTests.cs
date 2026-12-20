@@ -246,4 +246,27 @@ public sealed class FactsUsageAnalyzerTests
             ],
             ids);
     }
+
+    [Fact]
+    public async Task GrowingGenericNestedType_ReportsUnsupportedPropertyType()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            public sealed record Grow<T>([FactKey] int Id, Grow<Grow<T>>? Next);
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(
+            TestContext.Current.CancellationToken,
+            source);
+
+        Diagnostic diag = Assert.Single(
+            CompilationHelper.GetErrors(diagnostics),
+            static d => d.Id == DiagnosticIds.UnsupportedPropertyType);
+        Assert.Contains(
+            expectedSubstring: "Next",
+            actualString: diag.GetMessage(),
+            comparisonType: StringComparison.Ordinal);
+    }
 }

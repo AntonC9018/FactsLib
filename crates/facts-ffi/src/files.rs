@@ -12,8 +12,8 @@ use facts_core::{Hash, Hasher};
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    FactsCancel, FactsHasher, FactsPartition, FolderLookup, HASHERS, HasherHandle, get_cancel_flag,
-    get_hasher, get_partition, lock,
+    ActiveGate, FactsCancel, FactsHasher, FactsPartition, FolderLookup, HASHERS, HasherHandle,
+    get_cancel_flag, get_hasher, get_partition, lock,
 };
 use crate::types::{FactsFile, FactsHash, system_time_to_ticks, text_as_bytes, text_as_str};
 
@@ -63,6 +63,11 @@ pub extern "C" fn facts_input_file(
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
 
         let partition = get_partition(partition)?;
+        let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
+        let _engine_guard = partition
+            .engine
+            .gate
+            .enter("Invalid or closed partition handle")?;
         let cancel_flag = get_cancel_flag(cancel)?;
         let default_cancel = AtomicBool::new(false);
         let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
@@ -159,6 +164,7 @@ pub extern "C" fn facts_hasher_create(
     guard::call(error, || {
         let hasher_out = hasher.ok_or_else(|| Failure::invalid_argument("`hasher` is NULL"))?;
         let handle = Arc::new(HasherHandle {
+            gate: ActiveGate::new(),
             state: Mutex::new(Some(Hasher::new())),
         });
         let id = lock(&HASHERS)?.insert(handle)?;
@@ -186,6 +192,7 @@ pub extern "C" fn facts_hasher_update(
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let data = unsafe { text_as_bytes(bytes, "`bytes.data` is NULL") }?;
         let handle = get_hasher(hasher)?;
+        let _guard = handle.gate.enter("Invalid or closed hasher handle")?;
         let mut state = lock(&handle.state)?;
         let inner = state
             .as_mut()
@@ -213,6 +220,7 @@ pub extern "C" fn facts_hasher_finish(
     guard::call(error, || {
         let hash_out = hash.ok_or_else(|| Failure::invalid_argument("`hash` is NULL"))?;
         let handle = get_hasher(hasher)?;
+        let _guard = handle.gate.enter("Invalid or closed hasher handle")?;
         let inner = lock(&handle.state)?
             .take()
             .ok_or_else(|| Failure::invalid_argument("Hasher is already finished"))?;
@@ -235,9 +243,14 @@ pub extern "C" fn facts_hasher_close(
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
-        let _ = lock(&HASHERS)?
-            .remove(hasher.id)
+        let handle = lock(&HASHERS)?
+            .get(hasher.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed hasher handle"))?;
+        if !handle.gate.begin_close()? {
+            return Err(Failure::invalid_handle("Invalid or closed hasher handle"));
+        }
+        handle.gate.wait_idle()?;
+        let _ = lock(&HASHERS)?.remove(hasher.id);
         Ok(())
     })
 }

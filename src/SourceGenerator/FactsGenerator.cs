@@ -277,6 +277,8 @@ public sealed class FactsGenerator : IIncrementalGenerator
             list.Add(writer);
         }
 
+        var emittedAccessors = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (FactKindModel kind in kinds)
         {
             KeyShapeEntry keyEntry = kindKeyShapeMap[kind.Object.MetadataKey];
@@ -288,26 +290,32 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 {
                     EmitFactKeyExtensions(builder, indent, kind, keyEntry);
                 });
-            AddToGroup(
-                ns: kind.Object.Namespace,
-                isPublic: kind.Object.IsPublic,
-                ownerKey: kind.Object.MetadataKey,
-                (builder, indent) =>
-                {
-                    EmitAccessorExtensions(builder, indent, kind.Object);
-                });
+            if (emittedAccessors.Add(kind.Object.MetadataKey))
+            {
+                AddToGroup(
+                    ns: kind.Object.Namespace,
+                    isPublic: kind.Object.IsPublic,
+                    ownerKey: kind.Object.MetadataKey,
+                    (builder, indent) =>
+                    {
+                        EmitAccessorExtensions(builder, indent, kind.Object);
+                    });
+            }
         }
 
         foreach (ObjectModel nested in orderedNested)
         {
-            AddToGroup(
-                ns: nested.Namespace,
-                isPublic: nested.IsPublic,
-                ownerKey: nested.MetadataKey,
-                (builder, indent) =>
-                {
-                    EmitAccessorExtensions(builder, indent, nested);
-                });
+            if (emittedAccessors.Add(nested.MetadataKey))
+            {
+                AddToGroup(
+                    ns: nested.Namespace,
+                    isPublic: nested.IsPublic,
+                    ownerKey: nested.MetadataKey,
+                    (builder, indent) =>
+                    {
+                        EmitAccessorExtensions(builder, indent, nested);
+                    });
+            }
         }
 
         int extClassIndex = 0;

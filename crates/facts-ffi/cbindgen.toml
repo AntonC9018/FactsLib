@@ -17,7 +17,13 @@ after_includes = """
 #endif"""
 
 [export]
-include = ["FactsPropertyFlags"]
+include = [
+    "FactsType",
+    "FactsKeep",
+    "FactsPropertyFlags",
+    "FactsOpenMode",
+    "FactsPartitionMode",
+]
 
 [enum]
 rename_variants = "ScreamingSnakeCase"

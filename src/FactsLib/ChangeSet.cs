@@ -11,10 +11,12 @@ public readonly record struct ChangeCounts(int Added, int Changed, int Retracted
 /// <summary>Collects input fact changes and saves them in one transaction.</summary>
 public sealed class ChangeSet : IDisposable
 {
+    private readonly Lock _gate = new();
     private nint _handle;
     private nint _batch;
     private readonly SchemaModel _schema;
-    private bool _disposed;
+    private int _inFlightSaves;
+    private bool _disposeRequested;
 
     internal ChangeSet(nint handle, nint batch, SchemaModel schema)
     {
@@ -273,42 +275,85 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Saves all pending changes in one transaction.</summary>
     public async Task<ChangeCounts> Save(CancellationToken ct)
     {
-        EnsureAlive();
-        ct.ThrowIfCancellationRequested();
+        nint handle;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+            ct.ThrowIfCancellationRequested();
+            _inFlightSaves++;
+            handle = _handle;
+        }
 
-        var handle = _handle;
-        return await Task.Run(
-                () =>
-                {
-                    using var cancel = NativeCancelScope.Create(ct);
-                    var code = NativeMethods.ChangeSetSave(handle, cancel.Handle, out var counts, out var error);
-                    NativeCall.ThrowIfError(code, in error);
-                    return new ChangeCounts(
-                        Added: checked((int) counts.Added),
-                        Changed: checked((int) counts.Changed),
-                        Retracted: checked((int) counts.Retracted),
-                        Unchanged: checked((int) counts.Unchanged));
-                },
-                ct)
-            .ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(
+                    () =>
+                    {
+                        using var cancel = NativeCancelScope.Create(ct);
+                        var code = NativeMethods.ChangeSetSave(handle, cancel.Handle, out var counts, out var error);
+                        NativeCall.ThrowIfError(code, in error);
+                        return new ChangeCounts(
+                            Added: checked((int) counts.Added),
+                            Changed: checked((int) counts.Changed),
+                            Retracted: checked((int) counts.Retracted),
+                            Unchanged: checked((int) counts.Unchanged));
+                    },
+                    ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            ReleaseSave();
+        }
     }
 
     /// <summary>Frees the native change set and reusable batch buffers.</summary>
     public void Dispose()
     {
-        if (_disposed)
+        nint batch = 0;
+        nint handle = 0;
+        lock (_gate)
         {
-            return;
+            if (_disposeRequested)
+            {
+                return;
+            }
+            _disposeRequested = true;
+            if (_inFlightSaves == 0)
+            {
+                batch = _batch;
+                _batch = 0;
+                handle = _handle;
+                _handle = 0;
+            }
         }
-        _disposed = true;
-        var batch = _batch;
-        _batch = 0;
+        FreeHandles(batch: batch, handle: handle);
+    }
+
+    private void ReleaseSave()
+    {
+        nint batch = 0;
+        nint handle = 0;
+        lock (_gate)
+        {
+            _inFlightSaves--;
+            if (_disposeRequested && _inFlightSaves == 0)
+            {
+                batch = _batch;
+                _batch = 0;
+                handle = _handle;
+                _handle = 0;
+            }
+        }
+        FreeHandles(batch: batch, handle: handle);
+    }
+
+    private static void FreeHandles(nint batch, nint handle)
+    {
         if (batch != 0)
         {
             NativeMethods.BatchFree(batch);
         }
-        var handle = _handle;
-        _handle = 0;
         if (handle != 0)
         {
             NativeMethods.ChangeSetFree(handle);
@@ -317,7 +362,14 @@ public sealed class ChangeSet : IDisposable
 
     private void EnsureAlive()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+            if (_inFlightSaves > 0)
+            {
+                throw new InvalidOperationException("Cannot modify a ChangeSet while Save is in progress.");
+            }
+        }
     }
 
     private KindSchema RequireKindForType<TFact>() where TFact : notnull

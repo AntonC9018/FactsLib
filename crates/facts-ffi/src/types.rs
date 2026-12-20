@@ -98,6 +98,22 @@ pub enum FactsType {
     FactsFile = 6,
 }
 
+impl TryFrom<u32> for FactsType {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::FactsInteger),
+            2 => Ok(Self::FactsTimestamp),
+            3 => Ok(Self::FactsBoolean),
+            4 => Ok(Self::FactsText),
+            5 => Ok(Self::FactsBytes),
+            6 => Ok(Self::FactsFile),
+            _ => Err("Unknown `type` value"),
+        }
+    }
+}
+
 impl From<FactsType> for PropertyType {
     fn from(value: FactsType) -> Self {
         match value {
@@ -118,6 +134,19 @@ pub enum FactsKeep {
     FactsKeepValue = 0,
     FactsKeepFingerprint = 1,
     FactsKeepHash = 2,
+}
+
+impl TryFrom<u32> for FactsKeep {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsKeepValue),
+            1 => Ok(Self::FactsKeepFingerprint),
+            2 => Ok(Self::FactsKeepHash),
+            _ => Err("Unknown `keep` value"),
+        }
+    }
 }
 
 impl From<FactsKeep> for Keep {
@@ -157,6 +186,18 @@ pub enum FactsOpenMode {
     FactsOpenExisting = 1,
 }
 
+impl TryFrom<u32> for FactsOpenMode {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsOpenOrCreate),
+            1 => Ok(Self::FactsOpenExisting),
+            _ => Err("Unknown `mode` value"),
+        }
+    }
+}
+
 /// Controls whether opening a partition requires it to exist, be new, or either.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +205,19 @@ pub enum FactsPartitionMode {
     FactsPartitionOpen = 0,
     FactsPartitionCreate = 1,
     FactsPartitionOpenOrCreate = 2,
+}
+
+impl TryFrom<u32> for FactsPartitionMode {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsPartitionOpen),
+            1 => Ok(Self::FactsPartitionCreate),
+            2 => Ok(Self::FactsPartitionOpenOrCreate),
+            _ => Err("Unknown `mode` value"),
+        }
+    }
 }
 
 /// Converts a borrowed `FactsText` to a byte slice.

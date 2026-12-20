@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use facts_core::{FactBatch, Kind, Property, PropertyId, PropertyType, Value};
+use facts_core::{FactBatch, Keep, Kind, Property, PropertyId, PropertyType, Value};
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
@@ -15,6 +15,10 @@ pub struct FactsData {
     kind: Kind,
     /// Precomputed full paths for `PropertyType::File` columns, indexed by `[prop_index][row]`.
     full_paths: Vec<Vec<Option<String>>>,
+    /// Stable heap buffer backing `Keep::Fingerprint` cell slices.
+    fingerprint_bytes: Vec<u8>,
+    /// Byte ranges `(start, end)` into `fingerprint_bytes`, indexed by `[prop_index][row]`.
+    fingerprint_ranges: Vec<Vec<Option<(usize, usize)>>>,
 }
 
 impl std::fmt::Debug for FactsData {
@@ -26,47 +30,82 @@ impl std::fmt::Debug for FactsData {
 impl FactsData {
     pub(crate) fn from_page(batch: FactBatch, kind: Kind, partition: &PartitionHandle) -> Self {
         let mut full_paths = Vec::with_capacity(kind.properties.len());
+        let mut fingerprint_bytes = Vec::new();
+        let mut fingerprint_ranges = Vec::with_capacity(kind.properties.len());
         for (prop_index, property) in kind.properties.iter().enumerate() {
-            if property.property_type != PropertyType::File {
-                full_paths.push(Vec::new());
-                continue;
-            }
             let Ok(prop_id) = u32::try_from(prop_index).map(PropertyId) else {
                 full_paths.push(Vec::new());
+                fingerprint_ranges.push(Vec::new());
                 continue;
             };
-            let mut column_paths = Vec::with_capacity(batch.len());
-            for row in 0..batch.len() {
-                let resolved = match batch.get(row, prop_id) {
-                    Some(Value::File {
-                        folder: Some(folder_name),
-                        path,
-                        ..
-                    }) => match partition.find_folder(folder_name) {
-                        FolderLookup::Configured(root) => Some(join_full_path(root, path)),
-                        FolderLookup::Undeclared | FolderLookup::Unconfigured => None,
-                    },
-                    Some(
-                        Value::File { folder: None, .. }
-                        | Value::Missing
-                        | Value::Integer(_)
-                        | Value::Timestamp(_)
-                        | Value::Boolean(_)
-                        | Value::Text(_)
-                        | Value::Bytes(_)
-                        | Value::Hash(_)
-                        | Value::Fingerprint(_),
-                    )
-                    | None => None,
-                };
-                column_paths.push(resolved);
+
+            if property.property_type == PropertyType::File {
+                let mut column_paths = Vec::with_capacity(batch.len());
+                for row in 0..batch.len() {
+                    let resolved = match batch.get(row, prop_id) {
+                        Some(Value::File {
+                            folder: Some(folder_name),
+                            path,
+                            ..
+                        }) => match partition.find_folder(folder_name) {
+                            FolderLookup::Configured(root) => Some(join_full_path(root, path)),
+                            FolderLookup::Undeclared | FolderLookup::Unconfigured => None,
+                        },
+                        Some(
+                            Value::File { folder: None, .. }
+                            | Value::Missing
+                            | Value::Integer(_)
+                            | Value::Timestamp(_)
+                            | Value::Boolean(_)
+                            | Value::Text(_)
+                            | Value::Bytes(_)
+                            | Value::Hash(_)
+                            | Value::Fingerprint(_),
+                        )
+                        | None => None,
+                    };
+                    column_paths.push(resolved);
+                }
+                full_paths.push(column_paths);
+            } else {
+                full_paths.push(Vec::new());
             }
-            full_paths.push(column_paths);
+
+            if property.keep == Keep::Fingerprint {
+                let mut column_ranges = Vec::with_capacity(batch.len());
+                for row in 0..batch.len() {
+                    let range = match batch.get(row, prop_id) {
+                        Some(Value::Fingerprint(fp)) => {
+                            let start = fingerprint_bytes.len();
+                            fingerprint_bytes.extend_from_slice(fp.as_bytes());
+                            let end = fingerprint_bytes.len();
+                            Some((start, end))
+                        }
+                        Some(
+                            Value::Missing
+                            | Value::Integer(_)
+                            | Value::Timestamp(_)
+                            | Value::Boolean(_)
+                            | Value::Text(_)
+                            | Value::Bytes(_)
+                            | Value::Hash(_)
+                            | Value::File { .. },
+                        )
+                        | None => None,
+                    };
+                    column_ranges.push(range);
+                }
+                fingerprint_ranges.push(column_ranges);
+            } else {
+                fingerprint_ranges.push(Vec::new());
+            }
         }
         Self {
             batch,
             kind,
             full_paths,
+            fingerprint_bytes,
+            fingerprint_ranges,
         }
     }
 
@@ -266,7 +305,7 @@ pub extern "C" fn facts_get_text(
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
         let (prop, cell, _, _) = data.cell(table, property, row)?;
         if !matches!(prop.property_type, PropertyType::Text | PropertyType::Bytes)
-            || prop.keep != facts_core::Keep::Value
+            || prop.keep != Keep::Value
         {
             return Err(Failure::invalid_argument(
                 "Property is not a text or bytes value",
@@ -322,7 +361,7 @@ pub extern "C" fn facts_get_hash(
         let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
         let (prop, cell, _, _) = data.cell(table, property, row)?;
-        if prop.keep != facts_core::Keep::Hash {
+        if prop.keep != Keep::Hash {
             return Err(Failure::invalid_argument("Property is not a hash"));
         }
         match cell {
@@ -371,14 +410,25 @@ pub extern "C" fn facts_get_fingerprint(
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
         let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, _, _) = data.cell(table, property, row)?;
-        if prop.keep != facts_core::Keep::Fingerprint {
+        let (prop, cell, prop_index, row_index) = data.cell(table, property, row)?;
+        if prop.keep != Keep::Fingerprint {
             return Err(Failure::invalid_argument("Property is not a fingerprint"));
         }
         match cell {
             Value::Missing => *present = 0,
-            Value::Fingerprint(fp) => {
-                *value = bytes_to_facts_text(fp.as_bytes());
+            Value::Fingerprint(_) => {
+                let (start, end) = data
+                    .fingerprint_ranges
+                    .get(prop_index)
+                    .and_then(|col| col.get(row_index))
+                    .and_then(|opt| *opt)
+                    .ok_or_else(|| {
+                        Failure::internal("missing stored fingerprint bytes".to_owned())
+                    })?;
+                let bytes = data.fingerprint_bytes.get(start..end).ok_or_else(|| {
+                    Failure::internal("stored fingerprint range out of bounds".to_owned())
+                })?;
+                *value = bytes_to_facts_text(bytes);
                 *present = 1;
             }
             Value::Integer(_)

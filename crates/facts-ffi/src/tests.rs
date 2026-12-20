@@ -160,6 +160,40 @@ fn hash_str(s: &str) -> FactsHash {
     out
 }
 
+fn type_code(ty: FactsType) -> u32 {
+    match ty {
+        FactsType::FactsInteger => 1,
+        FactsType::FactsTimestamp => 2,
+        FactsType::FactsBoolean => 3,
+        FactsType::FactsText => 4,
+        FactsType::FactsBytes => 5,
+        FactsType::FactsFile => 6,
+    }
+}
+
+fn keep_code(keep: FactsKeep) -> u32 {
+    match keep {
+        FactsKeep::FactsKeepValue => 0,
+        FactsKeep::FactsKeepFingerprint => 1,
+        FactsKeep::FactsKeepHash => 2,
+    }
+}
+
+fn open_mode_code(mode: FactsOpenMode) -> u32 {
+    match mode {
+        FactsOpenMode::FactsOpenOrCreate => 0,
+        FactsOpenMode::FactsOpenExisting => 1,
+    }
+}
+
+fn partition_mode_code(mode: FactsPartitionMode) -> u32 {
+    match mode {
+        FactsPartitionMode::FactsPartitionOpen => 0,
+        FactsPartitionMode::FactsPartitionCreate => 1,
+        FactsPartitionMode::FactsPartitionOpenOrCreate => 2,
+    }
+}
+
 fn add_prop(
     schema: &mut FactsSchema,
     kind: u32,
@@ -174,8 +208,8 @@ fn add_prop(
         Some(schema),
         kind,
         txt(name),
-        ty,
-        keep,
+        type_code(ty),
+        keep_code(keep),
         flags,
         Some(&mut out),
         Some(&mut err),
@@ -281,7 +315,7 @@ fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsE
     let code = facts_open(
         txt(path),
         empty_txt(),
-        mode,
+        open_mode_code(mode),
         5_000,
         0,
         Some(schema),
@@ -327,7 +361,7 @@ fn open_partition(
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            mode,
+            partition_mode_code(mode),
             folders.as_ptr(),
             count,
             Some(&mut partition),
@@ -474,8 +508,8 @@ fn schema_validation_and_free_null() {
             Some(schema),
             k,
             txt("a"),
-            FactsType::FactsInteger,
-            FactsKeep::FactsKeepValue,
+            type_code(FactsType::FactsInteger),
+            keep_code(FactsKeep::FactsKeepValue),
             8,
             Some(&mut prop),
             Some(&mut err),
@@ -487,8 +521,8 @@ fn schema_validation_and_free_null() {
             Some(schema),
             k,
             txt("b"),
-            FactsType::FactsInteger,
-            FactsKeep::FactsKeepValue,
+            type_code(FactsType::FactsInteger),
+            keep_code(FactsKeep::FactsKeepValue),
             KEY | OPTIONAL,
             Some(&mut prop),
             Some(&mut err),
@@ -599,7 +633,7 @@ fn open_migrate_and_child_handle_invalidation() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            FactsPartitionMode::FactsPartitionCreate,
+            partition_mode_code(FactsPartitionMode::FactsPartitionCreate),
             folders.as_ptr(),
             2,
             Some(&mut p_out),
@@ -1349,4 +1383,384 @@ fn verify_retract_and_rescan(
     free_change_set(cs_ptr);
     free_batch(rescan_ptr);
     free_batch(ret_ptr);
+}
+
+#[test]
+fn invalid_numeric_enum_inputs_return_invalid_argument() {
+    let mut err = MaybeUninit::uninit();
+    let mut schema_ptr: *mut FactsSchema = null_mut();
+    assert_eq!(
+        facts_schema_create(Some(&mut schema_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let schema = as_mut(schema_ptr);
+    let mut kind = MaybeUninit::uninit();
+    assert_eq!(
+        facts_schema_add_kind(Some(schema), txt("item"), Some(&mut kind), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let k = assume_init(kind);
+    let mut prop = MaybeUninit::uninit();
+    assert_eq!(
+        facts_schema_add_property(
+            Some(schema),
+            k,
+            txt("bad_type"),
+            999,
+            keep_code(FactsKeep::FactsKeepValue),
+            0,
+            Some(&mut prop),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    assert_eq!(
+        facts_schema_add_property(
+            Some(schema),
+            k,
+            txt("bad_keep"),
+            type_code(FactsType::FactsText),
+            999,
+            0,
+            Some(&mut prop),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    let _ = add_prop(
+        schema,
+        k,
+        "id",
+        FactsType::FactsText,
+        FactsKeep::FactsKeepValue,
+        KEY,
+    );
+    let _ = add_prop(
+        schema,
+        FACTS_PARTITION_KEY,
+        "tenant",
+        FactsType::FactsText,
+        FactsKeep::FactsKeepValue,
+        KEY,
+    );
+
+    let mut engine_out = MaybeUninit::uninit();
+    let mut needs_migrate = MaybeUninit::uninit();
+    assert_eq!(
+        facts_open(
+            txt(":memory:"),
+            empty_txt(),
+            999,
+            5_000,
+            0,
+            Some(schema),
+            Some(&mut engine_out),
+            Some(&mut needs_migrate),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+
+    let (engine, _) = open_engine(":memory:", FactsOpenMode::FactsOpenOrCreate, schema);
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let key_ptr = make_partition_key_batch(engine, "p");
+    let mut p_out = MaybeUninit::uninit();
+    // SAFETY: `folder_count` is 0 so `folders` is unused.
+    let bad_part = unsafe {
+        facts_partition_open(
+            engine,
+            Some(as_ref(key_ptr)),
+            999,
+            null(),
+            0,
+            Some(&mut p_out),
+            Some(&mut err),
+        )
+    };
+    assert_eq!(bad_part, FactsErrorCode::FactsErrorInvalidArgument);
+    free_batch(key_ptr);
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+}
+
+#[inline(never)]
+fn fetch_fingerprint_slice(data: &FactsData, property: u32, row: u32) -> FactsText {
+    let mut text = empty_txt();
+    let mut present = 0u32;
+    let code = facts_get_fingerprint(
+        Some(data),
+        0,
+        property,
+        row,
+        Some(&mut text),
+        Some(&mut present),
+    );
+    assert_eq!(code, FactsErrorCode::FactsOk);
+    assert_eq!(present, 1);
+    text
+}
+
+#[inline(never)]
+fn clobber_stack() {
+    let buf = [0xEEu8; 4096];
+    let _ = std::hint::black_box(&buf);
+}
+
+fn seed_single_item(
+    engine: FactsEngine,
+    partition: FactsPartition,
+    ids: &FullSchemaIds,
+    items: &[(&str, &[u8])],
+) {
+    let mut err = MaybeUninit::uninit();
+    let file_meta = FactsFile {
+        size: 1,
+        modified_at: FactsTimestamp { ticks: 1 },
+        hash: hash_str("f"),
+    };
+    let h = hash_str("h");
+    let mut batch_ptr: *mut FactsBatch = null_mut();
+    assert_eq!(
+        facts_batch_create(engine, Some(&mut batch_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let batch = as_mut(batch_ptr);
+    for (key, fp) in items {
+        add_item(
+            batch,
+            ids,
+            &ItemSpec {
+                key,
+                count: 1,
+                ticks: 1,
+                active: true,
+                label: "a",
+                raw: &[1],
+                hash: &h,
+                fp,
+                file: &file_meta,
+                note: None,
+            },
+        );
+    }
+    let mut cs_ptr: *mut FactsChangeSet = null_mut();
+    assert_eq!(
+        facts_change_set_create(partition, Some(&mut cs_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let cs = as_mut(cs_ptr);
+    assert_eq!(
+        facts_change_set_record(Some(cs), Some(batch), empty_txt(), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let mut counts = MaybeUninit::uninit();
+    assert_eq!(
+        facts_change_set_save(Some(cs), NO_CANCEL, Some(&mut counts), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    free_change_set(cs_ptr);
+    free_batch(batch_ptr);
+}
+
+#[test]
+fn get_fingerprint_returns_stable_heap_slice() {
+    let mut err = MaybeUninit::uninit();
+    let (schema_ptr, ids) = build_full_schema();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let folders = [empty_txt(), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "fp",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+
+    let short_fp = b"short-fp";
+    let full_fp = [0x5Au8; 32];
+    seed_single_item(
+        engine,
+        partition,
+        &ids,
+        &[("short", short_fp), ("full", &full_fp)],
+    );
+
+    let mut query = MaybeUninit::uninit();
+    assert_eq!(
+        facts_query_current(partition, ids.kind, None, Some(&mut query), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let query: FactsQuery = assume_init(query);
+    let mut data_ptr: *mut FactsData = null_mut();
+    assert_eq!(
+        facts_query_next(query, 10, NO_CANCEL, Some(&mut data_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let data = as_ref(data_ptr);
+
+    let s0_a = fetch_fingerprint_slice(data, ids.p_fp, 0);
+    let s1_a = fetch_fingerprint_slice(data, ids.p_fp, 1);
+    clobber_stack();
+    assert_eq!(read_bytes(s0_a), short_fp);
+    assert_eq!(read_bytes(s1_a), &full_fp[..]);
+
+    let s0_b = fetch_fingerprint_slice(data, ids.p_fp, 0);
+    let s1_b = fetch_fingerprint_slice(data, ids.p_fp, 1);
+    assert_eq!(s0_a.data, s0_b.data);
+    assert_eq!(s1_a.data, s1_b.data);
+
+    free_data(data_ptr);
+    assert_eq!(
+        facts_query_close(query, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(
+        facts_partition_close(partition, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+}
+
+fn prepare_unsaved_change_set(
+    engine: FactsEngine,
+    partition: FactsPartition,
+    ids: &FullSchemaIds,
+) -> *mut FactsChangeSet {
+    let mut err = MaybeUninit::uninit();
+    let mut cs_ptr: *mut FactsChangeSet = null_mut();
+    assert_eq!(
+        facts_change_set_create(partition, Some(&mut cs_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let cs = as_mut(cs_ptr);
+    let mut batch_ptr: *mut FactsBatch = null_mut();
+    assert_eq!(
+        facts_batch_create(engine, Some(&mut batch_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let file_meta = FactsFile {
+        size: 1,
+        modified_at: FactsTimestamp { ticks: 1 },
+        hash: hash_str("f"),
+    };
+    let h = hash_str("h");
+    add_item(
+        as_mut(batch_ptr),
+        ids,
+        &ItemSpec {
+            key: "k",
+            count: 1,
+            ticks: 1,
+            active: true,
+            label: "a",
+            raw: &[1],
+            hash: &h,
+            fp: b"fp",
+            file: &file_meta,
+            note: None,
+        },
+    );
+    assert_eq!(
+        facts_change_set_record(
+            Some(cs),
+            Some(as_ref(batch_ptr)),
+            empty_txt(),
+            Some(&mut err)
+        ),
+        FactsErrorCode::FactsOk
+    );
+    free_batch(batch_ptr);
+    cs_ptr
+}
+
+#[test]
+fn partition_close_waits_for_active_call_and_rejects_new_save() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let mut err = MaybeUninit::uninit();
+    let (schema_ptr, ids) = build_full_schema();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let folders = [empty_txt(), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "gate",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+    let cs_ptr = prepare_unsaved_change_set(engine, partition, &ids);
+    let cs = as_mut(cs_ptr);
+
+    let part_handle = crate::handles::get_partition(partition);
+    assert!(part_handle.is_ok());
+    let Ok(part_handle) = part_handle else {
+        return;
+    };
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let active_thread = std::thread::spawn(move || {
+        let guard = part_handle.gate.enter("closed");
+        assert!(guard.is_ok());
+        assert!(entered_tx.send(()).is_ok());
+        assert!(release_rx.recv().is_ok());
+        drop(guard);
+    });
+    assert!(entered_rx.recv().is_ok());
+
+    let (closed_tx, closed_rx) = mpsc::channel();
+    let close_thread = std::thread::spawn(move || {
+        let mut close_err = MaybeUninit::uninit();
+        let code = facts_partition_close(partition, Some(&mut close_err));
+        assert!(closed_tx.send(code).is_ok());
+    });
+
+    // Close must block while the active guard is held.
+    assert!(matches!(
+        closed_rx.recv_timeout(Duration::from_millis(50)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+
+    // Once closing starts, new saves must be rejected immediately.
+    let mut counts = MaybeUninit::uninit();
+    assert_eq!(
+        facts_change_set_save(Some(cs), NO_CANCEL, Some(&mut counts), Some(&mut err)),
+        FactsErrorCode::FactsErrorInvalidHandle
+    );
+
+    assert!(release_tx.send(()).is_ok());
+    assert!(active_thread.join().is_ok());
+    assert_eq!(
+        closed_rx.recv_timeout(Duration::from_secs(2)),
+        Ok(FactsErrorCode::FactsOk)
+    );
+    assert!(close_thread.join().is_ok());
+
+    // After close returns, saving must still fail.
+    assert_eq!(
+        facts_change_set_save(Some(cs), NO_CANCEL, Some(&mut counts), Some(&mut err)),
+        FactsErrorCode::FactsErrorInvalidHandle
+    );
+
+    free_change_set(cs_ptr);
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
 }

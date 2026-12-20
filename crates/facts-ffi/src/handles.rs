@@ -1,7 +1,7 @@
 //! Generational handles and internal handle tables.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use facts_core::{Engine, FactId, Filter, Hasher, KindId, PartitionId};
 use facts_sqlite::SqliteDatabase;
@@ -138,17 +138,102 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, Failure> {
 }
 
 #[derive(Debug)]
+struct GateState {
+    closing: bool,
+    active: usize,
+}
+
+/// Tracks active calls on a handle so closing rejects new calls and waits for in-flight ones.
+#[derive(Debug)]
+pub(crate) struct ActiveGate {
+    state: Mutex<GateState>,
+    idle: Condvar,
+}
+
+impl ActiveGate {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: Mutex::new(GateState {
+                closing: false,
+                active: 0,
+            }),
+            idle: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn is_closing(&self) -> Result<bool, Failure> {
+        Ok(lock(&self.state)?.closing)
+    }
+
+    pub(crate) fn enter(&self, closed_message: &'static str) -> Result<ActiveGuard<'_>, Failure> {
+        let mut state = lock(&self.state)?;
+        if state.closing {
+            return Err(Failure::invalid_handle(closed_message));
+        }
+        state.active = state
+            .active
+            .checked_add(1)
+            .ok_or_else(|| Failure::internal("active handle count overflow".to_owned()))?;
+        Ok(ActiveGuard { gate: self })
+    }
+
+    /// Marks the gate as closing and returns `true` if this call transitioned `false -> true`.
+    pub(crate) fn begin_close(&self) -> Result<bool, Failure> {
+        let mut state = lock(&self.state)?;
+        let transitioned = !state.closing;
+        state.closing = true;
+        Ok(transitioned)
+    }
+
+    /// Waits until all active guards on this gate have been dropped.
+    pub(crate) fn wait_idle(&self) -> Result<(), Failure> {
+        let mut state = lock(&self.state)?;
+        while state.active > 0 {
+            state = match self.idle.wait(state) {
+                Ok(guard) => guard,
+                Err(err) => {
+                    return Err(Failure::internal(format!(
+                        "internal lock was poisoned: {err}"
+                    )));
+                }
+            };
+        }
+        Ok(())
+    }
+}
+
+/// Releases one active slot on an [`ActiveGate`] when dropped.
+#[derive(Debug)]
+pub(crate) struct ActiveGuard<'a> {
+    gate: &'a ActiveGate,
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = match self.gate.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.active = state.active.saturating_sub(1);
+        if state.active == 0 {
+            self.gate.idle.notify_all();
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct EngineState {
     pub(crate) open: bool,
     pub(crate) engine: Engine<SqliteDatabase>,
     #[expect(dead_code, reason = "stored for later run/frontier shuffling steps")]
     pub(crate) shuffle_seed: u64,
-    pub(crate) child_partitions: Vec<u64>,
-    pub(crate) child_queries: Vec<(u64, u64)>,
+    pub(crate) child_partitions: Vec<(u64, Arc<PartitionHandle>)>,
+    pub(crate) child_queries: Vec<(u64, u64, Arc<QueryHandle>)>,
 }
 
 #[derive(Debug)]
 pub(crate) struct EngineHandle {
+    pub(crate) gate: ActiveGate,
     pub(crate) state: Mutex<EngineState>,
 }
 
@@ -157,7 +242,7 @@ pub(crate) struct PartitionHandle {
     pub(crate) engine: Arc<EngineHandle>,
     pub(crate) partition_id: PartitionId,
     pub(crate) folder_roots: Vec<(String, Option<String>)>,
-    pub(crate) open: AtomicBool,
+    pub(crate) gate: ActiveGate,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -168,10 +253,6 @@ pub(crate) enum FolderLookup<'a> {
 }
 
 impl PartitionHandle {
-    pub(crate) fn is_open(&self) -> bool {
-        self.open.load(Ordering::Acquire)
-    }
-
     pub(crate) fn find_folder(&self, name: &str) -> FolderLookup<'_> {
         let Some((_, root)) = self
             .folder_roots
@@ -198,11 +279,13 @@ pub(crate) struct QueryHandle {
     pub(crate) partition: Arc<PartitionHandle>,
     pub(crate) kind: KindId,
     pub(crate) filter: Option<Filter>,
+    pub(crate) gate: ActiveGate,
     pub(crate) state: Mutex<QueryState>,
 }
 
 #[derive(Debug)]
 pub(crate) struct HasherHandle {
+    pub(crate) gate: ActiveGate,
     pub(crate) state: Mutex<Option<Hasher>>,
 }
 
@@ -228,7 +311,7 @@ pub(crate) fn get_partition(handle: FactsPartition) -> Result<Arc<PartitionHandl
     let partition = lock(&PARTITIONS)?
         .get(handle.id)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed partition handle"))?;
-    if !partition.is_open() {
+    if partition.gate.is_closing()? || partition.engine.gate.is_closing()? {
         return Err(Failure::invalid_handle(
             "Invalid or closed partition handle",
         ));
@@ -240,7 +323,10 @@ pub(crate) fn get_query(handle: FactsQuery) -> Result<Arc<QueryHandle>, Failure>
     let query = lock(&QUERIES)?
         .get(handle.id)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
-    if !query.partition.is_open() {
+    if query.gate.is_closing()?
+        || query.partition.gate.is_closing()?
+        || query.partition.engine.gate.is_closing()?
+    {
         return Err(Failure::invalid_handle("Invalid or closed query handle"));
     }
     Ok(query)

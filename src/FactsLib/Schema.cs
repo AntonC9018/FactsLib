@@ -114,6 +114,8 @@ public sealed class FactsBuilder
         ArgumentException.ThrowIfNullOrEmpty(connectionString);
         ct.ThrowIfCancellationRequested();
 
+        _opened = true;
+        _schema.Freeze();
         _schema.FinalizeAndValidate();
 
         var csb = new SqliteConnectionStringBuilder(connectionString);
@@ -139,8 +141,6 @@ public sealed class FactsBuilder
         var password = csb.Password ?? string.Empty;
         var timeoutSeconds = Math.Max(val1: 0, val2: csb.DefaultTimeout);
         var busyTimeoutMs = checked((uint) timeoutSeconds * 1000u);
-
-        _opened = true;
 
         var dataSource = csb.DataSource;
         return await Task.Run(
@@ -670,7 +670,7 @@ public sealed class PartitionKeyBuilder
     public PartitionKeyBuilder Set(PropertyId<byte[]> property, ReadOnlySpan<byte> value)
     {
         var prop = property.RequireFor(Schema);
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value.ToArray()));
+        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
         return this;
     }
 }
@@ -682,13 +682,25 @@ internal sealed class SchemaModel
     private readonly List<KindSchema> _kinds = [];
     private readonly Dictionary<string, KindSchema> _kindsByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Type, KindSchema> _kindsByType = [];
+    private bool _frozen;
 
     internal IReadOnlyList<InputFolder> InputFolders => _inputFolders;
     internal IReadOnlyList<KindSchema> Kinds => _kinds;
     internal KindSchema? PartitionKey { get; private set; }
 
+    internal void Freeze() => _frozen = true;
+
+    internal void ThrowIfFrozen()
+    {
+        if (_frozen)
+        {
+            throw new InvalidOperationException("Cannot modify declarations after Open has been called.");
+        }
+    }
+
     internal InputFolder AddInputFolder(string name)
     {
+        ThrowIfFrozen();
         var folder = new InputFolder(name, _inputFolders.Count);
         _inputFolders.Add(folder);
         _inputFoldersByName.Add(name, folder);
@@ -710,6 +722,7 @@ internal sealed class SchemaModel
 
     internal KindSchema SetPartitionKey(Type? clrType, object? shape)
     {
+        ThrowIfFrozen();
         var pk = new KindSchema(
             ownerSchema: this,
             name: "<partition_key>",
@@ -736,6 +749,7 @@ internal sealed class SchemaModel
 
     internal KindSchema AddKind(string name, Type? clrType, object? shape)
     {
+        ThrowIfFrozen();
         if (_kindsByName.ContainsKey(name))
         {
             var message = $"Fact kind '{name}' is already declared.";
@@ -809,6 +823,7 @@ internal sealed class KindSchema
         PropertyDescriptor descriptor,
         FactsPropertyFlags flags)
     {
+        OwnerSchema.ThrowIfFrozen();
         if (_propertiesByName.ContainsKey(name))
         {
             var message = $"Property '{name}' is already declared on '{Name}'.";
@@ -928,6 +943,7 @@ internal sealed class PropertySchema
 /// <summary>Reflection-based reader/writer for <see cref="FactsBuilder.AddKind{TFact}(string)" /> kinds.</summary>
 internal sealed class ByHandFactCodec
 {
+    private const int MaxNestingDepth = 32;
     private readonly ObjectNode _root;
 
     private ByHandFactCodec(ObjectNode root)
@@ -938,7 +954,8 @@ internal sealed class ByHandFactCodec
     internal static ByHandFactCodec Build(Type type, KindSchema kind)
     {
         var leafMap = new Dictionary<string, PropertySchema>(StringComparer.Ordinal);
-        var root = BuildNode(type, prefix: string.Empty, kind, leafMap);
+        var ancestors = new HashSet<Type>();
+        var root = BuildNode(type, prefix: string.Empty, kind, leafMap, ancestors, depth: 0);
 
         var missing = new List<string>();
         foreach (var path in leafMap.Keys)
@@ -1093,52 +1110,72 @@ internal sealed class ByHandFactCodec
         Type type,
         string prefix,
         KindSchema kind,
-        Dictionary<string, PropertySchema> leafMap)
+        Dictionary<string, PropertySchema> leafMap,
+        HashSet<Type> ancestors,
+        int depth)
     {
-        var properties = type
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0)
-            .ToDictionary(
-                keySelector: static p => p.Name,
-                elementSelector: static p => p,
-                comparer: StringComparer.OrdinalIgnoreCase);
-
-        var ctor = SelectConstructor(type, properties);
-        var nullability = new NullabilityInfoContext();
-        var members = new List<MemberPlan>();
-        var usedProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var ctorMembers = new List<MemberPlan>();
-
-        if (ctor is not null)
+        if (!ancestors.Add(type))
         {
-            foreach (var param in ctor.GetParameters())
+            var message = $"Type '{type.FullName}' is recursive and cannot be used with AddKind.";
+            throw new ArgumentException(message);
+        }
+        try
+        {
+            if (depth > MaxNestingDepth)
             {
-                var prop = properties[param.Name!];
-                usedProps.Add(prop.Name);
-                var plan = BuildMemberPlan(prop, prefix, kind, leafMap, nullability);
+                var message = $"Type '{type.FullName}' exceeds maximum nesting depth ({MaxNestingDepth}) for AddKind.";
+                throw new ArgumentException(message);
+            }
+
+            var properties = type
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0)
+                .ToDictionary(
+                    keySelector: static p => p.Name,
+                    elementSelector: static p => p,
+                    comparer: StringComparer.OrdinalIgnoreCase);
+
+            var ctor = SelectConstructor(type, properties);
+            var nullability = new NullabilityInfoContext();
+            var members = new List<MemberPlan>();
+            var usedProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ctorMembers = new List<MemberPlan>();
+
+            if (ctor is not null)
+            {
+                foreach (var param in ctor.GetParameters())
+                {
+                    var prop = properties[param.Name!];
+                    usedProps.Add(prop.Name);
+                    var plan = BuildMemberPlan(prop, prefix, kind, leafMap, nullability, ancestors, depth);
+                    members.Add(plan);
+                    ctorMembers.Add(plan);
+                }
+            }
+
+            var setters = new List<SetterBinding>();
+            foreach (var prop in properties.Values)
+            {
+                if (usedProps.Contains(prop.Name) || !prop.CanWrite)
+                {
+                    continue;
+                }
+                var setter = prop.GetSetMethod(nonPublic: false);
+                if (setter is null)
+                {
+                    continue;
+                }
+                var plan = BuildMemberPlan(prop, prefix, kind, leafMap, nullability, ancestors, depth);
                 members.Add(plan);
-                ctorMembers.Add(plan);
+                setters.Add(new SetterBinding(plan, prop.SetValue));
             }
-        }
 
-        var setters = new List<SetterBinding>();
-        foreach (var prop in properties.Values)
+            return new ObjectNode(type, ctor, Members: [.. members], CtorMembers: [.. ctorMembers], [.. setters]);
+        }
+        finally
         {
-            if (usedProps.Contains(prop.Name) || !prop.CanWrite)
-            {
-                continue;
-            }
-            var setter = prop.GetSetMethod(nonPublic: false);
-            if (setter is null)
-            {
-                continue;
-            }
-            var plan = BuildMemberPlan(prop, prefix, kind, leafMap, nullability);
-            members.Add(plan);
-            setters.Add(new SetterBinding(plan, prop.SetValue));
+            ancestors.Remove(type);
         }
-
-        return new ObjectNode(type, ctor, Members: [.. members], CtorMembers: [.. ctorMembers], [.. setters]);
     }
 
     private static MemberPlan BuildMemberPlan(
@@ -1146,7 +1183,9 @@ internal sealed class ByHandFactCodec
         string prefix,
         KindSchema kind,
         Dictionary<string, PropertySchema> leafMap,
-        NullabilityInfoContext nullability)
+        NullabilityInfoContext nullability,
+        HashSet<Type> ancestors,
+        int depth)
     {
         var path = prop.Name;
         if (!string.IsNullOrEmpty(prefix))
@@ -1172,7 +1211,7 @@ internal sealed class ByHandFactCodec
                 Child: null);
         }
 
-        var child = BuildNode(nonNullType, path, kind, leafMap);
+        var child = BuildNode(nonNullType, path, kind, leafMap, ancestors, depth + 1);
         return new MemberPlan(
             Name: prop.Name,
             Type: prop.PropertyType,

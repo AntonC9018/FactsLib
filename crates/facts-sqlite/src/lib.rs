@@ -25,9 +25,7 @@ use crate::encoding::{
     push_field_sql_params, read_blob, read_hash, read_i64, read_opt_i64, read_owned_field,
     read_text, value_to_field,
 };
-use crate::schema_sql::{
-    damaged, kind_current_view, kind_facts_table, kind_versions_table, property_column_names,
-};
+use crate::schema_sql::{damaged, kind_facts_table, kind_versions_table, property_column_names};
 
 /// Controls whether opening a SQLite database creates a missing file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,29 +341,36 @@ impl Database for SqliteDatabase {
         check_cancelled(cancelled)?;
         let schema = self.require_schema()?.clone();
         let (kind_index, kind_schema) = self.require_kind(kind)?;
-        let view = kind_current_view(kind_index);
-        let prop_cols = collect_property_columns(kind_schema, "")?;
+        let facts_table = kind_facts_table(kind_index);
+        let versions_table = kind_versions_table(kind_index);
+        let prop_cols = collect_property_columns(kind_schema, "v.")?;
 
         let mut sql_params = vec![SqlValue::Integer(partition.0)];
         let mut sql = format!(
-            "SELECT _fact_id, version_id, fact_id, partition_id, retracted, note, recorded_at, integrity{prop_cols}
-             FROM {view}
-             WHERE partition_id = ?1"
+            "SELECT f.fact_id, f.partition_id, v.version_id, v.fact_id, v.partition_id,
+                    v.retracted, v.note, v.recorded_at, v.integrity{prop_cols}
+             FROM {facts_table} f
+             LEFT JOIN {versions_table} v ON v.version_id = f.current_version_id
+             WHERE f.partition_id = ?1"
         );
         if let Some(after_id) = after {
             sql_params.push(SqlValue::Integer(after_id.0));
-            write!(sql, " AND fact_id > ?{}", sql_params.len()).map_err(|err| {
+            write!(sql, " AND f.fact_id > ?{}", sql_params.len()).map_err(|err| {
                 DatabaseError::Failed {
                     code: 0,
                     message: format!("failed to format SQL query: {err}"),
                 }
             })?;
         }
+        sql.push_str(
+            " AND f.current_version_id IS NOT NULL AND (v.version_id IS NULL OR (v.retracted = 0",
+        );
         if let Some(filter_expr) = filter {
             sql.push_str(" AND (");
             compile_filter(kind_schema, filter_expr, &mut sql, &mut sql_params)?;
             sql.push(')');
         }
+        sql.push_str("))");
         let limit = i64::from(max_rows)
             .checked_add(1)
             .ok_or_else(|| DatabaseError::Failed {
@@ -373,7 +378,7 @@ impl Database for SqliteDatabase {
                 message: "max_rows limit overflow".to_owned(),
             })?;
         sql_params.push(SqlValue::Integer(limit));
-        write!(sql, " ORDER BY fact_id ASC LIMIT ?{}", sql_params.len()).map_err(|err| {
+        write!(sql, " ORDER BY f.fact_id ASC LIMIT ?{}", sql_params.len()).map_err(|err| {
             DatabaseError::Failed {
                 code: 0,
                 message: format!("failed to format SQL query: {err}"),
@@ -400,11 +405,24 @@ impl Database for SqliteDatabase {
                 next_after = last_fact_id;
                 break;
             }
-            let view_fact_id = read_i64(row, &mut 0, "_fact_id")?;
-            let (fact_id, fields) = read_and_verify_version(row, 1, partition, kind_schema, true)?;
-            if view_fact_id != fact_id.0 {
+            let f_fact_id = read_i64(row, &mut 0, "f.fact_id")?;
+            let f_partition_id = read_i64(row, &mut 1, "f.partition_id")?;
+            if f_partition_id != partition.0 {
                 return Err(damaged(format!(
-                    "view _fact_id {view_fact_id} disagrees with version fact_id {}",
+                    "fact {f_fact_id} belongs to partition {f_partition_id}, expected {}",
+                    partition.0
+                )));
+            }
+            let version_id_opt = read_opt_i64(row, &mut 2, "v.version_id")?;
+            if version_id_opt.is_none() {
+                return Err(damaged(format!(
+                    "fact {f_fact_id} is missing its current version row"
+                )));
+            }
+            let (fact_id, fields) = read_and_verify_version(row, 2, partition, kind_schema, true)?;
+            if f_fact_id != fact_id.0 {
+                return Err(damaged(format!(
+                    "fact {f_fact_id} points to version belonging to fact {}",
                     fact_id.0
                 )));
             }
@@ -421,6 +439,7 @@ impl Database for SqliteDatabase {
                 .ok_or_else(|| damaged("returned row count overflow".to_owned()))?;
         }
 
+        check_cancelled(cancelled)?;
         Ok(Page { facts, next_after })
     }
 }

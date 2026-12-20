@@ -49,6 +49,11 @@ pub extern "C" fn facts_change_set_create(
     guard::call(error, || {
         let changes_out = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let partition = get_partition(partition)?;
+        let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
+        let _engine_guard = partition
+            .engine
+            .gate
+            .enter("Invalid or closed partition handle")?;
         let schema = {
             let state = lock(&partition.engine.state)?;
             if !state.open {
@@ -59,7 +64,7 @@ pub extern "C" fn facts_change_set_create(
             state.engine.schema().clone()
         };
         let created = Box::new(FactsChangeSet {
-            partition,
+            partition: Arc::clone(&partition),
             inner: ChangeSet::new(&schema),
             saved: false,
         });
@@ -195,11 +200,15 @@ pub extern "C" fn facts_change_set_save(
         if changes.saved {
             return Err(Failure::already_saved());
         }
-        if !changes.partition.is_open() {
-            return Err(Failure::invalid_handle(
-                "Invalid or closed partition handle",
-            ));
-        }
+        let _partition_guard = changes
+            .partition
+            .gate
+            .enter("Invalid or closed partition handle")?;
+        let _engine_guard = changes
+            .partition
+            .engine
+            .gate
+            .enter("Invalid or closed engine handle")?;
         let cancel_flag = get_cancel_flag(cancel)?;
         let default_cancel = AtomicBool::new(false);
         let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);

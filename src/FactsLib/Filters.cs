@@ -184,7 +184,7 @@ public static class Filters
         public Filter EqualTo(ReadOnlySpan<byte> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value.ToArray());
+            var factValue = FactValue.FromBytes(value);
             return Filter.Equals(owner, property.Property!, factValue);
         }
     }
@@ -195,7 +195,7 @@ public static class Filters
         public Filter EqualTo(ReadOnlySpan<byte> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value.ToArray());
+            var factValue = FactValue.FromBytes(value);
             return Filter.Equals(owner, property.Property!, factValue);
         }
     }
@@ -284,7 +284,7 @@ public static class Filters
         public Filter<TFact> EqualTo(ReadOnlySpan<byte> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value.ToArray());
+            var factValue = FactValue.FromBytes(value);
             return Filter<TFact>.Equals(owner, property.Property!, factValue);
         }
     }
@@ -295,7 +295,7 @@ public static class Filters
         public Filter<TFact> EqualTo(ReadOnlySpan<byte> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value.ToArray());
+            var factValue = FactValue.FromBytes(value);
             return Filter<TFact>.Equals(owner, property.Property!, factValue);
         }
     }
@@ -538,7 +538,17 @@ internal static class LambdaFilterCompiler
         var accessorParam = Expression.Parameter(typeof(Accessor<TFact>), name: "accessor");
         var rewriter = new AccessorRewriter<TFact>(factParam: param, accessorParam: accessorParam, kind);
         var rewritten = rewriter.Visit(residualBody)!;
-        var lambda = Expression.Lambda<Func<Accessor<TFact>, bool>>(rewritten, accessorParam);
+        var body = rewritten;
+        if (rewriter.UsesFactValue)
+        {
+            var getValue = typeof(Accessor<TFact>).GetMethod(
+                name: nameof(Accessor<TFact>.GetValue),
+                bindingAttr: BindingFlags.Public | BindingFlags.Instance,
+                types: Type.EmptyTypes)!;
+            var assign = Expression.Assign(left: rewriter.FactVariable, right: Expression.Call(accessorParam, getValue));
+            body = Expression.Block(variables: [rewriter.FactVariable], assign, rewritten);
+        }
+        var lambda = Expression.Lambda<Func<Accessor<TFact>, bool>>(body, accessorParam);
         var compiled = lambda.Compile();
         return new CompiledLambdaFilter<TFact>(pushable, compiled);
     }
@@ -607,7 +617,14 @@ internal static class LambdaFilterCompiler
         out FilterNode node)
     {
         node = null!;
-        if (!TryResolveProperty(propertySide, param, kind, out var property, out var isFileHash))
+        var comparingToNull = IsNullLiteral(valueSide);
+        if (!TryResolveProperty(
+                propertySide,
+                param,
+                kind,
+                comparingToNull: comparingToNull,
+                out var property,
+                isFileHash: out var isFileHash))
         {
             return false;
         }
@@ -656,12 +673,13 @@ internal static class LambdaFilterCompiler
         Expression expr,
         ParameterExpression param,
         KindSchema kind,
+        bool comparingToNull,
         out PropertySchema property,
         out bool isFileHash)
     {
         property = null!;
         isFileHash = false;
-        var unwrapped = UnwrapConvert(expr);
+        var unwrapped = UnwrapConvert(expr, comparingToNull);
         if (unwrapped is null)
         {
             return false;
@@ -671,7 +689,7 @@ internal static class LambdaFilterCompiler
         {
             if (call.Arguments.Count == 2)
             {
-                var arg0 = UnwrapConvert(call.Arguments[0]);
+                var arg0 = UnwrapConvert(call.Arguments[0], comparingToNull: false);
                 if (arg0 == param && TryExtractPropertyId(call.Arguments[1], kind, out property))
                 {
                     return true;
@@ -684,7 +702,7 @@ internal static class LambdaFilterCompiler
         while (current is MemberExpression member)
         {
             parts.Add(member.Member.Name);
-            current = UnwrapConvert(member.Expression);
+            current = UnwrapConvert(member.Expression, comparingToNull: false);
         }
         if (current != param || parts.Count == 0)
         {
@@ -752,13 +770,152 @@ internal static class LambdaFilterCompiler
         throw new ArgumentException("PropertyId in query expression does not belong to this fact kind.");
     }
 
-    private static Expression? UnwrapConvert(Expression? expr)
+    private static bool IsNullLiteral(Expression expr)
     {
-        while (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
+        while (expr is UnaryExpression
+            {
+                NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked,
+                Method: null,
+            } unary)
         {
             expr = unary.Operand;
         }
+        return expr is ConstantExpression { Value: null };
+    }
+
+    private static Expression? UnwrapConvert(Expression? expr, bool comparingToNull)
+    {
+        while (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
+        {
+            if (!IsPreservingEqualityConvert(unary, comparingToNull))
+            {
+                break;
+            }
+            expr = unary.Operand;
+        }
         return expr;
+    }
+
+    private static bool IsPreservingEqualityConvert(UnaryExpression unary, bool comparingToNull)
+    {
+        if (unary.Method is not null)
+        {
+            return false;
+        }
+        var from = unary.Operand.Type;
+        var to = unary.Type;
+        if (from == to)
+        {
+            return true;
+        }
+        if (comparingToNull && to == typeof(object))
+        {
+            return true;
+        }
+        var fromUnderlying = Nullable.GetUnderlyingType(from);
+        var toUnderlying = Nullable.GetUnderlyingType(to);
+        var fromIsNullable = fromUnderlying is not null;
+        var toIsNullable = toUnderlying is not null;
+        if (fromIsNullable && !toIsNullable)
+        {
+            return false;
+        }
+        var fromCore = fromUnderlying ?? from;
+        var toCore = toUnderlying ?? to;
+        if (fromCore == toCore)
+        {
+            return true;
+        }
+        if (fromCore.IsEnum)
+        {
+            var enumUnderlying = Enum.GetUnderlyingType(fromCore);
+            if (enumUnderlying == toCore)
+            {
+                return true;
+            }
+            if (IsWideningIntegerConversion(from: enumUnderlying, to: toCore))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (toCore.IsEnum && Enum.GetUnderlyingType(toCore) == fromCore)
+        {
+            return true;
+        }
+        if (IsWideningIntegerConversion(from: fromCore, to: toCore))
+        {
+            return true;
+        }
+        if (toCore != typeof(object) && !fromCore.IsValueType && !toCore.IsValueType)
+        {
+            if (toCore.IsAssignableFrom(fromCore))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsWideningIntegerConversion(Type from, Type to)
+    {
+        if (from == typeof(sbyte))
+        {
+            if (to == typeof(short) || to == typeof(int) || to == typeof(long))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (from == typeof(byte))
+        {
+            if (to == typeof(short) || to == typeof(ushort) || to == typeof(int))
+            {
+                return true;
+            }
+            if (to == typeof(uint) || to == typeof(long) || to == typeof(ulong))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (from == typeof(short))
+        {
+            if (to == typeof(int) || to == typeof(long))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (from == typeof(ushort))
+        {
+            if (to == typeof(int) || to == typeof(uint))
+            {
+                return true;
+            }
+            if (to == typeof(long) || to == typeof(ulong))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (from == typeof(int))
+        {
+            if (to == typeof(long))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (from == typeof(uint))
+        {
+            if (to == typeof(long) || to == typeof(ulong))
+            {
+                return true;
+            }
+            return false;
+        }
+        return false;
     }
 
     private static bool ContainsParameter(Expression expr, ParameterExpression param)
@@ -828,12 +985,15 @@ internal static class LambdaFilterCompiler
         ParameterExpression accessorParam,
         KindSchema kind) : ExpressionVisitor where TFact : notnull
     {
+        internal ParameterExpression FactVariable { get; } = Expression.Variable(typeof(TFact), name: "fact");
+        internal bool UsesFactValue { get; private set; }
+
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             if (node.Method.Name == "GetValue"
                 && node.Arguments.Count == 2)
             {
-                var receiver = UnwrapConvert(node.Arguments[0]);
+                var receiver = UnwrapConvert(node.Arguments[0], comparingToNull: false);
                 var isMatch = receiver == factParam;
                 if (isMatch && TryExtractPropertyId(node.Arguments[1], kind, out _))
                 {
@@ -870,11 +1030,8 @@ internal static class LambdaFilterCompiler
         {
             if (node == factParam)
             {
-                var getValue = typeof(Accessor<TFact>).GetMethod(
-                    name: nameof(Accessor<TFact>.GetValue),
-                    bindingAttr: BindingFlags.Public | BindingFlags.Instance,
-                    types: Type.EmptyTypes)!;
-                return Expression.Call(accessorParam, getValue);
+                UsesFactValue = true;
+                return FactVariable;
             }
             return base.VisitParameter(node);
         }

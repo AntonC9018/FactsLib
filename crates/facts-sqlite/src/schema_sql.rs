@@ -226,7 +226,7 @@ fn create_kind_tables(
          );
          CREATE INDEX idx_{versions_table}_fact ON {versions_table}(fact_id);
          CREATE VIEW {current_view} AS
-             SELECT f.fact_id AS _fact_id, v.*
+             SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
              FROM {facts_table} f
              JOIN {versions_table} v ON v.version_id = f.current_version_id
              WHERE v.retracted = 0;
@@ -317,7 +317,7 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     load_partition_properties(conn, &mut schema)?;
     let kind_ids = load_kinds(conn, &mut schema)?;
     load_properties(conn, &mut schema, &kind_ids)?;
-    verify_kind_objects_exist(conn, kind_ids.len())?;
+    verify_kind_structure(conn, schema.kinds())?;
 
     Ok(Some(schema))
 }
@@ -333,12 +333,27 @@ fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>, DatabaseEr
     crate::encoding::read_opt_i64(row, &mut 0, key)
 }
 
-fn verify_kind_objects_exist(conn: &Connection, kind_count: usize) -> Result<(), DatabaseError> {
-    for kind_pos in 0..kind_count {
+fn verify_kind_structure(conn: &Connection, kinds: &[Kind]) -> Result<(), DatabaseError> {
+    const FACTS_COLUMNS: [&str; 4] = ["fact_id", "partition_id", "key_blob", "current_version_id"];
+    const VERSION_META_COLUMNS: [&str; 7] = [
+        "version_id",
+        "fact_id",
+        "partition_id",
+        "retracted",
+        "note",
+        "recorded_at",
+        "integrity",
+    ];
+
+    for (kind_pos, kind) in kinds.iter().enumerate() {
+        let facts_table = kind_facts_table(kind_pos);
+        let versions_table = kind_versions_table(kind_pos);
+        let current_view = kind_current_view(kind_pos);
+
         for (obj_type, name) in [
-            ("table", kind_facts_table(kind_pos)),
-            ("table", kind_versions_table(kind_pos)),
-            ("view", kind_current_view(kind_pos)),
+            ("table", facts_table.as_str()),
+            ("table", versions_table.as_str()),
+            ("view", current_view.as_str()),
         ] {
             let exists: Option<i64> = conn
                 .query_row(
@@ -351,6 +366,69 @@ fn verify_kind_objects_exist(conn: &Connection, kind_count: usize) -> Result<(),
             if exists.is_none() {
                 return Err(damaged(format!("missing {obj_type} '{name}'")));
             }
+        }
+
+        let facts_cols = list_pragma_names(conn, &format!("PRAGMA table_info({facts_table})"))?;
+        require_names(&facts_cols, &FACTS_COLUMNS, "column", &facts_table)?;
+
+        let mut expected_version_cols: Vec<String> = VERSION_META_COLUMNS
+            .iter()
+            .map(|&col| col.to_owned())
+            .collect();
+        for (prop_index, property) in kind.properties.iter().enumerate() {
+            expected_version_cols.extend(property_column_names(prop_index, property)?);
+        }
+        let expected_version_refs: Vec<&str> =
+            expected_version_cols.iter().map(String::as_str).collect();
+        let versions_cols =
+            list_pragma_names(conn, &format!("PRAGMA table_info({versions_table})"))?;
+        require_names(
+            &versions_cols,
+            &expected_version_refs,
+            "column",
+            &versions_table,
+        )?;
+
+        let facts_index = format!("idx_{facts_table}_part_id");
+        let facts_indexes = list_pragma_names(conn, &format!("PRAGMA index_list({facts_table})"))?;
+        require_names(&facts_indexes, &[&facts_index], "index", &facts_table)?;
+
+        let versions_index = format!("idx_{versions_table}_fact");
+        let versions_indexes =
+            list_pragma_names(conn, &format!("PRAGMA index_list({versions_table})"))?;
+        require_names(
+            &versions_indexes,
+            &[&versions_index],
+            "index",
+            &versions_table,
+        )?;
+    }
+    Ok(())
+}
+
+fn list_pragma_names(conn: &Connection, sql: &str) -> Result<Vec<String>, DatabaseError> {
+    let mut stmt = conn.prepare(sql).map_err(map_sqlite_error)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(map_sqlite_error)?;
+    let mut names = Vec::new();
+    for row in rows {
+        names.push(row.map_err(map_sqlite_error)?);
+    }
+    Ok(names)
+}
+
+fn require_names(
+    actual: &[String],
+    expected: &[&str],
+    what: &str,
+    table: &str,
+) -> Result<(), DatabaseError> {
+    for &name in expected {
+        if !actual.iter().any(|item| item == name) {
+            return Err(damaged(format!(
+                "missing {what} '{name}' on table '{table}'"
+            )));
         }
     }
     Ok(())

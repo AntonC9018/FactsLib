@@ -388,4 +388,228 @@ public sealed class FactsGeneratorTests
             errors.IsEmpty,
             $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
     }
+
+    [Fact]
+    public void FactKindUsedAsNestedProperty_EmitsAccessorExtensionsOnceAndRegistersBothShapes()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            [FactKind]
+            public sealed record Child([FactKey] int Id, string Label);
+
+            [FactKind]
+            public sealed record Parent([FactKey] int Id, Child Detail);
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource;
+        Assert.Contains("FactShape<global::Sample.Child>.Register(", generated);
+        Assert.Contains("NestedShape<global::Sample.Child>.Register(", generated);
+
+        const string childAccessorHeader = "extension(global::FactsLib.Accessor<global::Sample.Child> a)";
+        int firstIndex = generated.IndexOf(childAccessorHeader, StringComparison.Ordinal);
+        Assert.True(firstIndex >= 0, $"Expected '{childAccessorHeader}' in generated source:\n{generated}");
+        int secondIndex = generated.IndexOf(childAccessorHeader, firstIndex + 1, StringComparison.Ordinal);
+        Assert.Equal(-1, secondIndex);
+    }
+
+    [Fact]
+    public void GetterOnlyPropertyWithObjectInitializer_IsSkippedAndCompilesCleanly()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            [FactKind]
+            public sealed class WithGetterOnly
+            {
+                [FactKey]
+                public int Id { get; init; }
+                public int Constant { get; } = 7;
+                public readonly int ReadOnlyField = 9;
+            }
+
+            [FactKind]
+            public sealed class WithCtorGetterOnly
+            {
+                [FactKey]
+                public int Id { get; }
+                public string Name { get; }
+                public int Constant { get; } = 7;
+
+                public WithCtorGetterOnly(int id, string name)
+                {
+                    Id = id;
+                    Name = name;
+                }
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource;
+        Assert.DoesNotContain("Constant", generated);
+        Assert.DoesNotContain("ReadOnlyField", generated);
+        Assert.Contains("p.Add<string>(\"Name\", global::FactsLib.PropertyFlags.None);", generated);
+    }
+
+    [Fact]
+    public void ConstructorParameterTypeAndModeMismatch_SelectsCompatibleConstructor()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            [FactKind]
+            public sealed class Entry
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public Entry()
+                {
+                }
+
+                public Entry(string id)
+                {
+                }
+            }
+
+            [FactKind]
+            public sealed class EntryWithRef
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public EntryWithRef()
+                {
+                }
+
+                public EntryWithRef(ref int id)
+                {
+                    Id = id;
+                }
+            }
+
+            [FactKind]
+            public sealed class EntryWithOut
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public EntryWithOut()
+                {
+                }
+
+                public EntryWithOut(out int id)
+                {
+                    id = 0;
+                    Id = id;
+                }
+            }
+
+            [FactKind]
+            public sealed class EntryWithIn
+            {
+                [FactKey]
+                public int Id { get; }
+
+                public EntryWithIn(in int id)
+                {
+                    Id = id;
+                }
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource;
+        Assert.DoesNotContain("return new global::Sample.Entry(", generated);
+        Assert.Contains("return new global::Sample.Entry\n", generated);
+        Assert.DoesNotContain("return new global::Sample.EntryWithRef(", generated);
+        Assert.Contains("return new global::Sample.EntryWithRef\n", generated);
+        Assert.DoesNotContain("return new global::Sample.EntryWithOut(", generated);
+        Assert.Contains("return new global::Sample.EntryWithOut\n", generated);
+        Assert.Contains("return new global::Sample.EntryWithIn(", generated);
+    }
+
+    [Fact]
+    public void NewHiddenMembers_UseDerivedDeclaration()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            public class BaseEntry
+            {
+                public int Value { get; set; }
+                public int Field;
+            }
+
+            [FactKind]
+            public sealed class DerivedEntry : BaseEntry
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public new string Value { get; set; } = "";
+                public new string Field = "";
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource;
+        Assert.Contains(
+            expectedSubstring: "p.Add<string>(\"Value\", global::FactsLib.PropertyFlags.None);",
+            actualString: generated);
+        Assert.Contains(
+            expectedSubstring: "p.Add<string>(\"Field\", global::FactsLib.PropertyFlags.None);",
+            actualString: generated);
+        Assert.DoesNotContain(
+            expectedSubstring: "p.Add<int>(\"Value\"",
+            actualString: generated);
+        Assert.DoesNotContain(
+            expectedSubstring: "p.Add<int>(\"Field\"",
+            actualString: generated);
+    }
 }
