@@ -116,22 +116,21 @@ impl Database for SqliteDatabase {
     }
 
     fn commit(&mut self) -> Result<(), DatabaseError> {
-        self.conn
-            .execute_batch("COMMIT")
-            .map_err(map_sqlite_error)?;
-        self.in_transaction = false;
-        Ok(())
+        let result = self.conn.execute_batch("COMMIT").map_err(map_sqlite_error);
+        self.in_transaction = !self.conn.is_autocommit();
+        result
     }
 
     fn roll_back(&mut self) -> Result<(), DatabaseError> {
-        if !self.in_transaction {
+        if !self.in_transaction || self.conn.is_autocommit() {
+            self.in_transaction = false;
             return Ok(());
         }
         let result = self
             .conn
             .execute_batch("ROLLBACK")
             .map_err(map_sqlite_error);
-        self.in_transaction = false;
+        self.in_transaction = !self.conn.is_autocommit();
         result
     }
 
@@ -349,7 +348,7 @@ impl Database for SqliteDatabase {
 
         let mut sql_params = vec![SqlValue::Integer(partition.0)];
         let mut sql = format!(
-            "SELECT version_id, fact_id, partition_id, retracted, note, recorded_at, integrity{prop_cols}
+            "SELECT _fact_id, version_id, fact_id, partition_id, retracted, note, recorded_at, integrity{prop_cols}
              FROM {view}
              WHERE partition_id = ?1"
         );
@@ -397,10 +396,17 @@ impl Database for SqliteDatabase {
 
         while let Some(row) = rows.next().map_err(map_sqlite_error)? {
             check_cancelled(cancelled)?;
-            let (fact_id, fields) = read_and_verify_version(row, 0, partition, kind_schema, true)?;
             if returned >= max_rows_usize {
                 next_after = last_fact_id;
                 break;
+            }
+            let view_fact_id = read_i64(row, &mut 0, "_fact_id")?;
+            let (fact_id, fields) = read_and_verify_version(row, 1, partition, kind_schema, true)?;
+            if view_fact_id != fact_id.0 {
+                return Err(damaged(format!(
+                    "view _fact_id {view_fact_id} disagrees with version fact_id {}",
+                    fact_id.0
+                )));
             }
             facts.add(RowKind::Kind(kind));
             for (prop_index, field) in fields.iter().enumerate() {

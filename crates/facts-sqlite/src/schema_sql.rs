@@ -292,30 +292,21 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
         }
     }
 
-    let format_version: Option<i64> = conn
-        .query_row(
-            "SELECT int_value FROM _facts_meta WHERE key = 'format_version'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(map_sqlite_error)?
-        .flatten();
+    let format_version = read_meta_i64(conn, "format_version")?;
     if format_version != Some(FORMAT_VERSION) {
         return Err(damaged(format!(
             "unsupported format_version: {format_version:?}"
         )));
     }
 
-    let next_id: Option<i64> = conn
-        .query_row(
-            "SELECT int_value FROM _facts_meta WHERE key = 'next_id'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(map_sqlite_error)?
-        .flatten();
+    let schema_version = read_meta_i64(conn, "schema_version")?;
+    if schema_version != Some(SCHEMA_VERSION) {
+        return Err(damaged(format!(
+            "unsupported schema_version: {schema_version:?}"
+        )));
+    }
+
+    let next_id = read_meta_i64(conn, "next_id")?;
     match next_id {
         Some(id) if id >= 1 => {}
         _ => return Err(damaged(format!("invalid next_id metadata: {next_id:?}"))),
@@ -326,8 +317,43 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     load_partition_properties(conn, &mut schema)?;
     let kind_ids = load_kinds(conn, &mut schema)?;
     load_properties(conn, &mut schema, &kind_ids)?;
+    verify_kind_objects_exist(conn, kind_ids.len())?;
 
     Ok(Some(schema))
+}
+
+fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>, DatabaseError> {
+    let mut stmt = conn
+        .prepare("SELECT int_value FROM _facts_meta WHERE key = ?1")
+        .map_err(map_sqlite_error)?;
+    let mut rows = stmt.query(params![key]).map_err(map_sqlite_error)?;
+    let Some(row) = rows.next().map_err(map_sqlite_error)? else {
+        return Ok(None);
+    };
+    crate::encoding::read_opt_i64(row, &mut 0, key)
+}
+
+fn verify_kind_objects_exist(conn: &Connection, kind_count: usize) -> Result<(), DatabaseError> {
+    for kind_pos in 0..kind_count {
+        for (obj_type, name) in [
+            ("table", kind_facts_table(kind_pos)),
+            ("table", kind_versions_table(kind_pos)),
+            ("view", kind_current_view(kind_pos)),
+        ] {
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2",
+                    params![obj_type, name],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_sqlite_error)?;
+            if exists.is_none() {
+                return Err(damaged(format!("missing {obj_type} '{name}'")));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn list_meta_tables(conn: &Connection) -> Result<Vec<String>, DatabaseError> {
