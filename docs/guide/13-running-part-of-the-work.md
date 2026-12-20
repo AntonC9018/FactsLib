@@ -14,7 +14,7 @@ await run.ExecuteAll(new ExecuteAllOptions
         rules.Classify.RunWith(ThesisJobs.Classify, chunkSize: 100),
         rules.Attribute.RunWith(ThesisJobs.Attribute, chunkSize: 10),
     ],
-    Closure = Closure.Downstream<Pdf>("ion.pdf"),
+    Closure = Closure.Downstream(Pdf.NewKey("ion.pdf")),
     Progress = progress,
 }, ct);
 ```
@@ -39,7 +39,7 @@ await using (var run = await year.StartRun(ct))
     await using var frontier = await run.Frontier(rules.Classify, new FrontierOptions
     {
         BlockingMode = BlockingMode.Possible,
-        Closure = Closure.Downstream<Pdf>("ion.pdf"),
+        Closure = Closure.Downstream(Pdf.NewKey("ion.pdf")),
     }, ct);
     while (await frontier.Claim(settings.ChunkSizes.Classify, ct) is { } chunk)
     {

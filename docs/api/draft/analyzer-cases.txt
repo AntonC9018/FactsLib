@@ -1,4 +1,0 @@
-Rescan of untyped facts without a kind|changes.Rescan(new List<Fact>()); // Fact is not a declared kind
-Recording something that is not a fact|changes.Record("oops");
-Recording an accessor|changes.Record(pdfAccessor);
-List recorded as one fact|changes.Record(new List<Pdf>()); // use RecordRange

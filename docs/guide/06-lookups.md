@@ -33,7 +33,7 @@ joined with `&&`. An expression may hold:
 - `&&`
 - properties of the fact and of earlier inputs
 - constants and variables
-- `Facts.GetProperty`
+- `Facts.GetValue`
 
 Anything else compiles but is an error when the rule is declared. For a calculated value, use a
 [computed property](15-computed-properties.md). Filters of queries may also use `||`.

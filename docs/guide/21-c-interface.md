@@ -48,6 +48,8 @@ SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call
 - The layout of objects is hidden, so it can change without breaking hosts.
 - Recording results does not wait for the database. Cancelling never waits.
 - A host function that calls back into the engine gets an error instead of a deadlock.
+- Facts and keys passed into the engine go in a `FactsBatch`. Timestamps use `FactsTimestamp`, in
+  100 ns ticks since 1970 UTC.
 
 ## Errors
 
@@ -112,23 +114,24 @@ engine. It needs C# 14.
 
 ### Text and bytes
 
-A `string` property reads as `Utf8Text`, and a `byte[]` property as `Bytes`. Both are small structs
-that only say where the value is, like an accessor:
+A `string` property reads as `Accessor<string>`, and a `byte[]` property as `Accessor<byte[]>`.
+Both are small structs that only say where the value is, like any other accessor:
 
 ```csharp
-Utf8Text path = job.Inputs.Pdf.Path;       // nothing is copied
-if (path == "ion.pdf")                     // compares without making a string
-    Console.WriteLine($"Reading {path}");
-ReadOnlySpan<byte> bytes = path.Span;      // the engine's own memory
-string text = path.ToString();             // makes a string
+Accessor<string> path = job.Inputs.Pdf.Path;   // nothing is copied
+Console.WriteLine($"Reading {path}");          // formats without copying
+ReadOnlySpan<byte> utf8 = path.Utf8;           // the engine's own memory
+string text = path.GetValue();                 // makes a string
 ```
+
+For `Accessor<byte[]>`, `.Span` gives the bytes in place and `GetValue()` makes a `byte[]`.
 
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
   ended.
-- `Span` is the one thing here that is not checked. Do not use it after the chunk ended. The
-  compiler already refuses to keep it across an `await`, in a field or in a lambda.
-- For a query, use `Span` inside the body of the `await foreach`. If you keep facts for later, take
-  it again each time, and keep the fact in use while you read it.
+- `Utf8` and `Span` are the one thing here that is not checked. Do not use them after the chunk
+  ended. The compiler already refuses to keep them across an `await`, in a field or in a lambda.
+- For a query, use `Utf8` and `Span` inside the body of the `await foreach`. If you keep facts for
+  later, take them again each time, and keep the fact in use while you read them.
 
 No C# method gives a `CancellationToken` a default value, so forgetting to pass one on does not
 compile.

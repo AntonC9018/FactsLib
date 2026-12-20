@@ -41,13 +41,13 @@ await using var engine = await facts.Open("Data Source=theses.db", ct);
 if (engine.NeedsMigration)
     await engine.Migrate(ct);                  // creates the tables
 
-await using var year = await engine.OpenPartition(new Year(2026), new PartitionOptions
+await using var year = await engine.OpenPartition(rules.Years, new Year(2026), new PartitionOptions
 {
     Mode = PartitionMode.OpenOrCreate,
     InputFolders = { [rules.Theses] = scans },
 }, ct);
 
-var changes = year.NewChangeSet();
+using var changes = year.NewChangeSet();
 changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
 await changes.Save(ct);
 

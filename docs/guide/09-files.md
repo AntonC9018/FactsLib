@@ -2,7 +2,8 @@
 
 A property of type `FileContent` describes a file: its folder, path, size, modification time and the
 hash of its content. Jobs depend only on the hash, so moving a file or touching it changes nothing.
-If the path is the key, a moved file is another fact.
+If the path is the key, a moved file is another fact. A `FileContent` cannot be constructed
+directly: it comes only from `InputFile`, from `OutputFile` in a job, or from a saved fact.
 
 ## Input files
 
@@ -12,13 +13,13 @@ opens a partition:
 ```csharp
 Theses = facts.InputFolder("theses");
 
-await using var year = await engine.OpenPartition(new Year(2026), new PartitionOptions
+await using var year = await engine.OpenPartition(rules.Years, new Year(2026), new PartitionOptions
 {
     Mode = PartitionMode.OpenOrCreate,
     InputFolders = { [rules.Theses] = scans },
 }, ct);
 
-var changes = year.NewChangeSet();
+using var changes = year.NewChangeSet();
 changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
 await changes.Save(ct);
 ```
@@ -50,7 +51,7 @@ public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationTok
                 await using (var file = job.CreateFile($"{number}.png"))
                     await image.CopyToAsync(file, ct);
                 pages.Add(new Page(
-                    new PageKey(pdf.Path.ToString(), number),
+                    new PageKey(pdf.Path.GetValue(), number),
                     await job.OutputFile($"{number}.png", ct)));
             }
             job.Complete(pages.ToArray());

@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <NoWarn>CS0168;CS0219;CS1998;CA1050</NoWarn>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="../lib/Lib.csproj" />
-    <Compile Include="../cs/Generated.cs" />
-  </ItemGroup>
-</Project>

@@ -14,12 +14,13 @@ await foreach (var job in year.QueryJobs(
 
 // The history of one job: every time it was tried.
 await foreach (var attempt in year.QueryAttempts(
-    rules.Classify, new PageKey("ion.pdf", 2), ct))
+    rules.Classify, Page.NewKey(new PageKey("ion.pdf", 2)), ct))
     Console.WriteLine($"{attempt.StartedAt}: {attempt.Result}, {attempt.Error}");
 ```
 
 - `QueryCurrent` returns the version that counts now, which is a correction entered by hand if
-  there is one. Filters compare properties with constants, joined with `&&` and `||`.
+  there is one. Filters compare properties with constants, joined with `&&` and `||`. Use
+  `QueryAllCurrent` when there is no filter.
 - Results come page by page and stay readable afterwards, even after the engine is closed. Only the
   inputs of a chunk stop working, when the chunk ends, so that a forgotten task cannot go on.
 - There are also `QueryRuns` and `QueryRunAttempts` for the runs of a partition and the attempts of
@@ -90,7 +91,7 @@ graph LR
 ```
 
 ```csharp
-if (await year.Lineage<PageOwner>(new PageKey("ion.pdf", 3), ct) is { } graph)
+if (await year.Lineage(PageOwner.NewKey(new PageKey("ion.pdf", 3)), ct) is { } graph)
 {
     Console.WriteLine($"{graph.Start} is {graph.Start.As<PageOwner>().Student}'s");
 

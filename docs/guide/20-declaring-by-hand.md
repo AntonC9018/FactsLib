@@ -9,7 +9,7 @@ only kinds and properties, with names and numbers.
 
 ```csharp
 var kind = facts.AddKind<Page>("Page");
-PropertyId<Page, Utf8Text> pdf = kind.AddProperty<Utf8Text>("Key.Pdf", PropertyFlags.Key);
+PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
 PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
 PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
 InputId<ClassifyInputs, Page> page = Classify.Anchor(i => i.Page).Input;
@@ -17,12 +17,12 @@ InputId<ClassifyInputs, Page> page = Classify.Anchor(i => i.Page).Input;
 
 ```csharp
 job.Inputs.Page.Key.Number                     // with the generator
-job.GetInput(page).GetProperty(number)         // without it
+job.GetInput(page).GetValue(number)            // without it
 job.GetInput(page).GetValue().Key.Number       // without it, makes the whole object
 ```
 
-The type is the one you read, so text is `Utf8Text` and `byte[]` is `Bytes`, also when the member
-of the class is a `string`. `AddProperty<string>` does not compile.
+The type matches the property itself, such as `string` or `byte[]`. Reading in place gives an
+`Accessor<string>` or `Accessor<byte[]>` from `GetAccessor`.
 
 A name that is the path of a member of the class, such as `Key.Pdf`, stands for that member.
 `Record` and `GetValue` use it. A member that was not registered is an error when the engine opens,
@@ -35,7 +35,7 @@ generator:
 
 ```csharp
 var kind = facts.Kind<Page>();
-PropertyId<Page, Utf8Text?> scanner = kind.AddOptionalProperty<Utf8Text>("Scanner");
+OptionalPropertyId<Page, string> scanner = kind.AddOptionalProperty<string>("Scanner");
 ```
 
 ```csharp
@@ -43,16 +43,16 @@ Fact<Page> fact = kind.NewFact(new Page(key, image));
 fact.Set(scanner, "Canon");
 job.Complete(fact);
 
-if (page.GetProperty(scanner) is { } text)
+if (page.GetAccessor(scanner) is { } text)
     Console.WriteLine(text);
 ```
 
-- `Record`, `Rescan` and `AddManualEntry` also take a `Fact<Page>`. `Complete` takes any number of
-  them in place of the rule's output type.
+- `Record`, `Rescan` and `AddManualEntry` also take a `Fact<Page>`, and `RecordRange` takes
+  several. `Complete` takes any number of them in place of the rule's output type.
 - A plain `Page` leaves such a property missing. If it is required, that is an error.
 - `GetValue()` leaves it out, since the class has no place for it.
-- In conditions and projections it is read with `Facts.GetProperty`, such as
-  `.Where((i, p) => Facts.GetProperty(p, scanner) == "Canon")`.
+- In conditions and projections it is read with `Facts.GetValue`, such as
+  `.Where((i, p) => Facts.GetValue(p, scanner) == "Canon")`.
 
 ## Without a class
 
@@ -60,22 +60,31 @@ A kind can also have no class, for data whose shape is known only when the progr
 
 ```csharp
 FactKind page = facts.AddKind("Page");
-PropertyId<Utf8Text> pdf = page.AddProperty<Utf8Text>("Pdf", PropertyFlags.Key);
+PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
 PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
 PropertyId<FileContent> image = page.AddProperty<FileContent>("Image");
 
 FactKind classification = facts.AddKind("Classification");
-PropertyId<Utf8Text> ofPdf = classification.AddProperty<Utf8Text>("Pdf", PropertyFlags.Key);
+PropertyId<string> ofPdf = classification.AddProperty<string>("Pdf", PropertyFlags.Key);
 PropertyId<int> ofNumber = classification.AddProperty<int>("Number", PropertyFlags.Key);
 PropertyId<DocType> type = classification.AddProperty<DocType>("Type");
-PropertyId<Utf8Text?> name = classification.AddOptionalProperty<Utf8Text>("Name");
+OptionalPropertyId<string> name = classification.AddOptionalProperty<string>("Name");
 ```
 
 - The names are free, since nothing has to match a member.
-- `AddOptionalProperty` is for a property that may be missing. `GetProperty` then returns null.
+- `AddOptionalProperty` returns an `OptionalPropertyId<T>` for a property that may be missing.
+  `GetValue` and `GetAccessor` then return null.
 - The engine saves only names, types and flags. Giving a kind a class later, or taking it away,
   changes nothing if these stay the same.
-- A partition key always has a type, which can be as simple as `int`.
+- A partition key can also have no class, declared with `AddPartitionKey` and filled in with
+  `NewKey`:
+
+  ```csharp
+  PartitionKey years = facts.AddPartitionKey();
+  PropertyId<int> yearValue = years.AddProperty<int>("Year");
+  PartitionKeyBuilder key = years.NewKey().Set(yearValue, 2026);
+  await using var year = await engine.OpenPartition(key, new PartitionOptions(), ct);
+  ```
 
 ### Facts and keys
 
@@ -85,40 +94,42 @@ fact.Set(ofPdf, "ion.pdf");
 fact.Set(ofNumber, 1);
 fact.Set(type, DocType.Title);
 
-var changes = year.NewChangeSet();
+using var changes = year.NewChangeSet();
 changes.AddManualEntry(fact);
 await changes.Save(ct);
 ```
 
 ```csharp
-
-FactKey key = classification.NewKey();
+FactKeyBuilder key = classification.NewKey();
 key.Set(ofPdf, "ion.pdf");
 key.Set(ofNumber, 1);
 changes.WithdrawManualEntry(key);
 ```
 
-- Every call that takes a key also takes a `FactKey`. The key knows its kind, so `Retract<Pdf>(...)`
-  becomes `Retract(key)`.
+- Every call that takes a key also takes a `FactKey` or `FactKeyBuilder`. The key knows its kind,
+  so `Retract(Pdf.NewKey(...))` becomes `Retract(key)`.
 - Calls without a key take the kind in place of `<T>`. So does `Rescan(page, facts)`, since an empty
-  list does not say which facts to retract.
-- `Set` takes text as a `Utf8Text`, a `string`, or a span of characters or of UTF-8 bytes.
+  list does not say which facts to retract. `RecordRange` and `RetractRange` take lists or spans.
+- `Set` takes text as an `Accessor<string>`, a `string`, or a span of characters or of UTF-8 bytes.
 - `Set` is an error for a property of another kind and, on a key, for one that is not in the key.
   Passing a fact without one of its required properties is an error too.
 
 ### Reading
 
 ```csharp
-await foreach (Accessor fact in year.QueryCurrent(classification, type.Is(DocType.Title), ct))
+await foreach (Accessor fact in
+    year.QueryCurrent(classification, type.EqualTo(DocType.Title), ct))
 {
-    Console.WriteLine(fact.GetProperty(ofNumber));
-    if (fact.GetProperty(name) is { } text)
+    Console.WriteLine(fact.GetValue(ofNumber));
+    if (fact.GetAccessor(name) is { } text)
         Console.WriteLine(text);
 }
 ```
 
 - `Accessor` has no `GetValue()`, since there is no class to build.
-- `Is` makes a filter. Filters are joined with `&` and `|`.
+- `QueryAllCurrent(classification, ct)` returns every current fact of the kind without a filter.
+- `EqualTo` makes a filter, and `IsMissing` matches a missing optional property. Files are compared
+  by hash (`image.EqualTo(file.Hash)`). Filters are joined with `&` and `|`.
 - In a [lineage](11-queries.md), `fact.As(classification)` gives the accessor.
 
 ### Rules
@@ -165,8 +176,8 @@ static void Classify(Job job)
 {
     Accessor page = job.GetInput(pageInput);
     Fact result = classification.NewFact();
-    result.Set(ofPdf, page.GetProperty(pdf));   // text stays UTF-8
-    result.Set(ofNumber, page.GetProperty(number));
+    result.Set(ofPdf, page.GetAccessor(pdf));   // text stays UTF-8
+    result.Set(ofNumber, page.GetValue(number));
     result.Set(type, DocType.Other);
     job.Complete(result);
 }
@@ -183,8 +194,8 @@ A [computed property](15-computed-properties.md) lists what its function reads. 
 else is an error:
 
 ```csharp
-PropertyId<Slot?> slot = classification.Computed("Slot", reads: [type],
-    c => MapSlot(c.GetProperty(type)), version: 1);
+OptionalPropertyId<Slot> slot = classification.Computed("Slot", reads: [type],
+    c => MapSlot(c.GetValue(type)), version: 1);
 ```
 
 [Publishing](10-publishing.md) takes the id of the file: `new PublishOptions { File = zip }`.

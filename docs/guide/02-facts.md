@@ -55,11 +55,12 @@ change that:
 
 | Type | Saved | A job can read |
 | --- | --- | --- |
-| `string` | The fingerprint, and a long value in full | The value |
+| `string` | The fingerprint, and a long value in full | `Accessor<string>` |
 | `Fingerprint<string>` | The fingerprint | The fingerprint |
 | `Hash<string>` (private) | Always a hash, even of a short value | The hash |
 
-Large content can be hashed in parts and never stored.
+`byte[]` works in the same way and reads in place as `Accessor<byte[]>`. Large content can be
+hashed in parts and never stored.
 
 ## Recording
 
@@ -68,9 +69,9 @@ in a **change set** and saves it:
 
 ```csharp
 // Only what changed.
-var changes = year.NewChangeSet();
+using var changes = year.NewChangeSet();
 changes.Record(new Pdf("ion.pdf", await year.InputFile(rules.Theses, "ion.pdf", ct)));
-changes.Retract<Pdf>("old.pdf");
+changes.Retract(Pdf.NewKey("old.pdf"));
 await changes.Save(ct);
 ```
 
@@ -82,7 +83,7 @@ foreach (var path in Directory.EnumerateFiles(scans, "*.pdf"))
     var name = Path.GetFileName(path);
     pdfs.Add(new Pdf(name, await year.InputFile(rules.Theses, name, ct)));
 }
-var changes = year.NewChangeSet();
+using var changes = year.NewChangeSet();
 changes.Rescan(pdfs);
 await changes.Save(ct);
 ```
@@ -96,11 +97,11 @@ changes the host missed while it was not running.
   requests](12-corrections.md). Queries do not see it until it is saved.
 - The changes apply in the order they were added. If several concern the same fact, the last one
   counts, and at most one version is saved.
-- `Record` also takes several facts of one kind.
+- `RecordRange` and `RetractRange` take lists or spans of facts or keys of one kind.
 - `Save` returns how many facts were added, changed, retracted and unchanged. It can be tried again
   after an error, but a saved change set cannot be used any more.
-- A call with a kind and a key, such as `Retract<Pdf>("old.pdf")`, checks the key's type when it
-  runs. The compiler cannot.
+- Keys come from the generated `NewKey`, as in `Pdf.NewKey("old.pdf")`, so the compiler checks both
+  the kind and the key's type.
 
 If some of a source could not be read, record what was read instead of rescanning, since a rescan
 would retract the rest.
