@@ -9,6 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/FactsLib/FactsLib.csproj" />
+    <ProjectReference Include="$(RepositoryRoot)src/FactsLib/FactsLib.csproj" />
   </ItemGroup>
 </Project>

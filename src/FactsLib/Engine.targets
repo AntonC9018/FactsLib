@@ -1,0 +1,53 @@
+<Project>
+  <!-- Builds the engine, and adds it to the output and the package. -->
+  <PropertyGroup>
+    <!-- Visual Studio would not notice changes to the Rust code. -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <CargoProfile Condition="'$(Configuration)' == 'Release'">release</CargoProfile>
+    <CargoProfile Condition="'$(Configuration)' != 'Release'">dev</CargoProfile>
+    <CargoOutput Condition="'$(Configuration)' == 'Release'">release</CargoOutput>
+    <CargoOutput Condition="'$(Configuration)' != 'Release'">debug</CargoOutput>
+    <EngineFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">facts.dll</EngineFile>
+    <EngineFile Condition="$([MSBuild]::IsOSPlatform('Linux'))">libfacts.so</EngineFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The licenses of the code inside the engine. -->
+    <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <!--
+    Without EnginesDirectory, cargo builds the engine for this computer, and a package works only here.
+    With it, the engines are <EnginesDirectory>/<runtime>/<file>, built before, and all are packed.
+  -->
+  <Target Name="BuildEngine" Condition="'$(EnginesDirectory)' == '' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(EngineFile)' == ''" Text="The engine does not support this operating system." />
+    <!-- Cargo finds out by itself whether there is anything to do. -->
+    <Exec
+      Condition="'$(NoBuild)' != 'true'"
+      Command="cargo build --locked --package facts-ffi --profile $(CargoProfile) --target-dir target"
+      WorkingDirectory="$(RepositoryRoot)" />
+    <ItemGroup>
+      <Engine
+        Include="$(RepositoryRoot)target/$(CARGO_BUILD_TARGET)/$(CargoOutput)/$(EngineFile)"
+        Runtime="$(NETCoreSdkPortableRuntimeIdentifier)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="FindEngines" Condition="'$(EnginesDirectory)' != ''">
+    <ItemGroup>
+      <Engine Include="$(EnginesDirectory)/linux-x64/libfacts.so" Runtime="linux-x64" />
+      <Engine Include="$(EnginesDirectory)/win-x64/facts.dll" Runtime="win-x64" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(Engine.FullPath)')" Text="There is no engine at %(Engine.FullPath)" />
+  </Target>
+
+  <Target Name="AddEngines" BeforeTargets="AssignTargetPaths" DependsOnTargets="BuildEngine;FindEngines">
+    <ItemGroup>
+      <Content Include="@(Engine)" Pack="true" PackagePath="runtimes/%(Runtime)/native/">
+        <Link>%(Filename)%(Extension)</Link>
+        <CopyToOutputDirectory Condition="'%(Runtime)' == '$(NETCoreSdkPortableRuntimeIdentifier)'">IfDifferent</CopyToOutputDirectory>
+      </Content>
+    </ItemGroup>
+  </Target>
+</Project>
