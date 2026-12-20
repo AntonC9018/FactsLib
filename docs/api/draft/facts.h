@@ -426,7 +426,8 @@ FactsErrorCode facts_query_run_attempts(FactsPartition partition, FactsRunId run
                                         FactsQuery *query, FactsError *error);
 /* `key` has one row, or is NULL for a rule without an anchor. */
 FactsErrorCode facts_query_job_attempts(FactsPartition partition, uint32_t rule,
-                                        const FactsBatch *key, FactsQuery *query, FactsError *error);
+                                        const FactsBatch *key, FactsQuery *query,
+                                        FactsError *error);
 FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId attempt,
                                    FactsQuery *query, FactsError *error);
 
