@@ -9,16 +9,65 @@
     reason = "Doxygen does not recognize names in backticks after its tags"
 )]
 
+mod batch;
+mod changes;
+mod data;
+mod engine;
 mod error;
+mod files;
 mod guard;
+mod handles;
+mod query;
+mod schema;
 mod sqlite;
+mod types;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(test)]
+mod tests;
+
+pub use batch::{
+    FactsBatch, facts_batch_add, facts_batch_clear, facts_batch_create, facts_batch_free,
+    facts_batch_set_file, facts_batch_set_fingerprint, facts_batch_set_hash,
+    facts_batch_set_integer, facts_batch_set_text, facts_batch_set_timestamp,
+};
+pub use changes::{
+    FactsChangeSet, facts_change_set_create, facts_change_set_free, facts_change_set_record,
+    facts_change_set_rescan, facts_change_set_retract, facts_change_set_save,
+};
+pub use data::{
+    FactsData, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
+    facts_get_integer, facts_get_text, facts_get_timestamp, facts_row_count,
+};
+pub use engine::{
+    facts_cancel, facts_cancel_close, facts_cancel_create, facts_close, facts_kind_id,
+    facts_migrate, facts_open, facts_partition_close, facts_partition_open, facts_property_id,
+};
 pub use error::{
-    FACTS_DETAIL_SIZE, FactsError, FactsErrorCode, FactsErrorData, FactsSqliteTooOld, FactsText,
+    FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
+    FactsSqliteTooOld, FactsText,
+};
+pub use files::{
+    facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
+    facts_input_file,
+};
+pub use handles::{FactsCancel, FactsEngine, FactsHasher, FactsPartition, FactsQuery};
+pub use query::{
+    FactsFilter, facts_filter_and, facts_filter_create, facts_filter_fingerprint,
+    facts_filter_free, facts_filter_hash, facts_filter_integer, facts_filter_missing,
+    facts_filter_or, facts_filter_text, facts_filter_timestamp, facts_query_close,
+    facts_query_current, facts_query_next,
+};
+pub use schema::{
+    FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind, facts_schema_add_property,
+    facts_schema_create, facts_schema_free,
 };
 pub use sqlite::{
     FactsSqliteSource, FactsSqliteVersion, facts_sqlite_info, facts_use_bundled_sqlite,
     sqlite3_facts_init,
+};
+pub use types::{
+    FACTS_PARTITION_KEY, FactsChanges, FactsFile, FactsHash, FactsKeep, FactsOpenMode,
+    FactsPartitionMode, FactsPropertyFlags, FactsTimestamp, FactsType,
 };

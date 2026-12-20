@@ -1,5 +1,21 @@
-# The second is only for compiler-builtins, a part of the standard library.
-accepted = ["MIT", "Apache-2.0 WITH LLVM-exception"]
+# Apache-2.0 WITH LLVM-exception is only for compiler-builtins, a part of the standard library.
+accepted = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+[blake3.clarify]
+license = "Apache-2.0"
+
+[[blake3.clarify.files]]
+path = "LICENSE_A2"
+license = "Apache-2.0"
+checksum = "00fcc7a934ddbc9ece2a7cc063ac788e284b703b1d705ccbba72d462aa97921e"
+
+[constant_time_eq.clarify]
+license = "Apache-2.0"
+
+[[constant_time_eq.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"

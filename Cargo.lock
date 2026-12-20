@@ -72,6 +72,8 @@ dependencies = [
 name = "facts-ffi"
 version = "0.1.0"
 dependencies = [
+ "facts-core",
+ "facts-sqlite",
  "facts-sqlite-init",
  "rusqlite",
 ]

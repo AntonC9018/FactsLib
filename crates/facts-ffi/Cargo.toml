@@ -13,5 +13,7 @@ name = "facts"
 crate-type = ["cdylib"]
 
 [dependencies]
+facts-core.workspace = true
+facts-sqlite.workspace = true
 facts-sqlite-init.workspace = true
 rusqlite.workspace = true

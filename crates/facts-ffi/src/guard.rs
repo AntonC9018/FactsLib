@@ -33,6 +33,14 @@ pub(crate) fn call(
     }
 }
 
+/// Runs a small getter or setter that returns only a code, with no `FactsError` out parameter.
+pub(crate) fn call_code(body: impl FnOnce() -> Result<(), Failure>) -> FactsErrorCode {
+    match catch(body) {
+        Ok(()) => FactsErrorCode::FactsOk,
+        Err(failure) => failure.code,
+    }
+}
+
 /// Turns a panic into a failure, since it must not reach the host.
 pub(crate) fn catch<T>(body: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
     HOOK.call_once(install_hook);

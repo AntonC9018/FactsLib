@@ -3,6 +3,7 @@
 use std::fmt;
 use std::mem::MaybeUninit;
 
+use facts_core::{DatabaseError, DeclarationError, EngineError, ValueError};
 use facts_sqlite_init::SqliteTooOld;
 
 use crate::sqlite::FactsSqliteVersion;
@@ -32,10 +33,36 @@ impl From<&'static str> for FactsText {
 pub enum FactsErrorCode {
     FactsOk = 0,
     FactsErrorInvalidArgument = 0x0001_0001,
+    /// A handle is 0, was closed, or belongs to a closed parent.
+    FactsErrorInvalidHandle = 0x0001_0002,
+    /// A schema declaration is invalid.
+    FactsErrorInvalidDeclaration = 0x0001_0003,
+    /// A fact value, batch, key, filter, or change set is invalid.
+    FactsErrorInvalidValue = 0x0001_0004,
+    /// The change set was already saved.
+    FactsErrorAlreadySaved = 0x0001_0005,
+    /// The database schema differs and must be migrated before use.
+    FactsErrorNeedsMigration = 0x0001_0006,
     /// The process already uses another copy of SQLite.
     FactsErrorSqliteAlreadyChosen = 0x0002_0001,
+    /// The requested partition does not exist.
+    FactsErrorPartitionNotFound = 0x0002_0002,
+    /// A partition with that key already exists.
+    FactsErrorPartitionExists = 0x0002_0003,
+    /// The saved schema cannot be migrated automatically to the requested schema.
+    FactsErrorMigrationRefused = 0x0002_0004,
     /// Sets `data.sqlite_too_old`.
     FactsErrorSqliteTooOld = 0x0003_0001,
+    /// A SQLite operation failed. Sets `data.database`.
+    FactsErrorDatabase = 0x0003_0002,
+    /// The database was busy or locked past the busy timeout.
+    FactsErrorDatabaseBusy = 0x0003_0003,
+    /// Stored database contents failed integrity or format checks.
+    FactsErrorDamagedData = 0x0003_0004,
+    /// An input file could not be read. `detail` holds the path.
+    FactsErrorInputFile = 0x0003_0005,
+    /// The operation was cancelled.
+    FactsErrorCancelled = 0x0005_0001,
     /// A bug in the engine.
     FactsErrorInternal = 0x00FF_0001,
 }
@@ -47,11 +74,19 @@ pub struct FactsSqliteTooOld {
     pub required: FactsSqliteVersion,
 }
 
+/// Details for `FACTS_ERROR_DATABASE`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsDatabaseError {
+    pub sqlite_error_code: i32,
+}
+
 /// The code that the function returned tells which member is set. Most errors set none.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union FactsErrorData {
     pub sqlite_too_old: FactsSqliteTooOld,
+    pub database: FactsDatabaseError,
     /// Room for later errors.
     pub reserved: [u64; 8],
 }
@@ -106,15 +141,65 @@ impl Failure {
         }
     }
 
+    pub(crate) fn with_detail(code: FactsErrorCode, message: &'static str, detail: String) -> Self {
+        Self {
+            detail,
+            ..Self::new(code, message)
+        }
+    }
+
     pub(crate) fn invalid_argument(message: &'static str) -> Self {
         Self::new(FactsErrorCode::FactsErrorInvalidArgument, message)
     }
 
-    pub(crate) fn internal(detail: String) -> Self {
-        Self {
+    pub(crate) fn invalid_handle(message: &'static str) -> Self {
+        Self::new(FactsErrorCode::FactsErrorInvalidHandle, message)
+    }
+
+    pub(crate) fn invalid_declaration(detail: String) -> Self {
+        Self::with_detail(
+            FactsErrorCode::FactsErrorInvalidDeclaration,
+            "Invalid schema declaration",
             detail,
-            ..Self::new(FactsErrorCode::FactsErrorInternal, "A bug in the engine")
-        }
+        )
+    }
+
+    pub(crate) fn invalid_value(detail: String) -> Self {
+        Self::with_detail(
+            FactsErrorCode::FactsErrorInvalidValue,
+            "Invalid value",
+            detail,
+        )
+    }
+
+    pub(crate) fn already_saved() -> Self {
+        Self::new(
+            FactsErrorCode::FactsErrorAlreadySaved,
+            "The change set was already saved",
+        )
+    }
+
+    pub(crate) fn input_file(path: String) -> Self {
+        Self::with_detail(
+            FactsErrorCode::FactsErrorInputFile,
+            "Could not read input file",
+            path,
+        )
+    }
+
+    pub(crate) fn cancelled() -> Self {
+        Self::new(
+            FactsErrorCode::FactsErrorCancelled,
+            "The operation was cancelled",
+        )
+    }
+
+    pub(crate) fn internal(detail: String) -> Self {
+        Self::with_detail(
+            FactsErrorCode::FactsErrorInternal,
+            "A bug in the engine",
+            detail,
+        )
     }
 }
 
@@ -141,6 +226,75 @@ impl From<SqliteTooOld> for Failure {
                 FactsErrorCode::FactsErrorSqliteTooOld,
                 "The SQLite of this program is too old for the engine",
             )
+        }
+    }
+}
+
+impl From<DeclarationError> for Failure {
+    fn from(error: DeclarationError) -> Self {
+        Self::invalid_declaration(error.to_string())
+    }
+}
+
+impl From<ValueError> for Failure {
+    fn from(error: ValueError) -> Self {
+        Self::invalid_value(error.to_string())
+    }
+}
+
+impl From<DatabaseError> for Failure {
+    fn from(error: DatabaseError) -> Self {
+        match error {
+            DatabaseError::Busy => Self::new(
+                FactsErrorCode::FactsErrorDatabaseBusy,
+                "The database is busy",
+            ),
+            DatabaseError::Cancelled => Self::cancelled(),
+            DatabaseError::Damaged { what } => Self::with_detail(
+                FactsErrorCode::FactsErrorDamagedData,
+                "The database data is damaged",
+                what,
+            ),
+            DatabaseError::Failed { code, message } => Self {
+                data: FactsErrorData {
+                    database: FactsDatabaseError {
+                        sqlite_error_code: code,
+                    },
+                },
+                ..Self::with_detail(
+                    FactsErrorCode::FactsErrorDatabase,
+                    "A database error occurred",
+                    message,
+                )
+            },
+        }
+    }
+}
+
+impl From<EngineError> for Failure {
+    fn from(error: EngineError) -> Self {
+        match error {
+            EngineError::Declaration(err) => err.into(),
+            EngineError::Value(err) => err.into(),
+            EngineError::NeedsMigration => Self::new(
+                FactsErrorCode::FactsErrorNeedsMigration,
+                "The database needs migration",
+            ),
+            EngineError::MigrationRefused => Self::new(
+                FactsErrorCode::FactsErrorMigrationRefused,
+                "The database schema cannot be migrated",
+            ),
+            EngineError::PartitionNotFound => Self::new(
+                FactsErrorCode::FactsErrorPartitionNotFound,
+                "The partition was not found",
+            ),
+            EngineError::PartitionExists => Self::new(
+                FactsErrorCode::FactsErrorPartitionExists,
+                "The partition already exists",
+            ),
+            EngineError::Cancelled => Self::cancelled(),
+            EngineError::Database(err) => err.into(),
+            EngineError::Internal(detail) => Self::internal(detail),
         }
     }
 }
