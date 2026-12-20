@@ -53,19 +53,23 @@ typedef struct FactsChangeSet FactsChangeSet;
 
 /* The other visible structs. */
 typedef struct { uint8_t bytes[32]; } FactsHash;
-typedef struct { int64_t size; int64_t modified; FactsHash hash; } FactsFile;
+/* A point in time: 100 ns ticks since 1970 UTC. */
+typedef struct { int64_t ticks; } FactsTimestamp;
+typedef struct { int64_t size; FactsTimestamp modified; FactsHash hash; } FactsFile;
 typedef struct { uint32_t added, changed, retracted, unchanged; } FactsChanges;
 typedef struct { uint32_t to_run, unchanged, blocked, failed_before, up_to_date; } FactsJobCounts;
 typedef struct { uint32_t accepted, rejected, failed, cancelled; } FactsChunkCounts;
 
 /* ---- Reading facts ---- */
 
-/* A row is a table and a position in it. Integers, timestamps (100 ns ticks since 1970 UTC) and
- * booleans are read as integers; text and bytes as text. A wrong type, number or row is an error,
+/* A row is a table and a position in it. Integers and booleans are read as integers; text and
+ * bytes as text. A wrong type, number or row is an error,
  * and so is a property the rule did not declare. `present` is 0 for a missing value. */
 FactsErrorCode facts_row_count(const FactsData *data, uint32_t table, uint32_t *count);
 FactsErrorCode facts_get_integer(const FactsData *data, uint32_t table, uint32_t property,
                                  uint32_t row, int64_t *value, uint32_t *present);
+FactsErrorCode facts_get_timestamp(const FactsData *data, uint32_t table, uint32_t property,
+                                   uint32_t row, FactsTimestamp *value, uint32_t *present);
 FactsErrorCode facts_get_text(const FactsData *data, uint32_t table, uint32_t property,
                               uint32_t row, FactsText *value, uint32_t *present);
 FactsErrorCode facts_get_hash(const FactsData *data, uint32_t table, uint32_t property,
@@ -97,6 +101,7 @@ FactsErrorCode facts_rows_create(FactsEngine engine, FactsRows **rows, FactsErro
  * function takes keys, only the key properties are set. */
 FactsErrorCode facts_rows_add(FactsRows *rows, uint32_t kind);
 FactsErrorCode facts_rows_set_integer(FactsRows *rows, uint32_t property, int64_t value);
+FactsErrorCode facts_rows_set_timestamp(FactsRows *rows, uint32_t property, FactsTimestamp value);
 FactsErrorCode facts_rows_set_text(FactsRows *rows, uint32_t property, FactsText value);
 FactsErrorCode facts_rows_set_hash(FactsRows *rows, uint32_t property, const FactsHash *value);
 FactsErrorCode facts_rows_set_fingerprint(FactsRows *rows, uint32_t property, FactsText value);
@@ -373,6 +378,7 @@ FactsErrorCode facts_query_close(FactsQuery query, FactsError *error);
 FactsErrorCode facts_filter_create(FactsEngine engine, uint32_t kind, FactsFilter **filter,
                                    FactsError *error);
 FactsErrorCode facts_filter_integer(FactsFilter *filter, uint32_t property, int64_t value);
+FactsErrorCode facts_filter_timestamp(FactsFilter *filter, uint32_t property, FactsTimestamp value);
 FactsErrorCode facts_filter_text(FactsFilter *filter, uint32_t property, FactsText value);
 FactsErrorCode facts_filter_hash(FactsFilter *filter, uint32_t property, const FactsHash *value);
 /* Under 32 bytes `value` is the value itself, otherwise its hash. */

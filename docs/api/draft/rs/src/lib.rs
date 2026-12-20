@@ -68,13 +68,16 @@ impl Fingerprint {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> { todo!() }
     pub fn as_bytes(&self) -> &[u8] { &self.bytes[..usize::from(self.len)] }
 }
+/// A point in time: 100 ns ticks since 1970 UTC, as in C# `DateTimeOffset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Timestamp(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileMeta { pub size: i64, pub modified_at: i64, pub hash: Hash }
+pub struct FileMeta { pub size: i64, pub modified_at: Timestamp, pub hash: Hash }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value<'a> {
     Missing,
     Integer(i64),
-    Timestamp(i64),
+    Timestamp(Timestamp),
     Boolean(bool),
     Text(&'a str),
     Bytes(&'a [u8]),
@@ -147,7 +150,7 @@ pub struct NewVersion<'a> {
     pub fact: FactId,
     pub content: VersionContent<'a>,
     pub note: &'a str,
-    pub recorded_at: i64,
+    pub recorded_at: Timestamp,
 }
 #[derive(Debug)]
 pub enum Filter {
@@ -198,5 +201,5 @@ impl<S: Storage> Engine<S> {
     pub fn migrate(&mut self) -> Result<(), EngineError> { todo!() }
     pub fn open_partition(&mut self, key: &Rows, mode: PartitionMode) -> Result<PartitionId, EngineError> { todo!() }
     pub fn current_page(&mut self, partition: PartitionId, kind: KindId, filter: Option<&Filter>, after: Option<FactId>, max_rows: u32, cancelled: Option<&AtomicBool>) -> Result<Page, EngineError> { todo!() }
-    pub fn save(&mut self, partition: PartitionId, changes: &ChangeSet, now: i64, cancelled: Option<&AtomicBool>) -> Result<ChangeCounts, EngineError> { todo!() }
+    pub fn save(&mut self, partition: PartitionId, changes: &ChangeSet, recorded_at: Timestamp, cancelled: Option<&AtomicBool>) -> Result<ChangeCounts, EngineError> { todo!() }
 }
