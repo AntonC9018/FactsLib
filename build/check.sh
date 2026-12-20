@@ -10,7 +10,7 @@ grep -qx "channel = \"$(rustc --version | cut -d ' ' -f 2)\"" rust-toolchain.tom
   { echo "rust-toolchain.toml has another Rust than the dev shell" >&2; exit 1; }
 
 actionlint
-python3 -m unittest discover -s build/release/tests
+python3 -m unittest discover -s build
 
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings

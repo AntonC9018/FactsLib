@@ -63,8 +63,6 @@ jobs:
     name: Package
     needs: [engine-linux, engine-windows]
     runs-on: ubuntu-24.04
-    outputs:
-      artifact: ${{ steps.artifact.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,15 +79,13 @@ jobs:
           --output artifacts/package -p:ContinuousIntegrationBuild=true
         env:
           EnginesDirectory: ${{ github.workspace }}/artifacts/engines
-      - run: python3 build/release/package_artifact.py artifacts/package
-      # The release workflow looks for this name.
-      - id: artifact
-        run: echo "name=package-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - run: python3 build/check_package.py artifacts/package/*.nupkg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.artifact.outputs.name }}
+          name: package
           path: artifacts/package
           if-no-files-found: error
+          overwrite: true
           retention-days: 90
 
   test:
@@ -113,9 +109,28 @@ jobs:
           path: artifacts/engines
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.package.outputs.artifact }}
+          name: package
           path: artifacts/package
       - run: dotnet test --solution FactsLib.slnx --configuration Release
         env:
           EnginesDirectory: ${{ github.workspace }}/artifacts/engines
           PACKAGE_TESTING_DIRECTORY: artifacts/package
+
+  sign:
+    name: Sign the tested package
+    needs: [checks, test]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: artifacts/package
+      # The release workflow publishes only a file with this signature.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/package/*.nupkg

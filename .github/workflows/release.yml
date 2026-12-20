@@ -16,26 +16,33 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
       id-token: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      # The scripts are those of main, but this workflow is the one of the released commit.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-      - run: python3 build/release/prepare_release.py artifacts/publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Download the package from CI
+        run: |
+          run=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push \
+            --status success --limit 1 --json databaseId \
+            --jq '.[0].databaseId // error("CI has not passed on main for this commit")')
+          gh run download "$run" --name package
+          # Fails if the version of the package is not that of the tag.
+          mv "FactsLib.${GITHUB_REF_NAME#v}.nupkg" package.nupkg
+      - name: Check that CI signed it for this commit of main
+        run: >-
+          gh attestation verify package.nupkg
+          --repo "$GITHUB_REPOSITORY"
+          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+          --source-ref refs/heads/main
+          --source-digest "$GITHUB_SHA"
       - id: login
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
       - run: >-
-          dotnet nuget push "artifacts/publish/*.nupkg"
+          dotnet nuget push package.nupkg
           --source https://api.nuget.org/v3/index.json
           --api-key "$NUGET_API_KEY"
         env:
