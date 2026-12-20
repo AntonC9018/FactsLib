@@ -567,6 +567,9 @@ public sealed class ChangeSet : IDisposable
     public void Rescan<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull { }
     public void Rescan<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
     public void Rescan(FactKind kind, IEnumerable<Fact> facts, string? note = null) { }
+    public void Rescan<TFact>(ReadOnlySpan<TFact> facts, string? note = null) where TFact : notnull { }
+    public void Rescan<TFact>(ReadOnlySpan<Fact<TFact>> facts, string? note = null) where TFact : notnull { }
+    public void Rescan(FactKind kind, ReadOnlySpan<Fact> facts, string? note = null) { }
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey { }
     public void RetractRange<TKey>(IEnumerable<TKey> keys, string? note = null) where TKey : IFactKey { }
     public void RetractRange<TKey>(ReadOnlySpan<TKey> keys, string? note = null) where TKey : IFactKey { }

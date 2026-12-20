@@ -49,6 +49,8 @@ static class Use
         changes.Record(new Pdf("ion.pdf", file), note: "first scan");
         changes.RecordRange(new List<Pdf>());
         changes.Rescan(new List<Pdf>());
+        Pdf[] pdfArray = [];
+        changes.Rescan(pdfArray);
 
         var ion = new Page(new PageKey("ion.pdf", 1), file);
         Fact<Page> page = pages.NewFact(ion)
