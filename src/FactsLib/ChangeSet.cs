@@ -14,18 +14,19 @@ public sealed class ChangeSet : IDisposable
     private readonly Lock _gate = new();
     private nint _handle;
     private nint _batch;
-    private readonly FactsEngine _engine;
+    // Saving needs the partition open, and it closes once nothing refers to it.
+    private readonly Partition _partition;
     private readonly SchemaModel _schema;
     private int _activeMutations;
     private int _inFlightSaves;
     private bool _disposeRequested;
 
-    internal ChangeSet(nint handle, nint batch, FactsEngine engine)
+    internal ChangeSet(nint handle, nint batch, Partition partition)
     {
         _handle = handle;
         _batch = batch;
-        _engine = engine;
-        _schema = engine.Schema;
+        _partition = partition;
+        _schema = partition.Engine.Schema;
     }
 
     /// <summary>Frees native handles if <see cref="Dispose" /> was not called.</summary>
@@ -297,7 +298,7 @@ public sealed class ChangeSet : IDisposable
     private void ThrowIfDisposedLocked()
     {
         ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
-        _engine.ThrowIfDisposed();
+        _partition.Engine.ThrowIfDisposed();
     }
 
     private void ReleaseSave()

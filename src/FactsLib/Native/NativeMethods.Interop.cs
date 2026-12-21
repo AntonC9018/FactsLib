@@ -44,26 +44,26 @@ internal static unsafe partial class NativeMethods
         FactsOpenMode mode,
         uint busyTimeoutMs,
         nint schema,
-        out NativeEngine engine,
+        out EngineHandle engine,
         out uint needsMigrate,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_close")]
-    internal static partial FactsErrorCode Close(NativeEngine engine, out NativeError error);
+    internal static partial FactsErrorCode Close(nint engine, out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_migrate")]
-    internal static partial FactsErrorCode Migrate(NativeEngine engine, out NativeError error);
+    internal static partial FactsErrorCode Migrate(EngineHandle engine, out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_kind_id")]
     internal static partial FactsErrorCode KindId(
-        NativeEngine engine,
+        EngineHandle engine,
         NativeText name,
         out uint kind,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_property_id")]
     internal static partial FactsErrorCode PropertyId(
-        NativeEngine engine,
+        EngineHandle engine,
         uint kind,
         NativeText name,
         out uint property,
@@ -80,20 +80,20 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_partition_open")]
     internal static partial FactsErrorCode PartitionOpen(
-        NativeEngine engine,
+        EngineHandle engine,
         nint key,
         FactsPartitionMode mode,
         NativeText* folders,
         uint folderCount,
-        out NativePartition partition,
+        out PartitionHandle partition,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_partition_close")]
-    internal static partial FactsErrorCode PartitionClose(NativePartition partition, out NativeError error);
+    internal static partial FactsErrorCode PartitionClose(nint partition, out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_file")]
     internal static partial FactsErrorCode InputFile(
-        NativePartition partition,
+        PartitionHandle partition,
         NativeText folder,
         NativeText path,
         uint alwaysHash,
@@ -124,7 +124,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_batch_create")]
     internal static partial FactsErrorCode BatchCreate(
-        NativeEngine engine,
+        EngineHandle engine,
         out nint batch,
         out NativeError error);
 
@@ -186,7 +186,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_change_set_create")]
     internal static partial FactsErrorCode ChangeSetCreate(
-        NativePartition partition,
+        PartitionHandle partition,
         out nint changes,
         out NativeError error);
 
@@ -224,7 +224,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_filter_create")]
     internal static partial FactsErrorCode FilterCreate(
-        NativeEngine engine,
+        EngineHandle engine,
         uint kind,
         out nint filter,
         out NativeError error);
@@ -285,22 +285,22 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_query_current")]
     internal static partial FactsErrorCode QueryCurrent(
-        NativePartition partition,
+        PartitionHandle partition,
         uint kind,
         nint filter,
-        out NativeQuery query,
+        out QueryHandle query,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_query_next")]
     internal static partial FactsErrorCode QueryNext(
-        NativeQuery query,
+        QueryHandle query,
         uint maxRows,
         NativeCancel cancel,
         out nint data,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_query_close")]
-    internal static partial FactsErrorCode QueryClose(NativeQuery query, out NativeError error);
+    internal static partial FactsErrorCode QueryClose(nint query, out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_row_count")]
     internal static partial FactsErrorCode RowCount(nint data, uint rowSet, out uint count);
@@ -405,18 +405,6 @@ internal enum FactsPropertyFlags : uint
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal readonly struct NativeEngine
-{
-    internal readonly ulong Id;
-}
-
-[StructLayout(LayoutKind.Sequential)]
-internal readonly struct NativePartition
-{
-    internal readonly ulong Id;
-}
-
-[StructLayout(LayoutKind.Sequential)]
 internal readonly struct NativeCancel
 {
     internal readonly ulong Id;
@@ -424,12 +412,6 @@ internal readonly struct NativeCancel
 
 [StructLayout(LayoutKind.Sequential)]
 internal readonly struct NativeHasher
-{
-    internal readonly ulong Id;
-}
-
-[StructLayout(LayoutKind.Sequential)]
-internal readonly struct NativeQuery
 {
     internal readonly ulong Id;
 }

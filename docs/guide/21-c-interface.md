@@ -120,6 +120,8 @@ engine. It needs C# 14.
   never read freed memory: a read that is still running finishes first.
 - Disposing the engine makes all its accessors throw, and ending a chunk those of the chunk. What
   `GetValue()` returned keeps working.
+- Dispose engines and partitions. One that is never disposed is closed some time after nothing
+  refers to it, and until then its database file stays open.
 - Accessors compare by content, so they work as keys of a dictionary.
 - The lambda of a computed property is called through one native function. An exception in it
   becomes an error of the query.
