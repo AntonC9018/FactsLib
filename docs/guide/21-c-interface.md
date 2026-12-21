@@ -84,7 +84,8 @@ C# turns codes into exceptions: `ArgumentException`, `ObjectDisposedException`,
 `OperationCanceledException` and `InvalidOperationException` where they fit. Every other error has a
 class of its own below `FactsException`, such as `SqliteTooOldException`. C# itself throws
 `ValueDoesNotFitException` for a stored value that the property's type cannot hold, for example
-after a `long` property became `int`. The data is not damaged.
+after a `long` property became `int`. The data is not damaged. It throws `InvalidTextException`
+for a text with an unpaired surrogate, which cannot be stored as UTF-8.
 
 Malformed input is an error: a null pointer with a length, invalid UTF-8, an unknown number. So is a
 result that does not fit the job: an unknown attempt, a second result, a kind the rule does not

@@ -30,13 +30,13 @@ internal readonly ref struct Utf8Text : IDisposable
             _rented = rented;
             Bytes = buffer[..length];
         }
-        catch (EncoderFallbackException ex)
+        catch (EncoderFallbackException)
         {
             if (rented is not null)
             {
                 ArrayPool<byte>.Shared.Return(rented);
             }
-            throw new ArgumentException("Text contains invalid UTF-16 surrogate characters.", ex);
+            throw new InvalidTextException("Text contains invalid UTF-16 surrogate characters.");
         }
     }
 
