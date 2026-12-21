@@ -415,55 +415,42 @@ public sealed class Partition : IAsyncDisposable
         return schema;
     }
 
+    private readonly record struct QueryPage(DataPage Page, uint RowCount);
+
     private async IAsyncEnumerable<Accessor<TFact>> StreamTyped<TFact>(
         KindSchema kind,
         FilterNode? filterNode,
         Func<Accessor<TFact>, bool>? residual,
         [EnumeratorCancellation] CancellationToken ct) where TFact : notnull
     {
-        var partitionHandle = RequireHandle();
-        var engineHandle = _engine.RequireHandle();
-        ct.ThrowIfCancellationRequested();
-
-        var nativeQuery = OpenQuery(engineHandle, partitionHandle, kind, filterNode);
-        try
+        await foreach (var page in StreamPages(kind, filterNode, ct).ConfigureAwait(false))
         {
-            while (true)
+            for (uint row = 0; row < page.RowCount; row++)
             {
-                ct.ThrowIfCancellationRequested();
-
-                var dataPtr = await Task.Run(() => FetchNextPage(nativeQuery, ct), ct)
-                    .ConfigureAwait(false);
-                if (dataPtr == 0)
+                var accessor = new Accessor<TFact>(page.Page, row: row, property: 0, AccessorKind.Fact);
+                if (residual is null || residual(accessor))
                 {
-                    break;
-                }
-
-                // Query accessors share ownership of each page and stay readable afterwards;
-                // DataPage's finalizer frees the native memory once nothing references it.
-#pragma warning disable CA2000
-                var currentPage = new DataPage(dataPtr, kind);
-#pragma warning restore CA2000
-                var rowCountCode = NativeMethods.RowCount(dataPtr, rowSet: 0, count: out var rowCount);
-                GC.KeepAlive(currentPage);
-                NativeCall.ThrowIfErrorCode(rowCountCode);
-                for (uint row = 0; row < rowCount; row++)
-                {
-                    var accessor = new Accessor<TFact>(currentPage, row: row, property: 0, AccessorKind.Fact);
-                    if (residual is null || residual(accessor))
-                    {
-                        yield return accessor;
-                    }
+                    yield return accessor;
                 }
             }
-        }
-        finally
-        {
-            _ = NativeMethods.QueryClose(nativeQuery, out _);
         }
     }
 
     private async IAsyncEnumerable<Accessor> StreamUntyped(
+        KindSchema kind,
+        FilterNode? filterNode,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        await foreach (var page in StreamPages(kind, filterNode, ct).ConfigureAwait(false))
+        {
+            for (uint row = 0; row < page.RowCount; row++)
+            {
+                yield return new Accessor(page.Page, row);
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<QueryPage> StreamPages(
         KindSchema kind,
         FilterNode? filterNode,
         [EnumeratorCancellation] CancellationToken ct)
@@ -494,10 +481,7 @@ public sealed class Partition : IAsyncDisposable
                 var rowCountCode = NativeMethods.RowCount(dataPtr, rowSet: 0, count: out var rowCount);
                 GC.KeepAlive(currentPage);
                 NativeCall.ThrowIfErrorCode(rowCountCode);
-                for (uint row = 0; row < rowCount; row++)
-                {
-                    yield return new Accessor(currentPage, row);
-                }
+                yield return new QueryPage(currentPage, rowCount);
             }
         }
         finally
