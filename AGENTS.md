@@ -5,10 +5,10 @@ behaves, and the [ADRs](docs/adr) say why.
 
 ## Before v1
 
-Before v1 is released, nothing is released yet. Change the C ABI, the C# and Rust interfaces and the
-database format freely. Do not keep compatibility with older versions, and do not tell the owner
-that a change breaks it or old database files. But if a planned feature is known to need a parameter,
-add it now, as with `always_hash`, so that signatures do not change later.
+Nothing is released yet. Until v1 is, change the C ABI, the C# and Rust interfaces and the database
+format freely. Do not keep compatibility with older versions, and do not tell the owner that a
+change breaks it or old database files. But if a planned feature is known to need a parameter, add
+it now, as with `always_hash`, so that signatures do not change later.
 
 ## Commands
 
