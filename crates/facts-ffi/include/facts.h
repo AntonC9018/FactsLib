@@ -321,8 +321,7 @@ typedef struct {
  */
 typedef struct {
   /**
-   * SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`. 0 if the engine
-   * refused the database password.
+   * SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`.
    */
   int32_t sqlite_error_code;
 } FactsDatabaseError;
@@ -815,7 +814,7 @@ void facts_data_free(FactsData *data);
 /**
  * @brief Opens or creates a FactsLib database and returns an engine handle.
  * @param path Database file path as UTF-8, or `:memory:`.
- * @param password Encryption password as UTF-8, or empty for none.
+ * @param password Must be empty: databases with a password are not supported yet.
  * @param mode Whether to create a missing database file (a `FactsOpenMode` value).
  * @param busy_timeout_ms SQLite busy timeout in milliseconds.
  * @param schema Declared schema for this engine. Copied during the call.

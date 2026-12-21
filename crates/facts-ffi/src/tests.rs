@@ -2030,7 +2030,7 @@ fn open_validates_password_and_schema_before_creating_file() {
         Some(&mut needs_migrate),
         Some(&mut err),
     );
-    assert_eq!(pw_code, FactsErrorCode::FactsErrorDatabase);
+    assert_eq!(pw_code, FactsErrorCode::FactsErrorInvalidArgument);
     assert!(!pw_path.exists());
     free_schema(schema_ptr);
 

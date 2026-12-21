@@ -55,7 +55,7 @@ impl SqliteDatabase {
         if !password.is_empty() {
             return Err(DatabaseError::Failed {
                 code: 0,
-                message: "SQLite encryption passwords are not supported".to_owned(),
+                message: "databases with a password are not supported yet".to_owned(),
             });
         }
 

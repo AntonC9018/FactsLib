@@ -81,8 +81,7 @@ pub struct FactsSqliteTooOld {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsDatabaseError {
-    /// SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`. 0 if the engine
-    /// refused the database password.
+    /// SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`.
     pub sqlite_error_code: i32,
 }
 
