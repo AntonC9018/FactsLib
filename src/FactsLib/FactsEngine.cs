@@ -338,7 +338,7 @@ public sealed class Partition : IAsyncDisposable
     public IAsyncEnumerable<Accessor<TFact>> QueryAllCurrent<TFact>(CancellationToken ct)
         where TFact : notnull
     {
-        var kind = RequireKindForType<TFact>();
+        var kind = _engine.Schema.RequireKindByType(typeof(TFact));
         return StreamTyped<TFact>(kind, filterNode: null, residual: null, ct);
     }
 
@@ -348,7 +348,7 @@ public sealed class Partition : IAsyncDisposable
     public IAsyncEnumerable<Accessor<TFact>> QueryCurrent<TFact>(Filter<TFact> filter, CancellationToken ct)
         where TFact : notnull
     {
-        var kind = RequireKindForType<TFact>();
+        var kind = _engine.Schema.RequireKindByType(typeof(TFact));
         if (filter.Owner is null || filter.Node is null)
         {
             throw new ArgumentException(message: "Filter is not initialized.", paramName: nameof(filter));
@@ -366,7 +366,7 @@ public sealed class Partition : IAsyncDisposable
         CancellationToken ct) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(filter);
-        var kind = RequireKindForType<TFact>();
+        var kind = _engine.Schema.RequireKindByType(typeof(TFact));
         var compiled = LambdaFilterCompiler.Compile(kind, filter);
         return StreamTyped(kind, compiled.Pushable, compiled.Residual, ct);
     }
@@ -375,14 +375,14 @@ public sealed class Partition : IAsyncDisposable
     /// <summary>Streams all current facts of an untyped <paramref name="kind" />.</summary>
     public IAsyncEnumerable<Accessor> QueryAllCurrent(FactKind kind, CancellationToken ct)
     {
-        var schema = RequireKind(kind);
+        var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
         return StreamUntyped(schema, filterNode: null, ct);
     }
 
     /// <summary>Streams current facts of an untyped <paramref name="kind" /> matching <paramref name="filter" />.</summary>
     public IAsyncEnumerable<Accessor> QueryCurrent(FactKind kind, Filter filter, CancellationToken ct)
     {
-        var schema = RequireKind(kind);
+        var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
         if (filter.Owner is null || filter.Node is null)
         {
             throw new ArgumentException(message: "Filter is not initialized.", paramName: nameof(filter));
@@ -394,27 +394,6 @@ public sealed class Partition : IAsyncDisposable
         return StreamUntyped(schema, filter.Node, ct);
     }
 
-    private KindSchema RequireKindForType<TFact>() where TFact : notnull
-    {
-        if (!_engine.Schema.TryGetKindByType(typeof(TFact), out var kind))
-        {
-            var message = $"Type '{typeof(TFact).FullName}' is not a declared fact kind on this engine.";
-            throw new ArgumentException(message);
-        }
-        return kind;
-    }
-
-    private KindSchema RequireKind(FactKind kind)
-    {
-        var schema = kind.RequireSchema();
-        if (!ReferenceEquals(objA: schema.OwnerSchema, objB: _engine.Schema))
-        {
-            var message = $"Fact kind '{schema.Name}' does not belong to this engine.";
-            throw new ArgumentException(message: message, paramName: nameof(kind));
-        }
-        return schema;
-    }
-
     private readonly record struct QueryPage(DataPage Page, uint RowCount);
 
     private async IAsyncEnumerable<Accessor<TFact>> StreamTyped<TFact>(
@@ -423,7 +402,8 @@ public sealed class Partition : IAsyncDisposable
         Func<Accessor<TFact>, bool>? residual,
         [EnumeratorCancellation] CancellationToken ct) where TFact : notnull
     {
-        await foreach (var page in StreamPages(kind, filterNode, ct).ConfigureAwait(false))
+        var pages = StreamPages(kind, filterNode, ct);
+        await foreach (var page in pages.ConfigureAwait(false))
         {
             for (uint row = 0; row < page.RowCount; row++)
             {
@@ -441,7 +421,8 @@ public sealed class Partition : IAsyncDisposable
         FilterNode? filterNode,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var page in StreamPages(kind, filterNode, ct).ConfigureAwait(false))
+        var pages = StreamPages(kind, filterNode, ct);
+        await foreach (var page in pages.ConfigureAwait(false))
         {
             for (uint row = 0; row < page.RowCount; row++)
             {

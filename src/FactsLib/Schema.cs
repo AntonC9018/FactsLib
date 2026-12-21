@@ -709,12 +709,19 @@ internal sealed class SchemaModel
         return kind;
     }
 
-    internal void EnsureKindOwned(KindSchema kind)
+    internal KindSchema RequireOwned(FactKind kind, string? paramName = null)
+    {
+        var schema = kind.RequireSchema();
+        EnsureKindOwned(schema, paramName);
+        return schema;
+    }
+
+    internal void EnsureKindOwned(KindSchema kind, string? paramName = null)
     {
         if (!ReferenceEquals(objA: kind.OwnerSchema, objB: this))
         {
             var message = $"Fact kind '{kind.Name}' does not belong to this engine.";
-            throw new ArgumentException(message);
+            throw new ArgumentException(message: message, paramName: paramName);
         }
     }
 

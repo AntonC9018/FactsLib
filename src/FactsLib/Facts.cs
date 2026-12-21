@@ -204,9 +204,16 @@ internal interface IRetractableKey
     void WriteToBatch(SchemaModel schema, nint batch);
 }
 
+/// <summary>A fact whose values are in a buffer.</summary>
+internal interface IBufferedFact
+{
+    /// <summary>Fails if the fact is not initialized.</summary>
+    FactRowBuffer RequireBuffer();
+}
+
 /// <summary>A fact being filled in by hand. Copies every value it is given.</summary>
 [CodingRules.ConfigurationBuilder]
-public readonly struct Fact
+public readonly struct Fact : IBufferedFact
 {
     internal readonly FactRowBuffer? Buffer;
 
@@ -232,6 +239,8 @@ public readonly struct Fact
             return new FactKind(Buffer.Kind);
         }
     }
+
+    FactRowBuffer IBufferedFact.RequireBuffer() => RequireBuffer();
 
     internal FactRowBuffer RequireBuffer()
     {
@@ -335,7 +344,7 @@ public readonly struct Fact
 
 /// <summary>A fact of <typeparamref name="TFact" /> with optional extra properties.</summary>
 [CodingRules.ConfigurationBuilder]
-public readonly struct Fact<TFact> where TFact : notnull
+public readonly struct Fact<TFact> : IBufferedFact where TFact : notnull
 {
     internal readonly FactRowBuffer? Buffer;
 
@@ -343,6 +352,8 @@ public readonly struct Fact<TFact> where TFact : notnull
     {
         Buffer = buffer;
     }
+
+    FactRowBuffer IBufferedFact.RequireBuffer() => RequireBuffer();
 
     internal FactRowBuffer RequireBuffer()
     {
