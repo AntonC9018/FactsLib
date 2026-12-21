@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -176,9 +175,9 @@ internal static class PropertyCodec
             case Hash<byte[]> hb:
                 return FactValue.FromHash(hb.ToNative());
             case Fingerprint<string> fs:
-                return FactValue.FromFingerprint(fs.ToArray());
+                return FactValue.FromFingerprint(fs.Bytes);
             case Fingerprint<byte[]> fb:
-                return FactValue.FromFingerprint(fb.ToArray());
+                return FactValue.FromFingerprint(fb.Bytes);
             default:
                 var message = $"Unsupported property value type '{value.GetType().FullName}'.";
                 throw new ArgumentException(message);
@@ -346,7 +345,7 @@ internal static class PropertyCodec
         }
         else if (typeof(T) == typeof(Fingerprint<string>))
         {
-            var rawBytes = Unsafe.As<T, Fingerprint<string>>(ref value).ToArray();
+            var rawBytes = Unsafe.As<T, Fingerprint<string>>(ref value).Bytes;
             fixed (byte* ptr = rawBytes)
             {
                 var fpText = NativeText.FromBytes(ptr, rawBytes.Length);
@@ -355,7 +354,7 @@ internal static class PropertyCodec
         }
         else if (typeof(T) == typeof(Fingerprint<byte[]>))
         {
-            var rawBytes = Unsafe.As<T, Fingerprint<byte[]>>(ref value).ToArray();
+            var rawBytes = Unsafe.As<T, Fingerprint<byte[]>>(ref value).Bytes;
             fixed (byte* ptr = rawBytes)
             {
                 var fpText = NativeText.FromBytes(ptr, rawBytes.Length);
@@ -371,31 +370,11 @@ internal static class PropertyCodec
 
     internal static unsafe void WriteBatchString(nint batch, uint propertyIndex, ReadOnlySpan<char> chars)
     {
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(chars.Length);
-        if (maxBytes <= 256)
+        using var utf8 = new Utf8Text(chars, stackalloc byte[Utf8Text.ScratchSize]);
+        fixed (byte* ptr = utf8.Bytes)
         {
-            Span<byte> buf = stackalloc byte[maxBytes];
-            var len = Encoding.UTF8.GetBytes(chars, buf);
-            fixed (byte* ptr = buf)
-            {
-                var text = NativeText.FromBytes(ptr, len);
-                NativeCall.ThrowIfErrorCode(NativeMethods.BatchSetText(batch, propertyIndex, text));
-            }
-            return;
-        }
-        var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-        try
-        {
-            var len = Encoding.UTF8.GetBytes(chars, rented);
-            fixed (byte* ptr = rented)
-            {
-                var text = NativeText.FromBytes(ptr, len);
-                NativeCall.ThrowIfErrorCode(NativeMethods.BatchSetText(batch, propertyIndex, text));
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
+            var text = NativeText.FromBytes(ptr, utf8.Bytes.Length);
+            NativeCall.ThrowIfErrorCode(NativeMethods.BatchSetText(batch, propertyIndex, text));
         }
     }
 
@@ -906,11 +885,9 @@ internal readonly struct FactValue
     internal static FactValue FromText(string s) => new(FactValueKind.Text, bytes: NativeCall.ToUtf8Bytes(s));
     internal static FactValue FromText(ReadOnlySpan<char> chars)
     {
-        if (chars.IsEmpty)
-        {
-            return new FactValue(FactValueKind.Text, bytes: []);
-        }
-        return new FactValue(FactValueKind.Text, bytes: Encoding.UTF8.GetBytes(chars.ToString()));
+        var utf8 = new byte[Encoding.UTF8.GetByteCount(chars)];
+        Encoding.UTF8.GetBytes(chars, utf8);
+        return new FactValue(FactValueKind.Text, bytes: utf8);
     }
     internal static FactValue FromTextBytes(byte[] utf8) => new(FactValueKind.Text, bytes: utf8);
     internal static FactValue FromBytes(ReadOnlySpan<byte> bytes) =>

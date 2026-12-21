@@ -1,6 +1,6 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Text;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -70,7 +70,9 @@ public static class Hash
     public static Hash<string> Of(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return HashUtf8<string>(text.AsSpan());
+        using var utf8 = new Utf8Text(text, stackalloc byte[Utf8Text.ScratchSize]);
+        var native = ComputeNativeHash(utf8.Bytes);
+        return new Hash<string>(in native);
     }
 
     /// <summary>Hashes the UTF-8 bytes of <paramref name="text" /> without copying.</summary>
@@ -110,12 +112,24 @@ public static class Hash
         ArgumentNullException.ThrowIfNull(bytes);
         ct.ThrowIfCancellationRequested();
 
+        var native = await ComputeNativeHash(prefix: default, bytes, ct)
+            .ConfigureAwait(false);
+        return new Hash<byte[]>(in native);
+    }
+
+    /// <summary>Hashes <paramref name="prefix" /> followed by the rest of <paramref name="bytes" />.</summary>
+    internal static async Task<NativeHash> ComputeNativeHash(
+        ReadOnlyMemory<byte> prefix,
+        Stream bytes,
+        CancellationToken ct)
+    {
         NativeCall.ThrowIfError(
             NativeMethods.HasherCreate(out var hasher, out var error),
             in error);
         var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
         try
         {
+            UpdateHasher(hasher, prefix.Span);
             while (true)
             {
                 var memory = buffer.AsMemory(start: 0, length: StreamChunkSize);
@@ -129,7 +143,7 @@ public static class Hash
             NativeCall.ThrowIfError(
                 NativeMethods.HasherFinish(hasher, out var native, out error),
                 in error);
-            return new Hash<byte[]>(in native);
+            return native;
         }
         finally
         {
@@ -149,7 +163,7 @@ public static class Hash
         }
     }
 
-    internal static unsafe void UpdateHasher(NativeHasher hasher, ReadOnlySpan<byte> chunk)
+    private static unsafe void UpdateHasher(NativeHasher hasher, ReadOnlySpan<byte> chunk)
     {
         fixed (byte* ptr = chunk)
         {
@@ -158,62 +172,19 @@ public static class Hash
             NativeCall.ThrowIfError(code, in error);
         }
     }
-
-    internal static Hash<T> HashUtf8<T>(ReadOnlySpan<char> text)
-    {
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
-        if (maxBytes <= 256)
-        {
-            Span<byte> stack = stackalloc byte[maxBytes];
-            var written = Encoding.UTF8.GetBytes(text, stack);
-            var native = ComputeNativeHash(stack[..written]);
-            return new Hash<T>(in native);
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-        try
-        {
-            var written = Encoding.UTF8.GetBytes(text, rented);
-            var span = rented.AsSpan(start: 0, length: written);
-            var native = ComputeNativeHash(span);
-            return new Hash<T>(in native);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
 }
 
 /// <summary>Computes fingerprints: raw bytes when shorter than 32 bytes, otherwise a BLAKE3-256 hash.</summary>
 public static class Fingerprint
 {
     internal const int MaxLength = 32;
-    private const int StreamChunkSize = 65_536;
 
     /// <summary>Computes the fingerprint of the UTF-8 bytes of <paramref name="text" />.</summary>
     public static Fingerprint<string> Of(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
-        if (maxBytes <= 256)
-        {
-            Span<byte> stack = stackalloc byte[maxBytes];
-            var written = Encoding.UTF8.GetBytes(text, stack);
-            return FromSpan<string>(stack[..written]);
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-        try
-        {
-            var written = Encoding.UTF8.GetBytes(text, rented);
-            var span = rented.AsSpan(start: 0, length: written);
-            return FromSpan<string>(span);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        using var utf8 = new Utf8Text(text, stackalloc byte[Utf8Text.ScratchSize]);
+        return FromSpan<string>(utf8.Bytes);
     }
 
     /// <summary>Computes the fingerprint of <paramref name="text" /> without copying.</summary>
@@ -264,33 +235,9 @@ public static class Fingerprint
             filled += read;
         }
 
-        NativeCall.ThrowIfError(
-            NativeMethods.HasherCreate(out var hasher, out var error),
-            in error);
-        var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
-        try
-        {
-            Hash.UpdateHasher(hasher, prefix);
-            while (true)
-            {
-                var memory = buffer.AsMemory(start: 0, length: StreamChunkSize);
-                var read = await bytes.ReadAsync(memory, ct).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    break;
-                }
-                Hash.UpdateHasher(hasher, buffer.AsSpan(start: 0, length: read));
-            }
-            NativeCall.ThrowIfError(
-                NativeMethods.HasherFinish(hasher, out var native, out error),
-                in error);
-            return Fingerprint<byte[]>.FromRaw(native.Bytes);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-            _ = NativeMethods.HasherClose(hasher, out _);
-        }
+        var native = await Hash.ComputeNativeHash(prefix, bytes, ct)
+            .ConfigureAwait(false);
+        return Fingerprint<byte[]>.FromRaw(native.Bytes);
     }
 
     internal static Fingerprint<T> FromSpan<T>(ReadOnlySpan<byte> bytes)
@@ -322,34 +269,14 @@ public readonly struct Fingerprint<T> : IEquatable<Fingerprint<T>>
 
     internal static Fingerprint<T> FromRaw(ReadOnlySpan<byte> bytes) => new(bytes);
 
-    internal byte[] ToArray()
-    {
-        ReadOnlySpan<byte> span = _bytes;
-        return span[.._length].ToArray();
-    }
+    [UnscopedRef]
+    internal ReadOnlySpan<byte> Bytes => ((ReadOnlySpan<byte>) _bytes)[.._length];
 
     /// <summary>Returns the fingerprint as lowercase hexadecimal characters.</summary>
-    public override string ToString()
-    {
-        ReadOnlySpan<byte> span = _bytes;
-        return Convert.ToHexStringLower(span[.._length]);
-    }
+    public override string ToString() => Convert.ToHexStringLower(Bytes);
 
     /// <inheritdoc />
-    public bool Equals(Fingerprint<T> other)
-    {
-        if (_length != other._length)
-        {
-            return false;
-        }
-        ReadOnlySpan<byte> left = _bytes;
-        ReadOnlySpan<byte> right = other._bytes;
-        if (left[.._length].SequenceEqual(right[..other._length]))
-        {
-            return true;
-        }
-        return false;
-    }
+    public bool Equals(Fingerprint<T> other) => Bytes.SequenceEqual(other.Bytes);
 
     /// <inheritdoc />
     public override bool Equals(object? obj) => obj is Fingerprint<T> other && Equals(other);
@@ -357,10 +284,9 @@ public readonly struct Fingerprint<T> : IEquatable<Fingerprint<T>>
     /// <inheritdoc />
     public override int GetHashCode()
     {
-        ReadOnlySpan<byte> span = _bytes;
         var hc = new HashCode();
         hc.Add(_length);
-        hc.AddBytes(span[.._length]);
+        hc.AddBytes(Bytes);
         return hc.ToHashCode();
     }
 
