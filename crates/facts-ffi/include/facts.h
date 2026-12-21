@@ -34,7 +34,7 @@
  * Selects the minor version from the shifted `FactsSqliteVersion.packed`, or the patch from the
  * unshifted one.
  */
-#define FACTS_SQLITE_VERSION_PART_MASK 1023
+#define FACTS_SQLITE_VERSION_PART_MASK 0x3FF
 
 /**
  * Used as the kind of a partition key in schema declarations and batches.
