@@ -1001,12 +1001,13 @@ FACTS_MUST_USE FactsErrorCode facts_partition_close(FactsPartition partition, Fa
  * @param partition Open partition handle.
  * @param folder Declared input folder name as UTF-8.
  * @param path Relative file path inside `folder` as UTF-8.
- * @param always_hash Accepted for ABI compatibility; files are always hashed in this version.
+ * @param always_hash Must be 1. 0, to reuse the hash of an unchanged file, is not supported yet.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] file Receives the file size, modification time, and hash.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, undeclared folder, or unsafe path.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, `always_hash`, undeclared folder, or
+ * unsafe path.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
  * @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
  * @retval FACTS_ERROR_CANCELLED The operation was cancelled.

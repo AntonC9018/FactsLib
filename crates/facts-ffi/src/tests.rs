@@ -781,7 +781,7 @@ fn call_input_file_err(
         partition,
         txt(folder),
         txt(path),
-        0,
+        1,
         cancel,
         Some(&mut MaybeUninit::uninit()),
         Some(&mut err),
@@ -837,6 +837,22 @@ fn input_file_hashing_traversal_and_cancel() {
     let meta = assume_init(meta);
     assert_eq!(meta.size, 13);
     assert_eq!(meta.hash, hash_str("file contents"));
+
+    let reuse_code = facts_input_file(
+        partition,
+        txt("docs"),
+        txt("hello.txt"),
+        0,
+        NO_CANCEL,
+        Some(&mut MaybeUninit::uninit()),
+        Some(&mut err),
+    );
+    assert_refused(
+        reuse_code,
+        &err,
+        "`always_hash` must be 1: reusing the hash of a file is not supported yet",
+        "",
+    );
 
     let (missing_code, missing_detail) =
         call_input_file_err(partition, "docs", "missing.txt", NO_CANCEL);
@@ -1236,7 +1252,7 @@ fn end_to_end_batches_changes_filters_queries_and_getters() {
         partition,
         txt("docs"),
         txt("a.bin"),
-        0,
+        1,
         NO_CANCEL,
         Some(&mut file_meta),
         Some(&mut err),
@@ -2497,7 +2513,7 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
             partition,
             txt("docs"),
             txt("f.txt"),
-            0,
+            1,
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
