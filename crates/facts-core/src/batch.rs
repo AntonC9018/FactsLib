@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::schema::{Keep, KindId, Property, PropertyId, PropertyType, Schema};
@@ -37,10 +38,19 @@ pub enum RowKind {
     PartitionKey,
 }
 
+/// Where a text or some bytes are in the buffer of their table.
 #[derive(Debug, Clone, Copy)]
 struct Span {
     start: usize,
-    len: usize,
+    end: usize,
+}
+
+impl Span {
+    const EMPTY: Self = Self { start: 0, end: 0 };
+
+    fn range(self) -> Range<usize> {
+        self.start..self.end
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,16 +60,31 @@ struct FileCell {
     meta: FileMeta,
 }
 
+impl FileCell {
+    const EMPTY: Self = Self {
+        folder: None,
+        path: Span::EMPTY,
+        meta: FileMeta {
+            size: 0,
+            modified_at: Timestamp(0),
+            hash: EMPTY_HASH,
+        },
+    };
+}
+
+const EMPTY_HASH: Hash = Hash([0; 32]);
+
+/// The values of one property. The table knows which of them are present; the others are leftovers.
 #[derive(Debug)]
 enum Column {
-    Integer(Vec<Option<i64>>),
-    Timestamp(Vec<Option<Timestamp>>),
-    Boolean(Vec<Option<bool>>),
-    Text(Vec<Option<Span>>),
-    Bytes(Vec<Option<Span>>),
-    Hash(Vec<Option<Hash>>),
-    Fingerprint(Vec<Option<Fingerprint>>),
-    File(Vec<Option<FileCell>>),
+    Integer(Vec<i64>),
+    Timestamp(Vec<Timestamp>),
+    Boolean(Vec<bool>),
+    Text(Vec<Span>),
+    Bytes(Vec<Span>),
+    Hash(Vec<Hash>),
+    Fingerprint(Vec<Fingerprint>),
+    File(Vec<FileCell>),
 }
 
 impl Column {
@@ -78,78 +103,48 @@ impl Column {
         }
     }
 
-    fn push_missing(&mut self) {
+    fn resize(&mut self, capacity: usize) {
         match self {
-            Self::Integer(cells) => cells.push(None),
-            Self::Timestamp(cells) => cells.push(None),
-            Self::Boolean(cells) => cells.push(None),
-            Self::Text(cells) | Self::Bytes(cells) => cells.push(None),
-            Self::Hash(cells) => cells.push(None),
-            Self::Fingerprint(cells) => cells.push(None),
-            Self::File(cells) => cells.push(None),
+            Self::Integer(values) => values.resize(capacity, 0),
+            Self::Timestamp(values) => values.resize(capacity, Timestamp(0)),
+            Self::Boolean(values) => values.resize(capacity, false),
+            Self::Text(values) | Self::Bytes(values) => values.resize(capacity, Span::EMPTY),
+            Self::Hash(values) => values.resize(capacity, EMPTY_HASH),
+            Self::Fingerprint(values) => values.resize(capacity, Fingerprint::EMPTY),
+            Self::File(values) => values.resize(capacity, FileCell::EMPTY),
         }
     }
 
-    fn clear(&mut self) {
-        match self {
-            Self::Integer(cells) => cells.clear(),
-            Self::Timestamp(cells) => cells.clear(),
-            Self::Boolean(cells) => cells.clear(),
-            Self::Text(cells) | Self::Bytes(cells) => cells.clear(),
-            Self::Hash(cells) => cells.clear(),
-            Self::Fingerprint(cells) => cells.clear(),
-            Self::File(cells) => cells.clear(),
-        }
-    }
-
-    fn set(
+    /// `value` must not be missing.
+    fn write(
         &mut self,
         row: usize,
         value: Value<'_>,
-        text_buf: &mut String,
-        byte_buf: &mut Vec<u8>,
+        texts: &mut String,
+        bytes: &mut Vec<u8>,
     ) -> Result<(), ValueError> {
         match (self, value) {
-            (Self::Integer(cells), Value::Missing) => write_cell(cells, row, None),
-            (Self::Integer(cells), Value::Integer(v)) => write_cell(cells, row, Some(v)),
-            (Self::Timestamp(cells), Value::Missing) => write_cell(cells, row, None),
-            (Self::Timestamp(cells), Value::Timestamp(v)) => write_cell(cells, row, Some(v)),
-            (Self::Boolean(cells), Value::Missing) => write_cell(cells, row, None),
-            (Self::Boolean(cells), Value::Boolean(v)) => write_cell(cells, row, Some(v)),
-            (Self::Text(cells) | Self::Bytes(cells), Value::Missing) => {
-                write_cell(cells, row, None)
+            (Self::Integer(values), Value::Integer(value)) => write_at(values, row, value),
+            (Self::Timestamp(values), Value::Timestamp(value)) => write_at(values, row, value),
+            (Self::Boolean(values), Value::Boolean(value)) => write_at(values, row, value),
+            (Self::Text(values), Value::Text(value)) => {
+                write_at(values, row, push_text(texts, value))
             }
-            (Self::Text(cells), Value::Text(s)) => {
-                let span = push_text(text_buf, s)?;
-                write_cell(cells, row, Some(span))
+            (Self::Bytes(values), Value::Bytes(value)) => {
+                write_at(values, row, push_bytes(bytes, value))
             }
-            (Self::Bytes(cells), Value::Bytes(b)) => {
-                let span = push_bytes(byte_buf, b)?;
-                write_cell(cells, row, Some(span))
-            }
-            (Self::Hash(cells), Value::Missing) => write_cell(cells, row, None),
-            (Self::Hash(cells), Value::Hash(h)) => write_cell(cells, row, Some(h)),
-            (Self::Fingerprint(cells), Value::Missing) => write_cell(cells, row, None),
-            (Self::Fingerprint(cells), Value::Fingerprint(fp)) => write_cell(cells, row, Some(fp)),
-            (Self::File(cells), Value::Missing) => write_cell(cells, row, None),
-            (Self::File(cells), Value::File { folder, path, meta }) => {
+            (Self::Hash(values), Value::Hash(value)) => write_at(values, row, value),
+            (Self::Fingerprint(values), Value::Fingerprint(value)) => write_at(values, row, value),
+            (Self::File(values), Value::File { folder, path, meta }) => {
                 if meta.size < 0 {
                     return Err(ValueError::new("file size must not be negative"));
                 }
-                let folder_span = match folder {
-                    Some(name) => Some(push_text(text_buf, name)?),
-                    None => None,
+                let cell = FileCell {
+                    folder: folder.map(|folder| push_text(texts, folder)),
+                    path: push_text(texts, path),
+                    meta,
                 };
-                let path_span = push_text(text_buf, path)?;
-                write_cell(
-                    cells,
-                    row,
-                    Some(FileCell {
-                        folder: folder_span,
-                        path: path_span,
-                        meta,
-                    }),
-                )
+                write_at(values, row, cell)
             }
             (
                 Self::Integer(_)
@@ -165,112 +160,112 @@ impl Column {
         }
     }
 
-    fn get<'a>(&self, row: usize, text_buf: &'a str, byte_buf: &'a [u8]) -> Option<Value<'a>> {
-        match self {
-            Self::Integer(cells) => Some(cells.get(row)?.map_or(Value::Missing, Value::Integer)),
-            Self::Timestamp(cells) => {
-                Some(cells.get(row)?.map_or(Value::Missing, Value::Timestamp))
-            }
-            Self::Boolean(cells) => Some(cells.get(row)?.map_or(Value::Missing, Value::Boolean)),
-            Self::Text(cells) => match cells.get(row)? {
-                Some(span) => read_text(text_buf, span).map(Value::Text),
-                None => Some(Value::Missing),
-            },
-            Self::Bytes(cells) => match cells.get(row)? {
-                Some(span) => read_bytes(byte_buf, span).map(Value::Bytes),
-                None => Some(Value::Missing),
-            },
-            Self::Hash(cells) => Some(cells.get(row)?.map_or(Value::Missing, Value::Hash)),
-            Self::Fingerprint(cells) => {
-                Some(cells.get(row)?.map_or(Value::Missing, Value::Fingerprint))
-            }
-            Self::File(cells) => match cells.get(row)? {
-                Some(cell) => {
-                    let folder = match cell.folder.as_ref() {
-                        Some(span) => Some(read_text(text_buf, span)?),
+    /// The caller checks that the value is present.
+    fn read<'a>(&self, row: usize, texts: &'a str, bytes: &'a [u8]) -> Option<Value<'a>> {
+        Some(match self {
+            Self::Integer(values) => Value::Integer(*values.get(row)?),
+            Self::Timestamp(values) => Value::Timestamp(*values.get(row)?),
+            Self::Boolean(values) => Value::Boolean(*values.get(row)?),
+            Self::Text(values) => Value::Text(texts.get(values.get(row)?.range())?),
+            Self::Bytes(values) => Value::Bytes(bytes.get(values.get(row)?.range())?),
+            Self::Hash(values) => Value::Hash(*values.get(row)?),
+            Self::Fingerprint(values) => Value::Fingerprint(*values.get(row)?),
+            Self::File(values) => {
+                let cell = values.get(row)?;
+                Value::File {
+                    folder: match cell.folder {
+                        Some(folder) => Some(texts.get(folder.range())?),
                         None => None,
-                    };
-                    let path = read_text(text_buf, &cell.path)?;
-                    Some(Value::File {
-                        folder,
-                        path,
-                        meta: cell.meta,
-                    })
+                    },
+                    path: texts.get(cell.path.range())?,
+                    meta: cell.meta,
                 }
-                None => Some(Value::Missing),
-            },
-        }
+            }
+        })
     }
 }
 
-fn write_cell<T>(cells: &mut [Option<T>], row: usize, value: Option<T>) -> Result<(), ValueError> {
-    let slot = cells
+fn write_at<T>(values: &mut [T], row: usize, value: T) -> Result<(), ValueError> {
+    let slot = values
         .get_mut(row)
         .ok_or_else(|| ValueError::new("row index out of bounds"))?;
     *slot = value;
     Ok(())
 }
 
-fn push_text(buf: &mut String, text: &str) -> Result<Span, ValueError> {
-    let start = buf.len();
-    if start.checked_add(text.len()).is_none() {
-        return Err(ValueError::new("text buffer capacity overflow"));
-    }
-    buf.push_str(text);
-    Ok(Span {
+fn push_text(buffer: &mut String, text: &str) -> Span {
+    let start = buffer.len();
+    buffer.push_str(text);
+    Span {
         start,
-        len: text.len(),
-    })
-}
-
-fn read_text<'a>(buf: &'a str, span: &Span) -> Option<&'a str> {
-    let end = span.start.checked_add(span.len)?;
-    buf.get(span.start..end)
-}
-
-fn push_bytes(buf: &mut Vec<u8>, bytes: &[u8]) -> Result<Span, ValueError> {
-    let start = buf.len();
-    if start.checked_add(bytes.len()).is_none() {
-        return Err(ValueError::new("byte buffer capacity overflow"));
+        end: buffer.len(),
     }
-    buf.extend_from_slice(bytes);
-    Ok(Span {
+}
+
+fn push_bytes(buffer: &mut Vec<u8>, bytes: &[u8]) -> Span {
+    let start = buffer.len();
+    buffer.extend_from_slice(bytes);
+    Span {
         start,
-        len: bytes.len(),
-    })
+        end: buffer.len(),
+    }
 }
 
-fn read_bytes<'a>(buf: &'a [u8], span: &Span) -> Option<&'a [u8]> {
-    let end = span.start.checked_add(span.len)?;
-    buf.get(span.start..end)
-}
+const FIRST_CAPACITY: usize = 4;
+const BITS_PER_WORD: usize = 64;
 
+/// The facts of one kind, or the partition keys.
 #[derive(Debug)]
 struct KindTable {
-    columns: Vec<Column>,
-    text_buf: String,
-    byte_buf: Vec<u8>,
+    /// How many facts there are.
     row_count: usize,
+    /// How many facts `present` and each of `columns` have room for.
+    capacity: usize,
+    /// One bit for each property of each fact, which tells whether it has a value. Each fact starts
+    /// a new word.
+    present: Vec<u64>,
+    columns: Vec<Column>,
+    /// The texts of all columns.
+    texts: String,
+    /// The bytes of all columns.
+    bytes: Vec<u8>,
 }
 
 impl KindTable {
     fn from_properties(properties: &[Property]) -> Self {
         Self {
-            columns: properties.iter().map(Column::for_property).collect(),
-            text_buf: String::new(),
-            byte_buf: Vec::new(),
             row_count: 0,
+            capacity: 0,
+            present: Vec::new(),
+            columns: properties.iter().map(Column::for_property).collect(),
+            texts: String::new(),
+            bytes: Vec::new(),
         }
     }
 
+    /// Adds a fact without values and returns its row, or `None` if there are too many.
     fn add_row(&mut self) -> Option<usize> {
         let row = self.row_count;
-        let next = row.checked_add(1)?;
-        for column in &mut self.columns {
-            column.push_missing();
+        let next_row = row.checked_add(1)?;
+        if next_row > self.capacity {
+            self.grow()?;
         }
-        self.row_count = next;
+        let words = self.first_word(row)?..self.first_word(next_row)?;
+        self.present.get_mut(words)?.fill(0);
+        self.row_count = next_row;
         Some(row)
+    }
+
+    /// Makes room for more facts. Nothing else resizes the arrays.
+    fn grow(&mut self) -> Option<()> {
+        let capacity = self.capacity.checked_mul(2)?.max(FIRST_CAPACITY);
+        let words = self.first_word(capacity)?;
+        self.present.resize(words, 0);
+        for column in &mut self.columns {
+            column.resize(capacity);
+        }
+        self.capacity = capacity;
+        Some(())
     }
 
     fn set(
@@ -279,25 +274,49 @@ impl KindTable {
         property: PropertyId,
         value: Value<'_>,
     ) -> Result<(), ValueError> {
-        let column = self
-            .columns
-            .get_mut(property.index())
-            .ok_or_else(|| unknown_property(property))?;
-        column.set(row, value, &mut self.text_buf, &mut self.byte_buf)
+        let unknown = || unknown_property(property);
+        let (word, bit) = self.presence_bit(row, property).ok_or_else(unknown)?;
+        let word = self.present.get_mut(word).ok_or_else(unknown)?;
+        let column = self.columns.get_mut(property.index()).ok_or_else(unknown)?;
+        if value == Value::Missing {
+            *word &= !bit;
+        } else {
+            column.write(row, value, &mut self.texts, &mut self.bytes)?;
+            *word |= bit;
+        }
+        Ok(())
     }
 
     fn get(&self, row: usize, property: PropertyId) -> Option<Value<'_>> {
         let column = self.columns.get(property.index())?;
-        column.get(row, &self.text_buf, &self.byte_buf)
+        if row >= self.row_count {
+            return None;
+        }
+        let (word, bit) = self.presence_bit(row, property)?;
+        if self.present.get(word)? & bit == 0 {
+            return Some(Value::Missing);
+        }
+        column.read(row, &self.texts, &self.bytes)
     }
 
+    /// Removes the facts and keeps the room for them.
     fn clear(&mut self) {
-        for column in &mut self.columns {
-            column.clear();
-        }
-        self.text_buf.clear();
-        self.byte_buf.clear();
         self.row_count = 0;
+        self.texts.clear();
+        self.bytes.clear();
+    }
+
+    /// Where the presence bits of `row` start.
+    fn first_word(&self, row: usize) -> Option<usize> {
+        row.checked_mul(self.columns.len().div_ceil(BITS_PER_WORD))
+    }
+
+    /// The word that holds the presence bit of a value, and that bit in it.
+    fn presence_bit(&self, row: usize, property: PropertyId) -> Option<(usize, u64)> {
+        let index = property.index();
+        let word = self.first_word(row)?.checked_add(index / BITS_PER_WORD)?;
+        let position = u32::try_from(index % BITS_PER_WORD).ok()?;
+        Some((word, 1_u64.checked_shl(position)?))
     }
 }
 
@@ -456,4 +475,170 @@ impl FactBatch {
 pub struct BatchRow<'a> {
     pub batch: &'a FactBatch,
     pub row: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::PropertyRole;
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    /// A batch without rows. Its only kind has these properties, all optional.
+    fn batch_of(properties: &[(PropertyType, Keep)]) -> Result<FactBatch, Box<dyn Error>> {
+        let mut schema = Schema::default();
+        let kind = schema.add_kind("kind")?;
+        for (index, &(property_type, keep)) in properties.iter().enumerate() {
+            schema.add_property(
+                kind,
+                Property {
+                    name: format!("property {index}"),
+                    property_type,
+                    keep,
+                    role: PropertyRole::Optional,
+                },
+            )?;
+        }
+        Ok(FactBatch::new(&Arc::new(schema)))
+    }
+
+    const KIND: RowKind = RowKind::Kind(KindId(0));
+
+    /// One property of each column type, with a value for it.
+    fn every_column() -> (Vec<(PropertyType, Keep)>, Vec<Value<'static>>) {
+        let hash = Hash([7; 32]);
+        [
+            (
+                (PropertyType::Integer, Keep::Value),
+                Value::Integer(i64::MIN),
+            ),
+            (
+                (PropertyType::Timestamp, Keep::Value),
+                Value::Timestamp(Timestamp(-1)),
+            ),
+            ((PropertyType::Boolean, Keep::Value), Value::Boolean(true)),
+            ((PropertyType::Text, Keep::Value), Value::Text("text")),
+            ((PropertyType::Bytes, Keep::Value), Value::Bytes(b"\xff")),
+            ((PropertyType::Text, Keep::Hash), Value::Hash(hash)),
+            (
+                (PropertyType::Bytes, Keep::Fingerprint),
+                Value::Fingerprint(Fingerprint::EMPTY),
+            ),
+            (
+                (PropertyType::File, Keep::Value),
+                Value::File {
+                    folder: Some("folder"),
+                    path: "path",
+                    meta: FileMeta {
+                        size: 1,
+                        modified_at: Timestamp(2),
+                        hash,
+                    },
+                },
+            ),
+        ]
+        .into_iter()
+        .unzip()
+    }
+
+    fn set_all(batch: &mut FactBatch, values: &[Value<'_>]) -> Result<(), ValueError> {
+        for (id, &value) in (0..=u32::MAX).map(PropertyId).zip(values) {
+            batch.set(id, value)?;
+        }
+        Ok(())
+    }
+
+    /// Checks every property of `row`, and that there are no others.
+    fn assert_row(batch: &FactBatch, row: usize, expected: &[Value<'_>]) {
+        let mut ids = (0..=u32::MAX).map(PropertyId);
+        for (id, &value) in ids.by_ref().zip(expected) {
+            assert_eq!(batch.get(row, id), Some(value), "row {row}, {id:?}");
+        }
+        assert_eq!(ids.next().and_then(|id| batch.get(row, id)), None);
+    }
+
+    #[test]
+    fn values_survive_growing() -> TestResult {
+        let (properties, values) = every_column();
+        let mut batch = batch_of(&properties)?;
+        for _ in 0..=FIRST_CAPACITY {
+            batch.add(KIND)?;
+            set_all(&mut batch, &values)?;
+        }
+        for row in 0..batch.len() {
+            assert_row(&batch, row, &values);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_cleared_value_cannot_be_read() -> TestResult {
+        let (properties, values) = every_column();
+        let missing = vec![Value::Missing; values.len()];
+        let mut batch = batch_of(&properties)?;
+        batch.add(KIND)?;
+        assert_row(&batch, 0, &missing);
+        set_all(&mut batch, &values)?;
+        assert_row(&batch, 0, &values);
+
+        // The same place gets used again, first without values.
+        batch.clear();
+        assert_eq!(batch.get(0, PropertyId(0)), None);
+        batch.add(KIND)?;
+        assert_row(&batch, 0, &missing);
+
+        set_all(&mut batch, &values)?;
+        set_all(&mut batch, &missing)?;
+        assert_row(&batch, 0, &missing);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_value_leaves_the_old_one() -> TestResult {
+        let mut batch = batch_of(&[(PropertyType::Integer, Keep::Value)])?;
+        batch.add(KIND)?;
+        assert!(batch.set(PropertyId(0), Value::Text("1")).is_err());
+        assert_row(&batch, 0, &[Value::Missing]);
+        batch.set(PropertyId(0), Value::Integer(1))?;
+        assert!(batch.set(PropertyId(0), Value::Text("1")).is_err());
+        assert_row(&batch, 0, &[Value::Integer(1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_kind_can_have_more_properties_than_a_word_has_bits() -> TestResult {
+        for count in [63, 64, 65, 128, 130] {
+            let mut batch = batch_of(&vec![(PropertyType::Integer, Keep::Value); count])?;
+            // Each row has a value for every third property, starting at another one.
+            let expected = |row: usize| -> Vec<Value<'static>> {
+                (0_i64..)
+                    .zip(row % 3..)
+                    .take(count)
+                    .map(|(value, position)| match position % 3 {
+                        0 => Value::Integer(value),
+                        _ => Value::Missing,
+                    })
+                    .collect()
+            };
+            for row in 0..10 {
+                batch.add(KIND)?;
+                set_all(&mut batch, &expected(row))?;
+            }
+            for row in 0..10 {
+                assert_row(&batch, row, &expected(row));
+            }
+            assert_eq!(batch.get(10, PropertyId(0)), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_kind_without_properties_has_rows() -> TestResult {
+        let mut batch = batch_of(&[])?;
+        batch.add(KIND)?;
+        batch.add(KIND)?;
+        assert_eq!(batch.len(), 2);
+        assert_row(&batch, 1, &[]);
+        Ok(())
+    }
 }

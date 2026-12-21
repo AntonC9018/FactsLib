@@ -50,6 +50,12 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
+    /// The fingerprint of an empty text.
+    pub(crate) const EMPTY: Self = Self {
+        bytes: [0; 32],
+        len: 0,
+    };
+
     /// Computes the fingerprint of `value`, returning `None` for [`Value::Missing`].
     #[must_use]
     pub fn of(value: Value<'_>) -> Option<Self> {
