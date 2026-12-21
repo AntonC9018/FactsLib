@@ -890,6 +890,37 @@ fn tampering_triggers_damaged_error() -> TestResult {
     verify_structure_and_file_damage(&simple)
 }
 
+#[test]
+fn a_value_in_a_retracted_version_is_damage() -> TestResult {
+    init_sqlite()?;
+    let simple = open_simple_schema()?;
+    let cancel = AtomicBool::new(false);
+    let (temp, part) = seed_simple_db("retracted_value", &simple)?;
+    let open_engine = || -> Result<_, Box<dyn Error>> {
+        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+        Ok(Engine::open(db, simple.schema.clone())?)
+    };
+
+    let mut rescan = ChangeSet::new(&simple.schema);
+    rescan.rescan(simple.kind, &FactBatch::new(&simple.schema), "retract all")?;
+    let counts = open_engine()?.save(part, &rescan, Timestamp(20), &cancel)?;
+    assert_eq!(counts.retracted, 1);
+    open_engine()?.save(part, &rescan, Timestamp(30), &cancel)?;
+
+    let conn = Connection::open(temp.path_str()?)?;
+    for foreign_value in ["p0 = 42", "p1 = 'foreign', p1_fp = CAST('foreign' AS BLOB)"] {
+        conn.execute_batch(&format!(
+            "UPDATE facts_k0_versions SET p0 = NULL, p1 = NULL, p1_fp = NULL WHERE retracted = 1;
+             UPDATE facts_k0_versions SET {foreign_value} WHERE retracted = 1;"
+        ))?;
+        assert!(matches!(
+            open_engine()?.save(part, &rescan, Timestamp(40), &cancel),
+            Err(EngineError::Database(DatabaseError::Damaged { .. }))
+        ));
+    }
+    Ok(())
+}
+
 fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
     let cancel = AtomicBool::new(false);
     // NULL current_version_id must return Damaged instead of hiding the fact.
