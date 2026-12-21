@@ -349,15 +349,8 @@ public sealed class Partition : IAsyncDisposable
         where TFact : notnull
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        if (filter.Owner is null || filter.Node is null)
-        {
-            throw new ArgumentException(message: "Filter is not initialized.", paramName: nameof(filter));
-        }
-        if (!ReferenceEquals(objA: filter.Owner, objB: kind))
-        {
-            throw new ArgumentException(message: "Filter belongs to a different fact kind.", paramName: nameof(filter));
-        }
-        return StreamTyped<TFact>(kind, filter.Node, residual: null, ct);
+        var node = filter.RequireFor(kind);
+        return StreamTyped<TFact>(kind, node, residual: null, ct);
     }
 
     /// <summary>Streams current facts of kind <typeparamref name="TFact" /> matching the predicate.</summary>
@@ -383,15 +376,8 @@ public sealed class Partition : IAsyncDisposable
     public IAsyncEnumerable<Accessor> QueryCurrent(FactKind kind, Filter filter, CancellationToken ct)
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
-        if (filter.Owner is null || filter.Node is null)
-        {
-            throw new ArgumentException(message: "Filter is not initialized.", paramName: nameof(filter));
-        }
-        if (!ReferenceEquals(objA: filter.Owner, objB: schema))
-        {
-            throw new ArgumentException(message: "Filter belongs to a different fact kind.", paramName: nameof(filter));
-        }
-        return StreamUntyped(schema, filter.Node, ct);
+        var node = filter.RequireFor(schema);
+        return StreamUntyped(schema, node, ct);
     }
 
     private readonly record struct QueryPage(DataPage Page, uint RowCount);

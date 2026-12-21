@@ -37,6 +37,20 @@ public readonly struct Filter
         return EqualTo(property, copy);
     }
 
+    /// <summary>Fails if the filter cannot be used on facts of <paramref name="kind" />.</summary>
+    internal FilterNode RequireFor(KindSchema kind)
+    {
+        if (Owner is null || Node is null)
+        {
+            throw new ArgumentException(message: "Filter is not initialized.", paramName: "filter");
+        }
+        if (!ReferenceEquals(objA: Owner, objB: kind))
+        {
+            throw new ArgumentException(message: "Filter belongs to a different fact kind.", paramName: "filter");
+        }
+        return Node;
+    }
+
     /// <summary>Combines two filters with logical AND.</summary>
     public static Filter operator &(Filter left, Filter right) =>
         Combine(left: left, right: right, isAnd: true);
@@ -74,8 +88,7 @@ public readonly struct Filter<TFact> where TFact : notnull
         _filter = filter;
     }
 
-    internal FilterNode? Node => _filter.Node;
-    internal KindSchema? Owner => _filter.Owner;
+    internal FilterNode RequireFor(KindSchema kind) => _filter.RequireFor(kind);
 
     /// <summary>Combines two filters with logical AND.</summary>
     public static Filter<TFact> operator &(Filter<TFact> left, Filter<TFact> right) =>
