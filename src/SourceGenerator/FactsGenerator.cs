@@ -161,41 +161,39 @@ public sealed class FactsGenerator : IIncrementalGenerator
         foreach (FactKindModel kind in kinds)
         {
             KeyMemberModel[] km = kind.Keys.AsImmutableArray().ToArray();
+            string cacheKey;
+            string keyTypeName;
+            string idSuffix;
+            bool isInPlace;
             if (km.Length == 1)
             {
                 KeyMemberModel single = km[0];
-                string cacheKey = $"S|{single.GlobalTypeName}";
-                if (!keyShapes.TryGetValue(cacheKey, out KeyShapeEntry? entry))
-                {
-                    string id = $"{keyIndex++}_{TypeClassification.SanitizeIdentifier(single.GlobalTypeName)}";
-                    entry = new KeyShapeEntry(
-                        id: id,
-                        keyTypeName: single.GlobalTypeName,
-                        isInPlace: single.IsInPlace,
-                        members: km);
-                    keyShapes[cacheKey] = entry;
-                }
-
-                kindKeyShapeMap[kind.Object.MetadataKey] = entry;
+                cacheKey = $"S|{single.GlobalTypeName}";
+                keyTypeName = single.GlobalTypeName;
+                idSuffix = TypeClassification.SanitizeIdentifier(single.GlobalTypeName);
+                isInPlace = single.IsInPlace;
             }
             else
             {
                 string memberTypes = string.Join(", ", km.Select(static k => k.GlobalTypeName));
-                string tupleType = $"({memberTypes})";
-                string cacheKey = $"M|{tupleType}";
-                if (!keyShapes.TryGetValue(cacheKey, out KeyShapeEntry? entry))
-                {
-                    string id = $"{keyIndex++}_{kind.Object.ShortName}";
-                    entry = new KeyShapeEntry(
-                        id: id,
-                        keyTypeName: tupleType,
-                        isInPlace: false,
-                        members: km);
-                    keyShapes[cacheKey] = entry;
-                }
-
-                kindKeyShapeMap[kind.Object.MetadataKey] = entry;
+                keyTypeName = $"({memberTypes})";
+                cacheKey = $"M|{keyTypeName}";
+                idSuffix = kind.Object.ShortName;
+                isInPlace = false;
             }
+
+            if (!keyShapes.TryGetValue(cacheKey, out KeyShapeEntry? entry))
+            {
+                string id = $"{keyIndex++}_{idSuffix}";
+                entry = new KeyShapeEntry(
+                    id: id,
+                    keyTypeName: keyTypeName,
+                    isInPlace: isInPlace,
+                    members: km);
+                keyShapes[cacheKey] = entry;
+            }
+
+            kindKeyShapeMap[kind.Object.MetadataKey] = entry;
         }
 
         // Emit FactShape<T> file classes.
@@ -278,6 +276,22 @@ public sealed class FactsGenerator : IIncrementalGenerator
         }
 
         var emittedAccessors = new HashSet<string>(StringComparer.Ordinal);
+        void AddAccessorGroup(ObjectModel obj)
+        {
+            if (!emittedAccessors.Add(obj.MetadataKey))
+            {
+                return;
+            }
+
+            AddToGroup(
+                ns: obj.Namespace,
+                isPublic: obj.IsPublic,
+                ownerKey: obj.MetadataKey,
+                (builder, indent) =>
+                {
+                    EmitAccessorExtensions(builder, indent, obj);
+                });
+        }
 
         foreach (FactKindModel kind in kinds)
         {
@@ -290,32 +304,12 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 {
                     EmitFactKeyExtensions(builder, indent, kind, keyEntry);
                 });
-            if (emittedAccessors.Add(kind.Object.MetadataKey))
-            {
-                AddToGroup(
-                    ns: kind.Object.Namespace,
-                    isPublic: kind.Object.IsPublic,
-                    ownerKey: kind.Object.MetadataKey,
-                    (builder, indent) =>
-                    {
-                        EmitAccessorExtensions(builder, indent, kind.Object);
-                    });
-            }
+            AddAccessorGroup(kind.Object);
         }
 
         foreach (ObjectModel nested in orderedNested)
         {
-            if (emittedAccessors.Add(nested.MetadataKey))
-            {
-                AddToGroup(
-                    ns: nested.Namespace,
-                    isPublic: nested.IsPublic,
-                    ownerKey: nested.MetadataKey,
-                    (builder, indent) =>
-                    {
-                        EmitAccessorExtensions(builder, indent, nested);
-                    });
-            }
+            AddAccessorGroup(nested);
         }
 
         var orderedGroups = groups
@@ -379,40 +373,12 @@ public sealed class FactsGenerator : IIncrementalGenerator
 
     private static void EmitFactShape(StringBuilder sb, string shapeName, ObjectModel obj)
     {
+        ImmutableArray<LeafPropertyModel> leaves = obj.Leaves.AsImmutableArray();
         sb.AppendLine($"file sealed class {shapeName} : global::FactsLib.Generated.FactShape<{obj.GlobalTypeName}>");
         sb.AppendLine("{");
-        sb.AppendLine("    public override void Declare(global::FactsLib.Generated.ShapeBuilder p)");
-        sb.AppendLine("    {");
-        foreach (LeafPropertyModel leaf in obj.Leaves.AsImmutableArray())
-        {
-            if (leaf.IsOptional)
-            {
-                sb.AppendLine($"        p.AddOptional<{leaf.GlobalTypeName}>(\"{leaf.FlatName}\");");
-            }
-            else
-            {
-                string flag = "global::FactsLib.PropertyFlags.None";
-                if (leaf.IsKey)
-                {
-                    flag = "global::FactsLib.PropertyFlags.Key";
-                }
-
-                sb.AppendLine($"        p.Add<{leaf.GlobalTypeName}>(\"{leaf.FlatName}\", {flag});");
-            }
-        }
-
-        sb.AppendLine("    }");
+        EmitDeclare(sb, leaves, isPartitionKey: false);
         sb.AppendLine();
-        sb.AppendLine($"    public override void Write({obj.GlobalTypeName} v, global::FactsLib.Generated.ShapeWriter t)");
-        sb.AppendLine("    {");
-        ImmutableArray<LeafPropertyModel> leaves = obj.Leaves.AsImmutableArray();
-        for (int i = 0; i < leaves.Length; i++)
-        {
-            string expr = BuildAccessExpression("v", leaves[i].AccessPath.AsImmutableArray());
-            sb.AppendLine($"        t.Set({i}, {expr});");
-        }
-
-        sb.AppendLine("    }");
+        EmitWrite(sb, obj.GlobalTypeName, leaves);
         sb.AppendLine();
         sb.AppendLine($"    public override {obj.GlobalTypeName} Read(global::FactsLib.Accessor<{obj.GlobalTypeName}> s)");
         sb.AppendLine("    {");
@@ -464,22 +430,26 @@ public sealed class FactsGenerator : IIncrementalGenerator
             return $"global::FactsLib.Generated.Parts.GetAccessorAt<{obj.GlobalTypeName}, {valueType}>(s, {arg.LeafStartIndex}).GetValue()";
         }
 
-        if (obj.UseObjectInitializer)
+        ImmutableArray<CtorArgModel> inits = obj.InitMembers.AsImmutableArray();
+        void EmitInitMembers()
         {
-            sb.AppendLine($"{indent}return new {obj.GlobalTypeName}");
-            sb.AppendLine($"{indent}{{");
-            foreach (CtorArgModel m in obj.InitMembers.AsImmutableArray())
+            foreach (CtorArgModel m in inits)
             {
                 string escaped = TypeClassification.EscapeIdentifier(m.MemberName);
                 sb.AppendLine($"{indent}    {escaped} = {ReadExpr(m)},");
             }
+        }
 
+        if (obj.UseObjectInitializer)
+        {
+            sb.AppendLine($"{indent}return new {obj.GlobalTypeName}");
+            sb.AppendLine($"{indent}{{");
+            EmitInitMembers();
             sb.AppendLine($"{indent}}};");
             return;
         }
 
         string args = string.Join(", ", obj.CtorArgs.AsImmutableArray().Select(ReadExpr));
-        ImmutableArray<CtorArgModel> inits = obj.InitMembers.AsImmutableArray();
         if (inits.Length == 0)
         {
             sb.AppendLine($"{indent}return new {obj.GlobalTypeName}({args});");
@@ -488,32 +458,46 @@ public sealed class FactsGenerator : IIncrementalGenerator
         {
             sb.AppendLine($"{indent}return new {obj.GlobalTypeName}({args})");
             sb.AppendLine($"{indent}{{");
-            foreach (CtorArgModel m in inits)
-            {
-                string escaped = TypeClassification.EscapeIdentifier(m.MemberName);
-                sb.AppendLine($"{indent}    {escaped} = {ReadExpr(m)},");
-            }
-
+            EmitInitMembers();
             sb.AppendLine($"{indent}}};");
         }
     }
 
-    private static void EmitPartitionKeyShape(StringBuilder sb, string shapeName, PartitionKeyModel pk)
+    private static void EmitDeclare(
+        StringBuilder sb,
+        ImmutableArray<LeafPropertyModel> leaves,
+        bool isPartitionKey)
     {
-        sb.AppendLine($"file sealed class {shapeName} : global::FactsLib.Generated.PartitionKeyShape<{pk.GlobalTypeName}>");
-        sb.AppendLine("{");
         sb.AppendLine("    public override void Declare(global::FactsLib.Generated.ShapeBuilder p)");
         sb.AppendLine("    {");
-        foreach (LeafPropertyModel leaf in pk.Leaves.AsImmutableArray())
+        foreach (LeafPropertyModel leaf in leaves)
         {
-            sb.AppendLine($"        p.Add<{leaf.GlobalTypeName}>(\"{leaf.FlatName}\", global::FactsLib.PropertyFlags.Key);");
+            if (!isPartitionKey && leaf.IsOptional)
+            {
+                sb.AppendLine($"        p.AddOptional<{leaf.GlobalTypeName}>(\"{leaf.FlatName}\");");
+            }
+            else
+            {
+                string flag = "global::FactsLib.PropertyFlags.None";
+                if (isPartitionKey || leaf.IsKey)
+                {
+                    flag = "global::FactsLib.PropertyFlags.Key";
+                }
+
+                sb.AppendLine($"        p.Add<{leaf.GlobalTypeName}>(\"{leaf.FlatName}\", {flag});");
+            }
         }
 
         sb.AppendLine("    }");
-        sb.AppendLine();
-        sb.AppendLine($"    public override void Write({pk.GlobalTypeName} v, global::FactsLib.Generated.ShapeWriter t)");
+    }
+
+    private static void EmitWrite(
+        StringBuilder sb,
+        string globalTypeName,
+        ImmutableArray<LeafPropertyModel> leaves)
+    {
+        sb.AppendLine($"    public override void Write({globalTypeName} v, global::FactsLib.Generated.ShapeWriter t)");
         sb.AppendLine("    {");
-        ImmutableArray<LeafPropertyModel> leaves = pk.Leaves.AsImmutableArray();
         for (int i = 0; i < leaves.Length; i++)
         {
             string expr = BuildAccessExpression("v", leaves[i].AccessPath.AsImmutableArray());
@@ -521,6 +505,16 @@ public sealed class FactsGenerator : IIncrementalGenerator
         }
 
         sb.AppendLine("    }");
+    }
+
+    private static void EmitPartitionKeyShape(StringBuilder sb, string shapeName, PartitionKeyModel pk)
+    {
+        ImmutableArray<LeafPropertyModel> leaves = pk.Leaves.AsImmutableArray();
+        sb.AppendLine($"file sealed class {shapeName} : global::FactsLib.Generated.PartitionKeyShape<{pk.GlobalTypeName}>");
+        sb.AppendLine("{");
+        EmitDeclare(sb, leaves, isPartitionKey: true);
+        sb.AppendLine();
+        EmitWrite(sb, pk.GlobalTypeName, leaves);
         sb.AppendLine("}");
         sb.AppendLine();
     }
@@ -538,13 +532,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
             ImmutableArray<LeafPropertyModel> leaves = single.Leaves.AsImmutableArray();
             for (int i = 0; i < leaves.Length; i++)
             {
-                ImmutableArray<AccessStepModel> path = ImmutableArray<AccessStepModel>.Empty;
-                if (single.IsNested)
-                {
-                    path = leaves[i].AccessPath.AsImmutableArray();
-                }
-
-                string expr = BuildAccessExpression("k", path);
+                string expr = BuildKeyAccessExpression("k", single, leaves[i]);
                 sb.AppendLine($"        t.Set({i}, {expr});");
             }
         }
@@ -558,13 +546,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 string itemExpr = $"k.Item{m + 1}";
                 for (int i = 0; i < leaves.Length; i++)
                 {
-                    ImmutableArray<AccessStepModel> innerPath = ImmutableArray<AccessStepModel>.Empty;
-                    if (member.IsNested)
-                    {
-                        innerPath = leaves[i].AccessPath.AsImmutableArray();
-                    }
-
-                    string expr = BuildAccessExpression(itemExpr, innerPath);
+                    string expr = BuildKeyAccessExpression(itemExpr, member, leaves[i]);
                     sb.AppendLine($"        t.Set({pos}, {expr});");
                     pos++;
                 }
@@ -588,29 +570,20 @@ public sealed class FactsGenerator : IIncrementalGenerator
             for (int i = 0; i < leaves.Length; i++)
             {
                 LeafPropertyModel leaf = leaves[i];
+                string value = "k";
                 if (single.IsNested)
                 {
-                    if (leaf.IsInPlace)
-                    {
-                        string read = $"global::FactsLib.Generated.Parts.GetAccessorAt<{entry.KeyTypeName}, {leaf.GlobalTypeName}>(k, {i})";
-                        sb.AppendLine($"        t.SetAccessor<{leaf.GlobalTypeName}>({i}, {read});");
-                    }
-                    else
-                    {
-                        string read = $"global::FactsLib.Generated.Parts.GetValueAt<{entry.KeyTypeName}, {leaf.GlobalTypeName}>(k, {i})";
-                        sb.AppendLine($"        t.Set({i}, {read});");
-                    }
+                    string getter = leaf.IsInPlace ? "GetAccessorAt" : "GetValueAt";
+                    value = $"global::FactsLib.Generated.Parts.{getter}<{entry.KeyTypeName}, {leaf.GlobalTypeName}>(k, {i})";
+                }
+
+                if (leaf.IsInPlace)
+                {
+                    sb.AppendLine($"        t.SetAccessor<{leaf.GlobalTypeName}>({i}, {value});");
                 }
                 else
                 {
-                    if (leaf.IsInPlace)
-                    {
-                        sb.AppendLine($"        t.SetAccessor<{leaf.GlobalTypeName}>({i}, k);");
-                    }
-                    else
-                    {
-                        sb.AppendLine($"        t.Set({i}, k);");
-                    }
+                    sb.AppendLine($"        t.Set({i}, {value});");
                 }
             }
 
@@ -629,27 +602,36 @@ public sealed class FactsGenerator : IIncrementalGenerator
         string factType = kind.Object.GlobalTypeName;
         KeyMemberModel[] km = kind.Keys.AsImmutableArray().ToArray();
 
+        void EmitNewKey(bool inPlace, string keyTypeName)
+        {
+            string parameters;
+            string argument;
+            if (km.Length == 1)
+            {
+                KeyMemberModel single = km[0];
+                string paramType = inPlace ? keyTypeName : single.GlobalTypeName;
+                parameters = $"{paramType} {single.ParamName}";
+                argument = single.ParamName;
+            }
+            else
+            {
+                string tupleItems = string.Join(", ", km.Select(static k => k.ParamName));
+                parameters = string.Join(", ", km.Select(static k => $"{k.GlobalTypeName} {k.ParamName}"));
+                argument = $"({tupleItems})";
+            }
+
+            string shapeClassName = inPlace ? keyEntry.InPlaceClassName : keyEntry.ShapeClassName;
+            sb.AppendLine($"{indent}    public static global::FactsLib.FactKey<{factType}, {keyTypeName}> NewKey({parameters})");
+            sb.AppendLine($"{indent}        => global::FactsLib.Generated.Parts.NewKey<{factType}, {keyTypeName}>({argument}, {shapeClassName}.Shape);");
+        }
+
         sb.AppendLine($"{indent}extension({factType})");
         sb.AppendLine($"{indent}{{");
-        if (km.Length == 1)
+        EmitNewKey(inPlace: false, keyTypeName: keyEntry.KeyTypeName);
+        if (keyEntry.IsInPlace)
         {
-            KeyMemberModel single = km[0];
-            sb.AppendLine($"{indent}    public static global::FactsLib.FactKey<{factType}, {keyEntry.KeyTypeName}> NewKey({single.GlobalTypeName} {single.ParamName})");
-            sb.AppendLine($"{indent}        => global::FactsLib.Generated.Parts.NewKey<{factType}, {keyEntry.KeyTypeName}>({single.ParamName}, {keyEntry.ShapeClassName}.Shape);");
-            if (keyEntry.IsInPlace)
-            {
-                string accessorKeyType = $"global::FactsLib.Accessor<{keyEntry.KeyTypeName}>";
-                sb.AppendLine($"{indent}    public static global::FactsLib.FactKey<{factType}, {accessorKeyType}> NewKey({accessorKeyType} {single.ParamName})");
-                sb.AppendLine($"{indent}        => global::FactsLib.Generated.Parts.NewKey<{factType}, {accessorKeyType}>({single.ParamName}, {keyEntry.InPlaceClassName}.Shape);");
-            }
-        }
-        else
-        {
-            string paramsDecl = string.Join(", ", km.Select(static k => $"{k.GlobalTypeName} {k.ParamName}"));
-            string tupleItems = string.Join(", ", km.Select(static k => k.ParamName));
-            string tupleArg = $"({tupleItems})";
-            sb.AppendLine($"{indent}    public static global::FactsLib.FactKey<{factType}, {keyEntry.KeyTypeName}> NewKey({paramsDecl})");
-            sb.AppendLine($"{indent}        => global::FactsLib.Generated.Parts.NewKey<{factType}, {keyEntry.KeyTypeName}>({tupleArg}, {keyEntry.ShapeClassName}.Shape);");
+            string accessorKeyType = $"global::FactsLib.Accessor<{keyEntry.KeyTypeName}>";
+            EmitNewKey(inPlace: true, keyTypeName: accessorKeyType);
         }
 
         sb.AppendLine($"{indent}}}");
@@ -662,28 +644,27 @@ public sealed class FactsGenerator : IIncrementalGenerator
         foreach (MemberModel member in obj.Members.AsImmutableArray())
         {
             string propName = TypeClassification.EscapeIdentifier(member.Name);
+            string propType = member.GlobalTypeName;
             if (member.IsInPlace)
             {
-                if (member.IsOptional)
-                {
-                    sb.AppendLine($"{indent}    public global::FactsLib.Accessor<{member.GlobalTypeName}>? {propName} => global::FactsLib.Generated.Parts.GetOptionalAccessorAt<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
-                }
-                else
-                {
-                    sb.AppendLine($"{indent}    public global::FactsLib.Accessor<{member.GlobalTypeName}> {propName} => global::FactsLib.Generated.Parts.GetAccessorAt<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
-                }
+                propType = $"global::FactsLib.Accessor<{propType}>";
+            }
+            if (member.IsOptional)
+            {
+                propType = $"{propType}?";
+            }
+
+            string getter;
+            if (member.IsInPlace)
+            {
+                getter = member.IsOptional ? "GetOptionalAccessorAt" : "GetAccessorAt";
             }
             else
             {
-                if (member.IsOptional)
-                {
-                    sb.AppendLine($"{indent}    public {member.GlobalTypeName}? {propName} => global::FactsLib.Generated.Parts.GetOptionalValueAt<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
-                }
-                else
-                {
-                    sb.AppendLine($"{indent}    public {member.GlobalTypeName} {propName} => global::FactsLib.Generated.Parts.GetValueAt<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
-                }
+                getter = member.IsOptional ? "GetOptionalValueAt" : "GetValueAt";
             }
+
+            sb.AppendLine($"{indent}    public {propType} {propName} => global::FactsLib.Generated.Parts.{getter}<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
         }
 
         sb.AppendLine($"{indent}}}");
@@ -723,6 +704,19 @@ public sealed class FactsGenerator : IIncrementalGenerator
         }
 
         return hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string BuildKeyAccessExpression(
+        string root,
+        KeyMemberModel member,
+        LeafPropertyModel leaf)
+    {
+        if (!member.IsNested)
+        {
+            return root;
+        }
+
+        return BuildAccessExpression(root, leaf.AccessPath.AsImmutableArray());
     }
 
     private static string BuildAccessExpression(string root, ImmutableArray<AccessStepModel> path)
