@@ -31,17 +31,12 @@ internal sealed class FactRowBuffer : IShapeTarget
 
     public void SetValue<T>(int propertyIndex, T value)
     {
-        if (value is null)
-        {
-            _values[propertyIndex] = FactValue.Missing;
-            return;
-        }
-        _values[propertyIndex] = PropertyCodec.BoxValueObject(value);
+        _values[propertyIndex] = PropertyCodec.ToFactValue(value);
     }
 
     public void SetAccessor<T>(int propertyIndex, Accessor<T> accessor) where T : notnull
     {
-        _values[propertyIndex] = PropertyCodec.BoxAccessor(accessor);
+        _values[propertyIndex] = accessor.ToFactValue();
     }
 
     internal void SetRaw(int propertyIndex, in FactValue value)
@@ -54,7 +49,7 @@ internal sealed class FactRowBuffer : IShapeTarget
         NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, _kind.NativeId));
         for (var i = 0; i < _values.Length; i++)
         {
-            PropertyCodec.WriteBatchValue(batch, _kind.Properties[i].NativeId, in _values[i]);
+            _values[i].WriteToBatch(batch, _kind.Properties[i].NativeId);
         }
     }
 
@@ -63,7 +58,7 @@ internal sealed class FactRowBuffer : IShapeTarget
         NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, NativeMethods.PartitionKeyKind));
         for (var i = 0; i < _values.Length; i++)
         {
-            PropertyCodec.WriteBatchValue(batch, _kind.Properties[i].NativeId, in _values[i]);
+            _values[i].WriteToBatch(batch, _kind.Properties[i].NativeId);
         }
     }
 
@@ -72,7 +67,7 @@ internal sealed class FactRowBuffer : IShapeTarget
         NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, _kind.NativeId));
         foreach (var keyIndex in _kind.KeyPropertyIndices)
         {
-            PropertyCodec.WriteBatchValue(batch, _kind.Properties[keyIndex].NativeId, in _values[keyIndex]);
+            _values[keyIndex].WriteToBatch(batch, _kind.Properties[keyIndex].NativeId);
         }
     }
 
@@ -125,18 +120,13 @@ internal sealed class KeyData : IShapeTarget
     public void SetValue<T>(int propertyIndex, T value)
     {
         EnsureCapacity(propertyIndex);
-        if (value is null)
-        {
-            _values[propertyIndex] = FactValue.Missing;
-            return;
-        }
-        _values[propertyIndex] = PropertyCodec.BoxValueObject(value);
+        _values[propertyIndex] = PropertyCodec.ToFactValue(value);
     }
 
     public void SetAccessor<T>(int propertyIndex, Accessor<T> accessor) where T : notnull
     {
         EnsureCapacity(propertyIndex);
-        _values[propertyIndex] = PropertyCodec.BoxAccessor(accessor);
+        _values[propertyIndex] = accessor.ToFactValue();
     }
 
     internal void WriteToBatch(SchemaModel schema, nint batch)
@@ -162,7 +152,7 @@ internal sealed class KeyData : IShapeTarget
         for (var i = 0; i < keyIndices.Length && i < _values.Count; i++)
         {
             var propertyId = kind.Properties[keyIndices[i]].NativeId;
-            PropertyCodec.WriteBatchValue(batch, propertyId, _values[i]);
+            _values[i].WriteToBatch(batch, propertyId);
         }
     }
 
@@ -192,18 +182,16 @@ internal sealed class BatchRowTarget : IShapeTarget
 
     public void SetValue<T>(int propertyIndex, T value)
     {
-        if (value is null)
-        {
-            return;
-        }
-        var propertyId = _kind.Properties[propertyIndex].NativeId;
-        PropertyCodec.WriteBatchValueDirect(_batch, propertyId, value);
+        PropertyCodec.Write(SinkFor(propertyIndex), value);
     }
 
     public void SetAccessor<T>(int propertyIndex, Accessor<T> accessor) where T : notnull
     {
-        PropertyCodec.WriteBatchAccessor(_batch, _kind.Properties[propertyIndex].NativeId, accessor);
+        accessor.WriteTo(SinkFor(propertyIndex));
     }
+
+    private PropertySink SinkFor(int propertyIndex) =>
+        PropertySink.ForBatch(_batch, _kind.Properties[propertyIndex].NativeId);
 }
 
 internal interface IRetractableKey
@@ -332,7 +320,7 @@ public readonly struct Fact
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 
@@ -359,7 +347,7 @@ public readonly struct Fact
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 
@@ -477,7 +465,7 @@ public readonly struct Fact<TFact> where TFact : notnull
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 
@@ -504,7 +492,7 @@ public readonly struct Fact<TFact> where TFact : notnull
     {
         var buffer = RequireBuffer();
         var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 
@@ -718,7 +706,7 @@ public sealed class FactKeyBuilder : IFactKey, IRetractableKey
     public FactKeyBuilder Set(PropertyId<string> property, ReadOnlySpan<byte> utf8)
     {
         var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        Buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 
@@ -800,7 +788,7 @@ public sealed class FactKeyBuilder<TFact> : IFactKey<TFact>, IRetractableKey whe
     public FactKeyBuilder<TFact> Set(PropertyId<TFact, string> property, ReadOnlySpan<byte> utf8)
     {
         var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        Buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 

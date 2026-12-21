@@ -107,7 +107,7 @@ public static class Filters
         {
             ArgumentNullException.ThrowIfNull(value);
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxValue(value);
+            var boxed = PropertyCodec.ToFactValue(value);
             return Filter.Equals(owner, property.Property!, boxed);
         }
 
@@ -115,7 +115,7 @@ public static class Filters
         public Filter EqualTo(Accessor<T> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxAccessor(value);
+            var boxed = value.ToFactValue();
             return Filter.Equals(owner, property.Property!, boxed);
         }
     }
@@ -127,7 +127,7 @@ public static class Filters
         {
             ArgumentNullException.ThrowIfNull(value);
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxValue(value);
+            var boxed = PropertyCodec.ToFactValue(value);
             return Filter.Equals(owner, property.Property!, boxed);
         }
 
@@ -135,7 +135,7 @@ public static class Filters
         public Filter EqualTo(Accessor<T> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxAccessor(value);
+            var boxed = value.ToFactValue();
             return Filter.Equals(owner, property.Property!, boxed);
         }
     }
@@ -154,7 +154,7 @@ public static class Filters
         public Filter EqualTo(ReadOnlySpan<byte> utf8)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromTextBytes(utf8.ToArray());
+            var factValue = FactValue.FromBytes(utf8);
             return Filter.Equals(owner, property.Property!, factValue);
         }
     }
@@ -173,7 +173,7 @@ public static class Filters
         public Filter EqualTo(ReadOnlySpan<byte> utf8)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromTextBytes(utf8.ToArray());
+            var factValue = FactValue.FromBytes(utf8);
             return Filter.Equals(owner, property.Property!, factValue);
         }
     }
@@ -207,7 +207,7 @@ public static class Filters
         {
             ArgumentNullException.ThrowIfNull(value);
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxValue(value);
+            var boxed = PropertyCodec.ToFactValue(value);
             return Filter<TFact>.Equals(owner, property.Property!, boxed);
         }
 
@@ -215,7 +215,7 @@ public static class Filters
         public Filter<TFact> EqualTo(Accessor<T> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxAccessor(value);
+            var boxed = value.ToFactValue();
             return Filter<TFact>.Equals(owner, property.Property!, boxed);
         }
     }
@@ -227,7 +227,7 @@ public static class Filters
         {
             ArgumentNullException.ThrowIfNull(value);
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxValue(value);
+            var boxed = PropertyCodec.ToFactValue(value);
             return Filter<TFact>.Equals(owner, property.Property!, boxed);
         }
 
@@ -235,7 +235,7 @@ public static class Filters
         public Filter<TFact> EqualTo(Accessor<T> value)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.BoxAccessor(value);
+            var boxed = value.ToFactValue();
             return Filter<TFact>.Equals(owner, property.Property!, boxed);
         }
     }
@@ -254,7 +254,7 @@ public static class Filters
         public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromTextBytes(utf8.ToArray());
+            var factValue = FactValue.FromBytes(utf8);
             return Filter<TFact>.Equals(owner, property.Property!, factValue);
         }
     }
@@ -273,7 +273,7 @@ public static class Filters
         public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8)
         {
             var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromTextBytes(utf8.ToArray());
+            var factValue = FactValue.FromBytes(utf8);
             return Filter<TFact>.Equals(owner, property.Property!, factValue);
         }
     }
@@ -438,7 +438,7 @@ internal static class FilterCompiler
                 NativeCall.ThrowIfErrorCode(missingCode);
                 return;
             case EqualsFilterNode eq:
-                EmitEquals(filter, eq.Property, eq.Value);
+                eq.Value.WriteTo(PropertySink.ForFilter(filter, eq.Property.NativeId));
                 return;
             case BinaryFilterNode binary:
                 EmitNode(filter, binary.Left);
@@ -450,43 +450,6 @@ internal static class FilterCompiler
                 return;
             default:
                 var message = $"Unknown filter node type: {node.GetType().Name}.";
-                throw new ArgumentException(message);
-        }
-    }
-
-    private static unsafe void EmitEquals(nint filter, PropertySchema property, in FactValue value)
-    {
-        switch (value.Kind)
-        {
-            case FactValueKind.Integer:
-                NativeCall.ThrowIfErrorCode(NativeMethods.FilterInteger(filter, property.NativeId, value.IntValue));
-                return;
-            case FactValueKind.Timestamp:
-                var timestamp = new NativeTimestamp(value.IntValue);
-                NativeCall.ThrowIfErrorCode(NativeMethods.FilterTimestamp(filter, property.NativeId, timestamp));
-                return;
-            case FactValueKind.Text:
-            case FactValueKind.Bytes:
-                fixed (byte* ptr = value.Bytes)
-                {
-                    var text = NativeText.FromBytes(ptr, value.Bytes.Length);
-                    NativeCall.ThrowIfErrorCode(NativeMethods.FilterText(filter, property.NativeId, text));
-                }
-                return;
-            case FactValueKind.Hash:
-                var hash = value.HashValue;
-                var hashCode = NativeMethods.FilterHash(filter, property.NativeId, in hash);
-                NativeCall.ThrowIfErrorCode(hashCode);
-                return;
-            case FactValueKind.Fingerprint:
-                fixed (byte* ptr = value.Bytes)
-                {
-                    var fpText = NativeText.FromBytes(ptr, value.Bytes.Length);
-                    NativeCall.ThrowIfErrorCode(NativeMethods.FilterFingerprint(filter, property.NativeId, fpText));
-                }
-                return;
-            default:
-                var message = $"Unsupported filter value kind: {value.Kind}.";
                 throw new ArgumentException(message);
         }
     }
@@ -660,9 +623,9 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (PropertyCodec.IsSupportedLeafType(value.GetType()))
+        if (PropertyCodec.Find(value.GetType()) is { } codec)
         {
-            node = new EqualsFilterNode(property, PropertyCodec.BoxValueObject(value));
+            node = new EqualsFilterNode(property, codec.ToFactValueBoxed(value));
             return true;
         }
 

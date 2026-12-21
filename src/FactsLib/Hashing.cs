@@ -78,7 +78,7 @@ public static class Hash
     /// <summary>Hashes the UTF-8 bytes of <paramref name="text" /> without copying.</summary>
     public static Hash<string> Of(Accessor<string> text)
     {
-        var native = ComputeNativeHash(text.GetUtf8Span());
+        var native = ComputeNativeHash(text.GetSpan());
         text.KeepAlive();
         return new Hash<string>(in native);
     }
@@ -101,7 +101,7 @@ public static class Hash
     /// <summary>Hashes <paramref name="bytes" /> without copying.</summary>
     public static Hash<byte[]> Of(Accessor<byte[]> bytes)
     {
-        var native = ComputeNativeHash(bytes.GetBytesSpan());
+        var native = ComputeNativeHash(bytes.GetSpan());
         bytes.KeepAlive();
         return new Hash<byte[]>(in native);
     }
@@ -190,7 +190,7 @@ public static class Fingerprint
     /// <summary>Computes the fingerprint of <paramref name="text" /> without copying.</summary>
     public static Fingerprint<string> Of(Accessor<string> text)
     {
-        var result = FromSpan<string>(text.GetUtf8Span());
+        var result = FromSpan<string>(text.GetSpan());
         text.KeepAlive();
         return result;
     }
@@ -209,7 +209,7 @@ public static class Fingerprint
     /// <summary>Computes the fingerprint of <paramref name="bytes" /> without copying.</summary>
     public static Fingerprint<byte[]> Of(Accessor<byte[]> bytes)
     {
-        var result = FromSpan<byte[]>(bytes.GetBytesSpan());
+        var result = FromSpan<byte[]>(bytes.GetSpan());
         bytes.KeepAlive();
         return result;
     }

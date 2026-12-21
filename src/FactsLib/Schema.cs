@@ -1,4 +1,4 @@
-using System.Reflection;
+using System.Runtime.InteropServices;
 using FactsLib.Generated;
 using FactsLib.Native;
 using Microsoft.Data.Sqlite;
@@ -28,7 +28,7 @@ public sealed class FactsBuilder
         shape.Declare(builder);
         foreach (var prop in builder.Properties)
         {
-            kind.AddProperty(prop.Name, prop.ClrType, prop.Descriptor, prop.Flags);
+            kind.AddProperty(prop.Name, prop.ClrType, prop.Codec, prop.Flags);
         }
         return new FactKind<TFact>(kind);
     }
@@ -68,15 +68,15 @@ public sealed class FactsBuilder
             shape.Declare(sb);
             foreach (var prop in sb.Properties)
             {
-                pk.AddProperty(prop.Name, prop.ClrType, prop.Descriptor, FactsPropertyFlags.Key);
+                pk.AddProperty(prop.Name, prop.ClrType, prop.Codec, FactsPropertyFlags.Key);
             }
             return new PartitionKey<TKey>(pk);
         }
 
-        if (PropertyCodec.IsSupportedLeafType(typeof(TKey)))
+        if (PropertyCodec<TKey>.Instance is { } codec)
         {
             var pk = _schema.SetPartitionKey(typeof(TKey), shape: null);
-            pk.AddProperty("Value", typeof(TKey), PropertyCodec.Describe<TKey>(), FactsPropertyFlags.Key);
+            pk.AddProperty("Value", typeof(TKey), codec, FactsPropertyFlags.Key);
             return new PartitionKey<TKey>(pk);
         }
 
@@ -307,7 +307,7 @@ public readonly record struct FactKind
         var schema = RequireSchema();
         ArgumentException.ThrowIfNullOrEmpty(name);
         var nativeFlags = (flags & PropertyFlags.Key) != 0 ? FactsPropertyFlags.Key : FactsPropertyFlags.None;
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec.Describe<T>(), nativeFlags);
+        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, nativeFlags);
         return new PropertyId<T>(schema, prop);
     }
 
@@ -316,7 +316,7 @@ public readonly record struct FactKind
     {
         var schema = RequireSchema();
         ArgumentException.ThrowIfNullOrEmpty(name);
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec.Describe<T>(), FactsPropertyFlags.Optional);
+        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, FactsPropertyFlags.Optional);
         return new OptionalPropertyId<T>(schema, prop);
     }
 
@@ -356,7 +356,7 @@ public readonly record struct FactKind<TFact> where TFact : notnull
         var schema = RequireSchema();
         ArgumentException.ThrowIfNullOrEmpty(name);
         var nativeFlags = (flags & PropertyFlags.Key) != 0 ? FactsPropertyFlags.Key : FactsPropertyFlags.None;
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec.Describe<T>(), nativeFlags);
+        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, nativeFlags);
         return new PropertyId<TFact, T>(schema, prop);
     }
 
@@ -365,7 +365,7 @@ public readonly record struct FactKind<TFact> where TFact : notnull
     {
         var schema = RequireSchema();
         ArgumentException.ThrowIfNullOrEmpty(name);
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec.Describe<T>(), FactsPropertyFlags.Optional);
+        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, FactsPropertyFlags.Optional);
         return new OptionalPropertyId<TFact, T>(schema, prop);
     }
 
@@ -605,7 +605,7 @@ public readonly struct PartitionKey
             throw new InvalidOperationException("PartitionKey is not initialized.");
         }
         ArgumentException.ThrowIfNullOrEmpty(name);
-        var prop = Schema.AddProperty(name, typeof(T), PropertyCodec.Describe<T>(), FactsPropertyFlags.Key);
+        var prop = Schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, FactsPropertyFlags.Key);
         return new PropertyId<T>(Schema, prop);
     }
 
@@ -661,7 +661,7 @@ public sealed class PartitionKeyBuilder
     public PartitionKeyBuilder Set(PropertyId<string> property, ReadOnlySpan<byte> utf8)
     {
         var prop = property.RequireFor(Schema);
-        Buffer.SetRaw(prop.Index, FactValue.FromTextBytes(utf8.ToArray()));
+        Buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
         return this;
     }
 
@@ -833,7 +833,7 @@ internal sealed class KindSchema
     internal PropertySchema AddProperty(
         string name,
         Type clrType,
-        PropertyDescriptor descriptor,
+        PropertyCodec codec,
         FactsPropertyFlags flags)
     {
         OwnerSchema.ThrowIfFrozen();
@@ -842,7 +842,7 @@ internal sealed class KindSchema
             var message = $"Property '{name}' is already declared on '{Name}'.";
             throw new InvalidOperationException(message);
         }
-        var prop = new PropertySchema(_properties.Count, name, clrType, descriptor, flags);
+        var prop = new PropertySchema(_properties.Count, name, clrType, codec, flags);
         _properties.Add(prop);
         _propertiesByName.Add(name, prop);
         if ((flags & FactsPropertyFlags.Key) != 0)
@@ -851,6 +851,19 @@ internal sealed class KindSchema
             _keyPropertyIndices[^1] = prop.Index;
         }
         return prop;
+    }
+
+    internal ReadOnlySpan<PropertySchema> AllProperties => CollectionsMarshal.AsSpan(_properties);
+
+    internal ReadOnlySpan<PropertySchema> GetPropertyRange(uint start, int count)
+    {
+        var end = (long) start + count;
+        if (end > _properties.Count)
+        {
+            var message = $"Property range [{start}..{end}) is out of range for kind '{Name}'.";
+            throw new EngineBugException(message);
+        }
+        return AllProperties.Slice(start: (int) start, length: count);
     }
 
     internal bool TryGetProperty(string name, out PropertySchema property) =>
@@ -904,7 +917,7 @@ internal sealed class KindSchema
             pkShape.Write(key, new ShapeWriter(target));
             return;
         }
-        if (PropertyCodec.IsSupportedLeafType(typeof(TKey)))
+        if (PropertyCodec<TKey>.Instance is not null)
         {
             target.SetValue(0, key);
             return;
@@ -913,14 +926,14 @@ internal sealed class KindSchema
         throw new InvalidOperationException(message);
     }
 
-    internal object ReadByHand(nint data, uint row)
+    internal object ReadByHand(RowLocation row)
     {
         if (_byHandCodec is null)
         {
             var message = $"Kind '{Name}' has no by-hand reader.";
             throw new InvalidOperationException(message);
         }
-        return _byHandCodec.Read(data, row, OwnerSchema);
+        return _byHandCodec.Read(row);
     }
 
     internal bool HasByHandReader => _byHandCodec is not null;
@@ -932,13 +945,13 @@ internal sealed class PropertySchema
         int index,
         string name,
         Type clrType,
-        PropertyDescriptor descriptor,
+        PropertyCodec codec,
         FactsPropertyFlags flags)
     {
         Index = index;
         Name = name;
         ClrType = clrType;
-        Descriptor = descriptor;
+        Codec = codec;
         Flags = flags;
         NativeId = (uint) index;
     }
@@ -947,345 +960,9 @@ internal sealed class PropertySchema
     internal uint NativeId { get; set; }
     internal string Name { get; }
     internal Type ClrType { get; }
-    internal PropertyDescriptor Descriptor { get; }
+    internal PropertyCodec Codec { get; }
+    internal PropertyDescriptor Descriptor => Codec.Descriptor;
     internal FactsPropertyFlags Flags { get; }
     internal bool IsKey => (Flags & FactsPropertyFlags.Key) != 0;
     internal bool IsOptional => (Flags & FactsPropertyFlags.Optional) != 0;
-}
-
-/// <summary>Reflection-based reader/writer for <see cref="FactsBuilder.AddKind{TFact}(string)" /> kinds.</summary>
-internal sealed class ByHandFactCodec
-{
-    private const int MaxNestingDepth = 32;
-    private readonly ObjectNode _root;
-
-    private ByHandFactCodec(ObjectNode root)
-    {
-        _root = root;
-    }
-
-    internal static ByHandFactCodec Build(Type type, KindSchema kind)
-    {
-        var leafMap = new Dictionary<string, ExpectedLeaf>(StringComparer.Ordinal);
-        var ancestors = new HashSet<Type>();
-        var root = BuildNode(
-            type,
-            prefix: string.Empty,
-            parentOptional: false,
-            kind,
-            leafMap,
-            ancestors,
-            depth: 0);
-
-        var missing = new List<string>();
-        foreach (var (path, expected) in leafMap)
-        {
-            if (!kind.TryGetProperty(path, out var declared))
-            {
-                missing.Add(path);
-                continue;
-            }
-            if (declared.Descriptor != expected.Descriptor || declared.IsOptional != expected.IsOptional)
-            {
-                var message = $"Property '{path}' on kind '{kind.Name}' for type '{type.FullName}' does not match CLR member: expected ({expected.Descriptor.Type}, {expected.Descriptor.Keep}, optional={expected.IsOptional}), declared ({declared.Descriptor.Type}, {declared.Descriptor.Keep}, optional={declared.IsOptional}).";
-                throw new ArgumentException(message);
-            }
-        }
-        if (missing.Count > 0)
-        {
-            var message = $"Kind '{kind.Name}' for type '{type.FullName}' is missing property declarations for: {string.Join(separator: ", ", values: missing)}.";
-            throw new InvalidOperationException(message);
-        }
-
-        return new ByHandFactCodec(root);
-    }
-
-    internal void Write(object instance, IShapeTarget target)
-    {
-        WriteNode(_root, instance, target);
-    }
-
-    internal object Read(nint data, uint row, SchemaModel schema)
-    {
-        return ReadNode(_root, data, row, schema)!;
-    }
-
-    private static void WriteNode(ObjectNode node, object? instance, IShapeTarget target)
-    {
-        if (instance is null)
-        {
-            SetNodeMissing(node, target);
-            return;
-        }
-        foreach (var member in node.Members)
-        {
-            var value = member.Getter(instance);
-            if (member.Leaf is not null)
-            {
-                if (value is null)
-                {
-                    target.SetMissing(member.Leaf.Index);
-                }
-                else
-                {
-                    target.SetValue(member.Leaf.Index, value);
-                }
-            }
-            else if (member.Child is not null)
-            {
-                WriteNode(member.Child, value, target);
-            }
-        }
-    }
-
-    private static void SetNodeMissing(ObjectNode node, IShapeTarget target)
-    {
-        foreach (var member in node.Members)
-        {
-            if (member.Leaf is not null)
-            {
-                target.SetMissing(member.Leaf.Index);
-            }
-            else if (member.Child is not null)
-            {
-                SetNodeMissing(member.Child, target);
-            }
-        }
-    }
-
-    private static object? ReadNode(ObjectNode node, nint data, uint row, SchemaModel schema)
-    {
-        var args = new object?[node.CtorMembers.Length];
-        for (var i = 0; i < node.CtorMembers.Length; i++)
-        {
-            args[i] = ReadMember(node.CtorMembers[i], data, row, schema);
-        }
-        object instance;
-        if (node.Ctor is not null)
-        {
-            instance = node.Ctor.Invoke(args);
-        }
-        else
-        {
-            instance = Activator.CreateInstance(node.Type)!;
-        }
-        foreach (var binding in node.Setters)
-        {
-            var memberValue = ReadMember(binding.Member, data, row, schema);
-            binding.Setter(arg1: instance, arg2: memberValue);
-        }
-        return instance;
-    }
-
-    private static object? ReadMember(MemberPlan member, nint data, uint row, SchemaModel schema)
-    {
-        if (member.Leaf is not null)
-        {
-            if (member.Leaf.IsOptional)
-            {
-                var optValue = PropertyCodec.ReadOptionalValueBoxed(
-                    data,
-                    row: row,
-                    property: member.Leaf.NativeId,
-                    member.Type,
-                    schema);
-                return optValue;
-            }
-            return PropertyCodec.ReadValueBoxed(
-                data,
-                row: row,
-                property: member.Leaf.NativeId,
-                member.Type,
-                schema);
-        }
-        var child = member.Child!;
-        if (member.IsOptional && !IsAnyLeafPresent(child, data, row))
-        {
-            return null;
-        }
-        var nodeValue = ReadNode(child, data, row, schema);
-        return nodeValue;
-    }
-
-    private static bool IsAnyLeafPresent(ObjectNode node, nint data, uint row)
-    {
-        foreach (var member in node.Members)
-        {
-            if (member.Leaf is not null)
-            {
-                var present = PropertyCodec.IsPresent(
-                    data,
-                    row: row,
-                    property: member.Leaf.NativeId,
-                    member.Leaf.Descriptor.Type,
-                    member.Leaf.Descriptor.Keep);
-                if (present)
-                {
-                    return true;
-                }
-            }
-            else if (member.Child is not null && IsAnyLeafPresent(member.Child, data, row))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static ObjectNode BuildNode(
-        Type type,
-        string prefix,
-        bool parentOptional,
-        KindSchema kind,
-        Dictionary<string, ExpectedLeaf> leafMap,
-        HashSet<Type> ancestors,
-        int depth)
-    {
-        if (!ancestors.Add(type))
-        {
-            var message = $"Type '{type.FullName}' is recursive and cannot be used with AddKind.";
-            throw new ArgumentException(message);
-        }
-        try
-        {
-            if (depth > MaxNestingDepth)
-            {
-                var message = $"Type '{type.FullName}' exceeds maximum nesting depth ({MaxNestingDepth}) for AddKind.";
-                throw new ArgumentException(message);
-            }
-
-            var accessibleMembers = TypeMemberLayout.Collect(type);
-            var ctor = TypeMemberLayout.SelectConstructor(type, accessibleMembers, out var ctorBindings);
-            if (ctor is null && !type.IsValueType)
-            {
-                var message = $"Type '{type.FullName}' has no suitable public or internal constructor for AddKind.";
-                throw new InvalidOperationException(message);
-            }
-
-            var nullability = new NullabilityInfoContext();
-            var members = new List<MemberPlan>();
-            var usedMembers = new HashSet<string>(StringComparer.Ordinal);
-            var ctorMembers = new List<MemberPlan>();
-
-            var plansByName = new Dictionary<string, MemberPlan>(StringComparer.Ordinal);
-            foreach (var binding in ctorBindings)
-            {
-                if (plansByName.TryGetValue(binding.Member.Name, out var existingPlan))
-                {
-                    ctorMembers.Add(existingPlan);
-                    continue;
-                }
-                usedMembers.Add(binding.Member.Name);
-                var paramOptional = !binding.Parameter.ParameterType.IsValueType
-                    && nullability.Create(binding.Parameter).ReadState == NullabilityState.Nullable;
-                var plan = BuildMemberPlan(
-                    binding.Member,
-                    prefix,
-                    parentOptional: parentOptional,
-                    extraOptional: paramOptional,
-                    kind,
-                    leafMap,
-                    nullability,
-                    ancestors,
-                    depth);
-                plansByName.Add(binding.Member.Name, plan);
-                members.Add(plan);
-                ctorMembers.Add(plan);
-            }
-
-            var setters = new List<SetterBinding>();
-            foreach (var member in accessibleMembers.Values)
-            {
-                if (usedMembers.Contains(member.Name) || !member.IsSettable)
-                {
-                    continue;
-                }
-                var plan = BuildMemberPlan(
-                    member,
-                    prefix,
-                    parentOptional: parentOptional,
-                    extraOptional: false,
-                    kind,
-                    leafMap,
-                    nullability,
-                    ancestors,
-                    depth);
-                members.Add(plan);
-                setters.Add(new SetterBinding(plan, member.SetValue));
-            }
-
-            return new ObjectNode(type, ctor, Members: [.. members], CtorMembers: [.. ctorMembers], [.. setters]);
-        }
-        finally
-        {
-            ancestors.Remove(type);
-        }
-    }
-
-    private static MemberPlan BuildMemberPlan(
-        AccessibleMember member,
-        string prefix,
-        bool parentOptional,
-        bool extraOptional,
-        KindSchema kind,
-        Dictionary<string, ExpectedLeaf> leafMap,
-        NullabilityInfoContext nullability,
-        HashSet<Type> ancestors,
-        int depth)
-    {
-        var path = member.Name;
-        if (!string.IsNullOrEmpty(prefix))
-        {
-            path = $"{prefix}.{member.Name}";
-        }
-        var isNullableValue = Nullable.GetUnderlyingType(member.Type) is not null;
-        var isNullableRef = member.IsNullableReference(nullability);
-        var isOptional = parentOptional || extraOptional;
-        if (isNullableValue || isNullableRef)
-        {
-            isOptional = true;
-        }
-
-        var nonNullType = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
-        if (PropertyCodec.IsSupportedLeafType(nonNullType))
-        {
-            kind.TryGetProperty(path, out var schemaProp);
-            leafMap[path] = new ExpectedLeaf(PropertyCodec.Describe(nonNullType), isOptional);
-            return new MemberPlan(
-                Name: member.Name,
-                Type: member.Type,
-                IsOptional: isOptional,
-                Getter: member.GetValue,
-                Leaf: schemaProp,
-                Child: null);
-        }
-
-        var child = BuildNode(nonNullType, path, isOptional, kind, leafMap, ancestors, depth + 1);
-        return new MemberPlan(
-            Name: member.Name,
-            Type: member.Type,
-            IsOptional: isOptional,
-            Getter: member.GetValue,
-            Leaf: null,
-            Child: child);
-    }
-
-    private readonly record struct ExpectedLeaf(PropertyDescriptor Descriptor, bool IsOptional);
-
-    private readonly record struct SetterBinding(MemberPlan Member, Action<object, object?> Setter);
-
-    private sealed record ObjectNode(
-        Type Type,
-        ConstructorInfo? Ctor,
-        MemberPlan[] Members,
-        MemberPlan[] CtorMembers,
-        SetterBinding[] Setters);
-
-    private sealed record MemberPlan(
-        string Name,
-        Type Type,
-        bool IsOptional,
-        Func<object, object?> Getter,
-        PropertySchema? Leaf,
-        ObjectNode? Child);
 }

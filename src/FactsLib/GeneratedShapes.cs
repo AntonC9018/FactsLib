@@ -86,12 +86,11 @@ public sealed class ShapeBuilder
     /// <summary>Adds a required or key property.</summary>
     public void Add<T>(string name, PropertyFlags flags) where T : notnull
     {
-        var descriptor = PropertyCodec.Describe<T>();
         var nativeFlags = (flags & PropertyFlags.Key) != 0 ? FactsPropertyFlags.Key : FactsPropertyFlags.None;
         var property = new DeclaredProperty(
             Name: name,
             ClrType: typeof(T),
-            Descriptor: descriptor,
+            Codec: PropertyCodec<T>.Required,
             Flags: nativeFlags);
         _properties.Add(property);
     }
@@ -99,11 +98,10 @@ public sealed class ShapeBuilder
     /// <summary>Adds an optional property.</summary>
     public void AddOptional<T>(string name) where T : notnull
     {
-        var descriptor = PropertyCodec.Describe<T>();
         var property = new DeclaredProperty(
             Name: name,
             ClrType: typeof(T),
-            Descriptor: descriptor,
+            Codec: PropertyCodec<T>.Required,
             Flags: FactsPropertyFlags.Optional);
         _properties.Add(property);
     }
@@ -180,6 +178,12 @@ public static class Parts
         where TFact : notnull where TKey : notnull =>
         new(key, shape);
 }
+
+internal sealed record DeclaredProperty(
+    string Name,
+    Type ClrType,
+    PropertyCodec Codec,
+    FactsPropertyFlags Flags);
 
 internal interface IShapeTarget
 {

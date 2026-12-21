@@ -1,0 +1,112 @@
+using FactsLib.Native;
+
+namespace FactsLib;
+
+/// <summary>Takes one property value: sets it in the current row of a batch, or adds an equality to a filter.</summary>
+internal readonly unsafe struct PropertySink
+{
+    private readonly nint _handle;
+    private readonly uint _property;
+    private readonly bool _isFilter;
+
+    private PropertySink(nint handle, uint property, bool isFilter)
+    {
+        _handle = handle;
+        _property = property;
+        _isFilter = isFilter;
+    }
+
+    internal static PropertySink ForBatch(nint batch, uint property) =>
+        new(batch, property, isFilter: false);
+
+    internal static PropertySink ForFilter(nint filter, uint property) =>
+        new(filter, property, isFilter: true);
+
+    internal void SetInteger(long value)
+    {
+        var code = _isFilter
+            ? NativeMethods.FilterInteger(_handle, _property, value)
+            : NativeMethods.BatchSetInteger(_handle, _property, value);
+        NativeCall.ThrowIfErrorCode(code);
+    }
+
+    internal void SetTimestamp(NativeTimestamp value)
+    {
+        var code = _isFilter
+            ? NativeMethods.FilterTimestamp(_handle, _property, value)
+            : NativeMethods.BatchSetTimestamp(_handle, _property, value);
+        NativeCall.ThrowIfErrorCode(code);
+    }
+
+    /// <summary>Sets text or bytes.</summary>
+    internal void SetText(ReadOnlySpan<byte> value)
+    {
+        fixed (byte* ptr = value)
+        {
+            var text = NativeText.FromBytes(ptr, value.Length);
+            var code = _isFilter
+                ? NativeMethods.FilterText(_handle, _property, text)
+                : NativeMethods.BatchSetText(_handle, _property, text);
+            NativeCall.ThrowIfErrorCode(code);
+        }
+    }
+
+    internal void SetHash(in NativeHash value)
+    {
+        var code = _isFilter
+            ? NativeMethods.FilterHash(_handle, _property, in value)
+            : NativeMethods.BatchSetHash(_handle, _property, in value);
+        NativeCall.ThrowIfErrorCode(code);
+    }
+
+    internal void SetFingerprint(ReadOnlySpan<byte> value)
+    {
+        fixed (byte* ptr = value)
+        {
+            var text = NativeText.FromBytes(ptr, value.Length);
+            var code = _isFilter
+                ? NativeMethods.FilterFingerprint(_handle, _property, text)
+                : NativeMethods.BatchSetFingerprint(_handle, _property, text);
+            NativeCall.ThrowIfErrorCode(code);
+        }
+    }
+
+    internal void SetFile(FileContent value)
+    {
+        var folder = NativeCall.ToUtf8Bytes(value.Folder?.Name);
+        var path = NativeCall.ToUtf8Bytes(value.Path);
+        fixed (byte* folderPtr = folder)
+        {
+            fixed (byte* pathPtr = path)
+            {
+                var modifiedAt = PropertyCodec.ToUnixTicks(value.ModifiedAt);
+                var file = new NativeFile
+                {
+                    Size = value.Size,
+                    ModifiedAt = new NativeTimestamp(modifiedAt),
+                    Hash = value.Hash.ToNative(),
+                };
+                var folderText = NativeText.FromBytes(folderPtr, folder.Length);
+                var pathText = NativeText.FromBytes(pathPtr, path.Length);
+                var data = new NativeFileData(Folder: folderText, Path: pathText, File: file);
+                SetFile(in data);
+            }
+        }
+    }
+
+    internal void SetFile(in NativeFileData value)
+    {
+        if (_isFilter)
+        {
+            throw new ArgumentException("A file property can only be compared by hash.");
+        }
+        var file = value.File;
+        var code = NativeMethods.BatchSetFile(
+            _handle,
+            _property,
+            folder: value.Folder,
+            path: value.Path,
+            in file);
+        NativeCall.ThrowIfErrorCode(code);
+    }
+}
