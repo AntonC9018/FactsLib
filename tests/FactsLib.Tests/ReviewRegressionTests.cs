@@ -449,13 +449,29 @@ public sealed class ReviewRegressionTests
     public async Task PropertyChangedToGuid_ThrowsValueDoesNotFitException() =>
         await AssertDoesNotFit<byte[], Guid>([1, 2, 3]);
 
+    [Fact]
+    public async Task GuidIsStoredInTheByteOrderOfItsText()
+    {
+        var guid = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
+        var expected = Convert.FromHexString("00112233445566778899AABBCCDDEEFF");
+        var bytes = await StoreAndReadAs<Guid, byte[]>(guid);
+        Assert.Equal(expected, bytes);
+        var read = await StoreAndReadAs<byte[], Guid>(expected);
+        Assert.Equal(guid, read);
+    }
+
     // Only another host of the engine can store such a timestamp.
     [Fact]
     public void TimestampOutOfRange_ThrowsValueDoesNotFitException() =>
         Assert.Throws<ValueDoesNotFitException>(() => PropertyCodec.FromUnixTicks(long.MaxValue));
 
-    /// <summary>Stores a value, then reads it back with another C# type for the same property.</summary>
     private static async Task AssertDoesNotFit<TStored, TRead>(TStored value)
+        where TStored : notnull
+        where TRead : notnull =>
+        await Assert.ThrowsAsync<ValueDoesNotFitException>(() => StoreAndReadAs<TStored, TRead>(value));
+
+    /// <summary>Stores a value, then reads it back with another C# type for the same property.</summary>
+    private static async Task<TRead> StoreAndReadAs<TStored, TRead>(TStored value)
         where TStored : notnull
         where TRead : notnull
     {
@@ -492,13 +508,12 @@ public sealed class ReviewRegressionTests
         await using var reopened = await after.Open(connection, Ct);
         await reopened.Migrate(Ct);
         await using var reopenedPart = await reopened.OpenPartition(afterYears, new TestYear(2026), openOpts, Ct);
-        await Assert.ThrowsAsync<ValueDoesNotFitException>(async () =>
+        var values = new List<TRead>();
+        await foreach (var row in reopenedPart.QueryAllCurrent(afterKind, Ct))
         {
-            await foreach (var row in reopenedPart.QueryAllCurrent(afterKind, Ct))
-            {
-                _ = row.GetValue(read);
-            }
-        });
+            values.Add(row.GetValue(read));
+        }
+        return Assert.Single(values);
     }
 
     [Fact]
