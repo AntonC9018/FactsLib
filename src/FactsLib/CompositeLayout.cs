@@ -19,7 +19,8 @@ internal static class CompositeLayout
         RowLocation locA,
         ReadOnlySpan<PropertySchema> leavesA,
         RowLocation locB,
-        ReadOnlySpan<PropertySchema> leavesB)
+        ReadOnlySpan<PropertySchema> leavesB,
+        bool checkNames = false)
     {
         if (leavesA.Length != leavesB.Length)
         {
@@ -31,6 +32,10 @@ internal static class CompositeLayout
             var leafA = leavesA[i];
             var leafB = leavesB[i];
             if (leafA.ClrType != leafB.ClrType)
+            {
+                return false;
+            }
+            if (checkNames && leafA.Name != leafB.Name)
             {
                 return false;
             }
@@ -57,9 +62,18 @@ internal static class CompositeLayout
         var count = 0;
         foreach (var member in layout.Members)
         {
-            count += PropertyCodec.Find(member.Type) is null
-                ? CountLeaves(Nullable.GetUnderlyingType(member.Type) ?? member.Type, nesting)
-                : 1;
+            if (PropertyCodec.Find(member.Type) is not null)
+            {
+                count += 1;
+                continue;
+            }
+            var nested = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
+            if (!TypeMemberLayout.IsNestedCompositeCandidate(nested))
+            {
+                var message = $"Member '{member.Member.Name}' on '{type.FullName}' has unsupported property type '{nested.FullName}'.";
+                throw new ArgumentException(message);
+            }
+            count += CountLeaves(nested, nesting);
         }
         nesting.Leave(type);
         return count;

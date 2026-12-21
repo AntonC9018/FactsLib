@@ -208,7 +208,7 @@ public sealed class ChangeSet : IDisposable
                     {
                         using var cancel = NativeCancelScope.Create(ct);
                         var code = NativeMethods.ChangeSetSave(handle, cancel.Handle, out var counts, out var error);
-                        NativeCall.ThrowIfError(code, in error);
+                        NativeCall.ThrowIfError(code, in error, ct);
                         return new ChangeCounts(
                             Added: checked((int) counts.Added),
                             Changed: checked((int) counts.Changed),
@@ -379,27 +379,32 @@ public sealed class ChangeSet : IDisposable
     private void AddObjects<TFact>(IEnumerable<TFact> facts) where TFact : notnull
     {
         var kind = _schema.RequireKindByType(typeof(TFact));
+        var target = new BatchRowTarget(_batch, kind);
         foreach (var fact in facts)
         {
-            AddObject(kind, fact);
+            AddObject(kind, fact, target);
         }
     }
 
     private void AddObjects<TFact>(ReadOnlySpan<TFact> facts) where TFact : notnull
     {
         var kind = _schema.RequireKindByType(typeof(TFact));
+        var target = new BatchRowTarget(_batch, kind);
         foreach (var fact in facts)
         {
-            AddObject(kind, fact);
+            AddObject(kind, fact, target);
         }
     }
 
-    private void AddObject<TFact>(KindSchema kind, TFact fact) where TFact : notnull
+    private void AddObject<TFact>(KindSchema kind, TFact fact) where TFact : notnull =>
+        AddObject(kind, fact, new BatchRowTarget(_batch, kind));
+
+    private void AddObject<TFact>(KindSchema kind, TFact fact, BatchRowTarget target) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(fact);
         var code = NativeMethods.BatchAdd(_batch, kind.NativeId, out var error);
         NativeCall.ThrowIfError(code, in error);
-        kind.WriteObject(fact, new BatchRowTarget(_batch, kind));
+        kind.WriteObject(fact, target);
     }
 
     private void AddFacts<TFact>(IEnumerable<TFact> facts) where TFact : struct, IBufferedFact
@@ -447,21 +452,15 @@ public sealed class ChangeSet : IDisposable
         {
             throw new ArgumentNullException(nameof(key));
         }
-        if (key is IRetractableKey retractable)
-        {
-            retractable.WriteToBatch(_schema, _batch);
-            return;
-        }
-        var message = $"Key type '{typeof(TKey).FullName}' is not supported.";
-        throw new ArgumentException(message);
+        key.WriteToBatch(_schema, _batch);
     }
 
     private unsafe void Commit(Operation operation, string? note, uint rescanKindId = 0)
     {
-        var noteBytes = NativeCall.ToUtf8Bytes(note);
-        fixed (byte* ptr = noteBytes)
+        using var utf8 = new Utf8Text(note ?? string.Empty, stackalloc byte[Utf8Text.ScratchSize]);
+        fixed (byte* ptr = utf8.Bytes)
         {
-            var noteText = NativeText.FromBytes(ptr, noteBytes.Length);
+            var noteText = NativeText.FromBytes(ptr, utf8.Bytes.Length);
             FactsErrorCode code;
             NativeError error;
             switch (operation)

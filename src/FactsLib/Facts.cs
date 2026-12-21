@@ -88,6 +88,13 @@ internal sealed class FactRowBuffer : IShapeTarget
         }
     }
 
+    internal FactRowBuffer Clone()
+    {
+        var copy = new FactRowBuffer(_kind, _keyOnly);
+        Array.Copy(sourceArray: _values, destinationArray: copy._values, length: _values.Length);
+        return copy;
+    }
+
     internal KeyData SnapshotKey()
     {
         var keyIndices = _kind.KeyPropertyIndices;
@@ -199,11 +206,6 @@ internal sealed class BatchRowTarget : IShapeTarget
 
     private PropertySink SinkFor(int propertyIndex) =>
         PropertySink.ForBatch(_batch, _kind.Properties[propertyIndex].NativeId);
-}
-
-internal interface IRetractableKey
-{
-    void WriteToBatch(SchemaModel schema, nint batch);
 }
 
 /// <summary>A fact whose values are in a buffer.</summary>
@@ -464,14 +466,14 @@ public readonly struct Fact<TFact> : IBufferedFact where TFact : notnull
 /// <summary>A fact key. Only the library can implement this interface.</summary>
 public interface IFactKey
 {
-    internal void Write();
+    internal void WriteToBatch(SchemaModel schema, nint batch);
 }
 
 /// <summary>A key identifying a fact of kind <typeparamref name="TFact" />.</summary>
 public interface IFactKey<TFact> : IFactKey where TFact : notnull;
 
 /// <summary>A strongly typed fact key holding its key value.</summary>
-public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>, IRetractableKey
+public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>
     where TFact : notnull where TKey : notnull
 {
     private readonly KeyShape<TKey>? _shape;
@@ -485,11 +487,7 @@ public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>, IRetractableKey
     /// <summary>The key value.</summary>
     public TKey Value { get; }
 
-    void IFactKey.Write()
-    {
-    }
-
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch)
+    void IFactKey.WriteToBatch(SchemaModel schema, nint batch)
     {
         var shape = RequireShape();
         var kind = schema.RequireKindByType(typeof(TFact));
@@ -526,7 +524,7 @@ public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>, IRetractableKey
 }
 
 /// <summary>A snapshotted key identifying a fact of kind <typeparamref name="TFact" />.</summary>
-public readonly struct FactKey<TFact> : IFactKey<TFact>, IRetractableKey where TFact : notnull
+public readonly struct FactKey<TFact> : IFactKey<TFact> where TFact : notnull
 {
     private readonly KeyData? _data;
 
@@ -535,11 +533,7 @@ public readonly struct FactKey<TFact> : IFactKey<TFact>, IRetractableKey where T
         _data = data;
     }
 
-    void IFactKey.Write()
-    {
-    }
-
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch)
+    void IFactKey.WriteToBatch(SchemaModel schema, nint batch)
     {
         if (_data is null)
         {
@@ -554,7 +548,7 @@ public readonly struct FactKey<TFact> : IFactKey<TFact>, IRetractableKey where T
 }
 
 /// <summary>A snapshotted untyped fact key.</summary>
-public readonly struct FactKey : IFactKey, IRetractableKey
+public readonly struct FactKey : IFactKey
 {
     private readonly KeyData? _data;
 
@@ -576,11 +570,7 @@ public readonly struct FactKey : IFactKey, IRetractableKey
         }
     }
 
-    void IFactKey.Write()
-    {
-    }
-
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch)
+    void IFactKey.WriteToBatch(SchemaModel schema, nint batch)
     {
         if (_data is null)
         {
@@ -591,7 +581,7 @@ public readonly struct FactKey : IFactKey, IRetractableKey
 }
 
 /// <summary>Builds a key for an untyped fact kind. Key properties are never optional.</summary>
-public sealed class FactKeyBuilder : IFactKey, IRetractableKey
+public sealed class FactKeyBuilder : IFactKey
 {
     internal readonly FactRowBuffer Buffer;
 
@@ -635,11 +625,7 @@ public sealed class FactKeyBuilder : IFactKey, IRetractableKey
         return this;
     }
 
-    void IFactKey.Write()
-    {
-    }
-
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
+    void IFactKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
 
     /// <summary>Snapshots the builder into an untyped <see cref="FactKey" />.</summary>
     public static implicit operator FactKey(FactKeyBuilder key) =>
@@ -647,7 +633,7 @@ public sealed class FactKeyBuilder : IFactKey, IRetractableKey
 }
 
 /// <summary>Builds a key for a fact kind bound to <typeparamref name="TFact" />.</summary>
-public sealed class FactKeyBuilder<TFact> : IFactKey<TFact>, IRetractableKey where TFact : notnull
+public sealed class FactKeyBuilder<TFact> : IFactKey<TFact> where TFact : notnull
 {
     internal readonly FactRowBuffer Buffer;
 
@@ -691,11 +677,7 @@ public sealed class FactKeyBuilder<TFact> : IFactKey<TFact>, IRetractableKey whe
         return this;
     }
 
-    void IFactKey.Write()
-    {
-    }
-
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
+    void IFactKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
 
     /// <summary>Snapshots the builder into a typed <see cref="FactKey{TFact}" />.</summary>
     public static implicit operator FactKey<TFact>(FactKeyBuilder<TFact> key) =>

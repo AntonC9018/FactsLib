@@ -59,6 +59,10 @@ public sealed class FactsBuilder
     public PartitionKey<TKey> PartitionKey<TKey>() where TKey : notnull
     {
         EnsureNotOpened();
+        if (typeof(TKey) == typeof(FileContent))
+        {
+            throw new ArgumentException("FileContent cannot be used as a partition key.");
+        }
         if (_schema.PartitionKey is { } existing)
         {
             if (existing.ClrType == typeof(TKey))
@@ -139,9 +143,33 @@ public sealed class FactsBuilder
                 message: "Unsupported SQLite open mode.",
                 paramName: nameof(connectionString)),
         };
+        if (csb.Cache != SqliteCacheMode.Default)
+        {
+            throw new ArgumentException(
+                message: "Cache mode is not supported by FactsEngine.",
+                paramName: nameof(connectionString));
+        }
+        if (csb.ForeignKeys == false)
+        {
+            throw new ArgumentException(
+                message: "Foreign Keys=False is not supported by FactsEngine.",
+                paramName: nameof(connectionString));
+        }
+        if (csb.RecursiveTriggers)
+        {
+            throw new ArgumentException(
+                message: "Recursive Triggers=True is not supported by FactsEngine.",
+                paramName: nameof(connectionString));
+        }
+        var timeoutMs = (long) csb.DefaultTimeout * 1000L;
+        if (csb.DefaultTimeout < 0 || timeoutMs > uint.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(connectionString),
+                message: "Default Timeout is out of range for FactsEngine.");
+        }
         var password = csb.Password ?? string.Empty;
-        var timeoutSeconds = Math.Max(val1: 0, val2: csb.DefaultTimeout);
-        var busyTimeoutMs = checked((uint) timeoutSeconds * 1000u);
+        var busyTimeoutMs = (uint) timeoutMs;
 
         _opened = true;
         _schema.Freeze();
@@ -208,7 +236,11 @@ public sealed class FactsBuilder
                     var kindCode = NativeMethods.SchemaAddKind(nativeSchema, kindText, out kindId, out error);
                     NativeCall.ThrowIfError(kindCode, in error);
                 }
-                kind.NativeId = kindId;
+                if (kindId != kind.NativeId)
+                {
+                    var message = $"Native kind id {kindId} does not match declared index {kind.NativeId}.";
+                    throw new EngineBugException(message);
+                }
 
                 AddNativeProperties(nativeSchema, kindId, kind);
             }
@@ -259,7 +291,11 @@ public sealed class FactsBuilder
                     property: out var propId,
                     error: out var error);
                 NativeCall.ThrowIfError(code, in error);
-                prop.NativeId = propId;
+                if (propId != prop.NativeId)
+                {
+                    var message = $"Native property id {propId} does not match declared index {prop.NativeId}.";
+                    throw new EngineBugException(message);
+                }
             }
         }
     }
@@ -603,7 +639,9 @@ internal sealed class SchemaModel
     private readonly List<KindSchema> _kinds = [];
     private readonly Dictionary<string, KindSchema> _kindsByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Type, KindSchema> _kindsByType = [];
-    private bool _frozen;
+    private readonly Lock _finalizeGate = new();
+    private volatile bool _frozen;
+    private bool _finalized;
 
     internal IReadOnlyList<InputFolder> InputFolders => _inputFolders;
     internal IReadOnlyList<KindSchema> Kinds => _kinds;
@@ -657,6 +695,7 @@ internal sealed class SchemaModel
         ThrowIfFrozen();
         var pk = new KindSchema(
             ownerSchema: this,
+            nativeId: NativeMethods.PartitionKeyKind,
             name: "<partition_key>",
             clrType: clrType,
             shape: shape,
@@ -695,6 +734,7 @@ internal sealed class SchemaModel
         }
         var kind = new KindSchema(
             ownerSchema: this,
+            nativeId: (uint) _kinds.Count,
             name: name,
             clrType: clrType,
             shape: shape,
@@ -739,9 +779,17 @@ internal sealed class SchemaModel
 
     internal void FinalizeAndValidate()
     {
-        foreach (var kind in _kinds)
+        lock (_finalizeGate)
         {
-            kind.FinalizeAndValidate();
+            if (_finalized)
+            {
+                return;
+            }
+            foreach (var kind in _kinds)
+            {
+                kind.FinalizeAndValidate();
+            }
+            _finalized = true;
         }
     }
 }
@@ -755,12 +803,14 @@ internal sealed class KindSchema
 
     internal KindSchema(
         SchemaModel ownerSchema,
+        uint nativeId,
         string name,
         Type? clrType,
         object? shape,
         bool isPartitionKey)
     {
         OwnerSchema = ownerSchema;
+        NativeId = nativeId;
         Name = name;
         ClrType = clrType;
         Shape = shape;
@@ -772,7 +822,7 @@ internal sealed class KindSchema
     internal Type? ClrType { get; }
     internal object? Shape { get; }
     internal bool IsPartitionKey { get; }
-    internal uint NativeId { get; set; }
+    internal uint NativeId { get; }
     internal IReadOnlyList<PropertySchema> Properties => _properties;
     internal int[] KeyPropertyIndices => _keyPropertyIndices;
 
@@ -839,7 +889,8 @@ internal sealed class KindSchema
     {
         foreach (var property in declared.Properties)
         {
-            AddProperty(property.Name, property.ClrType, property.Codec, property.Flags);
+            var added = AddProperty(property.Name, property.ClrType, property.Codec, property.Flags);
+            added.IsClrMapped = true;
         }
     }
 
@@ -933,12 +984,13 @@ internal sealed class PropertySchema
 
     internal KindSchema Kind { get; }
     internal int Index { get; }
-    internal uint NativeId { get; set; }
+    internal uint NativeId { get; }
     internal string Name { get; }
     internal Type ClrType { get; }
     internal PropertyCodec Codec { get; }
     internal PropertyDescriptor Descriptor => Codec.Descriptor;
     internal FactsPropertyFlags Flags { get; }
+    internal bool IsClrMapped { get; set; }
     /// <summary>Checks the property of a property id, which is <c>null</c> if the id is not initialized.</summary>
     internal static PropertySchema Require(PropertySchema? property)
     {

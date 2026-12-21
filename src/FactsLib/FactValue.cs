@@ -1,4 +1,3 @@
-using System.Text;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -48,9 +47,8 @@ internal readonly struct FactValue
 
     internal static FactValue FromText(ReadOnlySpan<char> text)
     {
-        var utf8 = new byte[Encoding.UTF8.GetByteCount(text)];
-        Encoding.UTF8.GetBytes(text, utf8);
-        return new FactValue(FactValueKind.Text, bytes: utf8);
+        using var utf8 = new Utf8Text(text, stackalloc byte[Utf8Text.ScratchSize]);
+        return new FactValue(FactValueKind.Text, bytes: utf8.Bytes.ToArray());
     }
 
     /// <summary>Copies UTF-8 text or bytes.</summary>

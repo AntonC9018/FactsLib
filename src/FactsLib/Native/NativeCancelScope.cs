@@ -27,7 +27,7 @@ internal readonly struct NativeCancelScope : IDisposable
 
         try
         {
-            var registration = ct.Register(
+            var registration = ct.UnsafeRegister(
                 static state =>
                 {
                     var cancel = (NativeCancel) state!;
@@ -57,8 +57,15 @@ internal readonly struct NativeCancelScope : IDisposable
 
 internal static class NativeCall
 {
-    internal static void ThrowIfError(FactsErrorCode code, in NativeError error)
+    internal static void ThrowIfError(FactsErrorCode code, in NativeError error) =>
+        ThrowIfError(code, in error, CancellationToken.None);
+
+    internal static void ThrowIfError(FactsErrorCode code, in NativeError error, CancellationToken ct)
     {
+        if (code == FactsErrorCode.Cancelled)
+        {
+            throw new OperationCanceledException(error.FormatMessage(), ct);
+        }
         if (code != FactsErrorCode.Ok)
         {
             throw error.ToException(code);
@@ -96,6 +103,9 @@ internal static class NativeCall
         };
     }
 
-    internal static byte[] ToUtf8Bytes(string? value) =>
-        string.IsNullOrEmpty(value) ? [] : System.Text.Encoding.UTF8.GetBytes(value);
+    internal static byte[] ToUtf8Bytes(string? value)
+    {
+        using var utf8 = new Utf8Text(value, stackalloc byte[Utf8Text.ScratchSize]);
+        return utf8.Bytes.ToArray();
+    }
 }

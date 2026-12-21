@@ -83,7 +83,7 @@ internal struct NativeError
         return Encoding.UTF8.GetString(detail[..checked((int) DetailLength)]);
     }
 
-    private readonly string FormatMessage()
+    internal readonly string FormatMessage()
     {
         var message = Message.ToString();
         if (DetailLength == 0)

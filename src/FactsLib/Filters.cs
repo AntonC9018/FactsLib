@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -331,6 +332,8 @@ internal static class FilterCompiler
 
     private static void EmitNode(nint filter, FilterNode node)
     {
+        // The engine refuses a filter this deep, but overflowing the stack would end the process first.
+        RuntimeHelpers.EnsureSufficientExecutionStack();
         switch (node)
         {
             case MissingFilterNode missing:
@@ -522,6 +525,27 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
+    private static bool IsFactsGetValueMethod(MethodCallExpression call)
+    {
+        if (call.Object is not null || call.Method.Name != "GetValue" || call.Arguments.Count != 2)
+        {
+            return false;
+        }
+        var declaring = call.Method.DeclaringType;
+        if (declaring == typeof(Facts)
+            || declaring == typeof(OptionalStructFacts)
+            || declaring == typeof(OptionalClassFacts))
+        {
+            return true;
+        }
+        var outer = declaring?.DeclaringType;
+        if (outer == typeof(OptionalStructFacts) || outer == typeof(OptionalClassFacts))
+        {
+            return true;
+        }
+        return false;
+    }
+
     private static bool TryResolveProperty(
         Expression expr,
         ParameterExpression param,
@@ -538,15 +562,14 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (unwrapped is MethodCallExpression call && call.Method.Name == "GetValue")
+        if (unwrapped is MethodCallExpression call && IsFactsGetValueMethod(call))
         {
-            if (call.Arguments.Count == 2)
+            var arg0 = UnwrapConvert(call.Arguments[0], comparingToNull: false);
+            if (arg0 == param
+                && !ContainsParameter(call.Arguments[1], param)
+                && TryExtractPropertyId(call.Arguments[1], kind, out property))
             {
-                var arg0 = UnwrapConvert(call.Arguments[0], comparingToNull: false);
-                if (arg0 == param && TryExtractPropertyId(call.Arguments[1], kind, out property))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -564,7 +587,7 @@ internal static class LambdaFilterCompiler
 
         parts.Reverse();
         var fullName = string.Join(separator: '.', values: parts);
-        if (kind.TryGetProperty(fullName, out property))
+        if (kind.TryGetProperty(fullName, out property) && property.IsClrMapped)
         {
             return true;
         }
@@ -575,13 +598,12 @@ internal static class LambdaFilterCompiler
             if (parts[^1] == "Hash")
             {
                 var fileName = string.Join(separator: '.', values: fileNameParts);
-                if (kind.TryGetProperty(fileName, out property))
+                if (kind.TryGetProperty(fileName, out property)
+                    && property.IsClrMapped
+                    && property.Descriptor.Type == FactsType.File)
                 {
-                    if (property.Descriptor.Type == FactsType.File)
-                    {
-                        isFileHash = true;
-                        return true;
-                    }
+                    isFileHash = true;
+                    return true;
                 }
             }
         }
@@ -764,7 +786,12 @@ internal static class LambdaFilterCompiler
             var inner = Evaluate(convert.Operand);
             if (inner is null)
             {
-                return null;
+                if (!convert.Type.IsValueType || Nullable.GetUnderlyingType(convert.Type) is not null)
+                {
+                    return null;
+                }
+                var convertedNull = EvaluateCompiled(expr);
+                return convertedNull;
             }
             if (convert.Method is null)
             {
@@ -773,19 +800,18 @@ internal static class LambdaFilterCompiler
                 {
                     return inner;
                 }
-                if (target.IsEnum && inner is IConvertible)
+                if (target.IsEnum && Enum.GetUnderlyingType(target) == inner.GetType())
                 {
                     return Enum.ToObject(target, inner);
                 }
-                if (inner is IConvertible)
+                var innerType = inner.GetType();
+                if (innerType.IsEnum && Enum.GetUnderlyingType(innerType) == target)
                 {
                     return Convert.ChangeType(inner, target, CultureInfo.InvariantCulture);
                 }
             }
-            var convertLambda = Expression.Lambda(expr)
-                .Compile();
-            var converted = convertLambda.DynamicInvoke();
-            return converted;
+            var convertedValue = EvaluateCompiled(expr);
+            return convertedValue;
         }
         if (expr is MemberExpression member)
         {
@@ -803,9 +829,16 @@ internal static class LambdaFilterCompiler
                 }
             }
         }
-        var compiled = Expression.Lambda(expr).Compile();
-        var evaluated = compiled.DynamicInvoke();
+        var evaluated = EvaluateCompiled(expr);
         return evaluated;
+    }
+
+    private static object? EvaluateCompiled(Expression expr)
+    {
+        var boxed = Expression.Convert(expr, typeof(object));
+        var compiled = Expression.Lambda<Func<object?>>(boxed)
+            .Compile();
+        return compiled();
     }
 
     private sealed class ParameterFinder(ParameterExpression target) : ExpressionVisitor
@@ -832,11 +865,10 @@ internal static class LambdaFilterCompiler
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
-            if (node.Method.Name == "GetValue"
-                && node.Arguments.Count == 2)
+            if (IsFactsGetValueMethod(node))
             {
                 var receiver = UnwrapConvert(node.Arguments[0], comparingToNull: false);
-                var isMatch = receiver == factParam;
+                var isMatch = receiver == factParam && !ContainsParameter(node.Arguments[1], factParam);
                 if (isMatch && TryExtractPropertyId(node.Arguments[1], kind, out _))
                 {
                     var propType = node.Arguments[1].Type;

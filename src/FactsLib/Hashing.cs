@@ -123,12 +123,13 @@ public static class Hash
         Stream bytes,
         CancellationToken ct)
     {
-        NativeCall.ThrowIfError(
-            NativeMethods.HasherCreate(out var hasher, out var error),
-            in error);
         var buffer = ArrayPool<byte>.Shared.Rent(StreamChunkSize);
+        NativeHasher hasher = default;
         try
         {
+            NativeCall.ThrowIfError(
+                NativeMethods.HasherCreate(out hasher, out var error),
+                in error);
             UpdateHasher(hasher, prefix.Span);
             while (true)
             {
@@ -148,7 +149,10 @@ public static class Hash
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
-            _ = NativeMethods.HasherClose(hasher, out _);
+            if (hasher.Id != 0)
+            {
+                _ = NativeMethods.HasherClose(hasher, out _);
+            }
         }
     }
 

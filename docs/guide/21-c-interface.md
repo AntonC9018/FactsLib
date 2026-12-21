@@ -92,8 +92,8 @@ buffer, cannot be detected.
 ## Opening from C#
 
 `Open` takes an ordinary `Microsoft.Data.Sqlite` connection string. C# passes the path, password,
-open mode and timeout on as separate values. A setting the engine cannot follow, such as an
-in-memory database, is an error.
+open mode and timeout on as separate values. A setting the engine cannot follow is an error: an
+in-memory database, a cache mode, foreign keys turned off, or recursive triggers.
 
 Databases with a password are not supported yet
 ([#93](https://github.com/AntonC9018/FactsLib/issues/93)). Until then, a password is an error. It

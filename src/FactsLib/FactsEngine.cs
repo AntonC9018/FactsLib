@@ -115,7 +115,7 @@ public sealed class FactsEngine : IAsyncDisposable
             throw new ArgumentException(message: "PartitionKeyBuilder does not belong to this engine.", paramName: nameof(key));
         }
 
-        return await OpenPartitionCore(engineHandle, key.Buffer, options, ct)
+        return await OpenPartitionCore(engineHandle, key.Buffer.Clone(), options, ct)
             .ConfigureAwait(false);
     }
 
@@ -129,6 +129,11 @@ public sealed class FactsEngine : IAsyncDisposable
         foreach (var (folder, path) in options.InputFolders)
         {
             Schema.EnsureInputFolderOwned(folder, nameof(options));
+            if (string.IsNullOrEmpty(path))
+            {
+                var message = $"Input folder '{folder.Name}' path must not be null or empty.";
+                throw new ArgumentException(message: message, paramName: nameof(options));
+            }
             folderPaths[folder.Index] = path;
         }
 
@@ -342,8 +347,17 @@ public sealed class Partition : IAsyncDisposable
                     cancel.Handle,
                     file: out var file,
                     error: out var error);
-                NativeCall.ThrowIfError(code, in error);
-                var modifiedAt = PropertyCodec.FromUnixTicks(file.ModifiedAt.Ticks);
+                NativeCall.ThrowIfError(code, in error, ct);
+                DateTimeOffset modifiedAt;
+                try
+                {
+                    modifiedAt = PropertyCodec.FromUnixTicks(file.ModifiedAt.Ticks);
+                }
+                catch (DamagedDataException ex)
+                {
+                    var message = $"Input file modification time is out of range for DateTimeOffset: {ex.Message}";
+                    throw new InputFileException(message: message, path: path);
+                }
                 var hash = new Hash<byte[]>(in file.Hash);
                 return new FileContent(folder, path, file.Size, modifiedAt, hash);
             }
@@ -408,6 +422,7 @@ public sealed class Partition : IAsyncDisposable
             var rowCount = page.GetRowCount();
             for (uint row = 0; row < rowCount; row++)
             {
+                ct.ThrowIfCancellationRequested();
                 page.CheckAlive();
                 var accessor = new Accessor<TFact>(page, row: row, property: 0, AccessorKind.Fact);
                 if (residual is null || residual(accessor))
@@ -429,6 +444,7 @@ public sealed class Partition : IAsyncDisposable
             var rowCount = page.GetRowCount();
             for (uint row = 0; row < rowCount; row++)
             {
+                ct.ThrowIfCancellationRequested();
                 page.CheckAlive();
                 yield return new Accessor(page, row);
             }
@@ -444,7 +460,10 @@ public sealed class Partition : IAsyncDisposable
         var engineHandle = _engine.RequireHandle();
         ct.ThrowIfCancellationRequested();
 
-        var nativeQuery = OpenQuery(engineHandle, partitionHandle, kind, filterNode);
+        var nativeQuery = await Task.Run(
+                () => OpenQuery(engineHandle, partitionHandle, kind, filterNode),
+                ct)
+            .ConfigureAwait(false);
         try
         {
             while (true)
@@ -462,7 +481,8 @@ public sealed class Partition : IAsyncDisposable
         }
         finally
         {
-            _ = NativeMethods.QueryClose(nativeQuery, out _);
+            await Task.Run(() => _ = NativeMethods.QueryClose(nativeQuery, out _))
+                .ConfigureAwait(false);
         }
     }
 
@@ -507,7 +527,7 @@ public sealed class Partition : IAsyncDisposable
             cancel.Handle,
             out var data,
             out var error);
-        NativeCall.ThrowIfError(code, in error);
+        NativeCall.ThrowIfError(code, in error, ct);
         if (data == 0)
         {
             return null;

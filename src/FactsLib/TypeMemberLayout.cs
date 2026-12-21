@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -123,12 +124,19 @@ internal static class TypeMemberLayout
                 {
                     continue;
                 }
-                if (getter.GetBaseDefinition() != getter && members.ContainsKey(prop.Name))
-                {
-                    continue;
-                }
                 var setter = prop.GetSetMethod(nonPublic: true);
                 var isSettable = setter is not null && IsPublicOrInternal(setter);
+                var isOverride = getter.GetBaseDefinition() != getter;
+                if (isOverride && members.TryGetValue(prop.Name, out var existing))
+                {
+                    members[prop.Name] = new AccessibleMember(
+                        existing.Name,
+                        prop.PropertyType,
+                        IsSettable: existing.IsSettable || isSettable,
+                        Property: prop,
+                        Field: null);
+                    continue;
+                }
                 members[prop.Name] = new AccessibleMember(
                     prop.Name,
                     prop.PropertyType,
@@ -223,9 +231,16 @@ internal static class TypeMemberLayout
         {
             return false;
         }
-        if (parameter.ParameterType.IsByRef && !parameter.IsIn)
+        if (parameter.ParameterType.IsByRef)
         {
-            return false;
+            if (!parameter.IsIn)
+            {
+                return false;
+            }
+            if (parameter.IsDefined(typeof(RequiresLocationAttribute), inherit: false))
+            {
+                return false;
+            }
         }
         var paramType = parameter.ParameterType.IsByRef
             ? parameter.ParameterType.GetElementType()!
@@ -301,6 +316,44 @@ internal static class TypeMemberLayout
 
     private static bool IsPublicOrInternal(MethodBase method) =>
         method.IsPublic || method.IsAssembly;
+
+    internal static bool IsNestedCompositeCandidate(Type type)
+    {
+        var nonNull = Nullable.GetUnderlyingType(type) ?? type;
+        if (nonNull.IsPrimitive || nonNull.IsEnum || nonNull.IsArray)
+        {
+            return false;
+        }
+        if (nonNull.IsPointer || nonNull.IsByRef || nonNull.IsByRefLike)
+        {
+            return false;
+        }
+        if (nonNull.IsAbstract || nonNull.IsInterface || nonNull.ContainsGenericParameters)
+        {
+            return false;
+        }
+        if (PropertyCodec.Find(nonNull) is not null)
+        {
+            return false;
+        }
+        if (typeof(ITuple).IsAssignableFrom(nonNull) || typeof(IEnumerable).IsAssignableFrom(nonNull))
+        {
+            return false;
+        }
+        if (nonNull.Assembly == typeof(FactsEngine).Assembly)
+        {
+            return false;
+        }
+        if (nonNull.Namespace is "System" || nonNull.Namespace?.StartsWith("System.", StringComparison.Ordinal) == true)
+        {
+            return false;
+        }
+        if (nonNull.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+        {
+            return false;
+        }
+        return true;
+    }
 
     private static bool IsPublicOrInternal(FieldInfo field) =>
         field.IsPublic || field.IsAssembly;

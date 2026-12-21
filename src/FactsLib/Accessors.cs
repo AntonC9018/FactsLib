@@ -332,14 +332,19 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             var equal = codec.CellsEqual(left: in left, right: in right);
             return equal;
         }
-        var leafCount = CompositeLayout.GetLeafCount(typeof(T));
         var locA = RequireAlive();
         var locB = other.RequireAlive();
+        var leavesA = GetCompositeLeaves(locA);
+        var leavesB = other.GetCompositeLeaves(locB);
+        var checkNames = _kind == AccessorKind.Fact
+            && other._kind == AccessorKind.Fact
+            && !ReferenceEquals(objA: locA.Kind, objB: locB.Kind);
         var sameLeaves = CompositeLayout.LeavesEqual(
             locA: locA,
-            leavesA: locA.Kind.GetPropertyRange(_property, leafCount),
+            leavesA: leavesA,
             locB: locB,
-            leavesB: locB.Kind.GetPropertyRange(other._property, leafCount));
+            leavesB: leavesB,
+            checkNames: checkNames);
         return sameLeaves;
     }
 
@@ -357,10 +362,19 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             return hash.ToHashCode();
         }
         var loc = RequireAlive();
-        var leafCount = CompositeLayout.GetLeafCount(typeof(T));
-        var leaves = loc.Kind.GetPropertyRange(_property, leafCount);
+        var leaves = GetCompositeLeaves(loc);
         CompositeLayout.AddLeafHashes(ref hash, loc, leaves);
         return hash.ToHashCode();
+    }
+
+    private ReadOnlySpan<PropertySchema> GetCompositeLeaves(RowLocation loc)
+    {
+        if (_kind == AccessorKind.Fact)
+        {
+            return loc.Kind.AllProperties;
+        }
+        var leafCount = CompositeLayout.GetLeafCount(typeof(T));
+        return loc.Kind.GetPropertyRange(_property, leafCount);
     }
 
     /// <summary>Compares two accessors by content.</summary>
@@ -411,7 +425,9 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             var formatted = sf.TryFormat(d, out w, f, p);
             return formatted;
         }
-        var s = FormatValue(value);
+        var s = value is IFormattable formattable
+            ? formattable.ToString(f.IsEmpty ? null : f.ToString(), p)
+            : FormatValue(value);
         if (s.AsSpan().TryCopyTo(d))
         {
             w = s.Length;
@@ -444,13 +460,19 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             var formatted = uf.TryFormat(d, out w, f, p);
             return formatted;
         }
-        var s = FormatValue(value);
+        var s = value is IFormattable formattable
+            ? formattable.ToString(f.IsEmpty ? null : f.ToString(), p)
+            : FormatValue(value);
         var status = Utf8.FromUtf16(
             source: s.AsSpan(),
             destination: d,
             charsRead: out _,
             bytesWritten: out w,
             replaceInvalidSequences: false);
+        if (status == OperationStatus.InvalidData)
+        {
+            throw new ArgumentException("Formatted text contains invalid UTF-16 surrogate characters.");
+        }
         var encoded = status == OperationStatus.Done;
         return encoded;
     }

@@ -64,6 +64,11 @@ internal sealed class ByHandFactCodec
         if (member.Leaf is { } leaf)
         {
             var value = row.ReadBoxed(leaf.Property, leaf.Codec);
+            if (value is null && leaf.IsRequiredWithinParent)
+            {
+                var message = $"Required property '{leaf.Property.Name}' is missing.";
+                throw new EngineBugException(message);
+            }
             return value;
         }
         var child = member.Child!;
@@ -133,14 +138,30 @@ internal sealed class ByHandFactCodec
         private MemberPlan BuildMember(LayoutMember member, string prefix, bool parentOptional)
         {
             var path = prefix.Length == 0 ? member.Member.Name : $"{prefix}.{member.Member.Name}";
-            var isOptional = parentOptional || IsNullable(member);
+            var isMemberNullable = IsNullable(member);
+            var isOptional = parentOptional || isMemberNullable;
             if (PropertyCodec.Find(member.Type) is { } codec)
             {
-                var property = FindProperty(path, codec, isOptional);
-                return new MemberPlan(member.Member, isOptional, new Leaf(property, codec), Child: null);
+                var nonNullType = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
+                var property = FindProperty(path, nonNullType, codec, isOptional);
+                return new MemberPlan(
+                    member.Member,
+                    isOptional,
+                    new Leaf(property, codec, IsRequiredWithinParent: !isMemberNullable),
+                    Child: null);
             }
             var type = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
+            if (!TypeMemberLayout.IsNestedCompositeCandidate(type))
+            {
+                var message = $"Member '{path}' on kind '{kind.Name}' has unsupported property type '{type.FullName}'.";
+                throw new ArgumentException(message);
+            }
             var child = BuildNode(type, prefix: path, parentOptional: isOptional);
+            if (child.Members.Length == 0)
+            {
+                var message = $"Member '{path}' on kind '{kind.Name}' has nested type '{type.FullName}' with no supported properties.";
+                throw new ArgumentException(message);
+            }
             return new MemberPlan(member.Member, isOptional, Leaf: null, child);
         }
 
@@ -165,23 +186,24 @@ internal sealed class ByHandFactCodec
         }
 
         /// <summary>If the property is missing, the result must not be used: <see cref="ThrowIfMissing" /> will throw.</summary>
-        private PropertySchema FindProperty(string path, PropertyCodec codec, bool isOptional)
+        private PropertySchema FindProperty(string path, Type nonNullType, PropertyCodec codec, bool isOptional)
         {
             if (!kind.TryGetProperty(path, out var declared))
             {
                 _missing.Add(path);
                 return declared;
             }
-            if (declared.Descriptor != codec.Descriptor || declared.IsOptional != isOptional)
+            if (declared.ClrType != nonNullType || declared.Descriptor != codec.Descriptor || declared.IsOptional != isOptional)
             {
-                var message = $"Property '{path}' on kind '{kind.Name}' does not match CLR member: expected ({codec.Descriptor.Type}, {codec.Descriptor.Keep}, optional={isOptional}), declared ({declared.Descriptor.Type}, {declared.Descriptor.Keep}, optional={declared.IsOptional}).";
+                var message = $"Property '{path}' on kind '{kind.Name}' does not match CLR member: expected ({nonNullType.Name}, {codec.Descriptor.Type}, {codec.Descriptor.Keep}, optional={isOptional}), declared ({declared.ClrType.Name}, {declared.Descriptor.Type}, {declared.Descriptor.Keep}, optional={declared.IsOptional}).";
                 throw new ArgumentException(message);
             }
+            declared.IsClrMapped = true;
             return declared;
         }
     }
 
-    private readonly record struct Leaf(PropertySchema Property, PropertyCodec Codec);
+    private readonly record struct Leaf(PropertySchema Property, PropertyCodec Codec, bool IsRequiredWithinParent);
 
     private sealed record ObjectNode(
         Type Type,

@@ -174,8 +174,12 @@ public static class Parts
 
     /// <summary>Creates a typed fact key.</summary>
     public static FactKey<TFact, TKey> NewKey<TFact, TKey>(TKey key, KeyShape<TKey> shape)
-        where TFact : notnull where TKey : notnull =>
-        new(key, shape);
+        where TFact : notnull where TKey : notnull
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(shape);
+        return new FactKey<TFact, TKey>(key, shape);
+    }
 }
 
 internal sealed record DeclaredProperty(

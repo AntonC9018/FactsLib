@@ -73,11 +73,15 @@ internal readonly unsafe struct PropertySink
 
     internal void SetFile(FileContent value)
     {
-        var folder = NativeCall.ToUtf8Bytes(value.Folder?.Name);
-        var path = NativeCall.ToUtf8Bytes(value.Path);
-        fixed (byte* folderPtr = folder)
+        using var folder = new Utf8Text(
+            value.Folder?.Name ?? string.Empty,
+            stackalloc byte[Utf8Text.ScratchSize]);
+        using var path = new Utf8Text(
+            value.Path,
+            stackalloc byte[Utf8Text.ScratchSize]);
+        fixed (byte* folderPtr = folder.Bytes)
         {
-            fixed (byte* pathPtr = path)
+            fixed (byte* pathPtr = path.Bytes)
             {
                 var modifiedAt = PropertyCodec.ToUnixTicks(value.ModifiedAt);
                 var file = new NativeFile
@@ -86,8 +90,8 @@ internal readonly unsafe struct PropertySink
                     ModifiedAt = new NativeTimestamp(modifiedAt),
                     Hash = value.Hash.ToNative(),
                 };
-                var folderText = NativeText.FromBytes(folderPtr, folder.Length);
-                var pathText = NativeText.FromBytes(pathPtr, path.Length);
+                var folderText = NativeText.FromBytes(folderPtr, folder.Bytes.Length);
+                var pathText = NativeText.FromBytes(pathPtr, path.Bytes.Length);
                 var data = new NativeFileData(Folder: folderText, Path: pathText, File: file);
                 SetFile(in data);
             }

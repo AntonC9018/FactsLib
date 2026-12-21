@@ -31,7 +31,16 @@ internal abstract class IntegerCodec<T> : PropertyCodec<T, long>
 
 internal sealed class Int32Codec : IntegerCodec<int>
 {
-    private protected override int FromInteger(long value) => checked((int) value);
+    private protected override int FromInteger(long value)
+    {
+        if (value < int.MinValue || value > int.MaxValue)
+        {
+            var message = $"Stored integer {value} is out of range for Int32.";
+            throw new DamagedDataException(message);
+        }
+        return (int) value;
+    }
+
     private protected override long ToInteger(int value) => value;
 }
 
@@ -51,8 +60,12 @@ internal sealed class DateOnlyCodec : IntegerCodec<DateOnly>
 {
     private protected override DateOnly FromInteger(long value)
     {
-        var dayNumber = checked((int) value);
-        return DateOnly.FromDayNumber(dayNumber);
+        if (value < DateOnly.MinValue.DayNumber || value > DateOnly.MaxValue.DayNumber)
+        {
+            var message = $"Stored day number {value} is out of range for DateOnly.";
+            throw new DamagedDataException(message);
+        }
+        return DateOnly.FromDayNumber((int) value);
     }
 
     private protected override long ToInteger(DateOnly value) => value.DayNumber;
@@ -65,26 +78,34 @@ internal sealed class EnumCodec<T> : IntegerCodec<T>
 
     private protected override T FromInteger(long value)
     {
-        switch (Underlying)
+        try
         {
-            case TypeCode.SByte:
-                return Reinterpret(checked((sbyte) value));
-            case TypeCode.Byte:
-                return Reinterpret(checked((byte) value));
-            case TypeCode.Int16:
-                return Reinterpret(checked((short) value));
-            case TypeCode.UInt16:
-                return Reinterpret(checked((ushort) value));
-            case TypeCode.Int32:
-                return Reinterpret(checked((int) value));
-            case TypeCode.UInt32:
-                return Reinterpret(checked((uint) value));
-            // An unsigned value above the range of long is stored as a negative one.
-            case TypeCode.Int64:
-            case TypeCode.UInt64:
-                return Reinterpret(value);
-            default:
-                throw UnsupportedUnderlying();
+            switch (Underlying)
+            {
+                case TypeCode.SByte:
+                    return Reinterpret(checked((sbyte) value));
+                case TypeCode.Byte:
+                    return Reinterpret(checked((byte) value));
+                case TypeCode.Int16:
+                    return Reinterpret(checked((short) value));
+                case TypeCode.UInt16:
+                    return Reinterpret(checked((ushort) value));
+                case TypeCode.Int32:
+                    return Reinterpret(checked((int) value));
+                case TypeCode.UInt32:
+                    return Reinterpret(checked((uint) value));
+                // An unsigned value above the range of long is stored as a negative one.
+                case TypeCode.Int64:
+                case TypeCode.UInt64:
+                    return Reinterpret(value);
+                default:
+                    throw UnsupportedUnderlying();
+            }
+        }
+        catch (OverflowException)
+        {
+            var message = $"Stored value {value} is out of range for enum '{typeof(T).Name}'.";
+            throw new DamagedDataException(message);
         }
 
         static T Reinterpret<TUnderlying>(TUnderlying raw) => Unsafe.As<TUnderlying, T>(ref raw);
@@ -206,7 +227,15 @@ internal sealed class GuidCodec() : TextCodec<Guid>(FactsType.Bytes)
         sink.SetText(bytes);
     }
 
-    private protected override Guid FromBytes(ReadOnlySpan<byte> bytes) => new(bytes);
+    private protected override Guid FromBytes(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != GuidSize)
+        {
+            var message = $"Stored Guid has {bytes.Length} bytes, expected {GuidSize}.";
+            throw new DamagedDataException(message);
+        }
+        return new Guid(bytes);
+    }
 }
 
 internal sealed class HashCodec<TContent>(FactsType type)
