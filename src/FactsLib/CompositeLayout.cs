@@ -34,12 +34,10 @@ internal static class CompositeLayout
             {
                 return false;
             }
-            var cellA = locA.GetCell(leafA.NativeId);
-            var cellB = locB.GetCell(leafB.NativeId);
+            using var cellA = locA.GetCell(leafA.NativeId);
+            using var cellB = locB.GetCell(leafB.NativeId);
             equal = leafA.Codec.CellsEqual(left: in cellA, right: in cellB);
         }
-        GC.KeepAlive(locA.Page);
-        GC.KeepAlive(locB.Page);
         return equal;
     }
 
@@ -47,10 +45,9 @@ internal static class CompositeLayout
     {
         foreach (var leaf in leaves)
         {
-            var cell = loc.GetCell(leaf.NativeId);
+            using var cell = loc.GetCell(leaf.NativeId);
             leaf.Codec.AddCellHash(ref hash, in cell);
         }
-        GC.KeepAlive(loc.Page);
     }
 
     private static int CountLeaves(Type type, NestingGuard nesting)

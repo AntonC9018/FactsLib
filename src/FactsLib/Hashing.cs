@@ -78,8 +78,8 @@ public static class Hash
     /// <summary>Hashes the UTF-8 bytes of <paramref name="text" /> without copying.</summary>
     public static Hash<string> Of(Accessor<string> text)
     {
-        var native = ComputeNativeHash(text.GetSpan());
-        text.KeepAlive();
+        using var cell = text.GetCell();
+        var native = ComputeNativeHash(cell.GetText().AsSpan());
         return new Hash<string>(in native);
     }
 
@@ -101,8 +101,8 @@ public static class Hash
     /// <summary>Hashes <paramref name="bytes" /> without copying.</summary>
     public static Hash<byte[]> Of(Accessor<byte[]> bytes)
     {
-        var native = ComputeNativeHash(bytes.GetSpan());
-        bytes.KeepAlive();
+        using var cell = bytes.GetCell();
+        var native = ComputeNativeHash(cell.GetText().AsSpan());
         return new Hash<byte[]>(in native);
     }
 
@@ -190,9 +190,8 @@ public static class Fingerprint
     /// <summary>Computes the fingerprint of <paramref name="text" /> without copying.</summary>
     public static Fingerprint<string> Of(Accessor<string> text)
     {
-        var result = FromSpan<string>(text.GetSpan());
-        text.KeepAlive();
-        return result;
+        using var cell = text.GetCell();
+        return FromSpan<string>(cell.GetText().AsSpan());
     }
 
     /// <summary>Computes the fingerprint of <paramref name="bytes" />.</summary>
@@ -209,9 +208,8 @@ public static class Fingerprint
     /// <summary>Computes the fingerprint of <paramref name="bytes" /> without copying.</summary>
     public static Fingerprint<byte[]> Of(Accessor<byte[]> bytes)
     {
-        var result = FromSpan<byte[]>(bytes.GetSpan());
-        bytes.KeepAlive();
-        return result;
+        using var cell = bytes.GetCell();
+        return FromSpan<byte[]>(cell.GetText().AsSpan());
     }
 
     /// <summary>Streams <paramref name="bytes" /> into a fingerprint.</summary>

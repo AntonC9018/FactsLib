@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Unicode;
 using FactsLib.Generated;
 using FactsLib.Native;
+using Microsoft.Win32.SafeHandles;
 
 namespace FactsLib;
 
@@ -15,30 +16,27 @@ internal enum AccessorKind : byte
     FilePath = 3,
 }
 
-/// <summary>A row in a page of native memory. Its reads keep the page alive.</summary>
+/// <summary>A row in a page of native memory.</summary>
 internal readonly record struct RowLocation(DataPage Page, uint Row)
 {
     internal KindSchema Kind => Page.KindSchema;
 
-    /// <summary>The caller must keep the page alive while it uses the cell.</summary>
     internal PropertyCell GetCell(uint property, bool isFilePath = false) =>
-        new(Page.CheckAlive(), Row: Row, Property: property, Kind.OwnerSchema, isFilePath);
+        new(Page, row: Row, property: property, isFilePath);
 
     internal T Read<T>(uint property, bool isFilePath = false) where T : notnull
     {
         var codec = PropertyCodec<T>.Required;
-        var cell = GetCell(property, isFilePath);
+        using var cell = GetCell(property, isFilePath);
         var value = codec.ReadRequired(in cell);
-        GC.KeepAlive(Page);
         return value;
     }
 
     internal T? ReadOptionalStruct<T>(uint property) where T : struct
     {
         var codec = PropertyCodec<T>.Required;
-        var cell = GetCell(property);
+        using var cell = GetCell(property);
         var value = codec.Read(in cell, out var present);
-        GC.KeepAlive(Page);
         if (!present)
         {
             return null;
@@ -49,9 +47,8 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
     internal T? ReadOptionalClass<T>(uint property) where T : class
     {
         var codec = PropertyCodec<T>.Required;
-        var cell = GetCell(property);
+        using var cell = GetCell(property);
         var value = codec.Read(in cell, out _);
-        GC.KeepAlive(Page);
         return value;
     }
 
@@ -70,9 +67,8 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
     /// <summary>Reads a boxed value, or <c>null</c> if an optional property is missing.</summary>
     internal object? ReadBoxed(PropertySchema property, PropertyCodec codec)
     {
-        var cell = GetCell(property.NativeId);
+        using var cell = GetCell(property.NativeId);
         var value = codec.ReadBoxed(in cell);
-        GC.KeepAlive(Page);
         if (!property.IsOptional)
         {
             cell.RequirePresent(value is not null);
@@ -82,52 +78,72 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
 
     internal bool IsPresent(PropertySchema property)
     {
-        var cell = GetCell(property.NativeId);
+        using var cell = GetCell(property.NativeId);
         var present = property.Codec.IsPresent(in cell);
-        GC.KeepAlive(Page);
         return present;
     }
 }
 
-internal sealed class DataPage : IDisposable
+/// <summary>
+/// A page of query results in native memory. The memory is freed when nothing refers to the page, or when the
+/// engine is disposed, but never during a read.
+/// </summary>
+internal sealed class DataPage : SafeHandleZeroOrMinusOneIsInvalid
 {
-    private nint _ptr;
+    private readonly FactsEngine _engine;
 
-    internal DataPage(nint ptr, KindSchema kindSchema)
+    internal DataPage(nint data, KindSchema kindSchema, FactsEngine engine)
+        : base(ownsHandle: true)
     {
-        _ptr = ptr;
+        SetHandle(data);
         KindSchema = kindSchema;
-    }
-
-    ~DataPage()
-    {
-        Dispose();
+        _engine = engine;
     }
 
     internal KindSchema KindSchema { get; }
 
-    internal nint CheckAlive()
+    internal void CheckAlive()
     {
-        var ptr = Volatile.Read(ref _ptr);
-        if (ptr == 0)
+        if (_engine.IsDisposed)
         {
-            throw new ObjectDisposedException("Accessor", "The chunk has ended.");
+            throw new ObjectDisposedException("Accessor", "The engine of this accessor was disposed.");
         }
-        return ptr;
     }
 
-    public void Dispose()
+    /// <summary>Returns the native data, which stays valid until <see cref="EndRead" /> is called.</summary>
+    internal nint BeginRead()
     {
-        var ptr = Interlocked.Exchange(location1: ref _ptr, value: 0);
-        if (ptr != 0)
+        CheckAlive();
+        var added = false;
+        DangerousAddRef(ref added);
+        return handle;
+    }
+
+    internal void EndRead() => DangerousRelease();
+
+    internal uint GetRowCount()
+    {
+        var data = BeginRead();
+        try
         {
-            NativeMethods.DataFree(ptr);
+            var code = NativeMethods.RowCount(data, rowSet: 0, count: out var count);
+            NativeCall.ThrowIfErrorCode(code);
+            return count;
         }
-        GC.SuppressFinalize(this);
+        finally
+        {
+            EndRead();
+        }
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        NativeMethods.DataFree(handle);
+        return true;
     }
 }
 
-/// <summary>Reads a fact or property value in place. Query results stay readable; chunk inputs stop working when the chunk ends.</summary>
+/// <summary>Reads a fact or property value in place. It works until the engine is disposed, or for a chunk input, until the chunk ends.</summary>
 public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, IUtf8SpanFormattable
     where T : notnull
 {
@@ -144,38 +160,28 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         _kind = kind;
     }
 
-    internal void KeepAlive() => GC.KeepAlive(_page);
-
     internal RowLocation RequireAlive()
     {
         if (_page is null)
         {
             throw new ObjectDisposedException(nameof(Accessor<T>), "Accessor is not initialized.");
         }
-        _ = _page.CheckAlive();
+        _page.CheckAlive();
         return new RowLocation(_page, Row: _row);
     }
 
-    // The user of a cell calls KeepAlive after its last read of native memory.
-    private PropertyCell GetCell()
+    internal PropertyCell GetCell()
     {
         var loc = RequireAlive();
         return loc.GetCell(_property, isFilePath: _kind == AccessorKind.FilePath);
     }
 
-    /// <summary>The text or bytes in native memory. The caller calls <see cref="KeepAlive" /> after using them.</summary>
+    /// <summary>The text or bytes in native memory. Nothing keeps them alive after the call.</summary>
     internal ReadOnlySpan<byte> GetSpan()
     {
-        var text = GetCell()
-            .GetText();
-        return text.AsSpan();
-    }
-
-    /// <summary>The file in native memory. The caller calls <see cref="KeepAlive" /> after using it.</summary>
-    internal NativeFileData GetNativeFile()
-    {
-        var cell = GetCell();
-        return cell.GetFile();
+        using var cell = GetCell();
+        return cell.GetText()
+            .AsSpan();
     }
 
     /// <summary>The path of the file this accessor reads, in place.</summary>
@@ -188,18 +194,16 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     internal FactValue ToFactValue()
     {
         var codec = PropertyCodec<T>.Required;
-        var cell = GetCell();
+        using var cell = GetCell();
         var value = codec.CopyCell(in cell);
-        KeepAlive();
         return value;
     }
 
     internal void WriteTo(PropertySink sink)
     {
         var codec = PropertyCodec<T>.Required;
-        var cell = GetCell();
+        using var cell = GetCell();
         codec.WriteCell(sink, in cell);
-        KeepAlive();
     }
 
     /// <summary>Copies the value into managed memory independent of the engine.</summary>
@@ -309,9 +313,8 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         if (typeof(T) == typeof(byte[]))
         {
-            var hex = Convert.ToHexStringLower(GetSpan());
-            KeepAlive();
-            return hex;
+            using var cell = GetCell();
+            return Convert.ToHexStringLower(cell.GetText().AsSpan());
         }
         var value = GetValue();
         return FormatValue(value);
@@ -324,11 +327,9 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         if (PropertyCodec<T>.Instance is { } codec)
         {
-            var left = GetCell();
-            var right = other.GetCell();
+            using var left = GetCell();
+            using var right = other.GetCell();
             var equal = codec.CellsEqual(left: in left, right: in right);
-            KeepAlive();
-            other.KeepAlive();
             return equal;
         }
         var leafCount = CompositeLayout.GetLeafCount(typeof(T));
@@ -351,9 +352,8 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var hash = new HashCode();
         if (PropertyCodec<T>.Instance is { } codec)
         {
-            var cell = GetCell();
+            using var cell = GetCell();
             codec.AddCellHash(ref hash, in cell);
-            KeepAlive();
             return hash.ToHashCode();
         }
         var loc = RequireAlive();
@@ -387,22 +387,22 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         if (typeof(T) == typeof(string))
         {
-            var utf8 = GetSpan();
+            using var cell = GetCell();
+            var utf8 = cell.GetText().AsSpan();
             var status = Utf8.ToUtf16(
                 source: utf8,
                 destination: d,
                 bytesRead: out _,
                 charsWritten: out w,
                 replaceInvalidSequences: false);
-            KeepAlive();
             var decoded = status == OperationStatus.Done;
             return decoded;
         }
         if (typeof(T) == typeof(byte[]))
         {
-            var bytes = GetSpan();
+            using var cell = GetCell();
+            var bytes = cell.GetText().AsSpan();
             var ok = Convert.TryToHexStringLower(bytes, d, out w);
-            KeepAlive();
             return ok;
         }
         var value = GetValue();
@@ -425,17 +425,17 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         if (typeof(T) == typeof(string))
         {
-            var utf8 = GetSpan();
+            using var cell = GetCell();
+            var utf8 = cell.GetText().AsSpan();
             var ok = utf8.TryCopyTo(d);
             w = ok ? utf8.Length : 0;
-            KeepAlive();
             return ok;
         }
         if (typeof(T) == typeof(byte[]))
         {
-            var bytes = GetSpan();
+            using var cell = GetCell();
+            var bytes = cell.GetText().AsSpan();
             var ok = Convert.TryToHexStringLower(bytes, d, out w);
-            KeepAlive();
             return ok;
         }
         var value = GetValue();
@@ -456,7 +456,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     }
 }
 
-/// <summary>Reads a fact of an untyped kind in place. Query results stay readable; chunk inputs stop working when the chunk ends.</summary>
+/// <summary>Reads a fact of an untyped kind in place. It works until the engine is disposed, or for a chunk input, until the chunk ends.</summary>
 public readonly struct Accessor : IEquatable<Accessor>
 {
     private readonly DataPage? _page;
@@ -468,8 +468,6 @@ public readonly struct Accessor : IEquatable<Accessor>
         _row = row;
     }
 
-    internal void KeepAlive() => GC.KeepAlive(_page);
-
     /// <summary>The fact kind of this row.</summary>
     public FactKind Kind
     {
@@ -479,6 +477,7 @@ public readonly struct Accessor : IEquatable<Accessor>
             {
                 return default;
             }
+            _page.CheckAlive();
             return new FactKind(_page.KindSchema);
         }
     }
@@ -489,7 +488,7 @@ public readonly struct Accessor : IEquatable<Accessor>
         {
             throw new ObjectDisposedException(nameof(Accessor), "Accessor is not initialized.");
         }
-        _ = _page.CheckAlive();
+        _page.CheckAlive();
         return new RowLocation(_page, Row: _row);
     }
 
@@ -658,11 +657,9 @@ public static class FileAccessors
         {
             get
             {
-                var loc = file.RequireAlive();
-                var native = file.GetNativeFile();
-                var folder = native.GetInputFolder(loc.Kind.OwnerSchema);
-                file.KeepAlive();
-                return folder;
+                using var cell = file.GetCell();
+                return cell.GetFile()
+                    .GetInputFolder(cell.Schema);
             }
         }
 
@@ -674,9 +671,8 @@ public static class FileAccessors
         {
             get
             {
-                var size = file.GetNativeFile().File.Size;
-                file.KeepAlive();
-                return size;
+                using var cell = file.GetCell();
+                return cell.GetFile().File.Size;
             }
         }
 
@@ -685,9 +681,8 @@ public static class FileAccessors
         {
             get
             {
-                var modifiedAt = PropertyCodec.FromUnixTicks(file.GetNativeFile().File.ModifiedAt.Ticks);
-                file.KeepAlive();
-                return modifiedAt;
+                using var cell = file.GetCell();
+                return PropertyCodec.FromUnixTicks(cell.GetFile().File.ModifiedAt.Ticks);
             }
         }
 
@@ -696,9 +691,8 @@ public static class FileAccessors
         {
             get
             {
-                var hash = file.GetNativeFile().ContentHash;
-                file.KeepAlive();
-                return hash;
+                using var cell = file.GetCell();
+                return cell.GetFile().ContentHash;
             }
         }
     }

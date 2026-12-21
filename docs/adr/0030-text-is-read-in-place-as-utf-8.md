@@ -24,8 +24,10 @@ files and records as accessors.
 
 ## Consequences
 
-- An `Accessor<T>` throws once its chunk has ended. A span taken before is not checked, so the host
-  must not use it after that. This is the only way to read freed memory from C#.
+- An `Accessor<T>` throws once its chunk has ended or its engine was disposed. Disposing the engine
+  ends query results too, so that no memory of the engine outlives it. The host copies what it wants
+  to keep. A span taken before is not checked, so the host must not use it after that. This is the
+  only way to read freed memory from C#.
 - `GetValue` returns the declared type and `GetAccessor` reads it in place. Optional properties have
   their own id, `OptionalPropertyId<T>`, so optional text works like an optional number.
 - `Set` and `EqualTo` take strings and spans directly, so there is no implicit conversion from

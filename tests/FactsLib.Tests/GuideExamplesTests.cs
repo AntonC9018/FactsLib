@@ -832,15 +832,13 @@ public sealed class GuideExamplesTests
         Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.Span.ToArray());
         Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.GetValue());
 
-        // Kept accessors remain readable even after closing the partition, closing the engine, and forcing GC.
+        // They also remain readable after closing the partition, but not after closing the engine.
         await part.DisposeAsync();
-        await engine.DisposeAsync();
-        ForceGc();
-        Assert.Equal(savedIdAfterLoop, savedFromFirstPage.GetValue().Id);
         Assert.Equal(savedTextAfterLoop, savedTextFromFirstPage.GetValue());
-        Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), savedTextFromFirstPage.Utf8.ToArray());
-        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.Span.ToArray());
-        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.GetValue());
+        await engine.DisposeAsync();
+        Assert.Throws<ObjectDisposedException>(() => savedFromFirstPage.GetValue());
+        Assert.Throws<ObjectDisposedException>(() => savedTextFromFirstPage.GetValue());
+        Assert.Throws<ObjectDisposedException>(() => savedPayloadFromFirstPage.Span.ToArray());
     }
 
     [Fact]

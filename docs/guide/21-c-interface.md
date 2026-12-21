@@ -111,10 +111,12 @@ engine. It needs C# 14.
 
 - `job.Inputs` and the results of queries do not copy the data. Each is an `Accessor<T>`: a
   reference to the C# object that owns the engine's memory, and the position of the value. Reading
-  one value takes about 3 ns.
+  one value takes about 35 ns.
 - `GetValue()` builds the whole plain object, which holds ordinary strings and arrays.
-- The memory is freed once nothing refers to it, so an accessor can never read freed memory.
-- Ending a chunk makes its accessors throw.
+- The memory is freed once nothing refers to it, or when the engine is disposed. An accessor can
+  never read freed memory: a read that is still running finishes first.
+- Disposing the engine makes all its accessors throw, and ending a chunk those of the chunk. What
+  `GetValue()` returned keeps working.
 - Accessors compare by content, so they work as keys of a dictionary.
 - The lambda of a computed property is called through one native function. An exception in it
   becomes an error of the query.
@@ -134,9 +136,9 @@ string text = path.GetValue();                 // makes a string
 For `Accessor<byte[]>`, `.Span` gives the bytes in place and `GetValue()` makes a `byte[]`.
 
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
-  ended.
-- `Utf8` and `Span` are the one thing here that is not checked. Do not use them after the chunk
-  ended. The compiler already refuses to keep them across an `await`, in a field or in a lambda.
+  ended or the engine was disposed.
+- `Utf8` and `Span` are the one thing here that is not checked. Do not use them after that. The
+  compiler already refuses to keep them across an `await`, in a field or in a lambda.
 - For a query, use `Utf8` and `Span` inside the body of the `await foreach`. If you keep facts for
   later, take them again each time, and keep the fact in use while you read them.
 

@@ -8,8 +8,10 @@ namespace FactsLib;
 /// <summary>An open FactsLib database engine.</summary>
 public sealed class FactsEngine : IAsyncDisposable
 {
-    private NativeEngine _handle;
-    private int _disposed;
+    private readonly NativeEngine _handle;
+    private readonly Lock _gate = new();
+    private readonly ConditionalWeakTable<DataPage, object?> _livePages = new();
+    private volatile bool _disposed;
     private bool _needsMigration;
 
     internal FactsEngine(NativeEngine handle, SchemaModel schema, bool needsMigration)
@@ -21,23 +23,26 @@ public sealed class FactsEngine : IAsyncDisposable
 
     internal SchemaModel Schema { get; }
 
-    private bool IsDisposed
-    {
-        get
-        {
-            var state = Volatile.Read(ref _disposed);
-            if (state != 0)
-            {
-                return true;
-            }
-            return false;
-        }
-    }
+    internal bool IsDisposed => _disposed;
+
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
     internal NativeEngine RequireHandle()
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        ThrowIfDisposed();
         return _handle;
+    }
+
+    /// <summary>
+    /// Makes disposing the engine free <paramref name="page" />, without keeping the page alive until then.
+    /// </summary>
+    internal void AddPage(DataPage page)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            _livePages.Add(page, value: null);
+        }
     }
 
     /// <summary>Whether the database schema must be migrated before use.</summary>
@@ -45,7 +50,7 @@ public sealed class FactsEngine : IAsyncDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            ThrowIfDisposed();
             return Volatile.Read(ref _needsMigration);
         }
     }
@@ -208,15 +213,25 @@ public sealed class FactsEngine : IAsyncDisposable
         }
     }
 
-    /// <summary>Closes this engine and invalidates all partitions and queries opened from it.</summary>
+    /// <summary>
+    /// Closes this engine and everything that came from it, including query results. Values copied with
+    /// <c>GetValue()</c> keep working.
+    /// </summary>
     public ValueTask DisposeAsync()
     {
-        var previous = Interlocked.Exchange(location1: ref _disposed, value: 1);
-        if (previous == 0)
+        lock (_gate)
         {
-            var handle = _handle;
-            _handle = default;
-            _ = NativeMethods.Close(handle, out _);
+            if (_disposed)
+            {
+                return ValueTask.CompletedTask;
+            }
+            _disposed = true;
+        }
+        _ = NativeMethods.Close(_handle, out _);
+        // No page is added once the engine is disposed.
+        foreach (var (page, _) in _livePages)
+        {
+            page.Dispose();
         }
         return ValueTask.CompletedTask;
     }
@@ -265,6 +280,7 @@ public sealed class Partition : IAsyncDisposable
     internal NativePartition RequireHandle()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        _engine.ThrowIfDisposed();
         return _handle;
     }
 
@@ -281,7 +297,7 @@ public sealed class Partition : IAsyncDisposable
             NativeCall.ThrowIfError(
                 NativeMethods.BatchCreate(engineHandle, out var batch, out error),
                 in error);
-            return new ChangeSet(handle: changes, batch: batch, _engine.Schema);
+            return new ChangeSet(handle: changes, batch: batch, _engine);
         }
         catch
         {
@@ -380,8 +396,6 @@ public sealed class Partition : IAsyncDisposable
         return StreamUntyped(schema, node, ct);
     }
 
-    private readonly record struct QueryPage(DataPage Page, uint RowCount);
-
     private async IAsyncEnumerable<Accessor<TFact>> StreamTyped<TFact>(
         KindSchema kind,
         FilterNode? filterNode,
@@ -391,9 +405,11 @@ public sealed class Partition : IAsyncDisposable
         var pages = StreamPages(kind, filterNode, ct);
         await foreach (var page in pages.ConfigureAwait(false))
         {
-            for (uint row = 0; row < page.RowCount; row++)
+            var rowCount = page.GetRowCount();
+            for (uint row = 0; row < rowCount; row++)
             {
-                var accessor = new Accessor<TFact>(page.Page, row: row, property: 0, AccessorKind.Fact);
+                page.CheckAlive();
+                var accessor = new Accessor<TFact>(page, row: row, property: 0, AccessorKind.Fact);
                 if (residual is null || residual(accessor))
                 {
                     yield return accessor;
@@ -410,14 +426,16 @@ public sealed class Partition : IAsyncDisposable
         var pages = StreamPages(kind, filterNode, ct);
         await foreach (var page in pages.ConfigureAwait(false))
         {
-            for (uint row = 0; row < page.RowCount; row++)
+            var rowCount = page.GetRowCount();
+            for (uint row = 0; row < rowCount; row++)
             {
-                yield return new Accessor(page.Page, row);
+                page.CheckAlive();
+                yield return new Accessor(page, row);
             }
         }
     }
 
-    private async IAsyncEnumerable<QueryPage> StreamPages(
+    private async IAsyncEnumerable<DataPage> StreamPages(
         KindSchema kind,
         FilterNode? filterNode,
         [EnumeratorCancellation] CancellationToken ct)
@@ -433,22 +451,13 @@ public sealed class Partition : IAsyncDisposable
             {
                 ct.ThrowIfCancellationRequested();
 
-                var dataPtr = await Task.Run(() => FetchNextPage(nativeQuery, ct), ct)
+                var page = await Task.Run(() => FetchNextPage(nativeQuery, kind, ct), ct)
                     .ConfigureAwait(false);
-                if (dataPtr == 0)
+                if (page is null)
                 {
                     break;
                 }
-
-                // Query accessors share ownership of each page and stay readable afterwards;
-                // DataPage's finalizer frees the native memory once nothing references it.
-#pragma warning disable CA2000
-                var currentPage = new DataPage(dataPtr, kind);
-#pragma warning restore CA2000
-                var rowCountCode = NativeMethods.RowCount(dataPtr, rowSet: 0, count: out var rowCount);
-                GC.KeepAlive(currentPage);
-                NativeCall.ThrowIfErrorCode(rowCountCode);
-                yield return new QueryPage(currentPage, rowCount);
+                yield return page;
             }
         }
         finally
@@ -488,17 +497,33 @@ public sealed class Partition : IAsyncDisposable
         }
     }
 
-    private static nint FetchNextPage(NativeQuery query, CancellationToken ct)
+    /// <summary>Returns <c>null</c> after the last page.</summary>
+    private DataPage? FetchNextPage(NativeQuery query, KindSchema kind, CancellationToken ct)
     {
         using var cancel = NativeCancelScope.Create(ct);
         var code = NativeMethods.QueryNext(
             query,
             maxRows: QueryPageSize,
             cancel.Handle,
-            out var dataPtr,
+            out var data,
             out var error);
         NativeCall.ThrowIfError(code, in error);
-        return dataPtr;
+        if (data == 0)
+        {
+            return null;
+        }
+
+        var page = new DataPage(data, kind, _engine);
+        try
+        {
+            _engine.AddPage(page);
+            return page;
+        }
+        catch
+        {
+            page.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Closes this partition and any queries opened from it.</summary>

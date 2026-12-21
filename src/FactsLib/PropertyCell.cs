@@ -3,21 +3,35 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
-/// <summary>One property of one row in native memory. The user keeps the page alive.</summary>
-internal readonly record struct PropertyCell(
-    nint Data,
-    uint Row,
-    uint Property,
-    SchemaModel Schema,
-    bool IsFilePath = false)
+/// <summary>One property of one row in native memory, which is not freed before the cell is disposed.</summary>
+internal readonly ref struct PropertyCell : IDisposable
 {
+    private readonly DataPage _page;
+    private readonly nint _data;
+    private readonly uint _row;
+    private readonly uint _property;
+    private readonly bool _isFilePath;
+
+    internal PropertyCell(DataPage page, uint row, uint property, bool isFilePath)
+    {
+        _page = page;
+        _data = page.BeginRead();
+        _row = row;
+        _property = property;
+        _isFilePath = isFilePath;
+    }
+
+    internal SchemaModel Schema => _page.KindSchema.OwnerSchema;
+
+    public void Dispose() => _page.EndRead();
+
     internal bool TryGetInteger(out long value)
     {
         var code = NativeMethods.GetInteger(
-            Data,
+            _data,
             rowSet: 0,
-            property: Property,
-            row: Row,
+            property: _property,
+            row: _row,
             value: out value,
             present: out var present);
         NativeCall.ThrowIfErrorCode(code);
@@ -27,10 +41,10 @@ internal readonly record struct PropertyCell(
     internal bool TryGetTimestamp(out NativeTimestamp value)
     {
         var code = NativeMethods.GetTimestamp(
-            Data,
+            _data,
             rowSet: 0,
-            property: Property,
-            row: Row,
+            property: _property,
+            row: _row,
             value: out value,
             present: out var present);
         NativeCall.ThrowIfErrorCode(code);
@@ -40,17 +54,17 @@ internal readonly record struct PropertyCell(
     /// <summary>Reads text or bytes.</summary>
     internal bool TryGetText(out NativeText value)
     {
-        if (IsFilePath)
+        if (_isFilePath)
         {
             var hasFile = TryGetFile(out var file);
             value = file.Path;
             return hasFile;
         }
         var code = NativeMethods.GetText(
-            Data,
+            _data,
             rowSet: 0,
-            property: Property,
-            row: Row,
+            property: _property,
+            row: _row,
             value: out value,
             present: out var present);
         NativeCall.ThrowIfErrorCode(code);
@@ -61,10 +75,10 @@ internal readonly record struct PropertyCell(
     internal bool TryGetHash(out NativeHash value)
     {
         var code = NativeMethods.GetHash(
-            Data,
+            _data,
             rowSet: 0,
-            property: Property,
-            row: Row,
+            property: _property,
+            row: _row,
             value: out value,
             present: out var present);
         NativeCall.ThrowIfErrorCode(code);
@@ -74,10 +88,10 @@ internal readonly record struct PropertyCell(
     internal bool TryGetFingerprint(out NativeText value)
     {
         var code = NativeMethods.GetFingerprint(
-            Data,
+            _data,
             rowSet: 0,
-            property: Property,
-            row: Row,
+            property: _property,
+            row: _row,
             value: out value,
             present: out var present);
         NativeCall.ThrowIfErrorCode(code);
@@ -87,10 +101,10 @@ internal readonly record struct PropertyCell(
     internal bool TryGetFile(out NativeFileData value)
     {
         var code = NativeMethods.GetFile(
-            Data,
+            _data,
             rowSet: 0,
-            property: Property,
-            row: Row,
+            property: _property,
+            row: _row,
             folder: out var folder,
             path: out var path,
             fullPath: out _,
@@ -126,7 +140,7 @@ internal readonly record struct PropertyCell(
     [DoesNotReturn]
     private void ThrowMissing()
     {
-        var message = $"Required property {Property} is missing in row {Row}.";
+        var message = $"Required property {_property} is missing in row {_row}.";
         throw new EngineBugException(message);
     }
 }

@@ -14,16 +14,18 @@ public sealed class ChangeSet : IDisposable
     private readonly Lock _gate = new();
     private nint _handle;
     private nint _batch;
+    private readonly FactsEngine _engine;
     private readonly SchemaModel _schema;
     private int _activeMutations;
     private int _inFlightSaves;
     private bool _disposeRequested;
 
-    internal ChangeSet(nint handle, nint batch, SchemaModel schema)
+    internal ChangeSet(nint handle, nint batch, FactsEngine engine)
     {
         _handle = handle;
         _batch = batch;
-        _schema = schema;
+        _engine = engine;
+        _schema = engine.Schema;
     }
 
     /// <summary>Frees native handles if <see cref="Dispose" /> was not called.</summary>
@@ -185,7 +187,7 @@ public sealed class ChangeSet : IDisposable
         nint handle;
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+            ThrowIfDisposedLocked();
             if (_inFlightSaves > 0)
             {
                 throw new InvalidOperationException("A save is already in progress on this change set.");
@@ -292,6 +294,12 @@ public sealed class ChangeSet : IDisposable
         Commit(Operation.Rescan, note, rescanKindId: kind.NativeId);
     }
 
+    private void ThrowIfDisposedLocked()
+    {
+        ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+        _engine.ThrowIfDisposed();
+    }
+
     private void ReleaseSave()
     {
         nint batch = 0;
@@ -311,7 +319,7 @@ public sealed class ChangeSet : IDisposable
     {
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+            ThrowIfDisposedLocked();
             if (_inFlightSaves > 0)
             {
                 throw new InvalidOperationException("Cannot modify a ChangeSet while Save is in progress.");

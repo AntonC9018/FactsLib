@@ -21,8 +21,9 @@ await foreach (var attempt in year.QueryAttempts(
 - `QueryCurrent` returns the version that counts now, which is a correction entered by hand if
   there is one. Filters compare properties with constants, joined with `&&` and `||`. Use
   `QueryAllCurrent` when there is no filter.
-- Results come page by page and stay readable afterwards, even after the engine is closed. Only the
-  inputs of a chunk stop working, when the chunk ends, so that a forgotten task cannot go on.
+- Results come page by page and stay readable until the engine is disposed. Copy what you want to
+  keep longer with `GetValue()`. The inputs of a chunk already stop working when the chunk ends, so
+  that a forgotten task cannot go on.
 - There are also `QueryRuns` and `QueryRunAttempts` for the runs of a partition and the attempts of
   a run, and a query for one attempt by its id.
 
