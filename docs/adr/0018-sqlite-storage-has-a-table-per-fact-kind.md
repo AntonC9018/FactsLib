@@ -19,11 +19,14 @@ views directly (#30).
 
 - The engine compares its saved declarations with the code's on open, for every host. Other
   changes to fact kinds are refused in v1 (#31).
-- Tables and columns are numbered in the declared order, so after a change of order `Migrate` only
-  renames them. Each key property has its own column in the tables of facts and partitions. An
-  integrity hash orders the values by property name and leaves out missing ones. So no row changes
-  when the order does, or when a property is added. The hash covers the kind's name too, and the
-  key of a retracted fact, which has no other values.
+- Tables and columns are numbered in the declared order, so after a change of order `Migrate`
+  renames them and copies no facts. Each key property has its own column in the tables of facts and
+  partitions.
+- Each version has an integrity hash of its own row, which notices damage but not tampering. It
+  labels a value with the property's position and leaves out missing ones, so adding a property at
+  the end changes no hash. If a property's position changes, `Migrate` hashes the kind's
+  versions again. It checks the old hash first and leaves a wrong one wrong, since a new one would
+  hide the damage. Names are not in the hash, so only the saved declarations depend on them.
 - `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
   host code that changes many declarations needs no manual bumps. The host's implementation
   version covers only the rule's code.

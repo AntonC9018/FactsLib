@@ -28,7 +28,8 @@ Changed [blocking conditions](07-set-lookups.md) are saved without a new version
 | --- | --- |
 | Add a fact kind or a rule | Nothing else is touched |
 | Add a property | Old versions read it as missing, and jobs that read the whole fact stay up to date |
-| Change the order of fact kinds or properties | `Migrate` renames tables and columns. No facts are copied |
+| Change the order of fact kinds | `Migrate` renames tables. No facts are copied |
+| Change the order of properties, or add one before others | `Migrate` renames columns, and hashes every version of the kind again |
 | Add, change or remove a computed property | Jobs whose answer changes are stale |
 | Change what a rule reads or outputs | Its jobs run again |
 | Remove a rule | Its jobs are [orphaned](08-removal.md). Adding it back makes their results current again |
