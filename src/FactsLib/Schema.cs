@@ -804,7 +804,22 @@ internal sealed class KindSchema
     internal PropertySchema Declare<T>(string name, FactsPropertyFlags flags)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
+        ThrowIfNullable<T>(flags);
         return AddProperty(name, typeof(T), PropertyCodec<T>.Required, flags);
+    }
+
+    private static void ThrowIfNullable<T>(FactsPropertyFlags flags)
+    {
+        if (Nullable.GetUnderlyingType(typeof(T)) is not { } type)
+        {
+            return;
+        }
+        var isKey = (flags & FactsPropertyFlags.Key) != 0;
+        var advice = isKey
+            ? $"A key property always has a value, so use '{type.Name}'."
+            : $"Use AddOptionalProperty<{type.Name}> for a property that may be missing.";
+        var message = $"A property cannot have the nullable type '{type.Name}?'. {advice}";
+        throw new ArgumentException(message);
     }
 
     /// <summary>Adds the properties declared by generated code.</summary>
