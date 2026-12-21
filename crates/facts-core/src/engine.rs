@@ -19,6 +19,9 @@ use crate::value::Timestamp;
 #[derive(Debug)]
 pub struct Engine<D> {
     database: D,
+    /// Shared only so that a running call, or an object freed after closing, never reads freed
+    /// memory. This may stop being an `Arc` (#92), so do not rely on the schema outliving the
+    /// engine.
     schema: Arc<Schema>,
     /// Set if the saved schema has the declarations in another order.
     mapping: Option<SchemaMapping>,
