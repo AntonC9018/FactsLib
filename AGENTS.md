@@ -21,9 +21,12 @@ shuffle seed, may be public even if it is mostly for tests.
 
 - The owner is new to Rust. Prefer simple code.
 - Borrow (`&T`, or a view such as `JobView<'a>`) for anything used within one call or chunk. Use a
-  typed id only for what is saved, held by C#, or refers into its own owner. No `Rc` or `RefCell`.
+  typed id only for what is saved, held by C#, or refers into its own owner. Where neither works,
+  share data that never changes through `Arc`. Avoid shared data that can change, such as `RefCell`,
+  in `facts-core`.
 - No async. Write a macro only where a function cannot remove the repetition.
-- Generics only for the storage trait.
+- Public types and functions are generic only over the storage trait. Private code may use generics
+  wherever they help.
 - Decisions are pure functions in `facts-core`: state in, decision out.
 - A broken invariant returns an internal error instead of panicking.
 - Silence a lint only with `#[expect(..., reason = "...")]`.
