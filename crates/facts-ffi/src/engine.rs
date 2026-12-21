@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use facts_core::{DatabaseError, Engine, KindId, PartitionMode, PropertyRole};
+use facts_core::{DatabaseError, Engine, KindId, PartitionMode};
 use facts_sqlite::{OpenMode, SqliteDatabase};
 
 use crate::batch::FactsBatch;
@@ -13,8 +13,8 @@ use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
     ActiveGate, CANCELS, CancelHandle, ENGINES, EngineHandle, EngineState, FactsCancel,
-    FactsEngine, FactsPartition, PARTITIONS, PartitionHandle, QUERIES, get_engine, lock,
-    lock_recover,
+    FactsEngine, FactsPartition, FolderRoots, PARTITIONS, PartitionHandle, QUERIES, get_engine,
+    lock, lock_recover,
 };
 use crate::schema::FactsSchema;
 use crate::types::{FactsOpenMode, FactsPartitionMode, text_as_str};
@@ -24,7 +24,6 @@ use crate::types::{FactsOpenMode, FactsPartitionMode, text_as_str};
 /// @param password Encryption password as UTF-8, or empty for none.
 /// @param mode Whether to create a missing database file (a `FactsOpenMode` value).
 /// @param busy_timeout_ms SQLite busy timeout in milliseconds.
-/// @param shuffle_seed 0 for arbitrary set order, or a fixed seed for deterministic tests.
 /// @param schema Declared schema for this engine. Copied during the call.
 /// @param[out] engine Receives the opened engine handle.
 /// @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
@@ -44,7 +43,6 @@ pub extern "C" fn facts_open(
     password: FactsText,
     mode: u32,
     busy_timeout_ms: u32,
-    shuffle_seed: u64,
     schema: Option<&FactsSchema>,
     engine: Option<&mut MaybeUninit<FactsEngine>>,
     needs_migrate: Option<&mut MaybeUninit<u32>>,
@@ -83,18 +81,8 @@ pub extern "C" fn facts_open(
             }
             .into());
         }
-        for kind in schema.inner.kinds() {
-            if !kind
-                .properties
-                .iter()
-                .any(|property| property.role == PropertyRole::Key)
-            {
-                return Err(Failure::invalid_declaration(format!(
-                    "kind '{}' must have at least one key property",
-                    kind.name
-                )));
-            }
-        }
+        // The engine checks this again, but only after the database file is created.
+        schema.inner.validate_keys_present()?;
 
         if facts_sqlite_init::info()?.is_none() {
             facts_sqlite_init::use_bundled()?;
@@ -114,7 +102,6 @@ pub extern "C" fn facts_open(
             state: Mutex::new(EngineState {
                 open: true,
                 engine: Some(core_engine),
-                shuffle_seed,
                 child_partitions: Vec::new(),
                 child_queries: Vec::new(),
             }),
@@ -473,7 +460,7 @@ pub unsafe extern "C" fn facts_partition_open(
                     roots.push((folder_name.clone(), root));
                 }
                 let id = core_engine.open_partition(&key.inner, partition_mode)?;
-                (id, roots)
+                (id, FolderRoots(roots))
             };
 
             let handle = Arc::new(PartitionHandle {

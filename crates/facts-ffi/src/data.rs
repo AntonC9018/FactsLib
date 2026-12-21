@@ -2,24 +2,46 @@
 
 use std::mem::MaybeUninit;
 use std::path::Path;
+use std::sync::OnceLock;
 
-use facts_core::{FactBatch, Keep, Kind, Property, PropertyId, PropertyType, Value};
+use facts_core::{FactBatch, Fingerprint, Keep, Kind, Property, PropertyId, PropertyType, Value};
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
-use crate::handles::{FolderLookup, PartitionHandle};
+use crate::handles::{FolderLookup, FolderRoots};
 use crate::types::{FactsFile, FactsHash, FactsTimestamp, bytes_to_facts_text};
 
-/// Immutable page of query results owned by the caller and freed with `facts_data_free`.
+/// Immutable result of a query, owned by the caller and freed with `facts_data_free`.
+///
+/// It holds one or more row sets, numbered from 0. All rows of a row set have the same properties,
+/// and the getters find a value by row set, property and row. A page of current facts has only row
+/// set 0, whose rows are the facts.
 pub struct FactsData {
     batch: FactBatch,
     kind: Kind,
-    /// Precomputed full paths for `PropertyType::File` columns, indexed by `[prop_index][row]`.
-    full_paths: Vec<Vec<Option<String>>>,
-    /// Stable heap buffer backing `Keep::Fingerprint` cell slices.
-    fingerprint_bytes: Vec<u8>,
-    /// Byte ranges `(start, end)` into `fingerprint_bytes`, indexed by `[prop_index][row]`.
-    fingerprint_ranges: Vec<Vec<Option<(usize, usize)>>>,
+    folder_roots: FolderRoots,
+    /// For each property, what its getter hands out pointers to but `batch` does not hold.
+    derived: Vec<Derived>,
+}
+
+/// Values that are made on the first read, one cell for each row. A cell never changes or moves once
+/// it is set, so pointers into it stay valid until the data is freed. Several threads may read it.
+enum Derived {
+    None,
+    FullPaths(Vec<OnceLock<String>>),
+    Fingerprints(Vec<OnceLock<Fingerprint>>),
+}
+
+impl Derived {
+    fn new(property: &Property, rows: usize) -> Self {
+        if property.property_type == PropertyType::File {
+            Self::FullPaths((0..rows).map(|_| OnceLock::new()).collect())
+        } else if property.keep == Keep::Fingerprint {
+            Self::Fingerprints((0..rows).map(|_| OnceLock::new()).collect())
+        } else {
+            Self::None
+        }
+    }
 }
 
 impl std::fmt::Debug for FactsData {
@@ -28,439 +50,388 @@ impl std::fmt::Debug for FactsData {
     }
 }
 
+/// Where a value is in a [`FactsData`].
+#[derive(Clone, Copy)]
+struct Place {
+    row_set: u32,
+    property: u32,
+    row: u32,
+}
+
+/// A value of a [`FactsData`] that is not missing.
+struct Cell<'a> {
+    data: &'a FactsData,
+    value: Value<'a>,
+    property: PropertyId,
+    row: usize,
+}
+
 impl FactsData {
-    pub(crate) fn from_page(batch: FactBatch, kind: Kind, partition: &PartitionHandle) -> Self {
-        let mut full_paths = Vec::with_capacity(kind.properties.len());
-        let mut fingerprint_bytes = Vec::new();
-        let mut fingerprint_ranges = Vec::with_capacity(kind.properties.len());
-        for (prop_index, property) in kind.properties.iter().enumerate() {
-            let Ok(prop_id) = u32::try_from(prop_index).map(PropertyId) else {
-                full_paths.push(Vec::new());
-                fingerprint_ranges.push(Vec::new());
-                continue;
-            };
-
-            if property.property_type == PropertyType::File {
-                let mut column_paths = Vec::with_capacity(batch.len());
-                for row in 0..batch.len() {
-                    let resolved = match batch.get(row, prop_id) {
-                        Some(Value::File {
-                            folder: Some(folder_name),
-                            path,
-                            ..
-                        }) => match partition.find_folder(folder_name) {
-                            FolderLookup::Configured(root) => Some(join_full_path(root, path)),
-                            FolderLookup::Undeclared | FolderLookup::Unconfigured => None,
-                        },
-                        Some(
-                            Value::File { folder: None, .. }
-                            | Value::Missing
-                            | Value::Integer(_)
-                            | Value::Timestamp(_)
-                            | Value::Boolean(_)
-                            | Value::Text(_)
-                            | Value::Bytes(_)
-                            | Value::Hash(_)
-                            | Value::Fingerprint(_),
-                        )
-                        | None => None,
-                    };
-                    column_paths.push(resolved);
-                }
-                full_paths.push(column_paths);
-            } else {
-                full_paths.push(Vec::new());
-            }
-
-            if property.keep == Keep::Fingerprint {
-                let mut column_ranges = Vec::with_capacity(batch.len());
-                for row in 0..batch.len() {
-                    let range = match batch.get(row, prop_id) {
-                        Some(Value::Fingerprint(fp)) => {
-                            let start = fingerprint_bytes.len();
-                            fingerprint_bytes.extend_from_slice(fp.as_bytes());
-                            let end = fingerprint_bytes.len();
-                            Some((start, end))
-                        }
-                        Some(
-                            Value::Missing
-                            | Value::Integer(_)
-                            | Value::Timestamp(_)
-                            | Value::Boolean(_)
-                            | Value::Text(_)
-                            | Value::Bytes(_)
-                            | Value::Hash(_)
-                            | Value::File { .. },
-                        )
-                        | None => None,
-                    };
-                    column_ranges.push(range);
-                }
-                fingerprint_ranges.push(column_ranges);
-            } else {
-                fingerprint_ranges.push(Vec::new());
-            }
-        }
+    pub(crate) fn from_page(batch: FactBatch, kind: Kind, folder_roots: FolderRoots) -> Self {
+        let derived = kind
+            .properties
+            .iter()
+            .map(|property| Derived::new(property, batch.len()))
+            .collect();
         Self {
             batch,
             kind,
-            full_paths,
-            fingerprint_bytes,
-            fingerprint_ranges,
+            folder_roots,
+            derived,
         }
     }
 
+    fn require_row_set(&self, row_set: u32) -> Result<&FactBatch, Failure> {
+        if row_set == 0 {
+            Ok(&self.batch)
+        } else {
+            Err(Failure::invalid_argument("`row_set` is out of range"))
+        }
+    }
+
+    /// Returns `None` if the value is missing. Fails if the getter does not read such properties.
     fn cell(
         &self,
-        table: u32,
-        property: u32,
-        row: u32,
-    ) -> Result<(&Property, Value<'_>, usize, usize), Failure> {
-        if table != 0 {
-            return Err(Failure::invalid_argument("`table` is out of range"));
-        }
-        let prop_index = usize::try_from(property)
-            .ok()
-            .ok_or_else(|| Failure::invalid_argument("`property` is out of range"))?;
-        let prop = self
+        place: Place,
+        reads: impl FnOnce(&Property) -> bool,
+        wrong_type: &'static str,
+    ) -> Result<Option<Cell<'_>>, Failure> {
+        let batch = self.require_row_set(place.row_set)?;
+        let id = PropertyId(place.property);
+        let property = self
             .kind
-            .properties
-            .get(prop_index)
+            .property(id)
             .ok_or_else(|| Failure::invalid_argument("`property` is out of range"))?;
-        let row_index = usize::try_from(row)
-            .ok()
+        let row = usize::try_from(place.row).unwrap_or(usize::MAX);
+        let value = batch
+            .get(row, id)
             .ok_or_else(|| Failure::invalid_argument("`row` is out of range"))?;
-        let value = self
-            .batch
-            .get(row_index, PropertyId(property))
-            .ok_or_else(|| Failure::invalid_argument("`row` is out of range"))?;
-        Ok((prop, value, prop_index, row_index))
+        if !reads(property) {
+            return Err(Failure::invalid_argument(wrong_type));
+        }
+        Ok((value != Value::Missing).then_some(Cell {
+            data: self,
+            value,
+            property: id,
+            row,
+        }))
+    }
+
+    fn full_path(&self, folder: Option<&str>, path: &str) -> String {
+        match folder.map(|name| self.folder_roots.find(name)) {
+            Some(FolderLookup::Configured(root)) => {
+                Path::new(root).join(path).to_string_lossy().into_owned()
+            }
+            Some(FolderLookup::Undeclared | FolderLookup::Unconfigured) | None => String::new(),
+        }
     }
 }
 
-fn join_full_path(root: &str, relative: &str) -> String {
-    Path::new(root)
-        .join(relative)
-        .to_string_lossy()
-        .into_owned()
+impl<'a> Cell<'a> {
+    fn full_path(&self, folder: Option<&str>, path: &str) -> Option<&'a str> {
+        match self.data.derived.get(self.property.index())? {
+            Derived::FullPaths(cells) => Some(
+                cells
+                    .get(self.row)?
+                    .get_or_init(|| self.data.full_path(folder, path)),
+            ),
+            Derived::None | Derived::Fingerprints(_) => None,
+        }
+    }
+
+    fn fingerprint(&self, fingerprint: Fingerprint) -> Option<&'a [u8]> {
+        match self.data.derived.get(self.property.index())? {
+            Derived::Fingerprints(cells) => {
+                Some(cells.get(self.row)?.get_or_init(|| fingerprint).as_bytes())
+            }
+            Derived::None | Derived::FullPaths(_) => None,
+        }
+    }
 }
 
-/// @brief Returns the number of rows in `table` of `data`.
+/// Does the work of a getter with one output. `convert` returns `None` if the value is not of a type
+/// that a property for which `reads` returns true can have.
+fn get<T>(
+    data: Option<&FactsData>,
+    place: Place,
+    value: Option<&mut MaybeUninit<T>>,
+    present: Option<&mut MaybeUninit<u32>>,
+    (reads, wrong_type): (impl FnOnce(&Property) -> bool, &'static str),
+    convert: impl FnOnce(&Cell<'_>) -> Option<T>,
+) -> FactsErrorCode {
+    guard::call_code(|| {
+        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
+        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
+        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
+        let cell = data.cell(place, reads, wrong_type)?;
+        if let Some(cell) = &cell {
+            value.write(convert(cell).ok_or_else(unexpected_value)?);
+        }
+        present.write(u32::from(cell.is_some()));
+        Ok(())
+    })
+}
+
+fn unexpected_value() -> Failure {
+    Failure::internal("a cell has a value of another type than its property".to_owned())
+}
+
+/// @brief Returns the number of rows in a row set of `data`.
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param[out] count Receives the row count.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `table` is out of range.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `row_set` is out of range.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_row_count(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
         let count = count.ok_or_else(|| Failure::invalid_argument("`count` is NULL"))?;
-        if table != 0 {
-            return Err(Failure::invalid_argument("`table` is out of range"));
-        }
-        let len = u32::try_from(data.batch.len())
+        let rows = u32::try_from(data.require_row_set(row_set)?.len())
             .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))?;
-        count.write(len);
+        count.write(rows);
         Ok(())
     })
 }
 
 /// @brief Reads an integer or boolean value from `data`.
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param property Property number.
 /// @param row Row index.
-/// @param[out] value Receives the integer value, or 0 or 1 for a boolean.
+/// @param[out] value Receives the integer value, or 0 or 1 for a boolean. Left as it was if the value is missing.
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_integer(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     property: u32,
     row: u32,
     value: Option<&mut MaybeUninit<i64>>,
     present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
-        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, _, _) = data.cell(table, property, row)?;
-        if !matches!(
-            prop.property_type,
+    let place = Place {
+        row_set,
+        property,
+        row,
+    };
+    let reads = |property: &Property| {
+        matches!(
+            property.property_type,
             PropertyType::Integer | PropertyType::Boolean
-        ) {
-            return Err(Failure::invalid_argument(
-                "Property is not an integer or boolean",
-            ));
-        }
-        match cell {
-            Value::Missing => {
-                present.write(0);
+        )
+    };
+    get(
+        data,
+        place,
+        value,
+        present,
+        (reads, "Property is not an integer or boolean"),
+        |cell| {
+            if let Value::Boolean(value) = cell.value {
+                return Some(i64::from(value));
             }
-            Value::Integer(n) => {
-                value.write(n);
-                present.write(1);
+            if let Value::Integer(value) = cell.value {
+                Some(value)
+            } else {
+                None
             }
-            Value::Boolean(b) => {
-                value.write(i64::from(b));
-                present.write(1);
-            }
-            Value::Timestamp(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Hash(_)
-            | Value::Fingerprint(_)
-            | Value::File { .. } => {
-                return Err(Failure::internal(
-                    "unexpected value type in cell".to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    })
+        },
+    )
 }
 
 /// @brief Reads a timestamp value from `data`.
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param property Property number.
 /// @param row Row index.
-/// @param[out] value Receives the timestamp value.
+/// @param[out] value Receives the timestamp value. Left as it was if the value is missing.
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_timestamp(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     property: u32,
     row: u32,
     value: Option<&mut MaybeUninit<FactsTimestamp>>,
     present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
-        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, _, _) = data.cell(table, property, row)?;
-        if prop.property_type != PropertyType::Timestamp {
-            return Err(Failure::invalid_argument("Property is not a timestamp"));
-        }
-        match cell {
-            Value::Missing => {
-                present.write(0);
+    let place = Place {
+        row_set,
+        property,
+        row,
+    };
+    let reads = |property: &Property| property.property_type == PropertyType::Timestamp;
+    get(
+        data,
+        place,
+        value,
+        present,
+        (reads, "Property is not a timestamp"),
+        |cell| {
+            if let Value::Timestamp(value) = cell.value {
+                Some(value.into())
+            } else {
+                None
             }
-            Value::Timestamp(ts) => {
-                value.write(ts.into());
-                present.write(1);
-            }
-            Value::Integer(_)
-            | Value::Boolean(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Hash(_)
-            | Value::Fingerprint(_)
-            | Value::File { .. } => {
-                return Err(Failure::internal(
-                    "unexpected value type in cell".to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    })
+        },
+    )
 }
 
 /// @brief Reads a text or bytes value from `data`. The returned slice stays valid until `data` is freed.
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param property Property number.
 /// @param row Row index.
-/// @param[out] value Receives the text or bytes slice.
+/// @param[out] value Receives the text or bytes slice. Left as it was if the value is missing.
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_text(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     property: u32,
     row: u32,
     value: Option<&mut MaybeUninit<FactsText>>,
     present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
-        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, _, _) = data.cell(table, property, row)?;
-        if !matches!(prop.property_type, PropertyType::Text | PropertyType::Bytes)
-            || prop.keep != Keep::Value
-        {
-            return Err(Failure::invalid_argument(
-                "Property is not a text or bytes value",
-            ));
-        }
-        match cell {
-            Value::Missing => {
-                present.write(0);
+    let place = Place {
+        row_set,
+        property,
+        row,
+    };
+    let reads = |property: &Property| {
+        property.keep == Keep::Value
+            && matches!(
+                property.property_type,
+                PropertyType::Text | PropertyType::Bytes
+            )
+    };
+    get(
+        data,
+        place,
+        value,
+        present,
+        (reads, "Property is not a text or bytes value"),
+        |cell| {
+            if let Value::Text(text) = cell.value {
+                return Some(bytes_to_facts_text(text.as_bytes()));
             }
-            Value::Text(s) => {
-                value.write(bytes_to_facts_text(s.as_bytes()));
-                present.write(1);
+            if let Value::Bytes(bytes) = cell.value {
+                Some(bytes_to_facts_text(bytes))
+            } else {
+                None
             }
-            Value::Bytes(b) => {
-                value.write(bytes_to_facts_text(b));
-                present.write(1);
-            }
-            Value::Integer(_)
-            | Value::Timestamp(_)
-            | Value::Boolean(_)
-            | Value::Hash(_)
-            | Value::Fingerprint(_)
-            | Value::File { .. } => {
-                return Err(Failure::internal(
-                    "unexpected value type in cell".to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    })
+        },
+    )
 }
 
 /// @brief Reads a hash value from `data`.
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param property Property number.
 /// @param row Row index.
-/// @param[out] value Receives the hash.
+/// @param[out] value Receives the hash. Left as it was if the value is missing.
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_hash(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     property: u32,
     row: u32,
     value: Option<&mut MaybeUninit<FactsHash>>,
     present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
-        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, _, _) = data.cell(table, property, row)?;
-        if prop.keep != Keep::Hash {
-            return Err(Failure::invalid_argument("Property is not a hash"));
-        }
-        match cell {
-            Value::Missing => {
-                present.write(0);
+    let place = Place {
+        row_set,
+        property,
+        row,
+    };
+    let reads = |property: &Property| property.keep == Keep::Hash;
+    get(
+        data,
+        place,
+        value,
+        present,
+        (reads, "Property is not a hash"),
+        |cell| {
+            if let Value::Hash(hash) = cell.value {
+                Some(hash.into())
+            } else {
+                None
             }
-            Value::Hash(h) => {
-                value.write(h.into());
-                present.write(1);
-            }
-            Value::Integer(_)
-            | Value::Timestamp(_)
-            | Value::Boolean(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Fingerprint(_)
-            | Value::File { .. } => {
-                return Err(Failure::internal(
-                    "unexpected value type in cell".to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    })
+        },
+    )
 }
 
 /// @brief Reads a fingerprint value from `data`. The returned slice stays valid until `data` is freed.
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param property Property number.
 /// @param row Row index.
-/// @param[out] value Receives the fingerprint bytes.
+/// @param[out] value Receives the fingerprint bytes. Left as it was if the value is missing.
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_fingerprint(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     property: u32,
     row: u32,
     value: Option<&mut MaybeUninit<FactsText>>,
     present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
-        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, prop_index, row_index) = data.cell(table, property, row)?;
-        if prop.keep != Keep::Fingerprint {
-            return Err(Failure::invalid_argument("Property is not a fingerprint"));
-        }
-        match cell {
-            Value::Missing => {
-                present.write(0);
-            }
-            Value::Fingerprint(_) => {
-                let (start, end) = data
-                    .fingerprint_ranges
-                    .get(prop_index)
-                    .and_then(|col| col.get(row_index))
-                    .and_then(|opt| *opt)
-                    .ok_or_else(|| {
-                        Failure::internal("missing stored fingerprint bytes".to_owned())
-                    })?;
-                let bytes = data.fingerprint_bytes.get(start..end).ok_or_else(|| {
-                    Failure::internal("stored fingerprint range out of bounds".to_owned())
-                })?;
-                value.write(bytes_to_facts_text(bytes));
-                present.write(1);
-            }
-            Value::Integer(_)
-            | Value::Timestamp(_)
-            | Value::Boolean(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Hash(_)
-            | Value::File { .. } => {
-                return Err(Failure::internal(
-                    "unexpected value type in cell".to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    })
+    let place = Place {
+        row_set,
+        property,
+        row,
+    };
+    let reads = |property: &Property| property.keep == Keep::Fingerprint;
+    get(
+        data,
+        place,
+        value,
+        present,
+        (reads, "Property is not a fingerprint"),
+        |cell| {
+            let Value::Fingerprint(fingerprint) = cell.value else {
+                return None;
+            };
+            cell.fingerprint(fingerprint).map(bytes_to_facts_text)
+        },
+    )
 }
 
 /// @brief Reads a file value from `data`. Returned text slices stay valid until `data` is freed.
+///
+/// If the value is missing, only `present` is set, and the other outputs are left as they were.
+///
 /// @param data Result data returned by a query.
-/// @param table Table index (0 for current facts).
+/// @param row_set Number of the row set, see `FactsData`.
 /// @param property Property number.
 /// @param row Row index.
 /// @param[out] folder Receives the input folder name, or empty for a job-written file.
@@ -469,13 +440,13 @@ pub extern "C" fn facts_get_fingerprint(
 /// @param[out] file Receives the file size, modification time, and hash.
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_file(
     data: Option<&FactsData>,
-    table: u32,
+    row_set: u32,
     property: u32,
     row: u32,
     folder: Option<&mut MaybeUninit<FactsText>>,
@@ -484,54 +455,32 @@ pub extern "C" fn facts_get_file(
     file: Option<&mut MaybeUninit<FactsFile>>,
     present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
+    let place = Place {
+        row_set,
+        property,
+        row,
+    };
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let folder = folder.ok_or_else(|| Failure::invalid_argument("`folder` is NULL"))?;
-        let path = path.ok_or_else(|| Failure::invalid_argument("`path` is NULL"))?;
-        let full_path =
+        let folder_out = folder.ok_or_else(|| Failure::invalid_argument("`folder` is NULL"))?;
+        let path_out = path.ok_or_else(|| Failure::invalid_argument("`path` is NULL"))?;
+        let full_path_out =
             full_path.ok_or_else(|| Failure::invalid_argument("`full_path` is NULL"))?;
-        let file = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
+        let file_out = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let (prop, cell, prop_index, row_index) = data.cell(table, property, row)?;
-        if prop.property_type != PropertyType::File {
-            return Err(Failure::invalid_argument("Property is not a file"));
+        let reads = |property: &Property| property.property_type == PropertyType::File;
+        let cell = data.cell(place, reads, "Property is not a file")?;
+        if let Some(cell) = &cell {
+            let Value::File { folder, path, meta } = cell.value else {
+                return Err(unexpected_value());
+            };
+            let full_path = cell.full_path(folder, path).ok_or_else(unexpected_value)?;
+            folder_out.write(bytes_to_facts_text(folder.unwrap_or("").as_bytes()));
+            path_out.write(bytes_to_facts_text(path.as_bytes()));
+            full_path_out.write(bytes_to_facts_text(full_path.as_bytes()));
+            file_out.write(meta.into());
         }
-        match cell {
-            Value::Missing => {
-                present.write(0);
-            }
-            Value::File {
-                folder: file_folder,
-                path: file_path,
-                meta,
-            } => {
-                folder.write(match file_folder {
-                    Some(name) => bytes_to_facts_text(name.as_bytes()),
-                    None => bytes_to_facts_text(&[]),
-                });
-                path.write(bytes_to_facts_text(file_path.as_bytes()));
-                let resolved = data
-                    .full_paths
-                    .get(prop_index)
-                    .and_then(|col| col.get(row_index))
-                    .and_then(Option::as_deref)
-                    .unwrap_or("");
-                full_path.write(bytes_to_facts_text(resolved.as_bytes()));
-                file.write(meta.into());
-                present.write(1);
-            }
-            Value::Integer(_)
-            | Value::Timestamp(_)
-            | Value::Boolean(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Hash(_)
-            | Value::Fingerprint(_) => {
-                return Err(Failure::internal(
-                    "unexpected value type in cell".to_owned(),
-                ));
-            }
-        }
+        present.write(u32::from(cell.is_some()));
         Ok(())
     })
 }

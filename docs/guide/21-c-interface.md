@@ -10,16 +10,21 @@ generated from the Rust code. The others are still in a [draft](../api/facts.h).
 ## A call
 
 ```c
+void print_version(const char *format, FactsSqliteVersion version) {
+    uint32_t major = version.packed >> FACTS_SQLITE_VERSION_MAJOR_SHIFT;
+    uint32_t minor = version.packed >> FACTS_SQLITE_VERSION_MINOR_SHIFT;
+    printf(format, major, minor & FACTS_SQLITE_VERSION_PART_MASK);
+}
+
 FactsError error;
 FactsSqliteSource source;
 FactsSqliteVersion version;
 switch (facts_sqlite_info(&source, &version, &error)) {
 case FACTS_OK:
-    printf("SQLite %u.%u\n", version.packed >> 20, version.packed >> 10 & 0x3FF);
+    print_version("SQLite %u.%u\n", version);
     break;
 case FACTS_ERROR_SQLITE_TOO_OLD:
-    version = error.data.sqlite_too_old.found;
-    printf("SQLite %u.%u is too old\n", version.packed >> 20, version.packed >> 10 & 0x3FF);
+    print_version("SQLite %u.%u is too old\n", error.data.sqlite_too_old.found);
     break;
 default:
     printf("%.*s\n", (int)error.message.length, (const char *)error.message.data);

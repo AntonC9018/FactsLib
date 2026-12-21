@@ -488,7 +488,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetInteger(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var v,
@@ -502,7 +502,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetInteger(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var v,
@@ -516,7 +516,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetInteger(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var v,
@@ -530,7 +530,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetInteger(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var v,
@@ -544,7 +544,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetInteger(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var v,
@@ -565,7 +565,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetTimestamp(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var v,
@@ -579,7 +579,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetText(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var text,
@@ -593,7 +593,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetText(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var text,
@@ -607,7 +607,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetText(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var text,
@@ -621,7 +621,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetFile(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 folder: out var folder,
@@ -654,7 +654,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetHash(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var h,
@@ -668,7 +668,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetHash(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var h,
@@ -682,7 +682,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetFingerprint(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var fp,
@@ -696,7 +696,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetFingerprint(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out var fp,
@@ -723,7 +723,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetHash(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out _,
@@ -739,7 +739,7 @@ internal static class PropertyCodec
         {
             var code = NativeMethods.GetFingerprint(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: property,
                 row: row,
                 value: out _,
@@ -757,7 +757,7 @@ internal static class PropertyCodec
             case FactsType.Boolean:
                 var code = NativeMethods.GetInteger(
                     data,
-                    table: 0,
+                    rowSet: 0,
                     property: property,
                     row: row,
                     value: out _,
@@ -771,7 +771,7 @@ internal static class PropertyCodec
             case FactsType.Timestamp:
                 var tsCode = NativeMethods.GetTimestamp(
                     data,
-                    table: 0,
+                    rowSet: 0,
                     property: property,
                     row: row,
                     value: out _,
@@ -786,7 +786,7 @@ internal static class PropertyCodec
             case FactsType.Bytes:
                 var txtCode = NativeMethods.GetText(
                     data,
-                    table: 0,
+                    rowSet: 0,
                     property: property,
                     row: row,
                     value: out _,
@@ -800,7 +800,7 @@ internal static class PropertyCodec
             case FactsType.File:
                 var fileCode = NativeMethods.GetFile(
                     data,
-                    table: 0,
+                    rowSet: 0,
                     property: property,
                     row: row,
                     folder: out _,

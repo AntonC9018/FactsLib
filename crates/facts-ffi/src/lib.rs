@@ -64,8 +64,9 @@ pub use schema::{
     facts_schema_create, facts_schema_free,
 };
 pub use sqlite::{
-    FactsSqliteSource, FactsSqliteVersion, facts_sqlite_info, facts_use_bundled_sqlite,
-    sqlite3_facts_init,
+    FACTS_SQLITE_VERSION_MAJOR_SHIFT, FACTS_SQLITE_VERSION_MINOR_SHIFT,
+    FACTS_SQLITE_VERSION_PART_MASK, FactsSqliteSource, FactsSqliteVersion, facts_sqlite_info,
+    facts_use_bundled_sqlite, sqlite3_facts_init,
 };
 pub use types::{
     FACTS_PARTITION_KEY, FactsChanges, FactsFile, FactsHash, FactsKeep, FactsOpenMode,

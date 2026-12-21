@@ -3,15 +3,16 @@
 use std::mem::MaybeUninit;
 
 use facts_core::{
-    FactBatch, Fingerprint, Hash, KindId, PropertyId, PropertyType, RowKind, Schema, Timestamp,
-    Value, ValueError,
+    FactBatch, Hash, KindId, PropertyId, PropertyType, RowKind, Schema, Timestamp, Value,
+    ValueError,
 };
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{FactsEngine, get_engine, lock};
 use crate::types::{
-    FACTS_PARTITION_KEY, FactsFile, FactsHash, FactsTimestamp, text_as_bytes, text_as_str,
+    FACTS_PARTITION_KEY, FactsFile, FactsHash, FactsTimestamp, integer_value, text_as_fingerprint,
+    text_as_str, text_value,
 };
 
 /// Facts or partition keys built by the caller and freed with `facts_batch_free`.
@@ -94,28 +95,8 @@ pub extern "C" fn facts_batch_set_integer(
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
-        let prop_type = last_row_property_type(batch, property)?;
-        let typed = match prop_type {
-            PropertyType::Integer => Value::Integer(value),
-            PropertyType::Boolean => match value {
-                0 => Value::Boolean(false),
-                1 => Value::Boolean(true),
-                _ => {
-                    return Err(Failure::invalid_argument(
-                        "Boolean property value must be 0 or 1",
-                    ));
-                }
-            },
-            PropertyType::Timestamp
-            | PropertyType::Text
-            | PropertyType::Bytes
-            | PropertyType::File => {
-                return Err(Failure::invalid_argument(
-                    "Property does not accept an integer value",
-                ));
-            }
-        };
-        set_value(batch, property, typed)
+        let value = integer_value(last_row_property_type(batch, property)?, value)?;
+        set_value(batch, property, value)
     })
 }
 
@@ -155,30 +136,10 @@ pub extern "C" fn facts_batch_set_text(
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
-        let prop_type = last_row_property_type(batch, property)?;
-        let typed = match prop_type {
-            PropertyType::Text => {
-                // SAFETY: C callers pass a readable `FactsText` valid for the call.
-                let text = unsafe {
-                    text_as_str(value, "`value.data` is NULL", "`value` is not valid UTF-8")
-                }?;
-                Value::Text(text)
-            }
-            PropertyType::Bytes => {
-                // SAFETY: C callers pass a readable `FactsText` valid for the call.
-                let bytes = unsafe { text_as_bytes(value, "`value.data` is NULL") }?;
-                Value::Bytes(bytes)
-            }
-            PropertyType::Integer
-            | PropertyType::Timestamp
-            | PropertyType::Boolean
-            | PropertyType::File => {
-                return Err(Failure::invalid_argument(
-                    "Property does not accept a text or bytes value",
-                ));
-            }
-        };
-        set_value(batch, property, typed)
+        let property_type = last_row_property_type(batch, property)?;
+        // SAFETY: C callers pass a readable `FactsText` valid for the call.
+        let value = unsafe { text_value(property_type, value) }?;
+        set_value(batch, property, value)
     })
 }
 
@@ -220,10 +181,7 @@ pub extern "C" fn facts_batch_set_fingerprint(
     guard::call_code(|| {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let bytes = unsafe { text_as_bytes(value, "`value.data` is NULL") }?;
-        let fingerprint = Fingerprint::from_bytes(bytes).ok_or_else(|| {
-            Failure::invalid_argument("Fingerprint length must be at most 32 bytes")
-        })?;
+        let fingerprint = unsafe { text_as_fingerprint(value) }?;
         set_value(batch, property, Value::Fingerprint(fingerprint))
     })
 }
@@ -260,12 +218,8 @@ pub extern "C" fn facts_batch_set_file(
                     "`folder` is not valid UTF-8",
                 )
             }?;
-            if !batch
-                .schema
-                .input_folders()
-                .iter()
-                .any(|declared| declared == name)
-            {
+            let declared = batch.schema.input_folders();
+            if !declared.iter().any(|folder| folder == name) {
                 return Err(Failure::invalid_value(format!(
                     "undeclared input folder '{name}'"
                 )));
@@ -335,34 +289,17 @@ fn refused_by_batch(error: ValueError) -> Failure {
 }
 
 fn last_row_property_type(batch: &FactsBatch, property: u32) -> Result<PropertyType, Failure> {
-    let last_row = batch
+    let row_kind = batch
         .inner
         .len()
         .checked_sub(1)
+        .and_then(|last_row| batch.inner.row_kind(last_row))
         .ok_or_else(|| Failure::invalid_argument("Batch has no rows"))?;
-    let row_kind = batch
-        .inner
-        .row_kind(last_row)
-        .ok_or_else(|| Failure::invalid_argument("Batch row has an invalid kind"))?;
-    let prop_index = usize::try_from(property)
-        .ok()
-        .ok_or_else(|| Failure::invalid_argument("Property index is out of range"))?;
-    let properties = match row_kind {
-        RowKind::PartitionKey => batch.schema.partition_properties(),
-        RowKind::Kind(kind_id) => {
-            let kind_index = usize::try_from(kind_id.0)
-                .ok()
-                .ok_or_else(|| Failure::invalid_argument("Kind index is out of range"))?;
-            let kind = batch
-                .schema
-                .kinds()
-                .get(kind_index)
-                .ok_or_else(|| Failure::invalid_argument("Kind index is out of range"))?;
-            kind.properties.as_slice()
-        }
-    };
-    let prop = properties
-        .get(prop_index)
-        .ok_or_else(|| Failure::invalid_argument("Property index is out of range"))?;
-    Ok(prop.property_type)
+    let id = PropertyId(property);
+    let property = match row_kind {
+        RowKind::PartitionKey => batch.schema.partition_properties().get(id.index()),
+        RowKind::Kind(kind) => batch.schema.kind(kind).and_then(|kind| kind.property(id)),
+    }
+    .ok_or_else(|| Failure::invalid_argument("Property index is out of range"))?;
+    Ok(property.property_type)
 }

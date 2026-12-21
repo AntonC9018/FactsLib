@@ -46,7 +46,6 @@ use crate::types::{
 const NO_CANCEL: FactsCancel = FactsCancel { id: 0 };
 const KEY: u32 = FactsPropertyFlags::FactsPropertyKey.bits();
 const OPTIONAL: u32 = FactsPropertyFlags::FactsPropertyOptional.bits();
-const INDEXED: u32 = FactsPropertyFlags::FactsPropertyIndexed.bits();
 
 fn txt(s: &str) -> FactsText {
     FactsText {
@@ -305,7 +304,7 @@ fn build_full_schema() -> (*mut FactsSchema, FullSchemaIds) {
         "tenant",
         FactsType::FactsText,
         FactsKeep::FactsKeepValue,
-        KEY | INDEXED,
+        KEY,
     );
     assert_eq!(p_part, 0);
 
@@ -327,7 +326,6 @@ fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsE
         empty_txt(),
         open_mode_code(mode),
         5_000,
-        0,
         Some(schema),
         Some(&mut engine),
         Some(&mut needs_migrate),
@@ -516,19 +514,22 @@ fn schema_validation_and_free_null() {
     );
     let k = assume_init(kind);
     let mut prop = MaybeUninit::uninit();
-    assert_eq!(
-        facts_schema_add_property(
-            Some(schema),
-            k,
-            txt("a"),
-            type_code(FactsType::FactsInteger),
-            keep_code(FactsKeep::FactsKeepValue),
-            8,
-            Some(&mut prop),
-            Some(&mut err),
-        ),
-        FactsErrorCode::FactsErrorInvalidDeclaration
-    );
+    // 4 is planned for indexed properties, which do not exist yet.
+    for unknown_flag in [4, 8] {
+        assert_eq!(
+            facts_schema_add_property(
+                Some(schema),
+                k,
+                txt("a"),
+                type_code(FactsType::FactsInteger),
+                keep_code(FactsKeep::FactsKeepValue),
+                unknown_flag,
+                Some(&mut prop),
+                Some(&mut err),
+            ),
+            FactsErrorCode::FactsErrorInvalidDeclaration
+        );
+    }
     assert_eq!(
         facts_schema_add_property(
             Some(schema),
@@ -900,7 +901,7 @@ fn verify_row0_file_and_missing(
     assert_eq!(read_text(assume_init(f_full)), full_path);
     assert_eq!(assume_init(f_meta), file_meta);
 
-    let mut i_val = poisoned_uninit();
+    let mut i_val = MaybeUninit::new(42);
     let opt = facts_get_integer(
         Some(page1),
         0,
@@ -910,6 +911,11 @@ fn verify_row0_file_and_missing(
         Some(&mut present),
     );
     assert_eq!((opt, assume_init(present)), (FactsErrorCode::FactsOk, 0));
+    assert_eq!(
+        assume_init(i_val),
+        42,
+        "a missing value sets only `present`"
+    );
     let wrong = facts_get_integer(
         Some(page1),
         0,
@@ -1026,6 +1032,7 @@ fn verify_row0_getters(
         (assume_init(present), read_bytes(assume_init(text_val))),
         (1, &b"fp1"[..])
     );
+    verify_threads_share_full_path(page1, ids.p_file);
     verify_row0_file_and_missing(page1, ids, file_meta, full_path);
 }
 
@@ -1481,7 +1488,6 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             empty_txt(),
             999,
             5_000,
-            0,
             Some(schema),
             Some(&mut engine_out),
             Some(&mut needs_migrate),
@@ -1516,6 +1522,41 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
 }
 
 #[inline(never)]
+fn full_path_address(data: &FactsData, property: u32, row: u32) -> usize {
+    let mut folder = poisoned_uninit();
+    let mut path = poisoned_uninit();
+    let mut full_path = poisoned_uninit();
+    let mut file = poisoned_uninit();
+    let mut present = poisoned_uninit();
+    let code = facts_get_file(
+        Some(data),
+        0,
+        property,
+        row,
+        Some(&mut folder),
+        Some(&mut path),
+        Some(&mut full_path),
+        Some(&mut file),
+        Some(&mut present),
+    );
+    assert_eq!((code, assume_init(present)), (FactsErrorCode::FactsOk, 1));
+    assume_init(full_path).data.addr()
+}
+
+fn verify_threads_share_full_path(data: &FactsData, property: u32) {
+    let addresses: Vec<usize> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| full_path_address(data, property, 0)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("a reading thread panicked"))
+            .collect()
+    });
+    let expected = full_path_address(data, property, 0);
+    assert_eq!(addresses, [expected; 4]);
+}
+
 fn fetch_fingerprint_slice(data: &FactsData, property: u32, row: u32) -> FactsText {
     let mut text = poisoned_uninit();
     let mut present = poisoned_uninit();
@@ -1875,7 +1916,6 @@ fn open_validates_password_and_schema_before_creating_file() {
         txt("secret"),
         open_mode_code(FactsOpenMode::FactsOpenOrCreate),
         500,
-        0,
         Some(as_ref(schema_ptr)),
         Some(&mut engine),
         Some(&mut needs_migrate),
@@ -1909,7 +1949,6 @@ fn open_validates_password_and_schema_before_creating_file() {
         empty_txt(),
         open_mode_code(FactsOpenMode::FactsOpenOrCreate),
         500,
-        0,
         Some(as_ref(bad_schema_ptr)),
         Some(&mut engine),
         Some(&mut needs_migrate),
@@ -2213,7 +2252,6 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
             empty_txt(),
             open_mode_code(FactsOpenMode::FactsOpenOrCreate),
             500,
-            0,
             Some(as_ref(schema_ptr)),
             Some(&mut engine),
             Some(&mut needs_migrate),
@@ -2308,7 +2346,6 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
             empty_txt(),
             open_mode_code(FactsOpenMode::FactsOpenOrCreate),
             500,
-            0,
             Some(as_ref(schema_ptr)),
             Some(&mut engine_out),
             Some(&mut needs_migrate),

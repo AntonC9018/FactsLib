@@ -164,9 +164,7 @@ pub extern "C" fn facts_schema_add_property(
 fn parse_property_role(flags: u32) -> Result<PropertyRole, Failure> {
     let key = FactsPropertyFlags::FactsPropertyKey.bits();
     let optional = FactsPropertyFlags::FactsPropertyOptional.bits();
-    let indexed = FactsPropertyFlags::FactsPropertyIndexed.bits();
-    let allowed = key | optional | indexed;
-    if (flags & !allowed) != 0 {
+    if (flags & !(key | optional)) != 0 {
         return Err(Failure::invalid_declaration(format!(
             "unknown property flags: {flags:#x}"
         )));

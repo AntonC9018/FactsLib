@@ -257,7 +257,6 @@ public sealed class FactsBuilder
                         password: passwordText,
                         mode: openMode,
                         busyTimeoutMs: busyTimeoutMs,
-                        shuffleSeed: 0,
                         schema: nativeSchema,
                         engine: out var engineHandle,
                         needsMigrate: out var needsMigrate,

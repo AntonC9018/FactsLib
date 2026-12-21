@@ -43,7 +43,6 @@ internal static unsafe partial class NativeMethods
         NativeText password,
         FactsOpenMode mode,
         uint busyTimeoutMs,
-        ulong shuffleSeed,
         nint schema,
         out NativeEngine engine,
         out uint needsMigrate,
@@ -265,12 +264,12 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode QueryClose(NativeQuery query, out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_row_count")]
-    internal static partial FactsErrorCode RowCount(nint data, uint table, out uint count);
+    internal static partial FactsErrorCode RowCount(nint data, uint rowSet, out uint count);
 
     [LibraryImport(Library, EntryPoint = "facts_get_integer")]
     internal static partial FactsErrorCode GetInteger(
         nint data,
-        uint table,
+        uint rowSet,
         uint property,
         uint row,
         out long value,
@@ -279,7 +278,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_get_timestamp")]
     internal static partial FactsErrorCode GetTimestamp(
         nint data,
-        uint table,
+        uint rowSet,
         uint property,
         uint row,
         out NativeTimestamp value,
@@ -288,7 +287,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_get_text")]
     internal static partial FactsErrorCode GetText(
         nint data,
-        uint table,
+        uint rowSet,
         uint property,
         uint row,
         out NativeText value,
@@ -297,7 +296,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_get_hash")]
     internal static partial FactsErrorCode GetHash(
         nint data,
-        uint table,
+        uint rowSet,
         uint property,
         uint row,
         out NativeHash value,
@@ -306,7 +305,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_get_fingerprint")]
     internal static partial FactsErrorCode GetFingerprint(
         nint data,
-        uint table,
+        uint rowSet,
         uint property,
         uint row,
         out NativeText value,
@@ -315,7 +314,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_get_file")]
     internal static partial FactsErrorCode GetFile(
         nint data,
-        uint table,
+        uint rowSet,
         uint property,
         uint row,
         out NativeText folder,
@@ -364,7 +363,6 @@ internal enum FactsPropertyFlags : uint
     None = 0,
     Key = 1,
     Optional = 2,
-    Indexed = 4,
 }
 
 [StructLayout(LayoutKind.Sequential)]

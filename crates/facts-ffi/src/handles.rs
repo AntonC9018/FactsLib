@@ -249,8 +249,6 @@ impl Drop for ActiveGuard<'_> {
 pub(crate) struct EngineState {
     pub(crate) open: bool,
     pub(crate) engine: Option<Engine<SqliteDatabase>>,
-    #[expect(dead_code, reason = "stored for later run/frontier shuffling steps")]
-    pub(crate) shuffle_seed: u64,
     pub(crate) child_partitions: Vec<(u64, Arc<PartitionHandle>)>,
     pub(crate) child_queries: Vec<(u64, u64, Arc<QueryHandle>)>,
 }
@@ -297,7 +295,7 @@ impl EngineHandle {
 pub(crate) struct PartitionHandle {
     pub(crate) engine: Arc<EngineHandle>,
     pub(crate) partition_id: PartitionId,
-    pub(crate) folder_roots: Vec<(String, Option<String>)>,
+    pub(crate) folder_roots: FolderRoots,
     pub(crate) gate: ActiveGate,
 }
 
@@ -308,18 +306,16 @@ pub(crate) enum FolderLookup<'a> {
     Configured(&'a str),
 }
 
-impl PartitionHandle {
-    pub(crate) fn find_folder(&self, name: &str) -> FolderLookup<'_> {
-        let Some((_, root)) = self
-            .folder_roots
-            .iter()
-            .find(|(folder_name, _)| folder_name == name)
-        else {
-            return FolderLookup::Undeclared;
-        };
-        match root.as_deref() {
-            Some(path) => FolderLookup::Configured(path),
-            None => FolderLookup::Unconfigured,
+/// The declared input folders and their paths on disk, if configured.
+#[derive(Debug, Clone)]
+pub(crate) struct FolderRoots(pub(crate) Vec<(String, Option<String>)>);
+
+impl FolderRoots {
+    pub(crate) fn find(&self, name: &str) -> FolderLookup<'_> {
+        match self.0.iter().find(|(folder, _)| folder == name) {
+            None => FolderLookup::Undeclared,
+            Some((_, None)) => FolderLookup::Unconfigured,
+            Some((_, Some(root))) => FolderLookup::Configured(root),
         }
     }
 }

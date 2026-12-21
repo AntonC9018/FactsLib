@@ -73,7 +73,7 @@ pub extern "C" fn facts_input_file(
             let default_cancel = AtomicBool::new(false);
             let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
 
-            let root = match partition.find_folder(folder) {
+            let root = match partition.folder_roots.find(folder) {
                 FolderLookup::Undeclared => {
                     return Err(Failure::invalid_argument("Input folder is not declared"));
                 }

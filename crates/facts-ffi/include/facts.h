@@ -20,6 +20,23 @@
 #define FACTS_DETAIL_SIZE 424
 
 /**
+ * How far `FactsSqliteVersion.packed` must be shifted right to get the major version.
+ */
+#define FACTS_SQLITE_VERSION_MAJOR_SHIFT 20
+
+/**
+ * How far `FactsSqliteVersion.packed` must be shifted right to get the minor version, once masked
+ * with `FACTS_SQLITE_VERSION_PART_MASK`.
+ */
+#define FACTS_SQLITE_VERSION_MINOR_SHIFT 10
+
+/**
+ * Selects the minor version from the shifted `FactsSqliteVersion.packed`, or the patch from the
+ * unshifted one.
+ */
+#define FACTS_SQLITE_VERSION_PART_MASK 1023
+
+/**
  * Used as the kind of a partition key in schema declarations and batches.
  */
 #define FACTS_PARTITION_KEY (UINT32_MAX - 1)
@@ -179,7 +196,6 @@ enum FactsPropertyFlags
  {
   FACTS_PROPERTY_KEY = 1,
   FACTS_PROPERTY_OPTIONAL = 2,
-  FACTS_PROPERTY_INDEXED = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -239,7 +255,11 @@ typedef struct FactsBatch FactsBatch;
 typedef struct FactsChangeSet FactsChangeSet;
 
 /**
- * Immutable page of query results owned by the caller and freed with `facts_data_free`.
+ * Immutable result of a query, owned by the caller and freed with `facts_data_free`.
+ *
+ * It holds one or more row sets, numbered from 0. All rows of a row set have the same properties,
+ * and the getters find a value by row set, property and row. A page of current facts has only row
+ * set 0, whose rows are the facts.
  */
 typedef struct FactsData FactsData;
 
@@ -269,22 +289,38 @@ typedef struct {
 } FactsText;
 
 /**
- * A version of SQLite. Newer ones have a greater `packed`. Bits 20 to 31 are the major version, 10
- * to 19 the minor one, and 0 to 9 the patch. All are 0 if no SQLite is chosen yet.
+ * A version of SQLite. Newer ones have a greater `packed`.
+ *
+ * The major version is `packed >> FACTS_SQLITE_VERSION_MAJOR_SHIFT`. The minor one is
+ * `packed >> FACTS_SQLITE_VERSION_MINOR_SHIFT & FACTS_SQLITE_VERSION_PART_MASK`, and the patch is
+ * `packed & FACTS_SQLITE_VERSION_PART_MASK`. All are 0 if no SQLite is chosen yet.
  */
 typedef struct {
   uint32_t packed;
 } FactsSqliteVersion;
 
+/**
+ * Set for `FACTS_ERROR_SQLITE_TOO_OLD`.
+ */
 typedef struct {
+  /**
+   * The version of the host's SQLite.
+   */
   FactsSqliteVersion found;
+  /**
+   * The oldest version that the engine works with.
+   */
   FactsSqliteVersion required;
 } FactsSqliteTooOld;
 
 /**
- * Details for `FACTS_ERROR_DATABASE`.
+ * Set for `FACTS_ERROR_DATABASE`.
  */
 typedef struct {
+  /**
+   * SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`. 0 if the engine
+   * refused the database password.
+   */
   int32_t sqlite_error_code;
 } FactsDatabaseError;
 
@@ -615,34 +651,34 @@ FactsErrorCode facts_change_set_save(FactsChangeSet *changes,
 void facts_change_set_free(FactsChangeSet *changes);
 
 /**
- * @brief Returns the number of rows in `table` of `data`.
+ * @brief Returns the number of rows in a row set of `data`.
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param[out] count Receives the row count.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `table` is out of range.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `row_set` is out of range.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_row_count(const FactsData *data,
-                               uint32_t table,
+                               uint32_t row_set,
                                uint32_t *count);
 
 /**
  * @brief Reads an integer or boolean value from `data`.
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param property Property number.
  * @param row Row index.
- * @param[out] value Receives the integer value, or 0 or 1 for a boolean.
+ * @param[out] value Receives the integer value, or 0 or 1 for a boolean. Left as it was if the value is missing.
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_integer(const FactsData *data,
-                                 uint32_t table,
+                                 uint32_t row_set,
                                  uint32_t property,
                                  uint32_t row,
                                  int64_t *value,
@@ -651,18 +687,18 @@ FactsErrorCode facts_get_integer(const FactsData *data,
 /**
  * @brief Reads a timestamp value from `data`.
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param property Property number.
  * @param row Row index.
- * @param[out] value Receives the timestamp value.
+ * @param[out] value Receives the timestamp value. Left as it was if the value is missing.
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_timestamp(const FactsData *data,
-                                   uint32_t table,
+                                   uint32_t row_set,
                                    uint32_t property,
                                    uint32_t row,
                                    FactsTimestamp *value,
@@ -671,18 +707,18 @@ FactsErrorCode facts_get_timestamp(const FactsData *data,
 /**
  * @brief Reads a text or bytes value from `data`. The returned slice stays valid until `data` is freed.
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param property Property number.
  * @param row Row index.
- * @param[out] value Receives the text or bytes slice.
+ * @param[out] value Receives the text or bytes slice. Left as it was if the value is missing.
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_text(const FactsData *data,
-                              uint32_t table,
+                              uint32_t row_set,
                               uint32_t property,
                               uint32_t row,
                               FactsText *value,
@@ -691,18 +727,18 @@ FactsErrorCode facts_get_text(const FactsData *data,
 /**
  * @brief Reads a hash value from `data`.
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param property Property number.
  * @param row Row index.
- * @param[out] value Receives the hash.
+ * @param[out] value Receives the hash. Left as it was if the value is missing.
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_hash(const FactsData *data,
-                              uint32_t table,
+                              uint32_t row_set,
                               uint32_t property,
                               uint32_t row,
                               FactsHash *value,
@@ -711,18 +747,18 @@ FactsErrorCode facts_get_hash(const FactsData *data,
 /**
  * @brief Reads a fingerprint value from `data`. The returned slice stays valid until `data` is freed.
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param property Property number.
  * @param row Row index.
- * @param[out] value Receives the fingerprint bytes.
+ * @param[out] value Receives the fingerprint bytes. Left as it was if the value is missing.
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_fingerprint(const FactsData *data,
-                                     uint32_t table,
+                                     uint32_t row_set,
                                      uint32_t property,
                                      uint32_t row,
                                      FactsText *value,
@@ -730,8 +766,11 @@ FactsErrorCode facts_get_fingerprint(const FactsData *data,
 
 /**
  * @brief Reads a file value from `data`. Returned text slices stay valid until `data` is freed.
+ *
+ * If the value is missing, only `present` is set, and the other outputs are left as they were.
+ *
  * @param data Result data returned by a query.
- * @param table Table index (0 for current facts).
+ * @param row_set Number of the row set, see `FactsData`.
  * @param property Property number.
  * @param row Row index.
  * @param[out] folder Receives the input folder name, or empty for a job-written file.
@@ -740,12 +779,12 @@ FactsErrorCode facts_get_fingerprint(const FactsData *data,
  * @param[out] file Receives the file size, modification time, and hash.
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, table, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_file(const FactsData *data,
-                              uint32_t table,
+                              uint32_t row_set,
                               uint32_t property,
                               uint32_t row,
                               FactsText *folder,
@@ -769,7 +808,6 @@ void facts_data_free(FactsData *data);
  * @param password Encryption password as UTF-8, or empty for none.
  * @param mode Whether to create a missing database file (a `FactsOpenMode` value).
  * @param busy_timeout_ms SQLite busy timeout in milliseconds.
- * @param shuffle_seed 0 for arbitrary set order, or a fixed seed for deterministic tests.
  * @param schema Declared schema for this engine. Copied during the call.
  * @param[out] engine Receives the opened engine handle.
  * @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
@@ -788,7 +826,6 @@ FactsErrorCode facts_open(FactsText path,
                           FactsText password,
                           uint32_t mode,
                           uint32_t busy_timeout_ms,
-                          uint64_t shuffle_seed,
                           const FactsSchema *schema,
                           FactsEngine *engine,
                           uint32_t *needs_migrate,

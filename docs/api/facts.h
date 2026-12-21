@@ -54,7 +54,7 @@ FactsErrorCode facts_job_attempt(const FactsData *data, uint32_t job, FactsAttem
 FactsErrorCode facts_input_count(const FactsData *data, uint32_t job, uint32_t input,
                                  uint32_t *count);
 FactsErrorCode facts_input_row(const FactsData *data, uint32_t job, uint32_t input, uint32_t index,
-                               uint32_t *table, uint32_t *row);
+                               uint32_t *row_set, uint32_t *row);
 
 /* ---- Passing facts or keys in ---- */
 
@@ -63,6 +63,10 @@ FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, uint32_t property, F
                                          FactsText source_path);
 
 /* ---- Declarations ---- */
+
+/* Another of the FactsPropertyFlags: queries often filter by this property. Until it is
+ * implemented, the engine refuses it like any unknown flag. */
+#define FACTS_PROPERTY_INDEXED 4
 
 /* One call of a host function. It reads the arguments, then returns once. The function is pure, may
  * run on several threads at once, and must not unwind or call any other engine function. */
@@ -141,6 +145,9 @@ FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, uint32_t rule, uin
                                          FactsBlockingMode mode, FactsError *error);
 
 /* ---- Opening ---- */
+
+/* Planned for #76: facts_open gets the parameter `uint64_t shuffle_seed` after `busy_timeout_ms`.
+ * 0 gives sets in an arbitrary order, any other seed in the same order each time, for tests. */
 
 /* For tools and hosts without a generator. */
 FactsErrorCode facts_rule_id(FactsEngine engine, FactsText name, uint32_t *rule, FactsError *error);
@@ -232,13 +239,13 @@ typedef enum {
     FACTS_JOB_UP_TO_DATE = 16
 } FactsJobState;
 
-/* For facts_query_current and every query and report below, table 0 holds the rows and each row of
- * table 1 describes the same row of table 0; its properties are found by name with facts_column,
- * such as "version", "time" or "attempt". */
-FactsErrorCode facts_column(const FactsData *data, uint32_t table, FactsText name,
+/* For facts_query_current and every query and report below, row set 0 holds the rows and each row
+ * of row set 1 describes the same row of row set 0; its properties are found by name with
+ * facts_column, such as "version", "time" or "attempt". */
+FactsErrorCode facts_column(const FactsData *data, uint32_t row_set, FactsText name,
                             uint32_t *property);
 
-/* Table 0 holds the anchors' keys; table 1 the state, reason, what blocks it and last error. */
+/* Row set 0 holds the anchors' keys; row set 1 the state, reason, what blocks it and last error. */
 FactsErrorCode facts_query_jobs(FactsPartition partition, uint32_t rule, uint32_t states,
                                 const FactsOptions *options, FactsQuery *query, FactsError *error);
 /* Files changed or missing on disk; checks one page of files per facts_query_next. */
@@ -267,18 +274,18 @@ FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId atte
 /* ---- Lineage: everything some facts were made from, returned whole ---- */
 
 /* Jobs, what they read and the facts are read as in a chunk's data. A job is here one attempt, and
- * comes after the jobs it depends on. Each table holds the versions of one fact kind. */
+ * comes after the jobs it depends on. Each row set holds the versions of one fact kind. */
 FactsErrorCode facts_lineage(FactsPartition partition, const FactsBatch *start_keys,
                              FactsCancel cancel, FactsData **graph, FactsError *error);
 /* Where the fact of a start key is; `present` is 0 if it has no current version. */
-FactsErrorCode facts_lineage_start(const FactsData *graph, uint32_t start_key, uint32_t *table,
+FactsErrorCode facts_lineage_start(const FactsData *graph, uint32_t start_key, uint32_t *row_set,
                                    uint32_t *row, uint32_t *present);
 /* `present` is 0 for an input fact or a manual entry; `is_manual` is 1 if entered by hand. */
-FactsErrorCode facts_lineage_made_by(const FactsData *graph, uint32_t table, uint32_t row,
+FactsErrorCode facts_lineage_made_by(const FactsData *graph, uint32_t row_set, uint32_t row,
                                      uint32_t *job, uint32_t *present, uint32_t *is_manual);
-FactsErrorCode facts_lineage_table_count(const FactsData *graph, uint32_t *count);
+FactsErrorCode facts_lineage_row_set_count(const FactsData *graph, uint32_t *count);
 /* Names, because a later schema may have dropped the kind, rule or input. */
-FactsErrorCode facts_lineage_kind(const FactsData *graph, uint32_t table, FactsText *kind);
+FactsErrorCode facts_lineage_kind(const FactsData *graph, uint32_t row_set, FactsText *kind);
 FactsErrorCode facts_lineage_rule(const FactsData *graph, uint32_t job, FactsText *rule);
 FactsErrorCode facts_lineage_input_count(const FactsData *graph, uint32_t job, uint32_t *count);
 FactsErrorCode facts_lineage_input_name(const FactsData *graph, uint32_t job, uint32_t input,

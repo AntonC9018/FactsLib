@@ -99,7 +99,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         {
             var fileCode = NativeMethods.GetFile(
                 data,
-                table: 0,
+                rowSet: 0,
                 property: loc.Property,
                 row: loc.Row,
                 folder: out _,
@@ -117,7 +117,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         }
         var code = NativeMethods.GetText(
             data,
-            table: 0,
+            rowSet: 0,
             property: loc.Property,
             row: loc.Row,
             value: out var text,
@@ -137,7 +137,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var data = loc.Page.CheckAlive();
         var code = NativeMethods.GetText(
             data,
-            table: 0,
+            rowSet: 0,
             property: loc.Property,
             row: loc.Row,
             value: out var text,
@@ -157,7 +157,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var data = loc.Page.CheckAlive();
         var code = NativeMethods.GetFile(
             data,
-            table: 0,
+            rowSet: 0,
             property: loc.Property,
             row: loc.Row,
             folder: out var folder,
@@ -1064,7 +1064,7 @@ internal static class CompositeLayout
             {
                 var code = NativeMethods.GetText(
                     data,
-                    table: 0,
+                    rowSet: 0,
                     property: prop.NativeId,
                     row: loc.Row,
                     value: out var text,
@@ -1076,7 +1076,7 @@ internal static class CompositeLayout
             {
                 var code = NativeMethods.GetFile(
                     data,
-                    table: 0,
+                    rowSet: 0,
                     property: prop.NativeId,
                     row: loc.Row,
                     folder: out var folder,
@@ -1184,7 +1184,7 @@ internal static class CompositeLayout
         {
             var codeA = NativeMethods.GetText(
                 dataA,
-                table: 0,
+                rowSet: 0,
                 property: propA.NativeId,
                 row: rowA,
                 value: out var textA,
@@ -1192,7 +1192,7 @@ internal static class CompositeLayout
             NativeCall.ThrowIfErrorCode(codeA);
             var codeB = NativeMethods.GetText(
                 dataB,
-                table: 0,
+                rowSet: 0,
                 property: propB.NativeId,
                 row: rowB,
                 value: out var textB,
@@ -1208,7 +1208,7 @@ internal static class CompositeLayout
         {
             var codeA = NativeMethods.GetFile(
                 dataA,
-                table: 0,
+                rowSet: 0,
                 property: propA.NativeId,
                 row: rowA,
                 folder: out var folderA,
@@ -1219,7 +1219,7 @@ internal static class CompositeLayout
             NativeCall.ThrowIfErrorCode(codeA);
             var codeB = NativeMethods.GetFile(
                 dataB,
-                table: 0,
+                rowSet: 0,
                 property: propB.NativeId,
                 row: rowB,
                 folder: out var folderB,

@@ -52,7 +52,7 @@ pub struct NewVersion<'a> {
 }
 
 /// A filter over properties of a fact kind when reading a page.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Filter {
     Equals(PropertyId, Option<Fingerprint>),
     And(Box<Filter>, Box<Filter>),

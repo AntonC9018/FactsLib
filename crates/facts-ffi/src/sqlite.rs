@@ -19,8 +19,20 @@ pub enum FactsSqliteSource {
     FactsSqliteHost = 2,
 }
 
-/// A version of SQLite. Newer ones have a greater `packed`. Bits 20 to 31 are the major version, 10
-/// to 19 the minor one, and 0 to 9 the patch. All are 0 if no SQLite is chosen yet.
+/// How far `FactsSqliteVersion.packed` must be shifted right to get the major version.
+pub const FACTS_SQLITE_VERSION_MAJOR_SHIFT: u32 = 20;
+/// How far `FactsSqliteVersion.packed` must be shifted right to get the minor version, once masked
+/// with `FACTS_SQLITE_VERSION_PART_MASK`.
+pub const FACTS_SQLITE_VERSION_MINOR_SHIFT: u32 = 10;
+/// Selects the minor version from the shifted `FactsSqliteVersion.packed`, or the patch from the
+/// unshifted one.
+pub const FACTS_SQLITE_VERSION_PART_MASK: u32 = 0x3FF;
+
+/// A version of SQLite. Newer ones have a greater `packed`.
+///
+/// The major version is `packed >> FACTS_SQLITE_VERSION_MAJOR_SHIFT`. The minor one is
+/// `packed >> FACTS_SQLITE_VERSION_MINOR_SHIFT & FACTS_SQLITE_VERSION_PART_MASK`, and the patch is
+/// `packed & FACTS_SQLITE_VERSION_PART_MASK`. All are 0 if no SQLite is chosen yet.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsSqliteVersion {
@@ -151,9 +163,12 @@ impl From<SqliteSource> for FactsSqliteSource {
 }
 
 impl From<SqliteVersion> for FactsSqliteVersion {
+    /// Every version that SQLite can report fits.
     fn from(version: SqliteVersion) -> Self {
         Self {
-            packed: version.packed(),
+            packed: version.major << FACTS_SQLITE_VERSION_MAJOR_SHIFT
+                | version.minor << FACTS_SQLITE_VERSION_MINOR_SHIFT
+                | version.patch,
         }
     }
 }
@@ -190,6 +205,20 @@ impl From<ConnectHostError> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_parts_do_not_overlap() {
+        for number in [3_055_004, 3_999_999, i32::MAX] {
+            let version = SqliteVersion::from_number(number);
+            let packed = FactsSqliteVersion::from(version).packed;
+            let unpacked = SqliteVersion {
+                major: packed >> FACTS_SQLITE_VERSION_MAJOR_SHIFT,
+                minor: packed >> FACTS_SQLITE_VERSION_MINOR_SHIFT & FACTS_SQLITE_VERSION_PART_MASK,
+                patch: packed & FACTS_SQLITE_VERSION_PART_MASK,
+            };
+            assert_eq!(unpacked, version);
+        }
+    }
 
     #[test]
     fn missing_pointers_are_refused() {

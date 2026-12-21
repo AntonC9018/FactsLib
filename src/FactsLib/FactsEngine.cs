@@ -444,7 +444,7 @@ public sealed class Partition : IAsyncDisposable
 #pragma warning disable CA2000
                 var currentPage = new DataPage(dataPtr, kind);
 #pragma warning restore CA2000
-                var rowCountCode = NativeMethods.RowCount(dataPtr, table: 0, count: out var rowCount);
+                var rowCountCode = NativeMethods.RowCount(dataPtr, rowSet: 0, count: out var rowCount);
                 GC.KeepAlive(currentPage);
                 NativeCall.ThrowIfErrorCode(rowCountCode);
                 for (uint row = 0; row < rowCount; row++)
@@ -491,7 +491,7 @@ public sealed class Partition : IAsyncDisposable
 #pragma warning disable CA2000
                 var currentPage = new DataPage(dataPtr, kind);
 #pragma warning restore CA2000
-                var rowCountCode = NativeMethods.RowCount(dataPtr, table: 0, count: out var rowCount);
+                var rowCountCode = NativeMethods.RowCount(dataPtr, rowSet: 0, count: out var rowCount);
                 GC.KeepAlive(currentPage);
                 NativeCall.ThrowIfErrorCode(rowCountCode);
                 for (uint row = 0; row < rowCount; row++)

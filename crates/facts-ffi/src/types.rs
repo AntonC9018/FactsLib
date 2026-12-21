@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use facts_core::{FileMeta, Hash, Keep, PropertyType, Timestamp};
+use facts_core::{FileMeta, Fingerprint, Hash, Keep, PropertyType, Timestamp, Value};
 
 use crate::error::{FactsText, Failure};
 
@@ -165,7 +165,6 @@ impl From<FactsKeep> for Keep {
 pub enum FactsPropertyFlags {
     FactsPropertyKey = 1,
     FactsPropertyOptional = 2,
-    FactsPropertyIndexed = 4,
 }
 
 impl FactsPropertyFlags {
@@ -173,7 +172,6 @@ impl FactsPropertyFlags {
         match self {
             Self::FactsPropertyKey => 1,
             Self::FactsPropertyOptional => 2,
-            Self::FactsPropertyIndexed => 4,
         }
     }
 }
@@ -269,30 +267,72 @@ pub(crate) fn bytes_to_facts_text(bytes: &[u8]) -> FactsText {
     }
 }
 
+/// Reads the number that the host passes for an integer or boolean property.
+pub(crate) fn integer_value<'a>(
+    property_type: PropertyType,
+    number: i64,
+) -> Result<Value<'a>, Failure> {
+    match (property_type, number) {
+        (PropertyType::Integer, _) => Ok(Value::Integer(number)),
+        (PropertyType::Boolean, 0) => Ok(Value::Boolean(false)),
+        (PropertyType::Boolean, 1) => Ok(Value::Boolean(true)),
+        (PropertyType::Boolean, _) => Err(Failure::invalid_argument(
+            "The value of a boolean property must be 0 or 1",
+        )),
+        _ => Err(Failure::invalid_argument(
+            "Property is not an integer or boolean",
+        )),
+    }
+}
+
+/// Reads the text that the host passes for a text or bytes property.
+///
+/// # Safety
+/// If `value.length > 0`, `value.data` must be valid for reading `value.length` bytes for `'a`.
+pub(crate) unsafe fn text_value<'a>(
+    property_type: PropertyType,
+    value: FactsText,
+) -> Result<Value<'a>, Failure> {
+    const NULL: &str = "`value.data` is NULL";
+    match property_type {
+        PropertyType::Text => {
+            // SAFETY: forwarded from caller.
+            unsafe { text_as_str(value, NULL, "`value` is not valid UTF-8") }.map(Value::Text)
+        }
+        PropertyType::Bytes => {
+            // SAFETY: forwarded from caller.
+            unsafe { text_as_bytes(value, NULL) }.map(Value::Bytes)
+        }
+        PropertyType::Integer
+        | PropertyType::Timestamp
+        | PropertyType::Boolean
+        | PropertyType::File => Err(Failure::invalid_argument("Property is not text or bytes")),
+    }
+}
+
+/// Reads the bytes that the host passes as a fingerprint.
+///
+/// # Safety
+/// If `value.length > 0`, `value.data` must be valid for reading `value.length` bytes.
+pub(crate) unsafe fn text_as_fingerprint(value: FactsText) -> Result<Fingerprint, Failure> {
+    // SAFETY: forwarded from caller.
+    let bytes = unsafe { text_as_bytes(value, "`value.data` is NULL") }?;
+    Fingerprint::from_bytes(bytes)
+        .ok_or_else(|| Failure::invalid_argument("Fingerprint length must be at most 32 bytes"))
+}
+
 /// Converts a `SystemTime` to 100 ns ticks since 1970-01-01T00:00:00Z.
 pub(crate) fn system_time_to_ticks(time: SystemTime) -> Result<Timestamp, Failure> {
-    let ticks = match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => {
-            let secs = i64::try_from(duration.as_secs())
-                .map_err(|err| Failure::internal(format!("timestamp seconds overflow: {err}")))?;
-            let subsec_ticks = i64::from(duration.subsec_nanos() / 100);
-            secs.checked_mul(10_000_000)
-                .and_then(|s| s.checked_add(subsec_ticks))
-                .ok_or_else(|| Failure::internal("timestamp ticks overflow".to_owned()))?
-        }
-        Err(err) => {
-            let duration = err.duration();
-            let secs = i64::try_from(duration.as_secs())
-                .map_err(|err| Failure::internal(format!("timestamp seconds overflow: {err}")))?;
-            let subsec_ticks = i64::from(duration.subsec_nanos() / 100);
-            let total = secs
-                .checked_mul(10_000_000)
-                .and_then(|s| s.checked_add(subsec_ticks))
-                .ok_or_else(|| Failure::internal("timestamp ticks overflow".to_owned()))?;
-            total
-                .checked_neg()
-                .ok_or_else(|| Failure::internal("timestamp ticks underflow".to_owned()))?
-        }
+    let (distance, is_before) = match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => (after, false),
+        Err(err) => (err.duration(), true),
+    };
+    let distance = i64::try_from(distance.as_nanos() / 100)
+        .map_err(|err| Failure::internal(format!("timestamp ticks overflow: {err}")))?;
+    let ticks = if is_before {
+        distance.saturating_neg()
+    } else {
+        distance
     };
     Ok(Timestamp(ticks))
 }

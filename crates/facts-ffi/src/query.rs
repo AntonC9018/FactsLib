@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use facts_core::{
     Filter, Fingerprint, Keep, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema,
-    Timestamp, Value,
+    Value,
 };
 
 use crate::data::FactsData;
@@ -16,7 +16,7 @@ use crate::handles::{
     ActiveGate, FactsCancel, FactsEngine, FactsPartition, FactsQuery, QUERIES, QueryHandle,
     QueryState, get_cancel_flag, get_engine, get_partition, get_query, lock, lock_recover,
 };
-use crate::types::{FactsHash, FactsTimestamp, text_as_bytes, text_as_str};
+use crate::types::{FactsHash, FactsTimestamp, integer_value, text_as_fingerprint, text_value};
 
 /// Postfix filter expression owned by the caller and freed with `facts_filter_free`.
 pub struct FactsFilter {
@@ -37,20 +37,16 @@ impl std::fmt::Debug for FactsFilter {
 
 impl FactsFilter {
     fn property(&self, property: u32) -> Result<&Property, Failure> {
-        let kind_index = usize::try_from(self.kind.0)
-            .ok()
-            .ok_or_else(|| Failure::invalid_argument("Kind index is out of range"))?;
-        let kind = self
-            .schema
-            .kinds()
-            .get(kind_index)
-            .ok_or_else(|| Failure::invalid_argument("Kind index is out of range"))?;
-        let prop_index = usize::try_from(property)
-            .ok()
-            .ok_or_else(|| Failure::invalid_argument("Property index is out of range"))?;
-        kind.properties
-            .get(prop_index)
+        self.schema
+            .kind(self.kind)
+            .and_then(|kind| kind.property(PropertyId(property)))
             .ok_or_else(|| Failure::invalid_argument("Property index is out of range"))
+    }
+
+    fn push_equals(&mut self, property: u32, value: Value<'_>) {
+        // The fingerprint is `None` only for a missing value, which is how a filter finds those.
+        self.stack
+            .push(Filter::Equals(PropertyId(property), Fingerprint::of(value)));
     }
 }
 
@@ -79,10 +75,7 @@ pub extern "C" fn facts_filter_create(
             let schema = {
                 let state = lock(&engine.state)?;
                 let core_engine = state.engine()?;
-                let kind_index = usize::try_from(kind)
-                    .ok()
-                    .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
-                if kind_index >= core_engine.schema().kinds().len() {
+                if core_engine.schema().kind(KindId(kind)).is_none() {
                     return Err(Failure::invalid_argument("`kind` is out of range"));
                 }
                 core_engine.schema().clone()
@@ -114,37 +107,8 @@ pub extern "C" fn facts_filter_integer(
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let prop = filter.property(property)?;
-        let typed = match (prop.property_type, prop.keep) {
-            (PropertyType::Integer, Keep::Value) => Value::Integer(value),
-            (PropertyType::Boolean, Keep::Value) => match value {
-                0 => Value::Boolean(false),
-                1 => Value::Boolean(true),
-                _ => {
-                    return Err(Failure::invalid_argument(
-                        "Boolean filter value must be 0 or 1",
-                    ));
-                }
-            },
-            (
-                PropertyType::Integer
-                | PropertyType::Timestamp
-                | PropertyType::Boolean
-                | PropertyType::Text
-                | PropertyType::Bytes
-                | PropertyType::File,
-                _,
-            ) => {
-                return Err(Failure::invalid_argument(
-                    "Property does not accept an integer filter",
-                ));
-            }
-        };
-        let fp = Fingerprint::of(typed)
-            .ok_or_else(|| Failure::internal("missing fingerprint for integer value".to_owned()))?;
-        filter
-            .stack
-            .push(Filter::Equals(PropertyId(property), Some(fp)));
+        let value = integer_value(filter.property(property)?.property_type, value)?;
+        filter.push_equals(property, value);
         Ok(())
     })
 }
@@ -166,17 +130,12 @@ pub extern "C" fn facts_filter_timestamp(
     guard::call_code(|| {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let prop = filter.property(property)?;
-        if (prop.property_type, prop.keep) != (PropertyType::Timestamp, Keep::Value) {
+        if prop.property_type != PropertyType::Timestamp {
             return Err(Failure::invalid_argument(
                 "Property does not accept a timestamp filter",
             ));
         }
-        let fp = Fingerprint::of(Value::Timestamp(Timestamp(value.ticks))).ok_or_else(|| {
-            Failure::internal("missing fingerprint for timestamp value".to_owned())
-        })?;
-        filter
-            .stack
-            .push(Filter::Equals(PropertyId(property), Some(fp)));
+        filter.push_equals(property, Value::Timestamp(value.into()));
         Ok(())
     })
 }
@@ -198,37 +157,14 @@ pub extern "C" fn facts_filter_text(
     guard::call_code(|| {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let prop = filter.property(property)?;
-        let fp = match (prop.property_type, prop.keep) {
-            (PropertyType::Text, Keep::Value) => {
-                // SAFETY: C callers pass a readable `FactsText` valid for the call.
-                let text = unsafe {
-                    text_as_str(value, "`value.data` is NULL", "`value` is not valid UTF-8")
-                }?;
-                Fingerprint::of(Value::Text(text))
-            }
-            (PropertyType::Bytes, Keep::Value) => {
-                // SAFETY: C callers pass a readable `FactsText` valid for the call.
-                let bytes = unsafe { text_as_bytes(value, "`value.data` is NULL") }?;
-                Fingerprint::of(Value::Bytes(bytes))
-            }
-            (
-                PropertyType::Integer
-                | PropertyType::Timestamp
-                | PropertyType::Boolean
-                | PropertyType::Text
-                | PropertyType::Bytes
-                | PropertyType::File,
-                _,
-            ) => {
-                return Err(Failure::invalid_argument(
-                    "Property does not accept a text or bytes filter",
-                ));
-            }
+        if prop.keep != Keep::Value {
+            return Err(Failure::invalid_argument(
+                "Property keeps no text or bytes to compare with",
+            ));
         }
-        .ok_or_else(|| Failure::internal("missing fingerprint for text value".to_owned()))?;
-        filter
-            .stack
-            .push(Filter::Equals(PropertyId(property), Some(fp)));
+        // SAFETY: C callers pass a readable `FactsText` valid for the call.
+        let value = unsafe { text_value(prop.property_type, value) }?;
+        filter.push_equals(property, value);
         Ok(())
     })
 }
@@ -257,11 +193,7 @@ pub extern "C" fn facts_filter_hash(
                 "Property does not accept a hash filter",
             ));
         }
-        let fp = Fingerprint::from_bytes(&value.bytes)
-            .ok_or_else(|| Failure::internal("hash bytes exceeded fingerprint limit".to_owned()))?;
-        filter
-            .stack
-            .push(Filter::Equals(PropertyId(property), Some(fp)));
+        filter.push_equals(property, Value::Hash((*value).into()));
         Ok(())
     })
 }
@@ -292,13 +224,8 @@ pub extern "C" fn facts_filter_fingerprint(
             ));
         }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let bytes = unsafe { text_as_bytes(value, "`value.data` is NULL") }?;
-        let fp = Fingerprint::from_bytes(bytes).ok_or_else(|| {
-            Failure::invalid_argument("Fingerprint length must be at most 32 bytes")
-        })?;
-        filter
-            .stack
-            .push(Filter::Equals(PropertyId(property), Some(fp)));
+        let fingerprint = unsafe { text_as_fingerprint(value) }?;
+        filter.push_equals(property, Value::Fingerprint(fingerprint));
         Ok(())
     })
 }
@@ -323,9 +250,7 @@ pub extern "C" fn facts_filter_missing(
                 "Cannot filter for missing on a non-optional property",
             ));
         }
-        filter
-            .stack
-            .push(Filter::Equals(PropertyId(property), None));
+        filter.push_equals(property, Value::Missing);
         Ok(())
     })
 }
@@ -362,14 +287,9 @@ fn combine_top_two(
             "Filter needs at least two conditions to combine",
         ));
     }
-    let right = filter
-        .stack
-        .pop()
-        .ok_or_else(|| Failure::internal("missing right filter operand".to_owned()))?;
-    let left = filter
-        .stack
-        .pop()
-        .ok_or_else(|| Failure::internal("missing left filter operand".to_owned()))?;
+    let (Some(right), Some(left)) = (filter.stack.pop(), filter.stack.pop()) else {
+        return Err(Failure::internal("missing filter operand".to_owned()));
+    };
     filter.stack.push(combine(Box::new(left), Box::new(right)));
     Ok(())
 }
@@ -428,10 +348,7 @@ pub extern "C" fn facts_query_current(
                         "The database needs migration",
                     ));
                 }
-                let kind_index = usize::try_from(kind)
-                    .ok()
-                    .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
-                if kind_index >= core_engine.schema().kinds().len() {
+                if core_engine.schema().kind(kind_id).is_none() {
                     return Err(Failure::invalid_argument("`kind` is out of range"));
                 }
                 if let Some(f) = filter {
@@ -450,7 +367,7 @@ pub extern "C" fn facts_query_current(
                             "Filter must contain exactly one combined expression",
                         ));
                     }
-                    f.stack.first().map(clone_filter)
+                    f.stack.first().cloned()
                 } else {
                     None
                 }
@@ -543,16 +460,14 @@ pub extern "C" fn facts_query_next(
             let (page, kind_schema) = {
                 let mut engine_state = lock(&handle.partition.engine.state)?;
                 let core_engine = engine_state.engine_mut()?;
-                let kind_index = usize::try_from(handle.kind.0)
-                    .map_err(|err| Failure::internal(format!("kind id overflow: {err}")))?;
-                let kind_schema = core_engine
-                    .schema()
-                    .kinds()
-                    .get(kind_index)
-                    .cloned()
-                    .ok_or_else(|| {
-                        Failure::internal("query kind missing from schema".to_owned())
-                    })?;
+                let kind_schema =
+                    core_engine
+                        .schema()
+                        .kind(handle.kind)
+                        .cloned()
+                        .ok_or_else(|| {
+                            Failure::internal("query kind missing from schema".to_owned())
+                        })?;
                 let page = core_engine.current_page(
                     handle.partition.partition_id,
                     handle.kind,
@@ -577,7 +492,7 @@ pub extern "C" fn facts_query_next(
             let wrapped = Box::new(FactsData::from_page(
                 page.facts,
                 kind_schema,
-                &handle.partition,
+                handle.partition.folder_roots.clone(),
             ));
             data_out.write(Box::into_raw(wrapped));
             Ok(())
@@ -620,16 +535,4 @@ pub extern "C" fn facts_query_close(
         }
         Ok(())
     })
-}
-
-fn clone_filter(filter: &Filter) -> Filter {
-    match filter {
-        Filter::Equals(prop, fp) => Filter::Equals(*prop, *fp),
-        Filter::And(left, right) => {
-            Filter::And(Box::new(clone_filter(left)), Box::new(clone_filter(right)))
-        }
-        Filter::Or(left, right) => {
-            Filter::Or(Box::new(clone_filter(left)), Box::new(clone_filter(right)))
-        }
-    }
 }
