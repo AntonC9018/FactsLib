@@ -40,7 +40,7 @@ impl FactsFilter {
         self.schema
             .kind(self.kind)
             .and_then(|kind| kind.property(PropertyId(property)))
-            .ok_or_else(|| Failure::invalid_argument("Property index is out of range"))
+            .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))
     }
 
     fn push_equals(&mut self, property: u32, value: Value<'_>) {
@@ -95,6 +95,7 @@ pub extern "C" fn facts_filter_create(
 /// @param filter Filter to update.
 /// @param property Property number.
 /// @param value Integer value, or 0 or 1 for a boolean property.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or boolean value.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -104,10 +105,11 @@ pub extern "C" fn facts_filter_integer(
     filter: Option<&mut FactsFilter>,
     property: u32,
     value: i64,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
+    guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let value = integer_value(filter.property(property)?.property_type, value)?;
+        let value = integer_value(property, filter.property(property)?.property_type, value)?;
         filter.push_equals(property, value);
         Ok(())
     })
@@ -117,6 +119,7 @@ pub extern "C" fn facts_filter_integer(
 /// @param filter Filter to update.
 /// @param property Property number.
 /// @param value Timestamp value.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -126,13 +129,15 @@ pub extern "C" fn facts_filter_timestamp(
     filter: Option<&mut FactsFilter>,
     property: u32,
     value: FactsTimestamp,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
+    guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let prop = filter.property(property)?;
         if prop.property_type != PropertyType::Timestamp {
-            return Err(Failure::invalid_argument(
+            return Err(Failure::invalid_property(
                 "Property does not accept a timestamp filter",
+                property,
             ));
         }
         filter.push_equals(property, Value::Timestamp(value.into()));
@@ -144,6 +149,7 @@ pub extern "C" fn facts_filter_timestamp(
 /// @param filter Filter to update.
 /// @param property Property number.
 /// @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -153,17 +159,19 @@ pub extern "C" fn facts_filter_text(
     filter: Option<&mut FactsFilter>,
     property: u32,
     value: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
+    guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let prop = filter.property(property)?;
         if prop.keep != Keep::Value {
-            return Err(Failure::invalid_argument(
+            return Err(Failure::invalid_property(
                 "Property keeps no text or bytes to compare with",
+                property,
             ));
         }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let value = unsafe { text_value(prop.property_type, value) }?;
+        let value = unsafe { text_value(property, prop.property_type, value) }?;
         filter.push_equals(property, value);
         Ok(())
     })
@@ -173,6 +181,7 @@ pub extern "C" fn facts_filter_text(
 /// @param filter Filter to update.
 /// @param property Property number.
 /// @param value Hash to compare against.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -182,15 +191,17 @@ pub extern "C" fn facts_filter_hash(
     filter: Option<&mut FactsFilter>,
     property: u32,
     value: Option<&FactsHash>,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
+    guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
         let prop = filter.property(property)?;
         let accepts = prop.keep == Keep::Hash || prop.property_type == PropertyType::File;
         if !accepts {
-            return Err(Failure::invalid_argument(
+            return Err(Failure::invalid_property(
                 "Property does not accept a hash filter",
+                property,
             ));
         }
         filter.push_equals(property, Value::Hash((*value).into()));
@@ -202,6 +213,7 @@ pub extern "C" fn facts_filter_hash(
 /// @param filter Filter to update.
 /// @param property Property number.
 /// @param value Fingerprint bytes (at most 32 bytes).
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -211,16 +223,18 @@ pub extern "C" fn facts_filter_fingerprint(
     filter: Option<&mut FactsFilter>,
     property: u32,
     value: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
+    guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let prop = filter.property(property)?;
         let accepts = prop.keep == Keep::Fingerprint
             || (matches!(prop.property_type, PropertyType::Text | PropertyType::Bytes)
                 && prop.keep == Keep::Value);
         if !accepts {
-            return Err(Failure::invalid_argument(
+            return Err(Failure::invalid_property(
                 "Property does not accept a fingerprint filter",
+                property,
             ));
         }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
@@ -233,6 +247,7 @@ pub extern "C" fn facts_filter_fingerprint(
 /// @brief Pushes a condition matching rows where an optional `property` is missing.
 /// @param filter Filter to update.
 /// @param property Property number of an optional property.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -241,13 +256,15 @@ pub extern "C" fn facts_filter_fingerprint(
 pub extern "C" fn facts_filter_missing(
     filter: Option<&mut FactsFilter>,
     property: u32,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
+    guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let prop = filter.property(property)?;
         if prop.role != PropertyRole::Optional {
-            return Err(Failure::invalid_argument(
+            return Err(Failure::invalid_property(
                 "Cannot filter for missing on a non-optional property",
+                property,
             ));
         }
         filter.push_equals(property, Value::Missing);
@@ -257,24 +274,32 @@ pub extern "C" fn facts_filter_missing(
 
 /// @brief Replaces the top two filter conditions with their logical conjunction.
 /// @param filter Filter to update.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT `filter` is NULL or has fewer than two conditions.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `filter` has fewer than two conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
-pub extern "C" fn facts_filter_and(filter: Option<&mut FactsFilter>) -> FactsErrorCode {
-    guard::call_code(|| combine_top_two(filter, Filter::And))
+pub extern "C" fn facts_filter_and(
+    filter: Option<&mut FactsFilter>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || combine_top_two(filter, Filter::And))
 }
 
 /// @brief Replaces the top two filter conditions with their logical disjunction.
 /// @param filter Filter to update.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT `filter` is NULL or has fewer than two conditions.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `filter` has fewer than two conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
-pub extern "C" fn facts_filter_or(filter: Option<&mut FactsFilter>) -> FactsErrorCode {
-    guard::call_code(|| combine_top_two(filter, Filter::Or))
+pub extern "C" fn facts_filter_or(
+    filter: Option<&mut FactsFilter>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || combine_top_two(filter, Filter::Or))
 }
 
 fn combine_top_two(

@@ -156,6 +156,14 @@ impl Failure {
         Self::new(FactsErrorCode::FactsErrorInvalidArgument, message)
     }
 
+    pub(crate) fn invalid_property(message: &'static str, property: u32) -> Self {
+        Self::with_detail(
+            FactsErrorCode::FactsErrorInvalidArgument,
+            message,
+            format!("property {property}"),
+        )
+    }
+
     pub(crate) fn invalid_handle(message: &'static str) -> Self {
         Self::new(FactsErrorCode::FactsErrorInvalidHandle, message)
     }

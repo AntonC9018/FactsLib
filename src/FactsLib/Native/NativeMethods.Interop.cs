@@ -129,28 +129,45 @@ internal static unsafe partial class NativeMethods
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_add")]
-    internal static partial FactsErrorCode BatchAdd(nint batch, uint kind);
+    internal static partial FactsErrorCode BatchAdd(
+        nint batch,
+        uint kind,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_integer")]
-    internal static partial FactsErrorCode BatchSetInteger(nint batch, uint property, long value);
+    internal static partial FactsErrorCode BatchSetInteger(
+        nint batch,
+        uint property,
+        long value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_timestamp")]
     internal static partial FactsErrorCode BatchSetTimestamp(
         nint batch,
         uint property,
-        NativeTimestamp value);
+        NativeTimestamp value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_text")]
-    internal static partial FactsErrorCode BatchSetText(nint batch, uint property, NativeText value);
+    internal static partial FactsErrorCode BatchSetText(
+        nint batch,
+        uint property,
+        NativeText value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_hash")]
-    internal static partial FactsErrorCode BatchSetHash(nint batch, uint property, in NativeHash value);
+    internal static partial FactsErrorCode BatchSetHash(
+        nint batch,
+        uint property,
+        in NativeHash value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_fingerprint")]
     internal static partial FactsErrorCode BatchSetFingerprint(
         nint batch,
         uint property,
-        NativeText value);
+        NativeText value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_file")]
     internal static partial FactsErrorCode BatchSetFile(
@@ -158,7 +175,8 @@ internal static unsafe partial class NativeMethods
         uint property,
         NativeText folder,
         NativeText path,
-        in NativeFile file);
+        in NativeFile file,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_clear")]
     internal static partial void BatchClear(nint batch);
@@ -212,34 +230,55 @@ internal static unsafe partial class NativeMethods
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_integer")]
-    internal static partial FactsErrorCode FilterInteger(nint filter, uint property, long value);
+    internal static partial FactsErrorCode FilterInteger(
+        nint filter,
+        uint property,
+        long value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_timestamp")]
     internal static partial FactsErrorCode FilterTimestamp(
         nint filter,
         uint property,
-        NativeTimestamp value);
+        NativeTimestamp value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_text")]
-    internal static partial FactsErrorCode FilterText(nint filter, uint property, NativeText value);
+    internal static partial FactsErrorCode FilterText(
+        nint filter,
+        uint property,
+        NativeText value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_hash")]
-    internal static partial FactsErrorCode FilterHash(nint filter, uint property, in NativeHash value);
+    internal static partial FactsErrorCode FilterHash(
+        nint filter,
+        uint property,
+        in NativeHash value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_fingerprint")]
     internal static partial FactsErrorCode FilterFingerprint(
         nint filter,
         uint property,
-        NativeText value);
+        NativeText value,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_missing")]
-    internal static partial FactsErrorCode FilterMissing(nint filter, uint property);
+    internal static partial FactsErrorCode FilterMissing(
+        nint filter,
+        uint property,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_and")]
-    internal static partial FactsErrorCode FilterAnd(nint filter);
+    internal static partial FactsErrorCode FilterAnd(
+        nint filter,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_or")]
-    internal static partial FactsErrorCode FilterOr(nint filter);
+    internal static partial FactsErrorCode FilterOr(
+        nint filter,
+        out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_free")]
     internal static partial void FilterFree(nint filter);

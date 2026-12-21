@@ -334,8 +334,8 @@ internal static class FilterCompiler
         switch (node)
         {
             case MissingFilterNode missing:
-                var missingCode = NativeMethods.FilterMissing(filter, missing.Property.NativeId);
-                NativeCall.ThrowIfErrorCode(missingCode);
+                var missingCode = NativeMethods.FilterMissing(filter, missing.Property.NativeId, out var missingError);
+                NativeCall.ThrowIfError(missingCode, in missingError);
                 return;
             case EqualsFilterNode eq:
                 eq.Value.WriteTo(PropertySink.ForFilter(filter, eq.Property.NativeId));
@@ -344,9 +344,9 @@ internal static class FilterCompiler
                 EmitNode(filter, binary.Left);
                 EmitNode(filter, binary.Right);
                 var combineCode = binary.IsAnd
-                    ? NativeMethods.FilterAnd(filter)
-                    : NativeMethods.FilterOr(filter);
-                NativeCall.ThrowIfErrorCode(combineCode);
+                    ? NativeMethods.FilterAnd(filter, out var combineError)
+                    : NativeMethods.FilterOr(filter, out combineError);
+                NativeCall.ThrowIfError(combineCode, in combineError);
                 return;
             default:
                 var message = $"Unknown filter node type: {node.GetType().Name}.";

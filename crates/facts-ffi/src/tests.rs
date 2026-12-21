@@ -345,11 +345,11 @@ fn make_partition_key_batch(engine: FactsEngine, tenant: &str) -> *mut FactsBatc
     let key_ptr = assume_init(key_ptr);
     let key = as_mut(key_ptr);
     assert_eq!(
-        facts_batch_add(Some(key), FACTS_PARTITION_KEY),
+        facts_batch_add(Some(key), FACTS_PARTITION_KEY, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_text(Some(key), 0, txt(tenant)),
+        facts_batch_set_text(Some(key), 0, txt(tenant), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     key_ptr
@@ -396,28 +396,39 @@ struct ItemSpec<'a> {
 }
 
 fn add_item(batch: &mut FactsBatch, ids: &FullSchemaIds, item: &ItemSpec<'_>) {
+    let mut err = MaybeUninit::uninit();
     assert_eq!(
-        facts_batch_add(Some(batch), ids.kind),
+        facts_batch_add(Some(batch), ids.kind, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_text(Some(batch), ids.p_key, txt(item.key)),
+        facts_batch_set_text(Some(batch), ids.p_key, txt(item.key), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_integer(Some(batch), ids.p_int, item.count),
+        facts_batch_set_integer(Some(batch), ids.p_int, item.count, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_timestamp(Some(batch), ids.p_ts, FactsTimestamp { ticks: item.ticks }),
+        facts_batch_set_timestamp(
+            Some(batch),
+            ids.p_ts,
+            FactsTimestamp { ticks: item.ticks },
+            Some(&mut err)
+        ),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_integer(Some(batch), ids.p_bool, i64::from(item.active)),
+        facts_batch_set_integer(
+            Some(batch),
+            ids.p_bool,
+            i64::from(item.active),
+            Some(&mut err)
+        ),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_text(Some(batch), ids.p_text, txt(item.label)),
+        facts_batch_set_text(Some(batch), ids.p_text, txt(item.label), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
@@ -428,11 +439,12 @@ fn add_item(batch: &mut FactsBatch, ids: &FullSchemaIds, item: &ItemSpec<'_>) {
                 data: item.raw.as_ptr(),
                 length: item.raw.len(),
             },
+            Some(&mut err)
         ),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_hash(Some(batch), ids.p_hash, Some(item.hash)),
+        facts_batch_set_hash(Some(batch), ids.p_hash, Some(item.hash), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
@@ -443,6 +455,7 @@ fn add_item(batch: &mut FactsBatch, ids: &FullSchemaIds, item: &ItemSpec<'_>) {
                 data: item.fp.as_ptr(),
                 length: item.fp.len(),
             },
+            Some(&mut err)
         ),
         FactsErrorCode::FactsOk
     );
@@ -453,12 +466,13 @@ fn add_item(batch: &mut FactsBatch, ids: &FullSchemaIds, item: &ItemSpec<'_>) {
             txt("docs"),
             txt("a.bin"),
             Some(item.file),
+            Some(&mut err)
         ),
         FactsErrorCode::FactsOk
     );
     if let Some(n) = item.note {
         assert_eq!(
-            facts_batch_set_integer(Some(batch), ids.p_opt, n),
+            facts_batch_set_integer(Some(batch), ids.p_opt, n, Some(&mut err)),
             FactsErrorCode::FactsOk
         );
     }
@@ -1051,27 +1065,33 @@ fn verify_filters(
     let filter_ptr = assume_init(filter_ptr);
     let filter = as_mut(filter_ptr);
     assert_eq!(
-        facts_filter_and(Some(filter)),
+        facts_filter_and(Some(filter), Some(&mut err)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
     assert_eq!(
-        facts_filter_missing(Some(filter), ids.p_int),
+        facts_filter_missing(Some(filter), ids.p_int, Some(&mut err)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
     assert_eq!(
-        facts_filter_missing(Some(filter), ids.p_opt),
+        facts_filter_missing(Some(filter), ids.p_opt, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_filter_integer(Some(filter), ids.p_bool, 1),
+        facts_filter_integer(Some(filter), ids.p_bool, 1, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    assert_eq!(facts_filter_and(Some(filter)), FactsErrorCode::FactsOk);
     assert_eq!(
-        facts_filter_integer(Some(filter), ids.p_int, 10),
+        facts_filter_and(Some(filter), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    assert_eq!(facts_filter_or(Some(filter)), FactsErrorCode::FactsOk);
+    assert_eq!(
+        facts_filter_integer(Some(filter), ids.p_int, 10, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(
+        facts_filter_or(Some(filter), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
     assert_eq!(count_filtered_rows(partition, ids.kind, filter), 2);
     free_filter(filter_ptr);
 
@@ -1083,24 +1103,38 @@ fn verify_filters(
     let combo_ptr = assume_init(combo_ptr);
     let combo = as_mut(combo_ptr);
     assert_eq!(
-        facts_filter_timestamp(Some(combo), ids.p_ts, FactsTimestamp { ticks: 2000 }),
+        facts_filter_timestamp(
+            Some(combo),
+            ids.p_ts,
+            FactsTimestamp { ticks: 2000 },
+            Some(&mut err)
+        ),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_filter_text(Some(combo), ids.p_text, txt("beta")),
+        facts_filter_text(Some(combo), ids.p_text, txt("beta"), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    assert_eq!(facts_filter_and(Some(combo)), FactsErrorCode::FactsOk);
     assert_eq!(
-        facts_filter_hash(Some(combo), ids.p_hash, Some(hash_b)),
+        facts_filter_and(Some(combo), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    assert_eq!(facts_filter_and(Some(combo)), FactsErrorCode::FactsOk);
     assert_eq!(
-        facts_filter_fingerprint(Some(combo), ids.p_fp, txt("fp2")),
+        facts_filter_hash(Some(combo), ids.p_hash, Some(hash_b), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    assert_eq!(facts_filter_and(Some(combo)), FactsErrorCode::FactsOk);
+    assert_eq!(
+        facts_filter_and(Some(combo), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(
+        facts_filter_fingerprint(Some(combo), ids.p_fp, txt("fp2"), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(
+        facts_filter_and(Some(combo), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
     assert_eq!(count_filtered_rows(partition, ids.kind, combo), 1);
     free_filter(combo_ptr);
 }
@@ -1122,11 +1156,11 @@ fn build_seed_batch(
     let batch_ptr = assume_init(batch_ptr);
     let batch = as_mut(batch_ptr);
     assert_eq!(
-        facts_batch_add(Some(batch), ids.kind),
+        facts_batch_add(Some(batch), ids.kind, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_integer(Some(batch), ids.p_bool, 2),
+        facts_batch_set_integer(Some(batch), ids.p_bool, 2, Some(&mut err)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
     let too_long = [0u8; 33];
@@ -1135,7 +1169,7 @@ fn build_seed_batch(
         length: too_long.len(),
     };
     assert_eq!(
-        facts_batch_set_fingerprint(Some(batch), ids.p_fp, bad_fp),
+        facts_batch_set_fingerprint(Some(batch), ids.p_fp, bad_fp, Some(&mut err)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
     facts_batch_clear(Some(batch));
@@ -1370,11 +1404,11 @@ fn verify_retract_and_rescan(
     let ret_ptr = assume_init(ret_ptr);
     let ret = as_mut(ret_ptr);
     assert_eq!(
-        facts_batch_add(Some(ret), ids.kind),
+        facts_batch_add(Some(ret), ids.kind, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_text(Some(ret), ids.p_key, txt("k1")),
+        facts_batch_set_text(Some(ret), ids.p_key, txt("k1"), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
 
@@ -2122,6 +2156,7 @@ fn input_file_and_batch_set_file_validation() {
     );
 
     verify_batch_set_file_validation(engine, &ids);
+    verify_setters_name_the_property(engine, &ids);
 
     assert_eq!(
         facts_partition_close(partition, Some(&mut err)),
@@ -2142,7 +2177,7 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
     let batch_ptr = assume_init(batch_ptr);
     let batch = as_mut(batch_ptr);
     assert_eq!(
-        facts_batch_add(Some(batch), ids.kind),
+        facts_batch_add(Some(batch), ids.kind, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     let good_meta = FactsFile {
@@ -2162,6 +2197,7 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
             txt("docs"),
             txt("ok.txt"),
             Some(&neg_meta),
+            Some(&mut err)
         ),
         FactsErrorCode::FactsErrorInvalidValue
     );
@@ -2172,6 +2208,7 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
             txt("docs"),
             txt("../bad.txt"),
             Some(&good_meta),
+            Some(&mut err)
         ),
         FactsErrorCode::FactsErrorInvalidArgument
     );
@@ -2182,6 +2219,7 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
             txt("docs"),
             txt("bad\0.txt"),
             Some(&good_meta),
+            Some(&mut err)
         ),
         FactsErrorCode::FactsErrorInvalidArgument
     );
@@ -2192,10 +2230,64 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
             txt("undeclared"),
             txt("ok.txt"),
             Some(&good_meta),
+            Some(&mut err)
         ),
         FactsErrorCode::FactsErrorInvalidValue
     );
     free_batch(batch_ptr);
+}
+
+/// Checks that `code` is an invalid argument and that `error` says `message` about `detail`.
+fn assert_refused(
+    code: FactsErrorCode,
+    error: &MaybeUninit<FactsError>,
+    message: &str,
+    detail: &str,
+) {
+    assert_eq!(code, FactsErrorCode::FactsErrorInvalidArgument);
+    // SAFETY: a call that fails sets the error.
+    let error = unsafe { error.assume_init_ref() };
+    assert_eq!(read_text(error.message), message);
+    assert_eq!(read_detail(error), detail);
+}
+
+fn verify_setters_name_the_property(engine: FactsEngine, ids: &FullSchemaIds) {
+    let mut err = MaybeUninit::uninit();
+    let mut batch_ptr = MaybeUninit::uninit();
+    assert_eq!(
+        facts_batch_create(engine, Some(&mut batch_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let batch_ptr = assume_init(batch_ptr);
+    let batch = as_mut(batch_ptr);
+    assert_eq!(
+        facts_batch_add(Some(batch), ids.kind, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let code = facts_batch_set_text(Some(batch), ids.p_int, txt("one"), Some(&mut err));
+    let detail = format!("property {}", ids.p_int);
+    assert_refused(code, &err, "Property is not text or bytes", &detail);
+    let code = facts_batch_set_integer(Some(batch), 99, 1, Some(&mut err));
+    assert_refused(code, &err, "Property index is out of range", "property 99");
+    let code = facts_batch_set_hash(Some(batch), ids.p_int, Some(&hash_str("x")), Some(&mut err));
+    let detail = format!(
+        "value does not match property {} (Integer, Value)",
+        ids.p_int
+    );
+    assert_refused(code, &err, "The batch refused the row or value", &detail);
+    free_batch(batch_ptr);
+
+    let mut filter_ptr = MaybeUninit::uninit();
+    assert_eq!(
+        facts_filter_create(engine, ids.kind, Some(&mut filter_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let filter_ptr = assume_init(filter_ptr);
+    let filter = as_mut(filter_ptr);
+    let code = facts_filter_text(Some(filter), ids.p_int, txt("one"), Some(&mut err));
+    let detail = format!("property {}", ids.p_int);
+    assert_refused(code, &err, "Property is not text or bytes", &detail);
+    free_filter(filter_ptr);
 }
 
 #[test]

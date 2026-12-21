@@ -3,7 +3,7 @@
  * - What is implemented has moved to the included header, which is generated.
  * - Functions return a code (ADR 0024). On failure nothing changes, except that `error`, which must
  *   not be NULL, tells more, and that refusing an old SQLite stays for the rest of the process.
- *   The small getters and setters return only the code.
+ *   The small getters and the facts_call functions return only the code.
  * - Functions block their caller. Handles may be used from any thread.
  * - Objects behind pointers belong to the caller, who frees them, before or after the engine is
  *   closed. FactsData never changes and may be read from any thread. After the engine is closed, its
@@ -60,7 +60,7 @@ FactsErrorCode facts_input_row(const FactsData *data, uint32_t job, uint32_t inp
 
 /* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
 FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, uint32_t property, FactsText name,
-                                         FactsText source_path);
+                                         FactsText source_path, FactsError *error);
 
 /* ---- Declarations ---- */
 

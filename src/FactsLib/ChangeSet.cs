@@ -397,7 +397,8 @@ public sealed class ChangeSet : IDisposable
     private void AddObject<TFact>(KindSchema kind, TFact fact) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(fact);
-        NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(_batch, kind.NativeId));
+        var code = NativeMethods.BatchAdd(_batch, kind.NativeId, out var error);
+        NativeCall.ThrowIfError(code, in error);
         kind.WriteObject(fact, new BatchRowTarget(_batch, kind));
     }
 

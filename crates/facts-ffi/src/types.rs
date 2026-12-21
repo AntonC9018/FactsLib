@@ -269,6 +269,7 @@ pub(crate) fn bytes_to_facts_text(bytes: &[u8]) -> FactsText {
 
 /// Reads the number that the host passes for an integer or boolean property.
 pub(crate) fn integer_value<'a>(
+    property: u32,
     property_type: PropertyType,
     number: i64,
 ) -> Result<Value<'a>, Failure> {
@@ -276,11 +277,13 @@ pub(crate) fn integer_value<'a>(
         (PropertyType::Integer, _) => Ok(Value::Integer(number)),
         (PropertyType::Boolean, 0) => Ok(Value::Boolean(false)),
         (PropertyType::Boolean, 1) => Ok(Value::Boolean(true)),
-        (PropertyType::Boolean, _) => Err(Failure::invalid_argument(
+        (PropertyType::Boolean, _) => Err(Failure::invalid_property(
             "The value of a boolean property must be 0 or 1",
+            property,
         )),
-        _ => Err(Failure::invalid_argument(
+        _ => Err(Failure::invalid_property(
             "Property is not an integer or boolean",
+            property,
         )),
     }
 }
@@ -290,6 +293,7 @@ pub(crate) fn integer_value<'a>(
 /// # Safety
 /// If `value.length > 0`, `value.data` must be valid for reading `value.length` bytes for `'a`.
 pub(crate) unsafe fn text_value<'a>(
+    property: u32,
     property_type: PropertyType,
     value: FactsText,
 ) -> Result<Value<'a>, Failure> {
@@ -306,7 +310,10 @@ pub(crate) unsafe fn text_value<'a>(
         PropertyType::Integer
         | PropertyType::Timestamp
         | PropertyType::Boolean
-        | PropertyType::File => Err(Failure::invalid_argument("Property is not text or bytes")),
+        | PropertyType::File => Err(Failure::invalid_property(
+            "Property is not text or bytes",
+            property,
+        )),
     }
 }
 

@@ -25,17 +25,17 @@ internal readonly unsafe struct PropertySink
     internal void SetInteger(long value)
     {
         var code = _isFilter
-            ? NativeMethods.FilterInteger(_handle, _property, value)
-            : NativeMethods.BatchSetInteger(_handle, _property, value);
-        NativeCall.ThrowIfErrorCode(code);
+            ? NativeMethods.FilterInteger(_handle, _property, value, out var error)
+            : NativeMethods.BatchSetInteger(_handle, _property, value, out error);
+        NativeCall.ThrowIfError(code, in error);
     }
 
     internal void SetTimestamp(NativeTimestamp value)
     {
         var code = _isFilter
-            ? NativeMethods.FilterTimestamp(_handle, _property, value)
-            : NativeMethods.BatchSetTimestamp(_handle, _property, value);
-        NativeCall.ThrowIfErrorCode(code);
+            ? NativeMethods.FilterTimestamp(_handle, _property, value, out var error)
+            : NativeMethods.BatchSetTimestamp(_handle, _property, value, out error);
+        NativeCall.ThrowIfError(code, in error);
     }
 
     /// <summary>Sets text or bytes.</summary>
@@ -45,18 +45,18 @@ internal readonly unsafe struct PropertySink
         {
             var text = NativeText.FromBytes(ptr, value.Length);
             var code = _isFilter
-                ? NativeMethods.FilterText(_handle, _property, text)
-                : NativeMethods.BatchSetText(_handle, _property, text);
-            NativeCall.ThrowIfErrorCode(code);
+                ? NativeMethods.FilterText(_handle, _property, text, out var error)
+                : NativeMethods.BatchSetText(_handle, _property, text, out error);
+            NativeCall.ThrowIfError(code, in error);
         }
     }
 
     internal void SetHash(in NativeHash value)
     {
         var code = _isFilter
-            ? NativeMethods.FilterHash(_handle, _property, in value)
-            : NativeMethods.BatchSetHash(_handle, _property, in value);
-        NativeCall.ThrowIfErrorCode(code);
+            ? NativeMethods.FilterHash(_handle, _property, in value, out var error)
+            : NativeMethods.BatchSetHash(_handle, _property, in value, out error);
+        NativeCall.ThrowIfError(code, in error);
     }
 
     internal void SetFingerprint(ReadOnlySpan<byte> value)
@@ -65,9 +65,9 @@ internal readonly unsafe struct PropertySink
         {
             var text = NativeText.FromBytes(ptr, value.Length);
             var code = _isFilter
-                ? NativeMethods.FilterFingerprint(_handle, _property, text)
-                : NativeMethods.BatchSetFingerprint(_handle, _property, text);
-            NativeCall.ThrowIfErrorCode(code);
+                ? NativeMethods.FilterFingerprint(_handle, _property, text, out var error)
+                : NativeMethods.BatchSetFingerprint(_handle, _property, text, out error);
+            NativeCall.ThrowIfError(code, in error);
         }
     }
 
@@ -106,7 +106,8 @@ internal readonly unsafe struct PropertySink
             _property,
             folder: value.Folder,
             path: value.Path,
-            in file);
-        NativeCall.ThrowIfErrorCode(code);
+            in file,
+            out var error);
+        NativeCall.ThrowIfError(code, in error);
     }
 }

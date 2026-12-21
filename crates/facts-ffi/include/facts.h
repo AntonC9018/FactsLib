@@ -440,17 +440,19 @@ FactsErrorCode facts_batch_create(FactsEngine engine,
  * @brief Starts a new row in `batch`. Properties not set remain missing.
  * @param batch Batch to append a row to.
  * @param kind Fact kind number, or `FACTS_PARTITION_KEY`.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT `batch` is NULL or `kind` does not exist in the schema.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `kind` does not exist in the schema.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_batch_add(FactsBatch *batch, uint32_t kind);
+FACTS_MUST_USE FactsErrorCode facts_batch_add(FactsBatch *batch, uint32_t kind, FactsError *error);
 
 /**
  * @brief Sets an integer or boolean property on the last row of `batch`.
  * @param batch Batch to update.
  * @param property Property number on the current row's kind.
  * @param value Integer value, or 0 or 1 for a boolean property.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, or boolean value.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -458,13 +460,15 @@ FACTS_MUST_USE FactsErrorCode facts_batch_add(FactsBatch *batch, uint32_t kind);
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_integer(FactsBatch *batch,
                                        uint32_t property,
-                                       int64_t value);
+                                       int64_t value,
+                                       FactsError *error);
 
 /**
  * @brief Sets a timestamp property on the last row of `batch`.
  * @param batch Batch to update.
  * @param property Property number on the current row's kind.
  * @param value Timestamp in 100 ns ticks since 1970 UTC.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -472,13 +476,15 @@ FactsErrorCode facts_batch_set_integer(FactsBatch *batch,
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_timestamp(FactsBatch *batch,
                                          uint32_t property,
-                                         FactsTimestamp value);
+                                         FactsTimestamp value,
+                                         FactsError *error);
 
 /**
  * @brief Sets a text or bytes property on the last row of `batch`.
  * @param batch Batch to update.
  * @param property Property number on the current row's kind.
  * @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, or UTF-8.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -486,13 +492,15 @@ FactsErrorCode facts_batch_set_timestamp(FactsBatch *batch,
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_text(FactsBatch *batch,
                                     uint32_t property,
-                                    FactsText value);
+                                    FactsText value,
+                                    FactsError *error);
 
 /**
  * @brief Sets a hash property on the last row of `batch`.
  * @param batch Batch to update.
  * @param property Property number on the current row's kind.
  * @param value Hash value to copy into the batch.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -500,13 +508,15 @@ FactsErrorCode facts_batch_set_text(FactsBatch *batch,
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_hash(FactsBatch *batch,
                                     uint32_t property,
-                                    const FactsHash *value);
+                                    const FactsHash *value,
+                                    FactsError *error);
 
 /**
  * @brief Sets a fingerprint property on the last row of `batch`.
  * @param batch Batch to update.
  * @param property Property number on the current row's kind.
  * @param value Fingerprint bytes (at most 32 bytes).
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, or length over 32.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -514,7 +524,8 @@ FactsErrorCode facts_batch_set_hash(FactsBatch *batch,
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_fingerprint(FactsBatch *batch,
                                            uint32_t property,
-                                           FactsText value);
+                                           FactsText value,
+                                           FactsError *error);
 
 /**
  * @brief Sets a file property on the last row of `batch`.
@@ -523,8 +534,10 @@ FactsErrorCode facts_batch_set_fingerprint(FactsBatch *batch,
  * @param folder Declared input folder name, or empty for a file written by a job.
  * @param path File path relative to `folder`.
  * @param file File size, modification time, and hash.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, or UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, path, or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE `folder` is not declared, or the size is negative.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -532,7 +545,8 @@ FactsErrorCode facts_batch_set_file(FactsBatch *batch,
                                     uint32_t property,
                                     FactsText folder,
                                     FactsText path,
-                                    const FactsFile *file);
+                                    const FactsFile *file,
+                                    FactsError *error);
 
 /**
  * @brief Removes all rows from `batch`. Passing NULL does nothing.
@@ -1090,6 +1104,7 @@ FactsErrorCode facts_filter_create(FactsEngine engine,
  * @param filter Filter to update.
  * @param property Property number.
  * @param value Integer value, or 0 or 1 for a boolean property.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or boolean value.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1097,13 +1112,15 @@ FactsErrorCode facts_filter_create(FactsEngine engine,
 FACTS_MUST_USE
 FactsErrorCode facts_filter_integer(FactsFilter *filter,
                                     uint32_t property,
-                                    int64_t value);
+                                    int64_t value,
+                                    FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a timestamp property onto `filter`.
  * @param filter Filter to update.
  * @param property Property number.
  * @param value Timestamp value.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1111,13 +1128,15 @@ FactsErrorCode facts_filter_integer(FactsFilter *filter,
 FACTS_MUST_USE
 FactsErrorCode facts_filter_timestamp(FactsFilter *filter,
                                       uint32_t property,
-                                      FactsTimestamp value);
+                                      FactsTimestamp value,
+                                      FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a text or bytes property onto `filter`.
  * @param filter Filter to update.
  * @param property Property number.
  * @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1125,13 +1144,15 @@ FactsErrorCode facts_filter_timestamp(FactsFilter *filter,
 FACTS_MUST_USE
 FactsErrorCode facts_filter_text(FactsFilter *filter,
                                  uint32_t property,
-                                 FactsText value);
+                                 FactsText value,
+                                 FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a hash or file property onto `filter`.
  * @param filter Filter to update.
  * @param property Property number.
  * @param value Hash to compare against.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1139,13 +1160,15 @@ FactsErrorCode facts_filter_text(FactsFilter *filter,
 FACTS_MUST_USE
 FactsErrorCode facts_filter_hash(FactsFilter *filter,
                                  uint32_t property,
-                                 const FactsHash *value);
+                                 const FactsHash *value,
+                                 FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a fingerprint or value text/bytes property onto `filter`.
  * @param filter Filter to update.
  * @param property Property number.
  * @param value Fingerprint bytes (at most 32 bytes).
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1153,35 +1176,42 @@ FactsErrorCode facts_filter_hash(FactsFilter *filter,
 FACTS_MUST_USE
 FactsErrorCode facts_filter_fingerprint(FactsFilter *filter,
                                         uint32_t property,
-                                        FactsText value);
+                                        FactsText value,
+                                        FactsError *error);
 
 /**
  * @brief Pushes a condition matching rows where an optional `property` is missing.
  * @param filter Filter to update.
  * @param property Property number of an optional property.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_filter_missing(FactsFilter *filter, uint32_t property);
+FACTS_MUST_USE
+FactsErrorCode facts_filter_missing(FactsFilter *filter,
+                                    uint32_t property,
+                                    FactsError *error);
 
 /**
  * @brief Replaces the top two filter conditions with their logical conjunction.
  * @param filter Filter to update.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT `filter` is NULL or has fewer than two conditions.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `filter` has fewer than two conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_filter_and(FactsFilter *filter);
+FACTS_MUST_USE FactsErrorCode facts_filter_and(FactsFilter *filter, FactsError *error);
 
 /**
  * @brief Replaces the top two filter conditions with their logical disjunction.
  * @param filter Filter to update.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT `filter` is NULL or has fewer than two conditions.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `filter` has fewer than two conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_filter_or(FactsFilter *filter);
+FACTS_MUST_USE FactsErrorCode facts_filter_or(FactsFilter *filter, FactsError *error);
 
 /**
  * @brief Frees a filter created by `facts_filter_create`. Passing NULL does nothing.

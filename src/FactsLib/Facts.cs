@@ -69,7 +69,8 @@ internal sealed class FactRowBuffer : IShapeTarget
 
     private void WriteAllTo(nint batch, uint kindId)
     {
-        NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, kindId));
+        var code = NativeMethods.BatchAdd(batch, kindId, out var error);
+        NativeCall.ThrowIfError(code, in error);
         for (var i = 0; i < _values.Length; i++)
         {
             _values[i].WriteToBatch(batch, _kind.Properties[i].NativeId);
@@ -79,7 +80,8 @@ internal sealed class FactRowBuffer : IShapeTarget
     internal void WriteKeyToBatch(SchemaModel schema, nint batch)
     {
         schema.EnsureKindOwned(_kind);
-        NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, _kind.NativeId));
+        var code = NativeMethods.BatchAdd(batch, _kind.NativeId, out var error);
+        NativeCall.ThrowIfError(code, in error);
         foreach (var keyIndex in _kind.KeyPropertyIndices)
         {
             _values[keyIndex].WriteToBatch(batch, _kind.Properties[keyIndex].NativeId);
@@ -151,8 +153,8 @@ internal sealed class KeyData : IShapeTarget
             throw new ArgumentException(message);
         }
 
-        var code = NativeMethods.BatchAdd(batch: batch, kind: kind.NativeId);
-        NativeCall.ThrowIfErrorCode(code);
+        var code = NativeMethods.BatchAdd(batch, kind.NativeId, out var error);
+        NativeCall.ThrowIfError(code, in error);
         for (var i = 0; i < _values.Count; i++)
         {
             var propertyId = kind.Properties[keyIndices[i]].NativeId;
@@ -491,8 +493,8 @@ public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>, IRetractableKey
     {
         var shape = RequireShape();
         var kind = schema.RequireKindByType(typeof(TFact));
-        var code = NativeMethods.BatchAdd(batch: batch, kind: kind.NativeId);
-        NativeCall.ThrowIfErrorCode(code);
+        var code = NativeMethods.BatchAdd(batch, kind.NativeId, out var error);
+        NativeCall.ThrowIfError(code, in error);
         var target = new BatchRowTarget(batch, kind);
         shape.Write(Value, new ShapeWriter(target, kind.KeyPropertyIndices));
     }

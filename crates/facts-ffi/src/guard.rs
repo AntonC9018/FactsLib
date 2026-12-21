@@ -35,7 +35,7 @@ pub(crate) fn call(
     }
 }
 
-/// Runs a small getter or setter that returns only a code, with no `FactsError` out parameter.
+/// Runs a small getter that returns only a code, with no `FactsError` out parameter.
 pub(crate) fn call_code(body: impl FnOnce() -> Result<(), Failure>) -> FactsErrorCode {
     match catch(body) {
         Ok(()) => FactsErrorCode::FactsOk,
