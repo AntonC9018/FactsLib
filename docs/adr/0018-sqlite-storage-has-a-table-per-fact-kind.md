@@ -19,6 +19,10 @@ views directly (#30).
 
 - The engine compares its saved declarations with the code's on open, for every host. Other
   changes to fact kinds are refused in v1 (#31).
+- Tables and columns are numbered in the declared order, so after a change of order `Migrate` only
+  renames them. Stored keys and integrity hashes order their values by property name instead, and
+  the hashes leave out missing values. So no row changes when the order does, or when a property is
+  added.
 - `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
   host code that changes many declarations needs no manual bumps. The host's implementation
   version covers only the rule's code.

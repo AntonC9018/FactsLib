@@ -22,8 +22,8 @@ use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
 use crate::encoding::{
-    Field, VersionMeta, decode_key, encode_key, fields_of_row, hash_version, key_of_fields,
-    push_field_params, read_field,
+    Field, KeyEncoding, KindEncoding, VersionMeta, fields_of_row, key_of_fields, push_field_params,
+    read_field,
 };
 use crate::error::{damaged, internal, map_sqlite_error};
 use crate::filter::compile_filter;
@@ -91,7 +91,7 @@ impl SqliteDatabase {
     }
 
     fn encode_partition_key(&self, key: &[Fingerprint]) -> Result<Vec<u8>, DatabaseError> {
-        encode_key(key, self.require_schema()?.partition_properties().len())
+        KeyEncoding::new(self.require_schema()?.partition_properties().iter()).encode(key)
     }
 }
 
@@ -180,15 +180,16 @@ impl Database for SqliteDatabase {
             return Ok(Vec::new());
         }
         let kind = self.require_kind(kind_id)?;
-        let key_length = kind.key_properties().count();
+        let encoding = KindEncoding::new(kind);
         let sql = format!("{} AND f.key_blob = ?2", select_facts(kind_id, kind)?);
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         keys.iter()
             .map(|key| {
-                let key = encode_key(key, key_length)?;
+                let key = encoding.key.encode(key)?;
                 let mut found =
                     read_rows(&mut statement, params![partition.0, key], |mut columns| {
-                        Ok(read_current_version(&mut columns, partition, kind)?.into_stored_fact())
+                        Ok(read_current_version(&mut columns, partition, &encoding)?
+                            .into_stored_fact())
                     })?;
                 Ok(found.pop())
             })
@@ -201,9 +202,10 @@ impl Database for SqliteDatabase {
         kind_id: KindId,
     ) -> Result<Vec<StoredFact>, DatabaseError> {
         let kind = self.require_kind(kind_id)?;
+        let encoding = KindEncoding::new(kind);
         let sql = format!("{} ORDER BY f.fact_id ASC", select_facts(kind_id, kind)?);
         query(&self.conn, &sql, params![partition.0], |mut columns| {
-            Ok(read_current_version(&mut columns, partition, kind)?.into_stored_fact())
+            Ok(read_current_version(&mut columns, partition, &encoding)?.into_stored_fact())
         })
     }
 
@@ -217,7 +219,7 @@ impl Database for SqliteDatabase {
             return Ok(());
         }
         let kind = self.require_kind(kind_id)?;
-        let key_length = kind.key_properties().count();
+        let encoding = KindEncoding::new(kind);
         let facts_table = kind_facts_table(kind_id);
         let prepare = |sql: &str| self.conn.prepare(sql).map_err(map_sqlite_error);
         let mut insert_fact = prepare(&format!(
@@ -243,7 +245,7 @@ impl Database for SqliteDatabase {
             let fields = match version.content {
                 VersionContent::Values(row) => {
                     let fields = fields_of_row(kind, row)?;
-                    let key = encode_key(&key_of_fields(kind, &fields)?, key_length)?;
+                    let key = encoding.key.encode(&key_of_fields(kind, &fields)?)?;
                     insert_fact
                         .execute(params![meta.fact_id, meta.partition_id, key])
                         .map_err(map_sqlite_error)?;
@@ -252,7 +254,7 @@ impl Database for SqliteDatabase {
                 VersionContent::Retraction => vec![Field::MISSING; kind.properties.len()],
             };
             insert_version
-                .execute(params_from_iter(version_params(kind, meta, &fields)?))
+                .execute(params_from_iter(version_params(&encoding, meta, &fields)?))
                 .map_err(map_sqlite_error)?;
             let updated = update_fact
                 .execute(params![meta.version_id, meta.fact_id, meta.partition_id])
@@ -304,6 +306,7 @@ impl Database for SqliteDatabase {
             sql_params.len()
         );
 
+        let encoding = KindEncoding::new(kind);
         let mut facts = FactBatch::new(self.require_schema()?);
         let mut last_fact: Option<FactId> = None;
         let mut next_after: Option<FactId> = None;
@@ -317,7 +320,7 @@ impl Database for SqliteDatabase {
                     next_after = last_fact;
                     return Ok(());
                 }
-                let version = read_current_version(&mut columns, partition, kind)?;
+                let version = read_current_version(&mut columns, partition, &encoding)?;
                 if version.retracted {
                     return Err(internal("the query returned a retracted fact"));
                 }
@@ -368,11 +371,11 @@ fn insert_version_sql(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseEr
 }
 
 fn version_params(
-    kind: &Kind,
+    encoding: &KindEncoding<'_>,
     meta: VersionMeta<'_>,
     fields: &[Field<'_>],
 ) -> Result<Vec<SqlValue>, DatabaseError> {
-    let integrity = hash_version(meta, fields)?;
+    let integrity = encoding.hasher.hash(meta, fields)?;
     let mut sql_params = vec![
         SqlValue::Integer(meta.version_id),
         SqlValue::Integer(meta.fact_id),
@@ -382,7 +385,7 @@ fn version_params(
         SqlValue::Integer(meta.recorded_at),
         SqlValue::Blob(integrity.0.to_vec()),
     ];
-    for ((id, property), field) in properties_with_ids(&kind.properties).zip(fields) {
+    for ((id, property), field) in properties_with_ids(&encoding.kind.properties).zip(fields) {
         push_field_params(id, property, *field, &mut sql_params)?;
     }
     Ok(sql_params)
@@ -420,10 +423,11 @@ impl CurrentVersion<'_> {
 fn read_current_version<'a>(
     columns: &mut Columns<'a>,
     partition: PartitionId,
-    kind: &Kind,
+    encoding: &KindEncoding<'_>,
 ) -> Result<CurrentVersion<'a>, DatabaseError> {
+    let kind = encoding.kind;
     let fact_id = columns.integer("fact_id")?;
-    let key = decode_key(columns.blob("key_blob")?, kind.key_properties().count())?;
+    let key = encoding.key.decode(columns.blob("key_blob")?)?;
     if columns.integer("version_id IS NULL")? != 0 {
         return Err(damaged(format!(
             "fact {fact_id} is missing its current version row"
@@ -481,7 +485,7 @@ fn read_current_version<'a>(
             )));
         }
     }
-    if hash_version(meta, &fields)? != integrity {
+    if encoding.hasher.hash(meta, &fields)? != integrity {
         return Err(damaged(format!(
             "integrity check failed for version {version_id}"
         )));

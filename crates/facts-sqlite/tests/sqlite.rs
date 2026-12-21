@@ -761,6 +761,112 @@ fn seed_simple_db(
     Ok((temp, part))
 }
 
+/// Declares `doc` with the given properties. All are keys except `size` and `author`.
+fn doc_schema(partition_key: &[&str], doc: &[&str]) -> Result<Arc<Schema>, Box<dyn Error>> {
+    use PropertyRole::{Key, Optional, Required};
+    let mut schema = Schema::default();
+    for name in partition_key {
+        schema.add_partition_property(prop(name, PropertyType::Integer, Keep::Value, Key))?;
+    }
+    let kind = schema.add_kind("doc")?;
+    for name in doc {
+        let role = match *name {
+            "size" => Required,
+            "author" => Optional,
+            _ => Key,
+        };
+        add_prop(
+            &mut schema,
+            kind,
+            name,
+            PropertyType::Integer,
+            Keep::Value,
+            role,
+        )?;
+    }
+    Ok(Arc::new(schema))
+}
+
+/// What a migration to another order will do must not need a change of any stored fact.
+#[test]
+fn facts_stay_valid_when_only_columns_are_renamed_or_added() -> TestResult {
+    const DOC: KindId = KindId(0);
+    init_sqlite()?;
+    let cancel = AtomicBool::new(false);
+    let temp = TempDbFile::new("renamed_columns");
+    let open = |schema: &Arc<Schema>, mode| -> Result<_, Box<dyn Error>> {
+        let db = SqliteDatabase::open(temp.path_str()?, "", mode, 500)?;
+        Ok(Engine::open(db, Arc::clone(schema))?)
+    };
+    let batch_of = |schema: &Arc<Schema>, kind, values: &[(u32, i64)]| {
+        let mut batch = FactBatch::new(schema);
+        batch.add(kind)?;
+        for &(property, value) in values {
+            batch.set(PropertyId(property), Value::Integer(value))?;
+        }
+        Ok::<_, Box<dyn Error>>(batch)
+    };
+
+    let old = doc_schema(&["year", "env"], &["path", "size", "folder"])?;
+    let mut engine = open(&old, OpenMode::OpenOrCreate)?;
+    engine.migrate()?;
+    let key = batch_of(&old, RowKind::PartitionKey, &[(0, 2026), (1, 5)])?;
+    let part = engine.open_partition(&key, PartitionMode::Create)?;
+    let mut changes = ChangeSet::new(&old);
+    let fact = batch_of(&old, RowKind::Kind(DOC), &[(0, 1), (1, 2), (2, 3)])?;
+    changes.record(&fact, "old")?;
+    engine.save(part, &changes, Timestamp(1), &cancel)?;
+    drop(engine);
+
+    // From path, size, folder to folder, author, size, path. `author` is new.
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "ALTER TABLE facts_k0_versions RENAME COLUMN p0 TO moved;
+         ALTER TABLE facts_k0_versions RENAME COLUMN p2 TO p0;
+         ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO p2;
+         ALTER TABLE facts_k0_versions RENAME COLUMN moved TO p3;
+         ALTER TABLE facts_k0_versions ADD COLUMN p1 INTEGER;
+         DELETE FROM facts_properties;
+         DELETE FROM facts_partition_properties;",
+    )?;
+    let new = doc_schema(&["env", "year"], &["folder", "author", "size", "path"])?;
+    let template = TempDbFile::new("renamed_columns_template");
+    let db = SqliteDatabase::open(template.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+    Engine::open(db, Arc::clone(&new))?.migrate()?;
+    let conn = Connection::open(temp.path_str()?)?;
+    conn.execute("ATTACH ?1 AS template", [template.path_str()?])?;
+    conn.execute_batch(
+        "INSERT INTO main.facts_properties SELECT * FROM template.facts_properties;
+         INSERT INTO main.facts_partition_properties
+         SELECT * FROM template.facts_partition_properties;",
+    )?;
+    drop(conn);
+
+    let mut engine = open(&new, OpenMode::OpenExisting)?;
+    assert!(!engine.needs_migration());
+    let key = batch_of(&new, RowKind::PartitionKey, &[(0, 5), (1, 2026)])?;
+    assert_eq!(engine.open_partition(&key, PartitionMode::Open)?, part);
+    let page = engine.current_page(part, DOC, None, None, 10, &cancel)?;
+    assert_eq!(page.facts.len(), 1);
+    let values = [0, 1, 2, 3].map(|property| page.facts.get(0, PropertyId(property)));
+    assert_eq!(
+        values,
+        [
+            Some(Value::Integer(3)),
+            Some(Value::Missing),
+            Some(Value::Integer(2)),
+            Some(Value::Integer(1)),
+        ]
+    );
+
+    // The fact is found by its key.
+    let mut changes = ChangeSet::new(&new);
+    let same = batch_of(&new, RowKind::Kind(DOC), &[(0, 3), (2, 2), (3, 1)])?;
+    changes.record(&same, "same")?;
+    let counts = engine.save(part, &changes, Timestamp(2), &cancel)?;
+    assert_eq!(counts.unchanged, 1);
+    Ok(())
+}
+
 #[test]
 fn tampering_triggers_damaged_error() -> TestResult {
     init_sqlite()?;

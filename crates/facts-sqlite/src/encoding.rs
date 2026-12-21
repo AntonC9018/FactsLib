@@ -55,6 +55,23 @@ fn value_in_row<'a>(
         .ok_or_else(|| internal(format!("row has no property '{}'", property.name)))
 }
 
+/// What reading and writing the facts of one kind needs.
+pub(crate) struct KindEncoding<'a> {
+    pub(crate) kind: &'a Kind,
+    pub(crate) key: KeyEncoding,
+    pub(crate) hasher: VersionHasher<'a>,
+}
+
+impl<'a> KindEncoding<'a> {
+    pub(crate) fn new(kind: &'a Kind) -> Self {
+        Self {
+            kind,
+            key: KeyEncoding::new(kind.key_properties().map(|(_, property)| property)),
+            hasher: VersionHasher::new(kind),
+        }
+    }
+}
+
 /// Returns a field for each property of `kind`.
 pub(crate) fn fields_of_row<'a>(
     kind: &Kind,
@@ -81,39 +98,74 @@ pub(crate) fn key_of_fields(
         .collect()
 }
 
-/// Encodes each of the `length` fingerprints as its length followed by its bytes.
-pub(crate) fn encode_key(key: &[Fingerprint], length: usize) -> Result<Vec<u8>, DatabaseError> {
-    if key.len() != length {
-        return Err(internal(format!(
-            "key has {} values instead of {length}",
-            key.len()
-        )));
-    }
-    let mut blob = Vec::new();
-    for fingerprint in key {
-        let bytes = fingerprint.as_bytes();
-        blob.push(u8::try_from(bytes.len()).map_err(internal)?);
-        blob.extend_from_slice(bytes);
-    }
-    Ok(blob)
+/// Joins the values of a key into a blob, ordered by property name. So a change of the declared
+/// order does not change what is stored.
+pub(crate) struct KeyEncoding {
+    /// The position of each value in the declared order.
+    positions: Vec<usize>,
 }
 
-pub(crate) fn decode_key(blob: &[u8], length: usize) -> Result<Vec<Fingerprint>, DatabaseError> {
-    let mut key = Vec::with_capacity(length);
-    let mut rest = blob;
-    for _ in 0..length {
-        let (fingerprint, after) =
-            split_fingerprint(rest).ok_or_else(|| damaged("key_blob is not a valid key"))?;
-        key.push(fingerprint);
-        rest = after;
+impl KeyEncoding {
+    pub(crate) fn new<'a>(key_properties: impl Iterator<Item = &'a Property>) -> Self {
+        let positions = sorted_by_name(key_properties)
+            .into_iter()
+            .map(|(position, _)| position)
+            .collect();
+        Self { positions }
     }
-    if !rest.is_empty() {
-        return Err(damaged(format!(
-            "key_blob has {} unexpected trailing bytes",
-            rest.len()
-        )));
+
+    /// Writes the length of each value before its bytes. `key` is in the declared order.
+    pub(crate) fn encode(&self, key: &[Fingerprint]) -> Result<Vec<u8>, DatabaseError> {
+        if key.len() != self.positions.len() {
+            return Err(internal(format!(
+                "key has {} values instead of {}",
+                key.len(),
+                self.positions.len()
+            )));
+        }
+        let mut blob = Vec::new();
+        for &position in &self.positions {
+            let fingerprint = key
+                .get(position)
+                .ok_or_else(|| internal("key position is out of range"))?;
+            let bytes = fingerprint.as_bytes();
+            blob.push(u8::try_from(bytes.len()).map_err(internal)?);
+            blob.extend_from_slice(bytes);
+        }
+        Ok(blob)
     }
-    Ok(key)
+
+    /// Returns the values in the declared order.
+    pub(crate) fn decode(&self, blob: &[u8]) -> Result<Vec<Fingerprint>, DatabaseError> {
+        let mut key = Vec::with_capacity(self.positions.len());
+        let mut rest = blob;
+        for &position in &self.positions {
+            let (fingerprint, after) =
+                split_fingerprint(rest).ok_or_else(|| damaged("key_blob is not a valid key"))?;
+            key.push((position, fingerprint));
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(damaged(format!(
+                "key_blob has {} unexpected trailing bytes",
+                rest.len()
+            )));
+        }
+        key.sort_unstable_by_key(|&(position, _)| position);
+        Ok(key
+            .into_iter()
+            .map(|(_, fingerprint)| fingerprint)
+            .collect())
+    }
+}
+
+/// Pairs each property with its position, and sorts them by name.
+fn sorted_by_name<'a>(
+    properties: impl Iterator<Item = &'a Property>,
+) -> Vec<(usize, &'a Property)> {
+    let mut sorted: Vec<_> = properties.enumerate().collect();
+    sorted.sort_unstable_by_key(|&(_, property)| &property.name);
+    sorted
 }
 
 fn split_fingerprint(blob: &[u8]) -> Option<(Fingerprint, &[u8])> {
@@ -278,34 +330,52 @@ pub(crate) struct VersionMeta<'a> {
     pub(crate) recorded_at: i64,
 }
 
-/// Hashes a version. The fields of a retracted version are all missing, and are not hashed.
-pub(crate) fn hash_version(
-    meta: VersionMeta<'_>,
-    fields: &[Field<'_>],
-) -> Result<Hash, DatabaseError> {
-    let mut hasher = Hasher::new();
-    hasher.update(INTEGRITY_TAG);
-    hasher.update(&meta.version_id.to_le_bytes());
-    hasher.update(&meta.fact_id.to_le_bytes());
-    hasher.update(&meta.partition_id.to_le_bytes());
-    hasher.update(&[u8::from(meta.retracted)]);
-    hash_with_length(&mut hasher, meta.note.as_bytes())?;
-    hasher.update(&meta.recorded_at.to_le_bytes());
-    if !meta.retracted {
-        for field in fields {
-            hash_field(&mut hasher, *field)?;
-        }
-    }
-    Ok(hasher.finish())
+/// Hashes the versions of one kind. The values are ordered by property name and missing ones are
+/// left out. So the hashes stay valid if the declared order changes or a property is added.
+pub(crate) struct VersionHasher<'a> {
+    properties: Vec<(usize, &'a Property)>,
 }
 
-fn hash_field(hasher: &mut Hasher, field: Field<'_>) -> Result<(), DatabaseError> {
-    let Some(fingerprint) = field.fingerprint else {
-        hasher.update(&[0]);
-        return Ok(());
-    };
-    hasher.update(&[1]);
-    match field.value {
+impl<'a> VersionHasher<'a> {
+    pub(crate) fn new(kind: &'a Kind) -> Self {
+        Self {
+            properties: sorted_by_name(kind.properties.iter()),
+        }
+    }
+
+    /// `fields` has one for each property, in the declared order.
+    pub(crate) fn hash(
+        &self,
+        meta: VersionMeta<'_>,
+        fields: &[Field<'_>],
+    ) -> Result<Hash, DatabaseError> {
+        let mut hasher = Hasher::new();
+        hasher.update(INTEGRITY_TAG);
+        hasher.update(&meta.version_id.to_le_bytes());
+        hasher.update(&meta.fact_id.to_le_bytes());
+        hasher.update(&meta.partition_id.to_le_bytes());
+        hasher.update(&[u8::from(meta.retracted)]);
+        hash_with_length(&mut hasher, meta.note.as_bytes())?;
+        hasher.update(&meta.recorded_at.to_le_bytes());
+        for &(position, property) in &self.properties {
+            let field = fields
+                .get(position)
+                .ok_or_else(|| internal(format!("no field for property '{}'", property.name)))?;
+            if let Some(fingerprint) = field.fingerprint {
+                hash_with_length(&mut hasher, property.name.as_bytes())?;
+                hash_value(&mut hasher, field.value, fingerprint)?;
+            }
+        }
+        Ok(hasher.finish())
+    }
+}
+
+fn hash_value(
+    hasher: &mut Hasher,
+    value: Value<'_>,
+    fingerprint: Fingerprint,
+) -> Result<(), DatabaseError> {
+    match value {
         Value::Missing | Value::Integer(_) | Value::Timestamp(_) | Value::Boolean(_) => {
             hasher.update(fingerprint.as_bytes());
         }
