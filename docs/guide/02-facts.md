@@ -23,6 +23,9 @@ facts.Kind<Pdf>();
 facts.Kind<Page>();
 ```
 
+Declaring a kind again returns the same one, so every class with rules can declare the kinds it
+uses.
+
 The key cannot change: another key is another fact. Do not put a value that may be corrected later,
 such as a student's name, in the key.
 

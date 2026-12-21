@@ -1,3 +1,5 @@
+using FactsLib.Tests.Guide;
+
 namespace FactsLib.Tests;
 
 public sealed class DeclarationTests
@@ -16,6 +18,43 @@ public sealed class DeclarationTests
         Assert.Contains("use 'Int32'", key.Message);
     }
 #pragma warning restore CS8714
+
+    [Fact]
+    public void GeneratedKindCanBeDeclaredAgain()
+    {
+        var facts = new FactsBuilder();
+        var first = facts.Kind<Page>();
+        first.AddOptionalProperty<string>("Scanner");
+
+        Assert.Equal(expected: first, actual: facts.Kind<Page>());
+        Assert.Throws<InvalidOperationException>(() => facts.AddKind("Page"));
+    }
+
+    [Fact]
+    public void GeneratedKindDoesNotReplaceOneDeclaredByHand()
+    {
+        var facts = new FactsBuilder();
+        facts.AddKind<Page>("Page");
+
+        var error = Assert.Throws<InvalidOperationException>(() => facts.Kind<Page>());
+        Assert.Contains("by hand", error.Message);
+    }
+
+    [Fact]
+    public async Task PartitionKeyCanBeDeclaredAgainWithTheSameType()
+    {
+        using var folder = new TempFolder();
+        var facts = new FactsBuilder();
+        facts.Kind<Page>();
+        facts.Kind<Page>();
+        facts.PartitionKey<Year>();
+        facts.PartitionKey<Year>();
+        Assert.Throws<InvalidOperationException>(() => facts.PartitionKey<int>());
+
+        var path = folder.PathOf("facts.db");
+        await using var engine = await facts.Open($"Data Source={path}", TestContext.Current.CancellationToken);
+        Assert.True(File.Exists(path));
+    }
 
     [Fact]
     public async Task PasswordIsRefusedWithoutCreatingTheDatabase()

@@ -11,7 +11,10 @@ public sealed class FactsBuilder
     private readonly SchemaModel _schema = new();
     private bool _opened;
 
-    /// <summary>Declares a fact kind whose shape was generated via <see cref="FactKindAttribute" />.</summary>
+    /// <summary>
+    /// Declares a fact kind whose shape was generated via <see cref="FactKindAttribute" />, or returns it if it
+    /// is declared already.
+    /// </summary>
     public FactKind<TFact> Kind<TFact>() where TFact : notnull
     {
         EnsureNotOpened();
@@ -23,7 +26,11 @@ public sealed class FactsBuilder
         }
 
         var kindName = typeof(TFact).Name;
-        var kind = _schema.AddOrGetKind(kindName, typeof(TFact), shape);
+        if (_schema.FindGeneratedKind(kindName, shape) is { } existing)
+        {
+            return new FactKind<TFact>(existing);
+        }
+        var kind = _schema.AddKind(kindName, typeof(TFact), shape);
         var builder = new ShapeBuilder();
         shape.Declare(builder);
         kind.AddProperties(builder);
@@ -48,13 +55,17 @@ public sealed class FactsBuilder
         return new FactKind(kind);
     }
 
-    /// <summary>Declares the partition key type.</summary>
+    /// <summary>Declares the partition key type, or returns it if it is declared already.</summary>
     public PartitionKey<TKey> PartitionKey<TKey>() where TKey : notnull
     {
         EnsureNotOpened();
-        if (_schema.PartitionKey is not null)
+        if (_schema.PartitionKey is { } existing)
         {
-            throw new InvalidOperationException("A partition key has already been declared.");
+            if (existing.ClrType == typeof(TKey))
+            {
+                return new PartitionKey<TKey>(existing);
+            }
+            throw new InvalidOperationException("Another partition key has already been declared.");
         }
 
         var shape = PartitionKeyShape<TKey>.Registered;
@@ -654,18 +665,19 @@ internal sealed class SchemaModel
         return pk;
     }
 
-    internal KindSchema AddOrGetKind(string name, Type clrType, object shape)
+    /// <summary>Finds a kind declared from generated code. A kind declared by hand with this name is an error.</summary>
+    internal KindSchema? FindGeneratedKind(string name, object shape)
     {
-        if (_kindsByName.TryGetValue(name, out var existing))
+        if (!_kindsByName.TryGetValue(name, out var existing))
         {
-            if (existing.ClrType != clrType)
-            {
-                var message = $"Fact kind '{name}' is already declared with a different type.";
-                throw new InvalidOperationException(message);
-            }
-            return existing;
+            return null;
         }
-        return AddKind(name, clrType, shape);
+        if (existing.Shape != shape)
+        {
+            var message = $"Fact kind '{name}' is already declared by hand or for another type.";
+            throw new InvalidOperationException(message);
+        }
+        return existing;
     }
 
     internal KindSchema AddKind(string name, Type? clrType, object? shape)
