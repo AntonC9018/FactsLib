@@ -36,7 +36,7 @@ such as a student's name, in the key.
 | Integer | Also enums |
 | Timestamp | An instant in UTC, in steps of 100 ns. An offset is not kept |
 | Text | Compared exactly as given |
-| Bytes, boolean | |
+| Bytes, boolean | A C# `Guid` is 16 bytes, in the order of its text form |
 | File content | See [Files](09-files.md) |
 
 There are no floating-point properties. Store them as text or bytes.

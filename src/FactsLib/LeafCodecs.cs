@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using FactsLib.Native;
@@ -216,14 +217,14 @@ internal sealed class GuidCodec() : TextCodec<Guid>(FactsType.Bytes)
     internal override FactValue ToFactValue(Guid value)
     {
         Span<byte> bytes = stackalloc byte[GuidSize];
-        value.TryWriteBytes(bytes);
+        WriteBytes(bytes, value);
         return FactValue.FromBytes(bytes);
     }
 
     internal override void Write(PropertySink sink, Guid value)
     {
         Span<byte> bytes = stackalloc byte[GuidSize];
-        value.TryWriteBytes(bytes);
+        WriteBytes(bytes, value);
         sink.SetText(bytes);
     }
 
@@ -234,7 +235,14 @@ internal sealed class GuidCodec() : TextCodec<Guid>(FactsType.Bytes)
             var message = $"Stored Guid has {bytes.Length} bytes, expected {GuidSize}.";
             throw new ValueDoesNotFitException(message);
         }
-        return new Guid(bytes);
+        return new Guid(bytes, bigEndian: true);
+    }
+
+    /// <summary>Big-endian, as in the text form, so that other languages read the same Guid.</summary>
+    private static void WriteBytes(Span<byte> destination, Guid value)
+    {
+        var written = value.TryWriteBytes(destination, bigEndian: true, out _);
+        Debug.Assert(written, "A Guid always fits.");
     }
 }
 
