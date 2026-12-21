@@ -1,0 +1,96 @@
+//! The error of the engine's operations.
+
+use std::error::Error;
+use std::fmt;
+
+use crate::batch::ValueError;
+use crate::database::DatabaseError;
+use crate::schema::DeclarationError;
+
+/// An error returned by [`Engine`](crate::Engine) operations.
+#[derive(Debug)]
+pub enum EngineError {
+    Declaration(DeclarationError),
+    Value(ValueError),
+    NeedsMigration,
+    MigrationRefused,
+    PartitionNotFound,
+    PartitionExists,
+    Cancelled,
+    Database(DatabaseError),
+    /// The operation failed with `cause`, and then undoing its transaction failed too.
+    RollBackFailed {
+        cause: Box<EngineError>,
+        roll_back: DatabaseError,
+    },
+    Internal(String),
+}
+
+impl EngineError {
+    /// Reports a broken invariant.
+    pub(crate) fn internal(problem: impl fmt::Display) -> Self {
+        Self::Internal(problem.to_string())
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Declaration(err) => fmt::Display::fmt(err, f),
+            Self::Value(err) => fmt::Display::fmt(err, f),
+            Self::NeedsMigration => f.write_str("database needs migration"),
+            Self::MigrationRefused => {
+                f.write_str("migration refused: saved schema differs from requested schema")
+            }
+            Self::PartitionNotFound => f.write_str("partition not found"),
+            Self::PartitionExists => f.write_str("partition already exists"),
+            Self::Cancelled => f.write_str("operation was cancelled"),
+            Self::Database(err) => fmt::Display::fmt(err, f),
+            Self::RollBackFailed { cause, roll_back } => {
+                write!(f, "{cause}; rolling back failed too: {roll_back}")
+            }
+            Self::Internal(message) => write!(f, "internal error: {message}"),
+        }
+    }
+}
+
+impl Error for EngineError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Declaration(err) => Some(err),
+            Self::Value(err) => Some(err),
+            Self::Database(err) => Some(err),
+            Self::RollBackFailed { cause, .. } => Some(cause),
+            Self::NeedsMigration
+            | Self::MigrationRefused
+            | Self::PartitionNotFound
+            | Self::PartitionExists
+            | Self::Cancelled
+            | Self::Internal(_) => None,
+        }
+    }
+}
+
+impl From<DeclarationError> for EngineError {
+    fn from(error: DeclarationError) -> Self {
+        Self::Declaration(error)
+    }
+}
+
+impl From<ValueError> for EngineError {
+    fn from(error: ValueError) -> Self {
+        Self::Value(error)
+    }
+}
+
+impl From<DatabaseError> for EngineError {
+    fn from(error: DatabaseError) -> Self {
+        match error {
+            DatabaseError::Cancelled => Self::Cancelled,
+            DatabaseError::Internal(message) => Self::Internal(message),
+            DatabaseError::Busy | DatabaseError::Failed { .. } | DatabaseError::Damaged { .. } => {
+                Self::Database(error)
+            }
+        }
+    }
+}

@@ -78,9 +78,17 @@ pub enum PartitionMode {
 #[derive(Debug)]
 pub enum DatabaseError {
     Busy,
-    Failed { code: i32, message: String },
-    Damaged { what: String },
+    /// The database reported an error with its own `code`.
+    Failed {
+        code: i32,
+        message: String,
+    },
+    Damaged {
+        what: String,
+    },
     Cancelled,
+    /// A bug in the engine.
+    Internal(String),
 }
 
 impl fmt::Display for DatabaseError {
@@ -90,6 +98,7 @@ impl fmt::Display for DatabaseError {
             Self::Failed { code, message } => write!(f, "database failed ({code}): {message}"),
             Self::Damaged { what } => write!(f, "database is damaged: {what}"),
             Self::Cancelled => f.write_str("operation was cancelled"),
+            Self::Internal(message) => write!(f, "internal error: {message}"),
         }
     }
 }

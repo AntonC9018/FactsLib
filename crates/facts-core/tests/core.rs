@@ -560,7 +560,7 @@ fn sample_schema() -> Result<(Schema, KindId, KindId, FolderId), Box<dyn Error>>
 
 fn year_key(schema: &Schema, year: i64) -> Result<FactBatch, Box<dyn Error>> {
     let mut batch = FactBatch::new(schema);
-    batch.add(RowKind::PartitionKey);
+    batch.add(RowKind::PartitionKey)?;
     batch.set(PropertyId(0), Value::Integer(year))?;
     Ok(batch)
 }
@@ -583,7 +583,7 @@ fn doc_row(
     title: &str,
     file: Option<Value<'_>>,
 ) -> Result<(), Box<dyn Error>> {
-    batch.add(RowKind::Kind(kind));
+    batch.add(RowKind::Kind(kind))?;
     batch.set(PropertyId(0), Value::Text(id))?;
     batch.set(PropertyId(1), Value::Text(title))?;
     if let Some(val) = file {
@@ -794,14 +794,10 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
     assert_eq!(batch.len(), 0);
     assert!(batch.set(PropertyId(0), Value::Text("x")).is_err());
 
-    batch.add(RowKind::Kind(KindId(99)));
-    assert_eq!(batch.len(), 1);
-    assert_eq!(batch.row_kind(0), None);
-    assert!(batch.set(PropertyId(0), Value::Text("x")).is_err());
-    assert_eq!(batch.get(0, PropertyId(0)), None);
-
-    batch.clear();
+    assert!(batch.add(RowKind::Kind(KindId(99))).is_err());
     assert!(batch.is_empty());
+    assert_eq!(batch.row_kind(0), None);
+    assert_eq!(batch.get(0, PropertyId(0)), None);
 
     let meta = file_meta(10, 20, b"pdf");
     let secret = Hash::of_bytes(b"pw");
@@ -827,7 +823,7 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
     assert!(batch.set(PropertyId(5), Value::Bytes(b"raw")).is_err());
     assert!(batch.set(PropertyId(99), Value::Missing).is_err());
 
-    batch.add(RowKind::Kind(tag));
+    batch.add(RowKind::Kind(tag))?;
     batch.set(PropertyId(0), Value::Text("t1"))?;
     batch.set(PropertyId(1), Value::Boolean(true))?;
 
@@ -896,13 +892,13 @@ fn engine_open_migrate_and_partitions() -> TestResult {
         Err(EngineError::Value(_))
     ));
     let mut wrong_kind = FactBatch::new(&schema);
-    wrong_kind.add(RowKind::Kind(doc));
+    wrong_kind.add(RowKind::Kind(doc))?;
     assert!(matches!(
         engine.open_partition(&wrong_kind, PartitionMode::Create),
         Err(EngineError::Value(_))
     ));
     let mut missing_prop = FactBatch::new(&schema);
-    missing_prop.add(RowKind::PartitionKey);
+    missing_prop.add(RowKind::PartitionKey)?;
     assert!(matches!(
         engine.open_partition(&missing_prop, PartitionMode::Create),
         Err(EngineError::Value(_))
@@ -948,7 +944,7 @@ fn changeset_validation_errors() -> TestResult {
     let mut changes = ChangeSet::new(&schema);
 
     let mut bad = FactBatch::new(&schema);
-    bad.add(RowKind::Kind(doc));
+    bad.add(RowKind::Kind(doc))?;
     bad.set(PropertyId(0), Value::Text("d1"))?;
     assert!(changes.record(&bad, "bad").is_err());
 
@@ -971,7 +967,7 @@ fn changeset_validation_errors() -> TestResult {
     assert!(changes.retract(&bad_retract, "bad").is_err());
 
     let mut wrong_rescan = FactBatch::new(&schema);
-    wrong_rescan.add(RowKind::Kind(tag));
+    wrong_rescan.add(RowKind::Kind(tag))?;
     wrong_rescan.set(PropertyId(0), Value::Text("t"))?;
     wrong_rescan.set(PropertyId(1), Value::Boolean(true))?;
     assert!(changes.rescan(doc, &wrong_rescan, "bad").is_err());
@@ -983,7 +979,7 @@ fn changeset_validation_errors() -> TestResult {
         prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
     )?;
     let mut other_batch = FactBatch::new(&other_schema);
-    other_batch.add(RowKind::Kind(other_k));
+    other_batch.add(RowKind::Kind(other_k))?;
     other_batch.set(PropertyId(0), Value::Integer(1))?;
     assert!(changes.record(&other_batch, "bad").is_err());
 
@@ -1118,9 +1114,9 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
 
     // Retract d2 (present) and d3 (absent).
     let mut retract_keys = FactBatch::new(&schema);
-    retract_keys.add(RowKind::Kind(doc));
+    retract_keys.add(RowKind::Kind(doc))?;
     retract_keys.set(PropertyId(0), Value::Text("d2"))?;
-    retract_keys.add(RowKind::Kind(doc));
+    retract_keys.add(RowKind::Kind(doc))?;
     retract_keys.set(PropertyId(0), Value::Text("d3"))?;
     let mut c2 = ChangeSet::new(&schema);
     c2.retract(&retract_keys, "remove")?;
@@ -1178,7 +1174,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
     let mut temp_row = FactBatch::new(&schema);
     doc_row(&mut temp_row, doc, "temp", "Temp", None)?;
     let mut temp_key = FactBatch::new(&schema);
-    temp_key.add(RowKind::Kind(doc));
+    temp_key.add(RowKind::Kind(doc))?;
     temp_key.set(PropertyId(0), Value::Text("temp"))?;
     let mut c5 = ChangeSet::new(&schema);
     c5.record(&temp_row, "add-temp")?;
@@ -1315,6 +1311,7 @@ fn error_display_messages_are_non_empty() -> TestResult {
             what: "bad".to_owned(),
         },
         DatabaseError::Cancelled,
+        DatabaseError::Internal("oops".to_owned()),
     ];
     for err in db_errs {
         assert_ne!(err.to_string(), "");
@@ -1437,7 +1434,9 @@ impl Database for SharedMockDb {
                 if let StoredContent::Present(values) = &fact.content
                     && let Some(ks) = kind_schema
                 {
-                    batch.add(RowKind::Kind(kind));
+                    batch
+                        .add(RowKind::Kind(kind))
+                        .map_err(|error| DatabaseError::Internal(error.to_string()))?;
                     for (idx, (prop, val)) in ks.properties.iter().zip(values.iter()).enumerate() {
                         if let Some(StoredValue::Fingerprint(fp_val)) = val {
                             let pid = u32::try_from(idx).map_or(PropertyId(0), PropertyId);
@@ -1596,7 +1595,7 @@ fn doc_batch(
     title: Option<&str>,
 ) -> Result<FactBatch, Box<dyn Error>> {
     let mut batch = FactBatch::new(&ids.schema);
-    batch.add(RowKind::Kind(ids.k_doc));
+    batch.add(RowKind::Kind(ids.k_doc))?;
     batch.set(ids.d_k1, Value::Text(k1))?;
     batch.set(ids.d_k2, Value::Integer(k2))?;
     if let Some(t) = title {
@@ -1615,12 +1614,12 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
         let mut engine1 = Engine::open(SharedMockDb(Arc::clone(&shared)), orig.schema.clone())?;
         engine1.migrate()?;
         let mut pk1 = FactBatch::new(&orig.schema);
-        pk1.add(RowKind::PartitionKey);
+        pk1.add(RowKind::PartitionKey)?;
         pk1.set(orig.p_env, Value::Text("prod"))?;
         pk1.set(orig.p_year, Value::Integer(2026))?;
         let pid1 = engine1.open_partition(&pk1, PartitionMode::Create)?;
         let mut seed = doc_batch(&orig, "a", 10, Some("v1"))?;
-        seed.add(RowKind::Kind(orig.k_note));
+        seed.add(RowKind::Kind(orig.k_note))?;
         seed.set(orig.n_id, Value::Integer(7))?;
         let mut cs = ChangeSet::new(&orig.schema);
         cs.record(&seed, "seed")?;
@@ -1631,7 +1630,7 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
     let mut engine2 = Engine::open(SharedMockDb(Arc::clone(&shared)), reordered.schema.clone())?;
     assert!(!engine2.needs_migration());
     let mut rpk = FactBatch::new(&reordered.schema);
-    rpk.add(RowKind::PartitionKey);
+    rpk.add(RowKind::PartitionKey)?;
     rpk.set(reordered.p_year, Value::Integer(2026))?;
     rpk.set(reordered.p_env, Value::Text("prod"))?;
     let pid2 = engine2.open_partition(&rpk, PartitionMode::Open)?;
@@ -1702,7 +1701,7 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
 fn batch_rejects_negative_file_size() -> TestResult {
     let (schema, doc, _tag, _folder) = sample_schema()?;
     let mut batch = FactBatch::new(&schema);
-    batch.add(RowKind::Kind(doc));
+    batch.add(RowKind::Kind(doc))?;
     batch.set(PropertyId(0), Value::Text("d1"))?;
     batch.set(PropertyId(1), Value::Text("Title"))?;
     let err = batch.set(

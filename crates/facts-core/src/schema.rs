@@ -11,6 +11,24 @@ pub struct KindId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PropertyId(pub u32);
 
+impl KindId {
+    /// The position of the kind in its schema. An id too large for this platform gives a position
+    /// that no kind has.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+impl PropertyId {
+    /// The position of the property in its fact kind or partition key. An id too large for this
+    /// platform gives a position that no property has.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
 /// Identifies a declared input folder within a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FolderId(pub u32);
@@ -70,6 +88,28 @@ pub struct Kind {
     pub properties: Vec<Property>,
 }
 
+impl Kind {
+    /// Returns the property that `id` identifies.
+    #[must_use]
+    pub fn property(&self, id: PropertyId) -> Option<&Property> {
+        self.properties.get(id.index())
+    }
+
+    /// Returns the key properties with their ids, in declaration order.
+    pub fn key_properties(&self) -> impl Iterator<Item = (PropertyId, &Property)> {
+        properties_with_ids(&self.properties)
+            .filter(|(_, property)| property.role == PropertyRole::Key)
+    }
+}
+
+/// Pairs the properties of a fact kind or partition key with their ids. [`Schema`] refuses more
+/// properties than there are ids, so none is left out.
+pub fn properties_with_ids(
+    properties: &[Property],
+) -> impl Iterator<Item = (PropertyId, &Property)> {
+    (0..=u32::MAX).map(PropertyId).zip(properties)
+}
+
 /// An error returned when declaring an invalid schema.
 #[derive(Debug)]
 pub struct DeclarationError {
@@ -103,16 +143,7 @@ pub struct Schema {
 impl Schema {
     /// Declares a new fact kind with a non-empty, unique name.
     pub fn add_kind(&mut self, name: &str) -> Result<KindId, DeclarationError> {
-        if name.is_empty() {
-            return Err(DeclarationError::new("kind name must not be empty"));
-        }
-        if self.kinds.iter().any(|kind| kind.name == name) {
-            return Err(DeclarationError::new(format!(
-                "duplicate kind name: {name}"
-            )));
-        }
-        let id = u32::try_from(self.kinds.len())
-            .map_err(|err| DeclarationError::new(format!("too many kinds declared: {err}")))?;
+        let id = next_id("kind", name, self.kinds.iter().map(|kind| &kind.name))?;
         self.kinds.push(Kind {
             name: name.to_owned(),
             properties: Vec::new(),
@@ -126,28 +157,12 @@ impl Schema {
         kind: KindId,
         property: Property,
     ) -> Result<PropertyId, DeclarationError> {
-        validate_property(&property)?;
-        let kind_index = usize::try_from(kind.0)
-            .ok()
-            .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind.0)))?;
         let target = self
             .kinds
-            .get_mut(kind_index)
+            .get_mut(kind.index())
             .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind.0)))?;
-        if target
-            .properties
-            .iter()
-            .any(|existing| existing.name == property.name)
-        {
-            return Err(DeclarationError::new(format!(
-                "duplicate property name '{}' on kind '{}'",
-                property.name, target.name
-            )));
-        }
-        let id = u32::try_from(target.properties.len())
-            .map_err(|err| DeclarationError::new(format!("too many properties declared: {err}")))?;
-        target.properties.push(property);
-        Ok(PropertyId(id))
+        let what = format!("property of kind '{}'", target.name);
+        declare_property(&what, &mut target.properties, property)
     }
 
     /// Declares a partition key property.
@@ -155,49 +170,22 @@ impl Schema {
         &mut self,
         property: Property,
     ) -> Result<PropertyId, DeclarationError> {
-        validate_property(&property)?;
         if property.role != PropertyRole::Key {
             return Err(DeclarationError::new(format!(
                 "partition property '{}' must have role Key",
                 property.name
             )));
         }
-        if property.property_type == PropertyType::File {
-            return Err(DeclarationError::new(format!(
-                "partition property '{}' must not be a File",
-                property.name
-            )));
-        }
-        if self
-            .partition_properties
-            .iter()
-            .any(|existing| existing.name == property.name)
-        {
-            return Err(DeclarationError::new(format!(
-                "duplicate partition property name '{}'",
-                property.name
-            )));
-        }
-        let id = u32::try_from(self.partition_properties.len()).map_err(|err| {
-            DeclarationError::new(format!("too many partition properties declared: {err}"))
-        })?;
-        self.partition_properties.push(property);
-        Ok(PropertyId(id))
+        declare_property(
+            "partition property",
+            &mut self.partition_properties,
+            property,
+        )
     }
 
     /// Declares a named input folder with a non-empty, unique name.
     pub fn add_input_folder(&mut self, name: &str) -> Result<FolderId, DeclarationError> {
-        if name.is_empty() {
-            return Err(DeclarationError::new("input folder name must not be empty"));
-        }
-        if self.input_folders.iter().any(|existing| existing == name) {
-            return Err(DeclarationError::new(format!(
-                "duplicate input folder name: {name}"
-            )));
-        }
-        let id = u32::try_from(self.input_folders.len()).map_err(|err| {
-            DeclarationError::new(format!("too many input folders declared: {err}"))
-        })?;
+        let id = next_id("input folder", name, self.input_folders.iter())?;
         self.input_folders.push(name.to_owned());
         Ok(FolderId(id))
     }
@@ -220,41 +208,42 @@ impl Schema {
         &self.input_folders
     }
 
+    /// Returns the fact kind that `id` identifies.
+    #[must_use]
+    pub fn kind(&self, id: KindId) -> Option<&Kind> {
+        self.kinds.get(id.index())
+    }
+
+    /// Returns all declared fact kinds with their ids, in declaration order.
+    pub fn kinds_with_ids(&self) -> impl Iterator<Item = (KindId, &Kind)> {
+        // `add_kind` refuses more kinds than there are ids, so none is left out.
+        (0..=u32::MAX).map(KindId).zip(&self.kinds)
+    }
+
     /// Looks up a fact kind id by name.
     #[must_use]
     pub fn kind_id(&self, name: &str) -> Option<KindId> {
-        let index = self.kinds.iter().position(|kind| kind.name == name)?;
-        u32::try_from(index).ok().map(KindId)
+        self.kinds_with_ids()
+            .find(|(_, kind)| kind.name == name)
+            .map(|(id, _)| id)
     }
 
     /// Looks up a property id on a fact kind by name.
     #[must_use]
     pub fn property_id(&self, kind: KindId, name: &str) -> Option<PropertyId> {
-        let kind_index = usize::try_from(kind.0).ok()?;
-        let target = self.kinds.get(kind_index)?;
-        let prop_index = target
-            .properties
-            .iter()
-            .position(|property| property.name == name)?;
-        u32::try_from(prop_index).ok().map(PropertyId)
-    }
-
-    pub(crate) fn kind(&self, kind: KindId) -> Option<&Kind> {
-        let index = usize::try_from(kind.0).ok()?;
-        self.kinds.get(index)
+        properties_with_ids(&self.kind(kind)?.properties)
+            .find(|(_, property)| property.name == name)
+            .map(|(id, _)| id)
     }
 
     pub(crate) fn has_input_folder(&self, name: &str) -> bool {
         self.input_folders.iter().any(|existing| existing == name)
     }
 
-    pub(crate) fn validate_keys_present(&self) -> Result<(), DeclarationError> {
+    /// Refuses a schema that has a fact kind without key properties.
+    pub fn validate_keys_present(&self) -> Result<(), DeclarationError> {
         for kind in &self.kinds {
-            if !kind
-                .properties
-                .iter()
-                .any(|property| property.role == PropertyRole::Key)
-            {
+            if kind.key_properties().next().is_none() {
                 return Err(DeclarationError::new(format!(
                     "kind '{}' must have at least one key property",
                     kind.name
@@ -265,10 +254,42 @@ impl Schema {
     }
 }
 
-fn validate_property(property: &Property) -> Result<(), DeclarationError> {
-    if property.name.is_empty() {
-        return Err(DeclarationError::new("property name must not be empty"));
+/// Checks that `name` can be declared after the names in `existing`, and returns the id it gets.
+fn next_id<'a>(
+    what: &str,
+    name: &str,
+    mut existing: impl ExactSizeIterator<Item = &'a String>,
+) -> Result<u32, DeclarationError> {
+    if name.is_empty() {
+        return Err(DeclarationError::new(format!(
+            "the name of a {what} must not be empty"
+        )));
     }
+    let id = u32::try_from(existing.len()).map_err(|err| {
+        DeclarationError::new(format!("too many declarations of a {what}: {err}"))
+    })?;
+    if existing.any(|other| other == name) {
+        return Err(DeclarationError::new(format!("duplicate {what}: '{name}'")));
+    }
+    Ok(id)
+}
+
+fn declare_property(
+    what: &str,
+    existing: &mut Vec<Property>,
+    property: Property,
+) -> Result<PropertyId, DeclarationError> {
+    let id = next_id(
+        what,
+        &property.name,
+        existing.iter().map(|other| &other.name),
+    )?;
+    validate_property(&property)?;
+    existing.push(property);
+    Ok(PropertyId(id))
+}
+
+fn validate_property(property: &Property) -> Result<(), DeclarationError> {
     match property.property_type {
         PropertyType::File => {
             if property.keep != Keep::Value {

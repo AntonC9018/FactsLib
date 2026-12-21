@@ -160,7 +160,7 @@ fn build_rich_schema() -> Result<RichSchema, Box<dyn Error>> {
 
 fn partition_key(rs: &RichSchema, env: &str) -> Result<FactBatch, Box<dyn Error>> {
     let mut batch = FactBatch::new(&rs.schema);
-    batch.add(RowKind::PartitionKey);
+    batch.add(RowKind::PartitionKey)?;
     batch.set(rs.part_env, Value::Text(env))?;
     Ok(batch)
 }
@@ -188,7 +188,7 @@ fn add_artifact(
     rs: &RichSchema,
     row: ArtifactRow<'_>,
 ) -> Result<(), Box<dyn Error>> {
-    batch.add(RowKind::Kind(rs.kind));
+    batch.add(RowKind::Kind(rs.kind))?;
     batch.set(rs.key_id, Value::Integer(row.id))?;
     batch.set(rs.ts, Value::Timestamp(Timestamp(row.ts)))?;
     batch.set(rs.flag, Value::Boolean(row.flag))?;
@@ -336,11 +336,11 @@ fn partition_modes_and_isolation() -> TestResult {
     engine.migrate()?;
 
     let mut key_a = FactBatch::new(&schema);
-    key_a.add(RowKind::PartitionKey);
+    key_a.add(RowKind::PartitionKey)?;
     key_a.set(p_key, Value::Text("alpha"))?;
 
     let mut key_b = FactBatch::new(&schema);
-    key_b.add(RowKind::PartitionKey);
+    key_b.add(RowKind::PartitionKey)?;
     key_b.set(p_key, Value::Text("beta"))?;
 
     assert!(matches!(
@@ -364,7 +364,7 @@ fn partition_modes_and_isolation() -> TestResult {
 
     // Same fact key (id = 1) stored independently in each partition.
     let mut batch_a = FactBatch::new(&schema);
-    batch_a.add(RowKind::Kind(kind));
+    batch_a.add(RowKind::Kind(kind))?;
     batch_a.set(id_prop, Value::Integer(1))?;
     batch_a.set(val_prop, Value::Text("from-alpha"))?;
     let mut cs_a = ChangeSet::new(&schema);
@@ -372,7 +372,7 @@ fn partition_modes_and_isolation() -> TestResult {
     engine.save(part_a, &cs_a, Timestamp(10), &cancel)?;
 
     let mut batch_b = FactBatch::new(&schema);
-    batch_b.add(RowKind::Kind(kind));
+    batch_b.add(RowKind::Kind(kind))?;
     batch_b.set(id_prop, Value::Integer(1))?;
     batch_b.set(val_prop, Value::Text("from-beta"))?;
     let mut cs_b = ChangeSet::new(&schema);
@@ -537,7 +537,7 @@ fn run_version_lifecycle(
 
     // Explicit retract on row 1, then restore both.
     let mut retract_keys = FactBatch::new(&rs.schema);
-    retract_keys.add(RowKind::Kind(rs.kind));
+    retract_keys.add(RowKind::Kind(rs.kind))?;
     retract_keys.set(rs.key_id, Value::Integer(1))?;
     let mut cs_retract = ChangeSet::new(&rs.schema);
     cs_retract.retract(&retract_keys, "manual retract")?;
@@ -704,22 +704,17 @@ fn verify_filters(
         2
     );
 
-    let bad_int_fp = Filter::Equals(rs.key_id, Fingerprint::from_bytes(&[1, 2, 3]));
-    assert_eq!(
-        engine
-            .current_page(part, rs.kind, Some(&bad_int_fp), None, 10, cancel)?
-            .facts
-            .len(),
-        0
-    );
-    let bad_bool_fp = Filter::Equals(rs.flag, Fingerprint::from_bytes(&[2]));
-    assert_eq!(
-        engine
-            .current_page(part, rs.kind, Some(&bad_bool_fp), None, 10, cancel)?
-            .facts
-            .len(),
-        0
-    );
+    // Values that no stored value can equal are refused.
+    for impossible in [
+        Filter::Equals(rs.key_id, Fingerprint::from_bytes(&[1, 2, 3])),
+        Filter::Equals(rs.ts, Fingerprint::from_bytes(&[1, 2, 3])),
+        Filter::Equals(rs.flag, Fingerprint::from_bytes(&[2])),
+    ] {
+        assert!(matches!(
+            engine.current_page(part, rs.kind, Some(&impossible), None, 10, cancel),
+            Err(EngineError::Value(_))
+        ));
+    }
     Ok(())
 }
 
@@ -738,14 +733,14 @@ fn pagination_exact_multiple_and_cancellation() -> TestResult {
     engine.migrate()?;
 
     let mut pk = FactBatch::new(&schema);
-    pk.add(RowKind::PartitionKey);
+    pk.add(RowKind::PartitionKey)?;
     pk.set(p_key, Value::Text("paged"))?;
     let part = engine.open_partition(&pk, PartitionMode::Create)?;
 
     let cancel = AtomicBool::new(false);
     let mut batch = FactBatch::new(&schema);
     for id in 1_i64..=4 {
-        batch.add(RowKind::Kind(kind));
+        batch.add(RowKind::Kind(kind))?;
         batch.set(id_prop, Value::Integer(id))?;
         batch.set(val_prop, Value::Text("v"))?;
     }
@@ -786,11 +781,11 @@ fn seed_simple_db(
     let mut engine = Engine::open(db, simple.schema.clone())?;
     engine.migrate()?;
     let mut pk = FactBatch::new(&simple.schema);
-    pk.add(RowKind::PartitionKey);
+    pk.add(RowKind::PartitionKey)?;
     pk.set(simple.p_key, Value::Text("p"))?;
     let part = engine.open_partition(&pk, PartitionMode::Create)?;
     let mut batch = FactBatch::new(&simple.schema);
-    batch.add(RowKind::Kind(simple.kind));
+    batch.add(RowKind::Kind(simple.kind))?;
     batch.set(simple.id_prop, Value::Integer(42))?;
     batch.set(simple.val_prop, Value::Text("original"))?;
     let mut cs = ChangeSet::new(&simple.schema);
@@ -827,7 +822,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
         simple.schema.clone(),
     )?;
     let mut batch = FactBatch::new(&simple.schema);
-    batch.add(RowKind::Kind(simple.kind));
+    batch.add(RowKind::Kind(simple.kind))?;
     batch.set(simple.id_prop, Value::Integer(42))?;
     batch.set(simple.val_prop, Value::Text("updated"))?;
     let mut cs = ChangeSet::new(&simple.schema);
@@ -891,11 +886,11 @@ fn tampering_triggers_damaged_error() -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    verify_corrupt_version_flags(&simple)?;
+    verify_damaged_version_flags(&simple)?;
     verify_structure_and_file_damage(&simple)
 }
 
-fn verify_corrupt_version_flags(simple: &SimpleSchema) -> TestResult {
+fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
     let cancel = AtomicBool::new(false);
     // NULL current_version_id must return Damaged instead of hiding the fact.
     let (temp, part) = seed_simple_db("null_ver", simple)?;
@@ -910,7 +905,7 @@ fn verify_corrupt_version_flags(simple: &SimpleSchema) -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    // Corrupt retracted flag (2 and NULL) must return Damaged in current_page.
+    // An invalid retracted flag (2 and NULL) must return Damaged in current_page.
     let (temp, part) = seed_simple_db("bad_retracted_2", simple)?;
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_versions SET retracted = 2", [])?;
@@ -1027,7 +1022,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     let engine = Engine::open(db, simple.schema.clone())?;
     assert!(!engine.needs_migration());
 
-    // Corrupt metadata column value type maps to Damaged.
+    // Wrong metadata column value type maps to Damaged.
     let (temp, _) = seed_simple_db("bad_meta_type", simple)?;
     Connection::open(temp.path_str()?)?.execute(
         "UPDATE facts_meta SET int_value = 'not-an-int' WHERE key = 'next_id'",
@@ -1197,16 +1192,16 @@ fn reopen_sqlite_with_reordered_schema_needs_no_migration() -> TestResult {
         let mut engine = Engine::open(db, original.schema.clone())?;
         engine.migrate()?;
         let mut pk = FactBatch::new(&original.schema);
-        pk.add(RowKind::PartitionKey);
+        pk.add(RowKind::PartitionKey)?;
         pk.set(original.p_env, Value::Text("prod"))?;
         pk.set(original.p_year, Value::Integer(2026))?;
         let part = engine.open_partition(&pk, PartitionMode::Create)?;
         let mut batch = FactBatch::new(&original.schema);
-        batch.add(RowKind::Kind(original.k_doc));
+        batch.add(RowKind::Kind(original.k_doc))?;
         batch.set(original.d_k1, Value::Text("a"))?;
         batch.set(original.d_val, Value::Text("first"))?;
         batch.set(original.d_k2, Value::Integer(1))?;
-        batch.add(RowKind::Kind(original.k_note));
+        batch.add(RowKind::Kind(original.k_note))?;
         batch.set(original.n_id, Value::Integer(99))?;
         let mut cs = ChangeSet::new(&original.schema);
         cs.record(&batch, "seed")?;
@@ -1217,7 +1212,7 @@ fn reopen_sqlite_with_reordered_schema_needs_no_migration() -> TestResult {
     let mut engine = Engine::open(db, reordered.schema.clone())?;
     assert!(!engine.needs_migration());
     let mut rpk = FactBatch::new(&reordered.schema);
-    rpk.add(RowKind::PartitionKey);
+    rpk.add(RowKind::PartitionKey)?;
     rpk.set(reordered.p_year, Value::Integer(2026))?;
     rpk.set(reordered.p_env, Value::Text("prod"))?;
     let part = engine.open_partition(&rpk, PartitionMode::Open)?;
@@ -1238,7 +1233,7 @@ fn reopen_sqlite_with_reordered_schema_needs_no_migration() -> TestResult {
 
     // Update and rescan via reordered schema.
     let mut upd = FactBatch::new(&reordered.schema);
-    upd.add(RowKind::Kind(reordered.k_doc));
+    upd.add(RowKind::Kind(reordered.k_doc))?;
     upd.set(reordered.d_k1, Value::Text("a"))?;
     upd.set(reordered.d_k2, Value::Integer(1))?;
     upd.set(reordered.d_val, Value::Text("second"))?;

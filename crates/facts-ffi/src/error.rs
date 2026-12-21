@@ -67,17 +67,22 @@ pub enum FactsErrorCode {
     FactsErrorInternal = 0x00FF_0001,
 }
 
+/// Set for `FACTS_ERROR_SQLITE_TOO_OLD`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsSqliteTooOld {
+    /// The version of the host's SQLite.
     pub found: FactsSqliteVersion,
+    /// The oldest version that the engine works with.
     pub required: FactsSqliteVersion,
 }
 
-/// Details for `FACTS_ERROR_DATABASE`.
+/// Set for `FACTS_ERROR_DATABASE`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsDatabaseError {
+    /// SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`. 0 if the engine
+    /// refused the database password.
     pub sqlite_error_code: i32,
 }
 
@@ -267,6 +272,7 @@ impl From<DatabaseError> for Failure {
                     message,
                 )
             },
+            DatabaseError::Internal(detail) => Self::internal(detail),
         }
     }
 }
@@ -294,6 +300,15 @@ impl From<EngineError> for Failure {
             ),
             EngineError::Cancelled => Self::cancelled(),
             EngineError::Database(err) => err.into(),
+            // The caller handles the original error. The other one goes first, since a long detail is
+            // cut off at its end.
+            EngineError::RollBackFailed { cause, roll_back } => {
+                let cause = Self::from(*cause);
+                Self {
+                    detail: format!("rolling back failed too ({roll_back}); {}", cause.detail),
+                    ..cause
+                }
+            }
             EngineError::Internal(detail) => Self::internal(detail),
         }
     }
@@ -312,5 +327,25 @@ impl From<Failure> for FactsError {
             detail_length: end,
             detail,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_roll_back_keeps_the_code_and_the_detail() {
+        let failure = Failure::from(EngineError::RollBackFailed {
+            cause: Box::new(EngineError::Database(DatabaseError::Damaged {
+                what: "bad row".to_owned(),
+            })),
+            roll_back: DatabaseError::Busy,
+        });
+        assert_eq!(failure.code, FactsErrorCode::FactsErrorDamagedData);
+        assert_eq!(
+            failure.detail,
+            "rolling back failed too (database is busy); bad row"
+        );
     }
 }

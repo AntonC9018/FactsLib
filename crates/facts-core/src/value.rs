@@ -99,8 +99,7 @@ fn raw_or_hash(bytes: &[u8]) -> Fingerprint {
     }
 }
 
-/// A point in time: 100 ns ticks since 1970 UTC. C# counts from year 1, so it subtracts
-/// `DateTimeOffset.UnixEpoch.Ticks`.
+/// A point in time: 100 ns ticks since 1970 UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub i64);
 

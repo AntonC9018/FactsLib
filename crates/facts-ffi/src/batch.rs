@@ -4,7 +4,7 @@ use std::mem::MaybeUninit;
 
 use facts_core::{
     FactBatch, Fingerprint, Hash, KindId, PropertyId, PropertyType, RowKind, Schema, Timestamp,
-    Value,
+    Value, ValueError,
 };
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -72,16 +72,9 @@ pub extern "C" fn facts_batch_add(batch: Option<&mut FactsBatch>, kind: u32) -> 
         let row_kind = if kind == FACTS_PARTITION_KEY {
             RowKind::PartitionKey
         } else {
-            let index = usize::try_from(kind)
-                .ok()
-                .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
-            if index >= batch.schema.kinds().len() {
-                return Err(Failure::invalid_argument("`kind` is out of range"));
-            }
             RowKind::Kind(KindId(kind))
         };
-        batch.inner.add(row_kind);
-        Ok(())
+        batch.inner.add(row_kind).map_err(refused_by_batch)
     })
 }
 
@@ -323,10 +316,22 @@ pub unsafe extern "C" fn facts_batch_free(batch: *mut FactsBatch) {
 }
 
 fn set_value(batch: &mut FactsBatch, property: u32, value: Value<'_>) -> Result<(), Failure> {
-    match batch.inner.set(PropertyId(property), value) {
-        Ok(()) => Ok(()),
-        Err(_err) => Err(Failure::invalid_argument("Value does not match property")),
-    }
+    batch
+        .inner
+        .set(PropertyId(property), value)
+        .map_err(refused_by_batch)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "map_err passes the error by value"
+)]
+fn refused_by_batch(error: ValueError) -> Failure {
+    Failure::with_detail(
+        FactsErrorCode::FactsErrorInvalidArgument,
+        "The batch refused the row or value",
+        error.to_string(),
+    )
 }
 
 fn last_row_property_type(batch: &FactsBatch, property: u32) -> Result<PropertyType, Failure> {

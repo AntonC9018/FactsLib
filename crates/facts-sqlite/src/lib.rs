@@ -340,7 +340,7 @@ impl Database for SqliteDatabase {
         cancelled: &AtomicBool,
     ) -> Result<Page, DatabaseError> {
         check_cancelled(cancelled)?;
-        let schema = self.require_schema()?.clone();
+        let (schema, row_kind) = (self.require_schema()?.clone(), RowKind::Kind(kind));
         let (kind_index, kind_schema) = self.require_kind(kind)?;
         let facts_table = kind_facts_table(kind_index);
         let versions_table = kind_versions_table(kind_index);
@@ -428,7 +428,9 @@ impl Database for SqliteDatabase {
                 )));
             }
             verify_key_blob(f_fact_id, &key_blob, kind_schema, &fields)?;
-            facts.add(RowKind::Kind(kind));
+            facts
+                .add(row_kind)
+                .map_err(|err| damaged(err.to_string()))?;
             for (prop_index, field) in fields.iter().enumerate() {
                 let prop_id = property_id_from_index(prop_index)?;
                 facts

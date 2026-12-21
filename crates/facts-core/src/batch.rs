@@ -300,9 +300,7 @@ impl KindTable {
         property: PropertyId,
         value: Value<'_>,
     ) -> Result<(), ValueError> {
-        let index = usize::try_from(property.0)
-            .ok()
-            .ok_or_else(|| ValueError::new(format!("unknown property id: {}", property.0)))?;
+        let index = property.index();
         let spec = self
             .specs
             .get(index)
@@ -321,8 +319,7 @@ impl KindTable {
     }
 
     fn get(&self, row: usize, property: PropertyId) -> Option<Value<'_>> {
-        let index = usize::try_from(property.0).ok()?;
-        let column = self.columns.get(index)?;
+        let column = self.columns.get(property.index())?;
         column.get(row, &self.text_buf, &self.byte_buf)
     }
 
@@ -346,10 +343,17 @@ impl KindTable {
     }
 }
 
+fn unknown_kind(kind: RowKind) -> ValueError {
+    match kind {
+        RowKind::Kind(id) => ValueError::new(format!("unknown kind id: {}", id.0)),
+        RowKind::PartitionKey => ValueError::new("the schema has no partition key"),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
-enum RowEntry {
-    Valid { kind: RowKind, table_row: usize },
-    InvalidKind,
+struct RowEntry {
+    kind: RowKind,
+    table_row: usize,
 }
 
 /// Facts or keys of any kinds. Inside, each kind has one array per property.
@@ -377,34 +381,26 @@ impl FactBatch {
         }
     }
 
-    /// Starts a new row of `kind` with every property initially missing.
-    pub fn add(&mut self, kind: RowKind) {
-        let entry = match self.table_mut(kind) {
-            Some(table) => match table.add_row() {
-                Some(table_row) => RowEntry::Valid { kind, table_row },
-                None => RowEntry::InvalidKind,
-            },
-            None => RowEntry::InvalidKind,
-        };
-        self.rows.push(entry);
+    /// Starts a new row of `kind` with every property initially missing. Adds nothing if the
+    /// schema has no such kind.
+    pub fn add(&mut self, kind: RowKind) -> Result<(), ValueError> {
+        let table = self.table_mut(kind).ok_or_else(|| unknown_kind(kind))?;
+        let table_row = table
+            .add_row()
+            .ok_or_else(|| ValueError::new("too many rows in a batch"))?;
+        self.rows.push(RowEntry { kind, table_row });
+        Ok(())
     }
 
     /// Sets `property` on the last added row.
     pub fn set(&mut self, property: PropertyId, value: Value<'_>) -> Result<(), ValueError> {
-        let entry = self
+        let RowEntry { kind, table_row } = self
             .rows
             .last()
             .copied()
             .ok_or_else(|| ValueError::new("cannot set a property before adding a row"))?;
-        match entry {
-            RowEntry::Valid { kind, table_row } => {
-                let table = self
-                    .table_mut(kind)
-                    .ok_or_else(|| ValueError::new("last row has an invalid kind"))?;
-                table.set(table_row, property, value)
-            }
-            RowEntry::InvalidKind => Err(ValueError::new("last row has an invalid kind")),
-        }
+        let table = self.table_mut(kind).ok_or_else(|| unknown_kind(kind))?;
+        table.set(table_row, property, value)
     }
 
     /// Removes all rows while keeping the copied schema layout.
@@ -428,25 +424,17 @@ impl FactBatch {
         self.rows.is_empty()
     }
 
-    /// Returns the kind of `row`, or `None` if `row` is out of range or invalid.
+    /// Returns the kind of `row`, or `None` if `row` is out of range.
     #[must_use]
     pub fn row_kind(&self, row: usize) -> Option<RowKind> {
-        match self.rows.get(row)? {
-            RowEntry::Valid { kind, .. } => Some(*kind),
-            RowEntry::InvalidKind => None,
-        }
+        self.rows.get(row).map(|entry| entry.kind)
     }
 
-    /// Returns the value of `property` on `row`, or `None` if `row` or `property` is invalid.
+    /// Returns the value of `property` on `row`, or `None` if either is out of range.
     #[must_use]
     pub fn get(&self, row: usize, property: PropertyId) -> Option<Value<'_>> {
-        match self.rows.get(row)? {
-            RowEntry::Valid { kind, table_row } => {
-                let table = self.table(*kind)?;
-                table.get(*table_row, property)
-            }
-            RowEntry::InvalidKind => None,
-        }
+        let RowEntry { kind, table_row } = *self.rows.get(row)?;
+        self.table(kind)?.get(table_row, property)
     }
 
     pub(crate) fn clone_internal(&self) -> Self {
@@ -474,13 +462,8 @@ impl FactBatch {
     }
 
     pub(crate) fn kind_matches_properties(&self, kind: KindId, properties: &[Property]) -> bool {
-        let Some(index) = usize::try_from(kind.0).ok() else {
-            return false;
-        };
-        let Some(table) = self.kinds.get(index) else {
-            return false;
-        };
-        table.matches_properties(properties)
+        self.table(RowKind::Kind(kind))
+            .is_some_and(|table| table.matches_properties(properties))
     }
 
     pub(crate) fn partition_key_matches_properties(&self, properties: &[Property]) -> bool {
@@ -489,20 +472,14 @@ impl FactBatch {
 
     fn table(&self, kind: RowKind) -> Option<&KindTable> {
         match kind {
-            RowKind::Kind(id) => {
-                let index = usize::try_from(id.0).ok()?;
-                self.kinds.get(index)
-            }
+            RowKind::Kind(id) => self.kinds.get(id.index()),
             RowKind::PartitionKey => Some(&self.partition_key),
         }
     }
 
     fn table_mut(&mut self, kind: RowKind) -> Option<&mut KindTable> {
         match kind {
-            RowKind::Kind(id) => {
-                let index = usize::try_from(id.0).ok()?;
-                self.kinds.get_mut(index)
-            }
+            RowKind::Kind(id) => self.kinds.get_mut(id.index()),
             RowKind::PartitionKey => Some(&mut self.partition_key),
         }
     }
