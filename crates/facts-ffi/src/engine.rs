@@ -113,7 +113,11 @@ pub extern "C" fn facts_open(
     })
 }
 
-/// @brief Closes an engine and invalidates all partitions and queries opened from it.
+/// @brief Closes an engine and everything that came from it.
+///
+/// Its partitions and queries become invalid. Using its `FactsData` or saving its change sets then
+/// fails with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them.
+///
 /// @param engine Engine handle to close.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -132,7 +136,7 @@ pub extern "C" fn facts_close(
         let handle = lock_recover(&ENGINES)
             .get(engine.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))?;
-        if !handle.gate.begin_close_recover() {
+        if !handle.gate.begin_close() {
             return Err(Failure::invalid_handle("Invalid or closed engine handle"));
         }
 
@@ -145,10 +149,10 @@ pub extern "C" fn facts_close(
         };
 
         for (_, _, query) in &all_queries {
-            let _ = query.gate.begin_close_recover();
+            let _ = query.gate.begin_close();
         }
         for (_, partition) in &all_partitions {
-            let _ = partition.gate.begin_close_recover();
+            let _ = partition.gate.begin_close();
         }
         for (_, _, query) in &all_queries {
             query.gate.wait_idle_recover();
@@ -170,10 +174,10 @@ pub extern "C" fn facts_close(
             )
         };
         for (_, _, query) in &extra_queries {
-            let _ = query.gate.begin_close_recover();
+            let _ = query.gate.begin_close();
         }
         for (_, partition) in &extra_partitions {
-            let _ = partition.gate.begin_close_recover();
+            let _ = partition.gate.begin_close();
         }
         for (_, _, query) in &extra_queries {
             query.gate.wait_idle_recover();
@@ -505,12 +509,12 @@ pub extern "C" fn facts_partition_close(
         let handle = lock_recover(&PARTITIONS)
             .get(partition.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed partition handle"))?;
-        if handle.engine.gate.is_closing_recover() {
+        if handle.engine.gate.is_closing() {
             return Err(Failure::invalid_handle(
                 "Invalid or closed partition handle",
             ));
         }
-        if !handle.gate.begin_close_recover() {
+        if !handle.gate.begin_close() {
             return Err(Failure::invalid_handle(
                 "Invalid or closed partition handle",
             ));
@@ -566,7 +570,7 @@ fn retain_out_queries(state: &mut EngineState, closed: &[(u64, Arc<crate::handle
 
 fn close_queries(queries: &[(u64, Arc<crate::handles::QueryHandle>)]) {
     for (_, query) in queries {
-        let _ = query.gate.begin_close_recover();
+        let _ = query.gate.begin_close();
     }
     for (query_id, query) in queries {
         query.gate.wait_idle_recover();

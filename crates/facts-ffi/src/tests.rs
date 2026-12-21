@@ -1637,6 +1637,130 @@ fn seed_single_item(
     free_batch(batch_ptr);
 }
 
+/// Reads the first page of the current facts of `kind`.
+fn first_page(partition: FactsPartition, kind: u32) -> *mut FactsData {
+    let mut err = MaybeUninit::uninit();
+    let mut query = MaybeUninit::uninit();
+    assert_eq!(
+        facts_query_current(partition, kind, None, Some(&mut query), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let query: FactsQuery = assume_init(query);
+    let mut data_ptr = MaybeUninit::uninit();
+    assert_eq!(
+        facts_query_next(query, 10, NO_CANCEL, Some(&mut data_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(
+        facts_query_close(query, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assume_init(data_ptr)
+}
+
+/// The codes of `facts_row_count` and of every getter, each for a property it can read.
+fn read_everything(data: &FactsData, ids: &FullSchemaIds) -> [FactsErrorCode; 7] {
+    let mut present = MaybeUninit::uninit();
+    let mut text = MaybeUninit::uninit();
+    [
+        facts_row_count(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_integer(
+            Some(data),
+            0,
+            ids.p_int,
+            0,
+            Some(&mut MaybeUninit::uninit()),
+            Some(&mut present),
+        ),
+        facts_get_timestamp(
+            Some(data),
+            0,
+            ids.p_ts,
+            0,
+            Some(&mut MaybeUninit::uninit()),
+            Some(&mut present),
+        ),
+        facts_get_text(
+            Some(data),
+            0,
+            ids.p_key,
+            0,
+            Some(&mut text),
+            Some(&mut present),
+        ),
+        facts_get_hash(
+            Some(data),
+            0,
+            ids.p_hash,
+            0,
+            Some(&mut MaybeUninit::uninit()),
+            Some(&mut present),
+        ),
+        facts_get_fingerprint(
+            Some(data),
+            0,
+            ids.p_fp,
+            0,
+            Some(&mut text),
+            Some(&mut present),
+        ),
+        facts_get_file(
+            Some(data),
+            0,
+            ids.p_file,
+            0,
+            Some(&mut text),
+            Some(&mut MaybeUninit::uninit()),
+            Some(&mut MaybeUninit::uninit()),
+            Some(&mut MaybeUninit::uninit()),
+            Some(&mut present),
+        ),
+    ]
+}
+
+#[test]
+fn data_cannot_be_read_after_its_engine_was_closed() {
+    let mut err = MaybeUninit::uninit();
+    let (schema_ptr, ids) = build_full_schema();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let partition = open_partition(
+        engine,
+        "closed",
+        &[empty_txt(), empty_txt()],
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+    seed_single_item(engine, partition, &ids, &[("key", b"fingerprint")]);
+    let data_ptr = first_page(partition, ids.kind);
+    let data = as_ref(data_ptr);
+    let freed_early = first_page(partition, ids.kind);
+
+    assert_eq!(
+        facts_partition_close(partition, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(read_everything(data, &ids), [FactsErrorCode::FactsOk; 7]);
+    let fingerprint = fetch_fingerprint_slice(data, ids.p_fp, 0);
+    free_data(freed_early);
+
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    assert_eq!(
+        read_everything(data, &ids),
+        [FactsErrorCode::FactsErrorInvalidHandle; 7]
+    );
+    // A pointer from before stays valid until the data is freed.
+    assert_eq!(read_bytes(fingerprint), b"fingerprint");
+    free_data(data_ptr);
+    free_schema(schema_ptr);
+}
+
 #[test]
 fn get_fingerprint_returns_stable_heap_slice() {
     let mut err = MaybeUninit::uninit();
@@ -1667,18 +1791,7 @@ fn get_fingerprint_returns_stable_heap_slice() {
         &[("short", short_fp), ("full", &full_fp)],
     );
 
-    let mut query = MaybeUninit::uninit();
-    assert_eq!(
-        facts_query_current(partition, ids.kind, None, Some(&mut query), Some(&mut err)),
-        FactsErrorCode::FactsOk
-    );
-    let query: FactsQuery = assume_init(query);
-    let mut data_ptr = MaybeUninit::uninit();
-    assert_eq!(
-        facts_query_next(query, 10, NO_CANCEL, Some(&mut data_ptr), Some(&mut err)),
-        FactsErrorCode::FactsOk
-    );
-    let data_ptr = assume_init(data_ptr);
+    let data_ptr = first_page(partition, ids.kind);
     let data = as_ref(data_ptr);
 
     let s0_a = fetch_fingerprint_slice(data, ids.p_fp, 0);
@@ -1693,10 +1806,6 @@ fn get_fingerprint_returns_stable_heap_slice() {
     assert_eq!(s1_a.data, s1_b.data);
 
     free_data(data_ptr);
-    assert_eq!(
-        facts_query_close(query, Some(&mut err)),
-        FactsErrorCode::FactsOk
-    );
     assert_eq!(
         facts_partition_close(partition, Some(&mut err)),
         FactsErrorCode::FactsOk

@@ -50,6 +50,8 @@ SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call
   does not compile.
 - Closing the engine closes everything opened from it. Closing a handle waits for calls that are
   still using it.
+- The getters of a `FactsData` fail once its engine is closed. It must still be freed, and pointers
+  returned earlier stay valid until then.
 - The layout of objects is hidden, so it can change without breaking hosts.
 - Recording results does not wait for the database. Cancelling never waits.
 - A host function that calls back into the engine gets an error instead of a deadlock.

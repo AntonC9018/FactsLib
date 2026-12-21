@@ -10,10 +10,13 @@ use facts_core::{
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
-use crate::handles::{FolderLookup, FolderRoots};
+use crate::handles::{EngineHandle, FolderLookup, FolderRoots};
 use crate::types::{FactsFile, FactsHash, FactsTimestamp, bytes_to_facts_text};
 
 /// Immutable result of a query, owned by the caller and freed with `facts_data_free`.
+///
+/// It can be read until its engine is closed. After that its getters fail with
+/// `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
 ///
 /// It holds one or more row sets, numbered from 0. All rows of a row set have the same properties,
 /// and the getters find a value by row set, property and row. A page of current facts has only row
@@ -23,6 +26,7 @@ pub struct FactsData {
     schema: Arc<Schema>,
     kind: KindId,
     folder_roots: FolderRoots,
+    engine: Arc<EngineHandle>,
     /// For each property, what its getter hands out pointers to but `batch` does not hold.
     derived: Vec<Derived>,
 }
@@ -75,6 +79,7 @@ impl FactsData {
         schema: Arc<Schema>,
         kind: KindId,
         folder_roots: FolderRoots,
+        engine: Arc<EngineHandle>,
     ) -> Result<Self, Failure> {
         let derived = schema
             .kind(kind)
@@ -88,11 +93,16 @@ impl FactsData {
             schema,
             kind,
             folder_roots,
+            engine,
             derived,
         })
     }
 
+    /// Every getter finds its rows here, so none of them works after the engine was closed.
     fn require_row_set(&self, row_set: u32) -> Result<&FactBatch, Failure> {
+        if self.engine.gate.is_closing() {
+            return Err(Failure::invalid_handle("The engine of `data` was closed"));
+        }
         if row_set == 0 {
             Ok(&self.batch)
         } else {
@@ -194,6 +204,7 @@ fn unexpected_value() -> Failure {
 /// @param[out] count Receives the row count.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `row_set` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -221,6 +232,7 @@ pub extern "C" fn facts_row_count(
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -271,6 +283,7 @@ pub extern "C" fn facts_get_integer(
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -313,6 +326,7 @@ pub extern "C" fn facts_get_timestamp(
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -364,6 +378,7 @@ pub extern "C" fn facts_get_text(
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -406,6 +421,7 @@ pub extern "C" fn facts_get_hash(
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -453,6 +469,7 @@ pub extern "C" fn facts_get_fingerprint(
 /// @param[out] present Receives 1 if present, 0 if missing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]

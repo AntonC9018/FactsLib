@@ -487,6 +487,7 @@ pub extern "C" fn facts_query_next(
                 schema,
                 handle.kind,
                 handle.partition.folder_roots.clone(),
+                Arc::clone(&handle.partition.engine),
             )?);
             data_out.write(Box::into_raw(wrapped));
             Ok(())
@@ -513,12 +514,10 @@ pub extern "C" fn facts_query_close(
         let handle = lock_recover(&QUERIES)
             .get(query.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
-        if handle.partition.gate.is_closing_recover()
-            || handle.partition.engine.gate.is_closing_recover()
-        {
+        if handle.partition.gate.is_closing() || handle.partition.engine.gate.is_closing() {
             return Err(Failure::invalid_handle("Invalid or closed query handle"));
         }
-        if !handle.gate.begin_close_recover() {
+        if !handle.gate.begin_close() {
             return Err(Failure::invalid_handle("Invalid or closed query handle"));
         }
         handle.gate.wait_idle_recover();

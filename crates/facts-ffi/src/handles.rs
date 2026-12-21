@@ -141,82 +141,61 @@ pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Debug)]
-struct GateState {
-    closing: bool,
-    active: usize,
-}
-
 /// Tracks active calls on a handle so closing rejects new calls and waits for in-flight ones.
 #[derive(Debug)]
 pub(crate) struct ActiveGate {
-    state: Mutex<GateState>,
+    /// Only set while `active` is locked, so no call can enter once closing has begun.
+    closing: AtomicBool,
+    active: Mutex<usize>,
     idle: Condvar,
 }
 
 impl ActiveGate {
     pub(crate) const fn new() -> Self {
         Self {
-            state: Mutex::new(GateState {
-                closing: false,
-                active: 0,
-            }),
+            closing: AtomicBool::new(false),
+            active: Mutex::new(0),
             idle: Condvar::new(),
         }
     }
 
-    pub(crate) fn is_closing(&self) -> Result<bool, Failure> {
-        Ok(lock(&self.state)?.closing)
-    }
-
-    pub(crate) fn is_closing_recover(&self) -> bool {
-        lock_recover(&self.state).closing
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 
     pub(crate) fn enter(&self, closed_message: &'static str) -> Result<ActiveGuard<'_>, Failure> {
-        let mut state = lock(&self.state)?;
-        if state.closing {
+        let mut active = lock(&self.active)?;
+        if self.is_closing() {
             return Err(Failure::invalid_handle(closed_message));
         }
-        state.active = state
-            .active
+        *active = active
             .checked_add(1)
             .ok_or_else(|| Failure::internal("active handle count overflow".to_owned()))?;
         Ok(ActiveGuard { gate: self })
     }
 
     /// Marks the gate as closing and returns `true` if this call transitioned `false -> true`.
-    pub(crate) fn begin_close_recover(&self) -> bool {
-        let mut state = lock_recover(&self.state);
-        let transitioned = !state.closing;
-        state.closing = true;
-        transitioned
-    }
-
-    /// Marks the gate as closing and returns `true` if this call transitioned `false -> true`.
-    pub(crate) fn begin_close(&self) -> Result<bool, Failure> {
-        let mut state = lock(&self.state)?;
-        let transitioned = !state.closing;
-        state.closing = true;
-        Ok(transitioned)
+    pub(crate) fn begin_close(&self) -> bool {
+        let _active = lock_recover(&self.active);
+        !self.closing.swap(true, Ordering::AcqRel)
     }
 
     /// Waits until all active guards on this gate have been dropped, recovering poisoned locks.
     pub(crate) fn wait_idle_recover(&self) {
-        let mut state = lock_recover(&self.state);
-        while state.active > 0 {
-            state = self
+        let mut active = lock_recover(&self.active);
+        while *active > 0 {
+            active = self
                 .idle
-                .wait(state)
+                .wait(active)
                 .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
     /// Waits until all active guards on this gate have been dropped.
     pub(crate) fn wait_idle(&self) -> Result<(), Failure> {
-        let mut state = lock(&self.state)?;
-        while state.active > 0 {
-            state = match self.idle.wait(state) {
+        let mut active = lock(&self.active)?;
+        while *active > 0 {
+            active = match self.idle.wait(active) {
                 Ok(guard) => guard,
                 Err(err) => {
                     return Err(Failure::internal(format!(
@@ -237,9 +216,9 @@ pub(crate) struct ActiveGuard<'a> {
 
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
-        let mut state = lock_recover(&self.gate.state);
-        state.active = state.active.saturating_sub(1);
-        if state.active == 0 {
+        let mut active = lock_recover(&self.gate.active);
+        *active = active.saturating_sub(1);
+        if *active == 0 {
             self.gate.idle.notify_all();
         }
     }
@@ -366,7 +345,7 @@ pub(crate) fn get_partition(handle: FactsPartition) -> Result<Arc<PartitionHandl
         .get(handle.id)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed partition handle"))?;
     partition.engine.check_not_poisoned()?;
-    if partition.gate.is_closing()? || partition.engine.gate.is_closing()? {
+    if partition.gate.is_closing() || partition.engine.gate.is_closing() {
         return Err(Failure::invalid_handle(
             "Invalid or closed partition handle",
         ));
@@ -379,9 +358,9 @@ pub(crate) fn get_query(handle: FactsQuery) -> Result<Arc<QueryHandle>, Failure>
         .get(handle.id)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
     query.partition.engine.check_not_poisoned()?;
-    if query.gate.is_closing()?
-        || query.partition.gate.is_closing()?
-        || query.partition.engine.gate.is_closing()?
+    if query.gate.is_closing()
+        || query.partition.gate.is_closing()
+        || query.partition.engine.gate.is_closing()
     {
         return Err(Failure::invalid_handle("Invalid or closed query handle"));
     }

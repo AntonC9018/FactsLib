@@ -5,10 +5,10 @@
  *   not be NULL, tells more, and that refusing an old SQLite stays for the rest of the process.
  *   The small getters and setters return only the code.
  * - Functions block their caller. Handles may be used from any thread.
- * - Objects behind pointers belong to the caller, who frees them. FactsData never changes, may be
- *   read from any thread, and stays valid until freed, even after the engine is closed. The others
- *   are for one thread at a time, and can be freed after the engine is closed. The engine copies
- *   what it needs from them during the call.
+ * - Objects behind pointers belong to the caller, who frees them, before or after the engine is
+ *   closed. FactsData never changes and may be read from any thread. After the engine is closed, its
+ *   getters fail, but pointers they returned earlier stay valid until it is freed. The others are
+ *   for one thread at a time. The engine copies what it needs from them during the call.
  * - Text is UTF-8 with a length and no terminating zero. Text from a getter lives as long as the
  *   object it came from.
  * - Kinds, rules, inputs and properties are numbered from 0 in the order they were added to the

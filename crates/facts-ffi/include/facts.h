@@ -257,6 +257,9 @@ typedef struct FactsChangeSet FactsChangeSet;
 /**
  * Immutable result of a query, owned by the caller and freed with `facts_data_free`.
  *
+ * It can be read until its engine is closed. After that its getters fail with
+ * `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
+ *
  * It holds one or more row sets, numbered from 0. All rows of a row set have the same properties,
  * and the getters find a value by row set, property and row. A page of current facts has only row
  * set 0, whose rows are the facts.
@@ -657,6 +660,7 @@ void facts_change_set_free(FactsChangeSet *changes);
  * @param[out] count Receives the row count.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `row_set` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -674,6 +678,7 @@ FactsErrorCode facts_row_count(const FactsData *data,
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -694,6 +699,7 @@ FactsErrorCode facts_get_integer(const FactsData *data,
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -714,6 +720,7 @@ FactsErrorCode facts_get_timestamp(const FactsData *data,
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -734,6 +741,7 @@ FactsErrorCode facts_get_text(const FactsData *data,
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -754,6 +762,7 @@ FactsErrorCode facts_get_hash(const FactsData *data,
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -780,6 +789,7 @@ FactsErrorCode facts_get_fingerprint(const FactsData *data,
  * @param[out] present Receives 1 if present, 0 if missing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -832,7 +842,11 @@ FactsErrorCode facts_open(FactsText path,
                           FactsError *error);
 
 /**
- * @brief Closes an engine and invalidates all partitions and queries opened from it.
+ * @brief Closes an engine and everything that came from it.
+ *
+ * Its partitions and queries become invalid. Using its `FactsData` or saving its change sets then
+ * fails with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them.
+ *
  * @param engine Engine handle to close.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.

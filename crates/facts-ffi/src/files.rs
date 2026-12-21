@@ -290,7 +290,7 @@ pub extern "C" fn facts_hasher_close(
         let handle = lock(&HASHERS)?
             .get(hasher.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed hasher handle"))?;
-        if !handle.gate.begin_close()? {
+        if !handle.gate.begin_close() {
             return Err(Failure::invalid_handle("Invalid or closed hasher handle"));
         }
         handle.gate.wait_idle()?;
