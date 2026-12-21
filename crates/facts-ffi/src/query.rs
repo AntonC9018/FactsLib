@@ -18,11 +18,17 @@ use crate::handles::{
 };
 use crate::types::{FactsHash, FactsTimestamp, integer_value, text_as_fingerprint, text_value};
 
+/// SQLite refuses expressions nested more than 1000 deep, and each condition can add a level. The
+/// limit also keeps code that recurses through a filter from overflowing the stack.
+const MAX_CONDITIONS: usize = 900;
+
 /// Postfix filter expression owned by the caller and freed with `facts_filter_free`.
 pub struct FactsFilter {
     schema: Arc<Schema>,
     kind: KindId,
     stack: Vec<Filter>,
+    /// Counts the combined conditions too.
+    condition_count: usize,
 }
 
 impl std::fmt::Debug for FactsFilter {
@@ -43,14 +49,21 @@ impl FactsFilter {
             .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))
     }
 
-    fn push_equals(&mut self, property: u32, value: Value<'_>) {
+    fn push_equals(&mut self, property: u32, value: Value<'_>) -> Result<(), Failure> {
+        if self.condition_count == MAX_CONDITIONS {
+            return Err(Failure::invalid_argument(
+                "A filter can have at most 900 conditions",
+            ));
+        }
+        self.condition_count = self.condition_count.saturating_add(1);
         // The fingerprint is `None` only for a missing value, which is how a filter finds those.
         self.stack
             .push(Filter::Equals(PropertyId(property), Fingerprint::of(value)));
+        Ok(())
     }
 }
 
-/// @brief Creates an empty postfix filter for `kind` on `engine`.
+/// @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900 conditions.
 /// @param engine Open engine handle.
 /// @param kind Fact kind number to filter.
 /// @param[out] filter Receives the new filter pointer. Caller frees it with `facts_filter_free`.
@@ -84,6 +97,7 @@ pub extern "C" fn facts_filter_create(
                 schema,
                 kind: KindId(kind),
                 stack: Vec::new(),
+                condition_count: 0,
             });
             filter_out.write(Box::into_raw(created));
             Ok(())
@@ -110,8 +124,7 @@ pub extern "C" fn facts_filter_integer(
     guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let value = integer_value(property, filter.property(property)?.property_type, value)?;
-        filter.push_equals(property, value);
-        Ok(())
+        filter.push_equals(property, value)
     })
 }
 
@@ -121,7 +134,7 @@ pub extern "C" fn facts_filter_integer(
 /// @param value Timestamp value.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type, or too many conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -140,8 +153,7 @@ pub extern "C" fn facts_filter_timestamp(
                 property,
             ));
         }
-        filter.push_equals(property, Value::Timestamp(value.into()));
-        Ok(())
+        filter.push_equals(property, Value::Timestamp(value.into()))
     })
 }
 
@@ -151,7 +163,8 @@ pub extern "C" fn facts_filter_timestamp(
 /// @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8, or too many
+/// conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -172,8 +185,7 @@ pub extern "C" fn facts_filter_text(
         }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let value = unsafe { text_value(property, prop.property_type, value) }?;
-        filter.push_equals(property, value);
-        Ok(())
+        filter.push_equals(property, value)
     })
 }
 
@@ -183,7 +195,7 @@ pub extern "C" fn facts_filter_text(
 /// @param value Hash to compare against.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type, or too many conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -204,8 +216,7 @@ pub extern "C" fn facts_filter_hash(
                 property,
             ));
         }
-        filter.push_equals(property, Value::Hash((*value).into()));
-        Ok(())
+        filter.push_equals(property, Value::Hash((*value).into()))
     })
 }
 
@@ -215,7 +226,8 @@ pub extern "C" fn facts_filter_hash(
 /// @param value Fingerprint bytes (at most 32 bytes).
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32, or too
+/// many conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -239,8 +251,7 @@ pub extern "C" fn facts_filter_fingerprint(
         }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let fingerprint = unsafe { text_as_fingerprint(value) }?;
-        filter.push_equals(property, Value::Fingerprint(fingerprint));
-        Ok(())
+        filter.push_equals(property, Value::Fingerprint(fingerprint))
     })
 }
 
@@ -249,7 +260,8 @@ pub extern "C" fn facts_filter_fingerprint(
 /// @param property Property number of an optional property.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property, or too
+/// many conditions.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -267,8 +279,7 @@ pub extern "C" fn facts_filter_missing(
                 property,
             ));
         }
-        filter.push_equals(property, Value::Missing);
-        Ok(())
+        filter.push_equals(property, Value::Missing)
     })
 }
 
@@ -503,10 +514,7 @@ pub extern "C" fn facts_query_next(
                 return Ok(());
             }
 
-            query_state.next_after = page.next_after;
-            if page.next_after.is_none() {
-                query_state.done = true;
-            }
+            let next_after = page.next_after;
             let wrapped = Box::new(FactsData::from_page(
                 page.facts,
                 schema,
@@ -514,6 +522,10 @@ pub extern "C" fn facts_query_next(
                 handle.partition.folder_roots.clone(),
                 Arc::clone(&handle.partition.engine),
             )?);
+            query_state.next_after = next_after;
+            if next_after.is_none() {
+                query_state.done = true;
+            }
             data_out.write(Box::into_raw(wrapped));
             Ok(())
         })

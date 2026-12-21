@@ -2617,3 +2617,391 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
         );
     }
 }
+
+fn seed_one_item_and_query(
+    engine: FactsEngine,
+    partition: FactsPartition,
+    ids: &FullSchemaIds,
+) -> (*mut FactsBatch, *mut FactsData) {
+    let mut err = poisoned_uninit();
+    let mut batch_out = poisoned_uninit();
+    assert_eq!(
+        facts_batch_create(engine, Some(&mut batch_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let batch = assume_init(batch_out);
+    let file = FactsFile {
+        size: 1,
+        modified_at: FactsTimestamp { ticks: 10 },
+        hash: FactsHash { bytes: [2; 32] },
+    };
+    let hash = FactsHash { bytes: [1; 32] };
+    add_item(
+        as_mut(batch),
+        ids,
+        &ItemSpec {
+            key: "k1",
+            count: 7,
+            ticks: 10,
+            active: true,
+            label: "ok",
+            raw: b"bb",
+            hash: &hash,
+            fp: b"short",
+            file: &file,
+            note: None,
+        },
+    );
+    let mut cs_out = poisoned_uninit();
+    assert_eq!(
+        facts_change_set_create(partition, Some(&mut cs_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let cs = assume_init(cs_out);
+    assert_eq!(
+        facts_change_set_record(
+            Some(as_mut(cs)),
+            Some(as_ref(batch)),
+            empty_txt(),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    let mut counts = poisoned_uninit();
+    assert_eq!(
+        facts_change_set_save(
+            Some(as_mut(cs)),
+            NO_CANCEL,
+            Some(&mut counts),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    free_change_set(cs);
+
+    let mut q_out = poisoned_uninit();
+    assert_eq!(
+        facts_query_current(partition, ids.kind, None, Some(&mut q_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let mut data_out = poisoned_uninit();
+    assert_eq!(
+        facts_query_next(
+            assume_init(q_out),
+            10,
+            NO_CANCEL,
+            Some(&mut data_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    (batch, assume_init(data_out))
+}
+
+#[test]
+fn poisoned_engine_blocks_data_getters_and_change_set_mutations() {
+    let (schema_ptr, ids) = build_full_schema();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    let mut err = poisoned_uninit();
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let folders = [empty_txt(), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "p1",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+    let (batch, data_ptr) = seed_one_item_and_query(engine, partition, &ids);
+
+    let mut cs_out = poisoned_uninit();
+    assert_eq!(
+        facts_change_set_create(partition, Some(&mut cs_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let cs = assume_init(cs_out);
+
+    let engine_handle = crate::handles::get_engine(engine).expect("the engine is open");
+    let panicked = crate::guard::catch(|| {
+        crate::guard::call_engine(&engine_handle, || -> Result<(), crate::error::Failure> {
+            panic!("simulated engine bug")
+        })
+    });
+    assert!(panicked.is_err());
+
+    let mut row_count = poisoned_uninit();
+    assert_eq!(
+        facts_row_count(Some(as_ref(data_ptr)), 0, Some(&mut row_count)),
+        FactsErrorCode::FactsErrorInternal
+    );
+    let mut int_val = poisoned_uninit();
+    let mut present = poisoned_uninit();
+    assert_eq!(
+        facts_get_integer(
+            Some(as_ref(data_ptr)),
+            0,
+            ids.p_int,
+            0,
+            Some(&mut int_val),
+            Some(&mut present),
+        ),
+        FactsErrorCode::FactsErrorInternal
+    );
+    let mut folder = poisoned_uninit();
+    let mut path = poisoned_uninit();
+    let mut full_path = poisoned_uninit();
+    let mut file_out = poisoned_uninit();
+    assert_eq!(
+        facts_get_file(
+            Some(as_ref(data_ptr)),
+            0,
+            ids.p_file,
+            0,
+            Some(&mut folder),
+            Some(&mut path),
+            Some(&mut full_path),
+            Some(&mut file_out),
+            Some(&mut present),
+        ),
+        FactsErrorCode::FactsErrorInternal
+    );
+    let rec = facts_change_set_record(
+        Some(as_mut(cs)),
+        Some(as_ref(batch)),
+        empty_txt(),
+        Some(&mut err),
+    );
+    let ret = facts_change_set_retract(
+        Some(as_mut(cs)),
+        Some(as_ref(batch)),
+        empty_txt(),
+        Some(&mut err),
+    );
+    let res = facts_change_set_rescan(
+        Some(as_mut(cs)),
+        ids.kind,
+        Some(as_ref(batch)),
+        empty_txt(),
+        Some(&mut err),
+    );
+    assert_eq!(rec, FactsErrorCode::FactsErrorInternal);
+    assert_eq!(ret, FactsErrorCode::FactsErrorInternal);
+    assert_eq!(res, FactsErrorCode::FactsErrorInternal);
+
+    free_change_set(cs);
+    free_batch(batch);
+    free_data(data_ptr);
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+}
+
+#[test]
+fn oversized_text_length_is_rejected() {
+    let mut hash_out = poisoned_uninit();
+    let byte = 0_u8;
+    let huge = FactsText {
+        data: &raw const byte,
+        length: usize::MAX,
+    };
+    assert_eq!(
+        facts_hash(huge, Some(&mut hash_out)),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+}
+
+#[test]
+fn input_file_edge_cases_and_password_non_leakage() {
+    let mut err = poisoned_uninit();
+    let (schema_ptr, _) = build_full_schema();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let dir = temp_dir("input_edge");
+    let dir_str = dir.to_string_lossy().into_owned();
+    let folders = [txt(&dir_str), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "p1",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+
+    // Unconfigured folder + invalid relative path must fail with INVALID_ARGUMENT, not INPUT_FILE.
+    let mut file_out = poisoned_uninit();
+    assert_eq!(
+        facts_input_file(
+            partition,
+            txt("extra"),
+            txt("../escape.pdf"),
+            1,
+            NO_CANCEL,
+            Some(&mut file_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+
+    // Empty 0-byte file and large (> 64 KiB) file hash cleanly.
+    assert!(fs::write(dir.join("empty.bin"), b"").is_ok());
+    assert_eq!(
+        facts_input_file(
+            partition,
+            txt("docs"),
+            txt("empty.bin"),
+            1,
+            NO_CANCEL,
+            Some(&mut file_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    let empty_meta = assume_init(file_out);
+    assert_eq!(empty_meta.size, 0);
+    assert_eq!(empty_meta.hash.bytes, facts_core::Hash::of_bytes(b"").0);
+
+    let big_bytes = vec![0xAB_u8; 200_000];
+    assert!(fs::write(dir.join("big.bin"), &big_bytes).is_ok());
+    assert_eq!(
+        facts_input_file(
+            partition,
+            txt("docs"),
+            txt("big.bin"),
+            1,
+            NO_CANCEL,
+            Some(&mut file_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    let big_meta = assume_init(file_out);
+    assert_eq!(big_meta.size, 200_000);
+    assert_eq!(
+        big_meta.hash.bytes,
+        facts_core::Hash::of_bytes(&big_bytes).0
+    );
+
+    // Password text never leaks into error message or detail.
+    let mut eng_out = poisoned_uninit();
+    let mut nm_out = poisoned_uninit();
+    let mut open_err = poisoned_uninit();
+    assert_eq!(
+        facts_open(
+            txt(":memory:"),
+            txt("super-secret-pass-999"),
+            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+            500,
+            Some(as_ref(schema_ptr)),
+            Some(&mut eng_out),
+            Some(&mut nm_out),
+            Some(&mut open_err),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    let err_val = assume_init(open_err);
+    assert!(!read_detail(&err_val).contains("super-secret-pass-999"));
+    assert!(!read_text(err_val.message).contains("super-secret-pass-999"));
+
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+    remove_dir_quietly(&dir);
+}
+
+#[test]
+fn handle_table_reuses_slots_and_rejects_zero_generation() {
+    let mut table = crate::handles::HandleTable::new();
+    let id1 = table.insert("first").expect("the table has room");
+    assert_eq!(table.get(id1), Some("first"));
+    assert_eq!(table.remove(id1), Some("first"));
+    assert_eq!(table.get(id1), None);
+
+    let id2 = table.insert("second").expect("the table has room");
+    assert_ne!(id1, id2);
+    assert_eq!(id1 & u64::from(u32::MAX), id2 & u64::from(u32::MAX));
+    assert_eq!(table.get(id1), None);
+    assert_eq!(table.get(id2), Some("second"));
+    assert_eq!(table.get(1), None);
+}
+
+#[test]
+fn a_filter_can_have_900_conditions() {
+    let (schema_ptr, ids) = build_full_schema();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    let mut err = poisoned_uninit();
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let folders = [empty_txt(), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "p1",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+    let mut filter_out = poisoned_uninit();
+    assert_eq!(
+        facts_filter_create(engine, ids.kind, Some(&mut filter_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let filter = assume_init(filter_out);
+    for value in 0..900 {
+        assert_eq!(
+            facts_filter_integer(Some(as_mut(filter)), ids.p_int, value, Some(&mut err)),
+            FactsErrorCode::FactsOk
+        );
+        if value > 0 {
+            assert_eq!(
+                facts_filter_or(Some(as_mut(filter)), Some(&mut err)),
+                FactsErrorCode::FactsOk
+            );
+        }
+    }
+    assert_eq!(
+        facts_filter_integer(Some(as_mut(filter)), ids.p_int, 900, Some(&mut err)),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+
+    let mut query_out = poisoned_uninit();
+    assert_eq!(
+        facts_query_current(
+            partition,
+            ids.kind,
+            Some(as_ref(filter)),
+            Some(&mut query_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    let mut data_out = poisoned_uninit();
+    assert_eq!(
+        facts_query_next(
+            assume_init(query_out),
+            10,
+            NO_CANCEL,
+            Some(&mut data_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    free_data(assume_init(data_out));
+    // SAFETY: the filter is freed once.
+    unsafe { facts_filter_free(filter) };
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+}

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use facts_core::{ChangeSet, KindId};
+use facts_core::{ChangeSet, FactBatch, KindId, ValueError};
 
 use crate::batch::FactsBatch;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -70,6 +70,30 @@ pub extern "C" fn facts_change_set_create(
     })
 }
 
+fn add_change(
+    changes: Option<&mut FactsChangeSet>,
+    (batch_is_null, batch): (&'static str, Option<&FactsBatch>),
+    note: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
+    add: impl FnOnce(&mut ChangeSet, &FactBatch, &str) -> Result<(), ValueError>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
+        let batch = batch.ok_or_else(|| Failure::invalid_argument(batch_is_null))?;
+        let engine = Arc::clone(&changes.partition.engine);
+        guard::call_engine(&engine, || {
+            if changes.saved {
+                return Err(Failure::already_saved());
+            }
+            // SAFETY: C callers pass a readable `FactsText` valid for the call.
+            let note =
+                unsafe { text_as_str(note, "`note.data` is NULL", "`note` is not valid UTF-8") }?;
+            add(&mut changes.inner, &batch.inner, note)?;
+            Ok(())
+        })
+    })
+}
+
 /// @brief Copies facts to record into `changes`.
 /// @param changes Change set to update.
 /// @param facts Batch of facts to record.
@@ -88,18 +112,13 @@ pub extern "C" fn facts_change_set_record(
     note: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call(error, || {
-        let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
-        let facts = facts.ok_or_else(|| Failure::invalid_argument("`facts` is NULL"))?;
-        if changes.saved {
-            return Err(Failure::already_saved());
-        }
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let note =
-            unsafe { text_as_str(note, "`note.data` is NULL", "`note` is not valid UTF-8") }?;
-        changes.inner.record(&facts.inner, note)?;
-        Ok(())
-    })
+    add_change(
+        changes,
+        ("`facts` is NULL", facts),
+        note,
+        error,
+        ChangeSet::record,
+    )
 }
 
 /// @brief Copies keys to retract into `changes`.
@@ -120,18 +139,13 @@ pub extern "C" fn facts_change_set_retract(
     note: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call(error, || {
-        let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
-        let keys = keys.ok_or_else(|| Failure::invalid_argument("`keys` is NULL"))?;
-        if changes.saved {
-            return Err(Failure::already_saved());
-        }
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let note =
-            unsafe { text_as_str(note, "`note.data` is NULL", "`note` is not valid UTF-8") }?;
-        changes.inner.retract(&keys.inner, note)?;
-        Ok(())
-    })
+    add_change(
+        changes,
+        ("`keys` is NULL", keys),
+        note,
+        error,
+        ChangeSet::retract,
+    )
 }
 
 /// @brief Replaces the full set of input facts of `kind`, retracting any omitted keys.
@@ -154,18 +168,13 @@ pub extern "C" fn facts_change_set_rescan(
     note: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call(error, || {
-        let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
-        let facts = facts.ok_or_else(|| Failure::invalid_argument("`facts` is NULL"))?;
-        if changes.saved {
-            return Err(Failure::already_saved());
-        }
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let note =
-            unsafe { text_as_str(note, "`note.data` is NULL", "`note` is not valid UTF-8") }?;
-        changes.inner.rescan(KindId(kind), &facts.inner, note)?;
-        Ok(())
-    })
+    add_change(
+        changes,
+        ("`facts` is NULL", facts),
+        note,
+        error,
+        |changes, facts, note| changes.rescan(KindId(kind), facts, note),
+    )
 }
 
 /// @brief Saves `changes` in one transaction. Can be retried after failure; not after success.

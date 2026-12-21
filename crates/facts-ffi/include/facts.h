@@ -1084,7 +1084,7 @@ FactsErrorCode facts_hasher_finish(FactsHasher hasher,
 FACTS_MUST_USE FactsErrorCode facts_hasher_close(FactsHasher hasher, FactsError *error);
 
 /**
- * @brief Creates an empty postfix filter for `kind` on `engine`.
+ * @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900 conditions.
  * @param engine Open engine handle.
  * @param kind Fact kind number to filter.
  * @param[out] filter Receives the new filter pointer. Caller frees it with `facts_filter_free`.
@@ -1123,7 +1123,7 @@ FactsErrorCode facts_filter_integer(FactsFilter *filter,
  * @param value Timestamp value.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type, or too many conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -1139,7 +1139,8 @@ FactsErrorCode facts_filter_timestamp(FactsFilter *filter,
  * @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8, or too many
+ * conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -1155,7 +1156,7 @@ FactsErrorCode facts_filter_text(FactsFilter *filter,
  * @param value Hash to compare against.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type, or too many conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -1171,7 +1172,8 @@ FactsErrorCode facts_filter_hash(FactsFilter *filter,
  * @param value Fingerprint bytes (at most 32 bytes).
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32, or too
+ * many conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -1186,7 +1188,8 @@ FactsErrorCode facts_filter_fingerprint(FactsFilter *filter,
  * @param property Property number of an optional property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property, or too
+ * many conditions.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE

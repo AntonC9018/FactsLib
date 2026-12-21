@@ -63,6 +63,7 @@ pub extern "C" fn facts_input_file(
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let rel_path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
+        validate_relative_path(rel_path)?;
 
         let partition = get_partition(partition)?;
         guard::call_engine(&partition.engine, || {
@@ -85,7 +86,6 @@ pub extern "C" fn facts_input_file(
                 FolderLookup::Configured(root) => root,
             };
 
-            validate_relative_path(rel_path)?;
             let full_path = Path::new(root).join(rel_path);
             let full_path_str = full_path.to_string_lossy().into_owned();
 
@@ -144,9 +144,11 @@ fn hash_input_file(
     let mut total_read: i64 = 0;
     loop {
         check_cancelled(flag)?;
-        let read = handle
-            .read(&mut buf)
-            .map_err(|_io| Failure::input_file(full_path.to_owned()))?;
+        let read = match handle.read(&mut buf) {
+            Ok(read) => read,
+            Err(io) if io.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_io) => return Err(Failure::input_file(full_path.to_owned())),
+        };
         if read == 0 {
             break;
         }

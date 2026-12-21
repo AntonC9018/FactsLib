@@ -82,8 +82,9 @@ pub extern "C" fn facts_open(
         // The engine checks this again, but only after the database file is created.
         schema.inner.validate_keys_present()?;
 
-        if facts_sqlite_init::info()?.is_none() {
-            facts_sqlite_init::use_bundled()?;
+        match facts_sqlite_init::use_bundled() {
+            Ok(()) | Err(facts_sqlite_init::UseBundledError::HostChosen) => {}
+            Err(err) => return Err(err.into()),
         }
 
         let open_mode = match mode {

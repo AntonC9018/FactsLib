@@ -232,7 +232,11 @@ pub(crate) unsafe fn text_as_bytes<'a>(
     if text.data.is_null() {
         return Err(Failure::invalid_argument(name));
     }
-    // SAFETY: the caller guarantees `text.data` is valid for `text.length` bytes.
+    if isize::try_from(text.length).is_err() {
+        return Err(Failure::invalid_argument("`length` is out of range"));
+    }
+    // SAFETY: `text.data` is non-null, `text.length <= isize::MAX`, and the caller guarantees
+    // `text.data` is valid for `text.length` bytes.
     Ok(unsafe { std::slice::from_raw_parts(text.data, text.length) })
 }
 

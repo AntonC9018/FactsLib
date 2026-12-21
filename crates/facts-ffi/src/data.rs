@@ -185,12 +185,14 @@ fn get<T>(
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
         let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let cell = data.cell(place, reads, wrong_type)?;
-        if let Some(cell) = &cell {
-            value.write(convert(cell).ok_or_else(unexpected_value)?);
-        }
-        present.write(u32::from(cell.is_some()));
-        Ok(())
+        guard::call_engine(&data.engine, || {
+            let cell = data.cell(place, reads, wrong_type)?;
+            if let Some(cell) = &cell {
+                value.write(convert(cell).ok_or_else(unexpected_value)?);
+            }
+            present.write(u32::from(cell.is_some()));
+            Ok(())
+        })
     })
 }
 
@@ -216,10 +218,12 @@ pub extern "C" fn facts_row_count(
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
         let count = count.ok_or_else(|| Failure::invalid_argument("`count` is NULL"))?;
-        let rows = u32::try_from(data.require_row_set(row_set)?.len())
-            .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))?;
-        count.write(rows);
-        Ok(())
+        guard::call_engine(&data.engine, || {
+            let rows = u32::try_from(data.require_row_set(row_set)?.len())
+                .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))?;
+            count.write(rows);
+            Ok(())
+        })
     })
 }
 
@@ -497,20 +501,22 @@ pub extern "C" fn facts_get_file(
             full_path.ok_or_else(|| Failure::invalid_argument("`full_path` is NULL"))?;
         let file_out = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        let reads = |property: &Property| property.property_type == PropertyType::File;
-        let cell = data.cell(place, reads, "Property is not a file")?;
-        if let Some(cell) = &cell {
-            let Value::File { folder, path, meta } = cell.value else {
-                return Err(unexpected_value());
-            };
-            let full_path = cell.full_path(folder, path).ok_or_else(unexpected_value)?;
-            folder_out.write(bytes_to_facts_text(folder.unwrap_or("").as_bytes()));
-            path_out.write(bytes_to_facts_text(path.as_bytes()));
-            full_path_out.write(bytes_to_facts_text(full_path.as_bytes()));
-            file_out.write(meta.into());
-        }
-        present.write(u32::from(cell.is_some()));
-        Ok(())
+        guard::call_engine(&data.engine, || {
+            let reads = |property: &Property| property.property_type == PropertyType::File;
+            let cell = data.cell(place, reads, "Property is not a file")?;
+            if let Some(cell) = &cell {
+                let Value::File { folder, path, meta } = cell.value else {
+                    return Err(unexpected_value());
+                };
+                let full_path = cell.full_path(folder, path).ok_or_else(unexpected_value)?;
+                folder_out.write(bytes_to_facts_text(folder.unwrap_or("").as_bytes()));
+                path_out.write(bytes_to_facts_text(path.as_bytes()));
+                full_path_out.write(bytes_to_facts_text(full_path.as_bytes()));
+                file_out.write(meta.into());
+            }
+            present.write(u32::from(cell.is_some()));
+            Ok(())
+        })
     })
 }
 

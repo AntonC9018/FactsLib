@@ -7,6 +7,6 @@ cd "$(dirname "$0")/.."
 # a mask.
 cbindgen --quiet --config crates/facts-ffi/cbindgen.toml --crate facts-ffi |
   awk '
-    /^  FACTS_ERROR_[A-Z_]+ = [0-9]+,$/ { $0 = sprintf("  %s = 0x%08X,", $1, $3) }
-    /^#define FACTS_[A-Z_]+_MASK [0-9]+$/ { $0 = sprintf("%s %s 0x%X", $1, $2, $3) }
+    /^  FACTS_ERROR_[A-Z0-9_]+ = [0-9]+,$/ { $0 = sprintf("  %s = 0x%08X,", $1, $3) }
+    /^#define FACTS_[A-Z0-9_]+_MASK [0-9]+$/ { $0 = sprintf("%s %s 0x%X", $1, $2, $3) }
     { print }'
