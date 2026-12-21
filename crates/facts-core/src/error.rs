@@ -13,7 +13,8 @@ pub enum EngineError {
     Declaration(DeclarationError),
     Value(ValueError),
     NeedsMigration,
-    MigrationRefused,
+    /// The saved schema differs from the declared one, as described.
+    MigrationRefused(String),
     PartitionNotFound,
     PartitionExists,
     Cancelled,
@@ -39,9 +40,7 @@ impl fmt::Display for EngineError {
             Self::Declaration(err) => fmt::Display::fmt(err, f),
             Self::Value(err) => fmt::Display::fmt(err, f),
             Self::NeedsMigration => f.write_str("database needs migration"),
-            Self::MigrationRefused => {
-                f.write_str("migration refused: saved schema differs from requested schema")
-            }
+            Self::MigrationRefused(difference) => write!(f, "migration refused: {difference}"),
             Self::PartitionNotFound => f.write_str("partition not found"),
             Self::PartitionExists => f.write_str("partition already exists"),
             Self::Cancelled => f.write_str("operation was cancelled"),
@@ -62,7 +61,7 @@ impl Error for EngineError {
             Self::Database(err) => Some(err),
             Self::RollBackFailed { cause, .. } => Some(cause),
             Self::NeedsMigration
-            | Self::MigrationRefused
+            | Self::MigrationRefused(_)
             | Self::PartitionNotFound
             | Self::PartitionExists
             | Self::Cancelled

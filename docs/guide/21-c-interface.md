@@ -106,8 +106,8 @@ engine. It needs C# 14.
 
 - `[FactKind]` without a `[FactKey]` is a build error.
 - The generated code is `internal` when the fact is `internal`.
-- The generated code numbers the properties. The numbers are checked when the engine opens and never
-  saved, so reordering properties is harmless.
+- The generated code numbers the properties. The numbers are checked when the engine opens. After
+  changing the order of properties, call `Migrate`.
 - Other languages and tools can find a property by its name.
 
 ## Memory in C#

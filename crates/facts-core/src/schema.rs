@@ -4,6 +4,8 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::schema_difference::check_same_declarations;
+
 /// Identifies a fact kind within a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KindId(pub u32);
@@ -255,9 +257,9 @@ impl Schema {
     }
 }
 
-/// Compares the contents only if `left` and `right` are not the same object.
+/// Compares the declarations only if `left` and `right` are not the same object.
 pub(crate) fn is_same_schema(left: &Arc<Schema>, right: &Arc<Schema>) -> bool {
-    Arc::ptr_eq(left, right) || left == right
+    Arc::ptr_eq(left, right) || check_same_declarations(left, right).is_ok()
 }
 
 /// Checks that `name` can be declared after the names in `existing`, and returns the id it gets.

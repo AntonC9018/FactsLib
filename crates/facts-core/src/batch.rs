@@ -5,8 +5,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::schema::{Keep, KindId, Property, PropertyId, PropertyType, Schema};
-use crate::validation::{unknown_kind, value_of};
+use crate::schema::{
+    Keep, KindId, Property, PropertyId, PropertyType, Schema, properties_with_ids,
+};
+use crate::validation::{fact_kind_of, unknown_kind, value_of};
 use crate::value::{FileMeta, Fingerprint, Hash, Timestamp, Value, value_matches};
 
 /// An error returned when a fact batch, change set, filter, or partition key is invalid.
@@ -433,17 +435,12 @@ impl FactBatch {
         &self.schema
     }
 
-    /// Appends a copy of `source` as a row of `kind`. `properties` holds the ids of each property in
-    /// the source and here.
-    pub(crate) fn add_copy(
-        &mut self,
-        kind: RowKind,
-        source: BatchRow<'_>,
-        properties: impl Iterator<Item = (PropertyId, PropertyId)>,
-    ) -> Result<(), ValueError> {
-        self.add(kind)?;
-        for (from, to) in properties {
-            self.set(to, value_of(source, from)?)?;
+    /// Appends a copy of the fact `source`, whose batch must have the same schema.
+    pub(crate) fn add_copy(&mut self, source: BatchRow<'_>) -> Result<(), ValueError> {
+        let (kind_id, kind) = fact_kind_of(source)?;
+        self.add(RowKind::Kind(kind_id))?;
+        for (id, _) in properties_with_ids(&kind.properties) {
+            self.set(id, value_of(source, id)?)?;
         }
         Ok(())
     }

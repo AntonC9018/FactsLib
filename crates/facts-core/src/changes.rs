@@ -3,11 +3,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::batch::{FactBatch, RowKind, ValueError};
-use crate::schema::{KindId, Schema, is_same_schema, properties_with_ids};
-use crate::validation::{
-    fact_kind_of, rows_of, unknown_kind, validate_fact_rows, validate_key_rows,
-};
+use crate::batch::{FactBatch, ValueError};
+use crate::schema::{KindId, Schema, is_same_schema};
+use crate::validation::{rows_of, unknown_kind, validate_fact_rows, validate_key_rows};
 
 /// What to do with the rows of an [`Operation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,9 +90,7 @@ impl ChangeSet {
     fn push(&mut self, action: Action, rows: &FactBatch, note: &str) -> Result<(), ValueError> {
         let start = self.rows.len();
         for row in rows_of(rows) {
-            let (kind_id, kind) = fact_kind_of(row)?;
-            let same_ids = properties_with_ids(&kind.properties).map(|(id, _)| (id, id));
-            self.rows.add_copy(RowKind::Kind(kind_id), row, same_ids)?;
+            self.rows.add_copy(row)?;
         }
         self.operations.push(Operation {
             action,

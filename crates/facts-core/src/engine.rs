@@ -7,11 +7,11 @@ use crate::batch::{FactBatch, ValueError};
 use crate::changes::{ChangeCounts, ChangeSet};
 use crate::database::{Database, DatabaseError, Filter, NewVersion, Page, PartitionMode};
 use crate::error::EngineError;
-use crate::mapping::{SchemaMapping, SchemaMatch, match_schemas};
 use crate::save_plan::{
     DesiredFacts, KindPlan, PlannedWrite, collect_desired, plan_by_key, plan_rescan,
 };
 use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, VersionId, is_same_schema};
+use crate::schema_difference::check_same_declarations;
 use crate::validation::{partition_key_of, unknown_kind, validate_filter};
 use crate::value::Timestamp;
 
@@ -23,8 +23,6 @@ pub struct Engine<D> {
     /// memory. Do not build new designs around it being an `Arc`: #92 may make the engine the only
     /// owner.
     schema: Arc<Schema>,
-    /// Set if the saved schema has the declarations in another order.
-    mapping: Option<SchemaMapping>,
     needs_migration: bool,
 }
 
@@ -32,18 +30,13 @@ impl<D: Database> Engine<D> {
     /// Opens an engine over `database` for `schema`, checking whether migration is needed.
     pub fn open(mut database: D, schema: Arc<Schema>) -> Result<Self, EngineError> {
         schema.validate_keys_present()?;
-        let (mapping, needs_migration) = match database.read_schema()? {
-            Some(saved) => match match_schemas(&schema, &saved) {
-                SchemaMatch::Same => (None, false),
-                SchemaMatch::Reordered(mapping) => (Some(mapping), false),
-                SchemaMatch::Different => (None, true),
-            },
-            None => (None, true),
+        let needs_migration = match database.read_schema()? {
+            Some(saved) => check_same_declarations(&schema, &saved).is_err(),
+            None => true,
         };
         Ok(Self {
             database,
             schema,
-            mapping,
             needs_migration,
         })
     }
@@ -66,16 +59,13 @@ impl<D: Database> Engine<D> {
             return Ok(());
         }
         let schema = &self.schema;
-        // Another process may have migrated the database since it was opened.
-        self.mapping = in_transaction(&mut self.database, |database| {
-            let Some(saved) = database.read_schema()? else {
-                database.create_tables(schema)?;
-                return Ok(None);
-            };
-            match match_schemas(schema, &saved) {
-                SchemaMatch::Same => Ok(None),
-                SchemaMatch::Reordered(mapping) => Ok(Some(mapping)),
-                SchemaMatch::Different => Err(EngineError::MigrationRefused),
+        in_transaction(&mut self.database, |database| {
+            // Another process may have migrated the database since it was opened.
+            match database.read_schema()? {
+                Some(saved) => {
+                    check_same_declarations(schema, &saved).map_err(EngineError::MigrationRefused)
+                }
+                None => Ok(database.create_tables(schema)?),
             }
         })?;
         self.needs_migration = false;
@@ -89,10 +79,7 @@ impl<D: Database> Engine<D> {
         mode: PartitionMode,
     ) -> Result<PartitionId, EngineError> {
         self.require_migrated()?;
-        let mut key = partition_key_of(&self.schema, key)?;
-        if let Some(mapping) = &self.mapping {
-            key = mapping.saved_partition_key(&key)?;
-        }
+        let key = partition_key_of(&self.schema, key)?;
 
         // Only creating needs a write transaction.
         if mode != PartitionMode::Create {
@@ -137,24 +124,9 @@ impl<D: Database> Engine<D> {
             validate_filter(kind_schema, filter)?;
         }
 
-        let Some(mapping) = &self.mapping else {
-            return Ok(self
-                .database
-                .current_page(partition, kind, filter, after, max_rows, cancelled)?);
-        };
-        let saved_filter = match filter {
-            Some(filter) => Some(mapping.saved_filter(kind, filter)?),
-            None => None,
-        };
-        let page = self.database.current_page(
-            partition,
-            mapping.saved_kind(kind)?,
-            saved_filter.as_ref(),
-            after,
-            max_rows,
-            cancelled,
-        )?;
-        mapping.declared_page(&self.schema, kind, &page)
+        Ok(self
+            .database
+            .current_page(partition, kind, filter, after, max_rows, cancelled)?)
     }
 
     /// Applies `changes` to `partition` in a single transaction.
@@ -171,15 +143,6 @@ impl<D: Database> Engine<D> {
             return Err(ValueError::new("change set schema does not match engine schema").into());
         }
 
-        // From here on, everything is in terms of the saved schema.
-        let translated;
-        let changes = match &self.mapping {
-            Some(mapping) => {
-                translated = mapping.saved_changes(changes)?;
-                &translated
-            }
-            None => changes,
-        };
         let desired = collect_desired(changes)?;
         if desired.iter().all(DesiredFacts::is_empty) {
             return Ok(ChangeCounts::default());

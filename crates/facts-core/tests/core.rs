@@ -664,7 +664,7 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     assert!(engine_diff.needs_migration());
     assert!(matches!(
         engine_diff.migrate(),
-        Err(EngineError::MigrationRefused)
+        Err(EngineError::MigrationRefused(_))
     ));
     Ok(())
 }
@@ -1113,7 +1113,7 @@ fn error_display_messages_are_non_empty() -> TestResult {
         EngineError::Declaration(decl_err),
         EngineError::Value(val_err),
         EngineError::NeedsMigration,
-        EngineError::MigrationRefused,
+        EngineError::MigrationRefused("different".to_owned()),
         EngineError::PartitionNotFound,
         EngineError::PartitionExists,
         EngineError::Cancelled,
@@ -1126,248 +1126,113 @@ fn error_display_messages_are_non_empty() -> TestResult {
     Ok(())
 }
 
-struct ReorderSchemaIds {
-    schema: Arc<Schema>,
-    p_env: PropertyId,
-    p_year: PropertyId,
-    k_doc: KindId,
-    d_k1: PropertyId,
-    d_k2: PropertyId,
-    d_title: PropertyId,
-    k_note: KindId,
-    n_id: PropertyId,
-}
-
-fn build_reorder_pair() -> Result<(ReorderSchemaIds, ReorderSchemaIds), Box<dyn Error>> {
-    let mut orig = Schema::default();
-    orig.add_input_folder("alpha")?;
-    orig.add_input_folder("beta")?;
-    let p_env = orig.add_partition_property(prop(
-        "env",
-        PropertyType::Text,
-        Keep::Value,
-        PropertyRole::Key,
-    ))?;
-    let p_year = orig.add_partition_property(prop(
-        "year",
-        PropertyType::Integer,
-        Keep::Value,
-        PropertyRole::Key,
-    ))?;
-    let k_note = orig.add_kind("note")?;
-    let n_id = orig.add_property(
-        k_note,
-        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
-    )?;
-    let k_doc = orig.add_kind("doc")?;
-    let d_k1 = orig.add_property(
-        k_doc,
-        prop("k1", PropertyType::Text, Keep::Value, PropertyRole::Key),
-    )?;
-    let d_title = orig.add_property(
-        k_doc,
-        prop(
-            "title",
-            PropertyType::Text,
-            Keep::Value,
-            PropertyRole::Required,
-        ),
-    )?;
-    let d_k2 = orig.add_property(
-        k_doc,
-        prop("k2", PropertyType::Integer, Keep::Value, PropertyRole::Key),
-    )?;
-
-    let mut reordered = Schema::default();
-    reordered.add_input_folder("beta")?;
-    reordered.add_input_folder("alpha")?;
-    let rp_year = reordered.add_partition_property(prop(
-        "year",
-        PropertyType::Integer,
-        Keep::Value,
-        PropertyRole::Key,
-    ))?;
-    let rp_env = reordered.add_partition_property(prop(
-        "env",
-        PropertyType::Text,
-        Keep::Value,
-        PropertyRole::Key,
-    ))?;
-    let rk_doc = reordered.add_kind("doc")?;
-    let rd_title = reordered.add_property(
-        rk_doc,
-        prop(
-            "title",
-            PropertyType::Text,
-            Keep::Value,
-            PropertyRole::Required,
-        ),
-    )?;
-    let rd_k2 = reordered.add_property(
-        rk_doc,
-        prop("k2", PropertyType::Integer, Keep::Value, PropertyRole::Key),
-    )?;
-    let rd_k1 = reordered.add_property(
-        rk_doc,
-        prop("k1", PropertyType::Text, Keep::Value, PropertyRole::Key),
-    )?;
-    let rk_note = reordered.add_kind("note")?;
-    let rn_id = reordered.add_property(
-        rk_note,
-        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
-    )?;
-
-    Ok((
-        ReorderSchemaIds {
-            schema: Arc::new(orig),
-            p_env,
-            p_year,
-            k_doc,
-            d_k1,
-            d_k2,
-            d_title,
-            k_note,
-            n_id,
-        },
-        ReorderSchemaIds {
-            schema: Arc::new(reordered),
-            p_env: rp_env,
-            p_year: rp_year,
-            k_doc: rk_doc,
-            d_k1: rd_k1,
-            d_k2: rd_k2,
-            d_title: rd_title,
-            k_note: rk_note,
-            n_id: rn_id,
-        },
-    ))
-}
-
-fn doc_batch(
-    ids: &ReorderSchemaIds,
-    k1: &str,
-    k2: i64,
-    title: Option<&str>,
-) -> Result<FactBatch, Box<dyn Error>> {
-    let mut batch = FactBatch::new(&ids.schema);
-    batch.add(RowKind::Kind(ids.k_doc))?;
-    batch.set(ids.d_k1, Value::Text(k1))?;
-    batch.set(ids.d_k2, Value::Integer(k2))?;
-    if let Some(t) = title {
-        batch.set(ids.d_title, Value::Text(t))?;
+/// Declares each kind with its integer key properties.
+fn schema_of(
+    folders: &[&str],
+    partition_key: &[&str],
+    kinds: &[(&str, &[&str])],
+) -> Result<Arc<Schema>, Box<dyn Error>> {
+    let key = |name| prop(name, PropertyType::Integer, Keep::Value, PropertyRole::Key);
+    let mut schema = Schema::default();
+    for folder in folders {
+        schema.add_input_folder(folder)?;
     }
-    Ok(batch)
+    for name in partition_key {
+        schema.add_partition_property(key(name))?;
+    }
+    for (kind, properties) in kinds {
+        let kind = schema.add_kind(kind)?;
+        for name in *properties {
+            schema.add_property(kind, key(name))?;
+        }
+    }
+    Ok(Arc::new(schema))
 }
 
 #[test]
-fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> TestResult {
-    let (orig, reordered) = build_reorder_pair()?;
-    let cancelled = AtomicBool::new(false);
-    let file = Arc::new(TempDbFile::new("reordered"));
-
-    let pid = {
-        let (db, _) = TestDb::open(&file, Fault::None)?;
-        let mut engine1 = Engine::open(db, orig.schema.clone())?;
-        engine1.migrate()?;
-        let mut pk1 = FactBatch::new(&orig.schema);
-        pk1.add(RowKind::PartitionKey)?;
-        pk1.set(orig.p_env, Value::Text("prod"))?;
-        pk1.set(orig.p_year, Value::Integer(2026))?;
-        let pid1 = engine1.open_partition(&pk1, PartitionMode::Create)?;
-        let mut seed = doc_batch(&orig, "a", 10, Some("v1"))?;
-        seed.add(RowKind::Kind(orig.k_note))?;
-        seed.set(orig.n_id, Value::Integer(7))?;
-        let mut cs = ChangeSet::new(&orig.schema);
-        cs.record(&seed, "seed")?;
-        engine1.save(pid1, &cs, Timestamp(1), &cancelled)?;
-        pid1
-    };
-
+fn migrate_names_what_was_added_removed_or_moved() -> TestResult {
+    let file = Arc::new(TempDbFile::new("changed-declarations"));
     let (db, _) = TestDb::open(&file, Fault::None)?;
-    let mut engine2 = Engine::open(db, reordered.schema.clone())?;
-    assert!(!engine2.needs_migration());
-    let mut rpk = FactBatch::new(&reordered.schema);
-    rpk.add(RowKind::PartitionKey)?;
-    rpk.set(reordered.p_year, Value::Integer(2026))?;
-    rpk.set(reordered.p_env, Value::Text("prod"))?;
-    let pid2 = engine2.open_partition(&rpk, PartitionMode::Open)?;
-    assert_eq!(pid2, pid);
-
-    let filter = Filter::Equals(reordered.d_title, Some(fp(Value::Text("v1"))?));
-    let page = engine2.current_page(pid2, reordered.k_doc, Some(&filter), None, 10, &cancelled)?;
-    assert_eq!(page.facts.len(), 1);
-    assert_eq!(page.facts.get(0, reordered.d_k1), Some(Value::Text("a")));
-    assert_eq!(page.facts.get(0, reordered.d_k2), Some(Value::Integer(10)));
-    assert_eq!(
-        page.facts.get(0, reordered.d_title),
-        Some(Value::Text("v1"))
-    );
-
-    let notes = engine2.current_page(pid2, reordered.k_note, None, None, 10, &cancelled)?;
-    assert_eq!(notes.facts.len(), 1);
-    assert_eq!(notes.facts.get(0, reordered.n_id), Some(Value::Integer(7)));
-
-    let mut rcs_same = ChangeSet::new(&reordered.schema);
-    rcs_same.record(&doc_batch(&reordered, "a", 10, Some("v1"))?, "same")?;
-    assert_eq!(
-        engine2
-            .save(pid2, &rcs_same, Timestamp(2), &cancelled)?
-            .unchanged,
-        1
-    );
-
-    let mut rcs_upd = ChangeSet::new(&reordered.schema);
-    rcs_upd.record(&doc_batch(&reordered, "a", 10, Some("v2"))?, "update")?;
-    assert_eq!(
-        engine2
-            .save(pid2, &rcs_upd, Timestamp(3), &cancelled)?
-            .changed,
-        1
-    );
-
-    let mut rcs_rescan = ChangeSet::new(&reordered.schema);
-    rcs_rescan.rescan(
-        reordered.k_doc,
-        &doc_batch(&reordered, "a", 10, Some("rescanned"))?,
-        "rescan",
+    let saved = schema_of(
+        &["scans"],
+        &["year", "env"],
+        &[("doc", &["path", "size"]), ("tag", &["name"])],
     )?;
-    assert_eq!(
-        engine2
-            .save(pid2, &rcs_rescan, Timestamp(4), &cancelled)?
-            .changed,
-        1
-    );
+    Engine::open(db, saved)?.migrate()?;
 
-    let mut rcs_ret = ChangeSet::new(&reordered.schema);
-    rcs_ret.retract(&doc_batch(&reordered, "a", 10, None)?, "drop")?;
-    assert_eq!(
-        engine2
-            .save(pid2, &rcs_ret, Timestamp(5), &cancelled)?
-            .retracted,
-        1
-    );
+    let doc: (&str, &[&str]) = ("doc", &["path", "size"]);
+    let tag: (&str, &[&str]) = ("tag", &["name"]);
+    let scans: &[&str] = &["scans"];
+    let key: &[&str] = &["year", "env"];
+    let cases = [
+        (
+            schema_of(&["scans", "mail"], key, &[doc, tag])?,
+            "input folder 'mail' is new",
+        ),
+        (
+            schema_of(&[], key, &[doc, tag])?,
+            "input folder 'scans' is no longer declared",
+        ),
+        (
+            schema_of(scans, &["env", "year"], &[doc, tag])?,
+            "partition property 'env' must come after 'year'",
+        ),
+        (
+            schema_of(scans, key, &[tag, doc])?,
+            "kind 'tag' must come after 'doc'",
+        ),
+        (
+            schema_of(scans, key, &[doc])?,
+            "kind 'tag' is no longer declared",
+        ),
+        (
+            schema_of(scans, key, &[("doc", &["size", "path"]), tag])?,
+            "in kind 'doc', property 'size' must come after 'path'",
+        ),
+        (
+            schema_of(scans, key, &[("doc", &["path", "author", "size"]), tag])?,
+            "in kind 'doc', property 'author' is new",
+        ),
+    ];
+    for (declared, expected) in cases {
+        let (db, _) = TestDb::open(&file, Fault::None)?;
+        let mut engine = Engine::open(db, declared)?;
+        assert!(engine.needs_migration(), "{expected}");
+        match engine.migrate() {
+            Err(EngineError::MigrationRefused(difference)) => assert_eq!(difference, expected),
+            other => return Err(format!("expected '{expected}', got {other:?}").into()),
+        }
+    }
+    Ok(())
+}
 
-    let mut rcs_scan = ChangeSet::new(&reordered.schema);
-    rcs_scan.rescan(
-        reordered.k_doc,
-        &doc_batch(&reordered, "b", 20, Some("v3"))?,
-        "scan",
-    )?;
-    assert_eq!(
-        engine2
-            .save(pid2, &rcs_scan, Timestamp(6), &cancelled)?
-            .added,
-        1
-    );
+#[test]
+fn input_folders_can_be_declared_in_another_order() -> TestResult {
+    let file = Arc::new(TempDbFile::new("folder-order"));
+    let cancelled = AtomicBool::new(false);
+    let kinds: &[(&str, &[&str])] = &[("doc", &["id"])];
+    let doc = KindId(0);
+    let (db, _) = TestDb::open(&file, Fault::None)?;
+    Engine::open(db, schema_of(&["alpha", "beta"], &["year"], kinds)?)?.migrate()?;
 
-    let after = engine2.current_page(pid2, reordered.k_doc, None, None, 10, &cancelled)?;
-    assert_eq!(after.facts.len(), 1);
-    assert_eq!(after.facts.get(0, reordered.d_k1), Some(Value::Text("b")));
-    assert_eq!(after.facts.get(0, reordered.d_k2), Some(Value::Integer(20)));
-    assert_eq!(
-        after.facts.get(0, reordered.d_title),
-        Some(Value::Text("v3"))
-    );
+    let declared = schema_of(&["beta", "alpha"], &["year"], kinds)?;
+    let (db, _) = TestDb::open(&file, Fault::None)?;
+    let mut engine = Engine::open(db, Arc::clone(&declared))?;
+    assert!(!engine.needs_migration());
+    let partition = engine.open_partition(&year_key(&declared, 2026)?, PartitionMode::Create)?;
+    let mut batch = FactBatch::new(&declared);
+    batch.add(RowKind::Kind(doc))?;
+    batch.set(PropertyId(0), Value::Integer(7))?;
+    let mut changes = ChangeSet::new(&declared);
+    changes.record(&batch, "first")?;
+    engine.save(partition, &changes, Timestamp(1), &cancelled)?;
+
+    // The facts of a page can be recorded again.
+    let page = engine.current_page(partition, doc, None, None, 10, &cancelled)?;
+    let mut again = ChangeSet::new(&declared);
+    again.record(&page.facts, "again")?;
+    let counts = engine.save(partition, &again, Timestamp(2), &cancelled)?;
+    assert_eq!(counts.unchanged, 1);
     Ok(())
 }
 

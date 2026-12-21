@@ -293,9 +293,10 @@ impl From<EngineError> for Failure {
                 FactsErrorCode::FactsErrorNeedsMigration,
                 "The database needs migration",
             ),
-            EngineError::MigrationRefused => Self::new(
+            EngineError::MigrationRefused(difference) => Self::with_detail(
                 FactsErrorCode::FactsErrorMigrationRefused,
                 "The database schema cannot be migrated",
+                difference,
             ),
             EngineError::PartitionNotFound => Self::new(
                 FactsErrorCode::FactsErrorPartitionNotFound,

@@ -241,7 +241,7 @@ fn migration_and_refusal_on_changed_schema() -> TestResult {
     assert!(engine.needs_migration());
     assert!(matches!(
         engine.migrate(),
-        Err(EngineError::MigrationRefused)
+        Err(EngineError::MigrationRefused(_))
     ));
 
     Ok(())

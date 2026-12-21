@@ -7,9 +7,9 @@ mod changes;
 mod database;
 mod engine;
 mod error;
-mod mapping;
 mod save_plan;
 mod schema;
+mod schema_difference;
 mod validation;
 mod value;
 
