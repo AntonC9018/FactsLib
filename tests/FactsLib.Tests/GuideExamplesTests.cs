@@ -53,6 +53,37 @@ public sealed record UndeclaredFact([FactKey] string Id);
 
 public sealed record ChangedPdf([FactKey] string Path, int Size);
 
+public enum BigFlags : ulong
+{
+    None = 0,
+    HighBit = 1UL << 63,
+    All = ulong.MaxValue,
+}
+
+public sealed record UlongEnumFact(string Key, BigFlags Flags);
+
+public sealed record OptionalFilterFact(
+    string Key,
+    DateOnly? OptDate,
+    DateTimeOffset? OptTimestamp,
+    Guid? OptToken,
+    Hash<string>? OptTextHash,
+    Fingerprint<string>? OptTextFp);
+
+public abstract class HiddenBaseFact
+{
+    public string Key { get; set; } = string.Empty;
+    public int Value { get; set; }
+}
+
+public sealed class HiddenDerivedFact : HiddenBaseFact
+{
+    public new string Value { get; set; } = string.Empty;
+    internal int InternalScore { get; set; }
+}
+
+public sealed record CaseDistinctFact(string Id, string id);
+
 public sealed class GuideExamplesTests
 {
     [Fact]
@@ -662,13 +693,16 @@ public sealed class GuideExamplesTests
         };
         await using Partition part = await engine.OpenPartition(years, new Year(2026), openOpts, ct);
 
-        // Insert 300 rows so QueryAllCurrent spans more than one 256-row page.
-        const int rowCount = 300;
+        // Insert 301 rows so QueryAllCurrent spans more than one 256-row page,
+        // including two distinct rows with equal text ("item-0").
+        const int uniqueRows = 300;
+        const int rowCount = uniqueRows + 1;
         var items = new List<BulkItem>(rowCount);
-        for (int i = 0; i < rowCount; i++)
+        for (int i = 0; i < uniqueRows; i++)
         {
             items.Add(new BulkItem(Id: i, Text: $"item-{i}", Payload: [(byte) (i & 0xFF), 1, 2]));
         }
+        items.Add(new BulkItem(Id: uniqueRows, Text: "item-0", Payload: [9, 9, 9]));
 
         using (ChangeSet cs = part.NewChangeSet())
         {
@@ -678,10 +712,12 @@ public sealed class GuideExamplesTests
 
         Accessor<BulkItem> savedFromFirstPage = default;
         Accessor<string> savedTextFromFirstPage = default;
-        var dictInsideChunk = new Dictionary<Accessor<string>, int>();
+        Accessor<string> firstItemZeroText = default;
+        Accessor<string> secondItemZeroText = default;
+        var dict = new Dictionary<Accessor<string>, int>();
         var copiedTexts = new List<string>(rowCount);
         bool checkedFormatting = false;
-        bool firstPageInvalidatedDuringQuery = false;
+        bool firstPageReadableOnSecondPage = false;
 
         int seen = 0;
         await foreach (Accessor<BulkItem> row in part.QueryAllCurrent<BulkItem>(ct))
@@ -690,7 +726,7 @@ public sealed class GuideExamplesTests
             {
                 savedFromFirstPage = row;
                 savedTextFromFirstPage = row.Text;
-                dictInsideChunk[row.Text] = row.Id;
+                dict[row.Text] = row.Id;
 
                 byte[] expectedUtf8 = Encoding.UTF8.GetBytes($"item-{row.Id}");
                 Assert.Equal(expectedUtf8, row.Text.Utf8.ToArray());
@@ -704,10 +740,19 @@ public sealed class GuideExamplesTests
             }
             else if (seen == 256)
             {
-                // Moving to page 2 must have disposed page 1.
-                Assert.Throws<ObjectDisposedException>(() => _ = savedFromFirstPage.Id);
-                Assert.Throws<ObjectDisposedException>(() => _ = savedTextFromFirstPage.GetValue());
-                firstPageInvalidatedDuringQuery = true;
+                // Kept query accessors remain readable across the page boundary.
+                _ = savedFromFirstPage.Id;
+                Assert.Equal($"item-{savedFromFirstPage.Id}", savedTextFromFirstPage.GetValue());
+                firstPageReadableOnSecondPage = true;
+            }
+
+            if (row.Id == 0)
+            {
+                firstItemZeroText = row.Text;
+            }
+            else if (row.Id == uniqueRows)
+            {
+                secondItemZeroText = row.Text;
             }
 
             copiedTexts.Add(row.Text.GetValue());
@@ -715,15 +760,35 @@ public sealed class GuideExamplesTests
         }
 
         Assert.Equal(rowCount, seen);
-        Assert.True(firstPageInvalidatedDuringQuery);
+        Assert.True(firstPageReadableOnSecondPage);
         Assert.Equal(rowCount, copiedTexts.Count);
         Assert.Contains("item-0", copiedTexts);
         Assert.Contains("item-299", copiedTexts);
-        Assert.Single(dictInsideChunk);
+        Assert.Single(dict);
 
-        // Saved accessors remain invalid after the query finishes.
-        Assert.Throws<ObjectDisposedException>(() => _ = savedFromFirstPage.GetValue());
-        Assert.Throws<ObjectDisposedException>(() => _ = savedTextFromFirstPage.Utf8.Length);
+        // Two distinct rows with equal text agree on Equals and GetHashCode.
+        Assert.Equal(firstItemZeroText, secondItemZeroText);
+        Assert.Equal(firstItemZeroText.GetHashCode(), secondItemZeroText.GetHashCode());
+        var textDict = new Dictionary<Accessor<string>, int>
+        {
+            [firstItemZeroText] = 1,
+        };
+        Assert.True(textDict.ContainsKey(secondItemZeroText));
+        textDict[secondItemZeroText] = 2;
+        Assert.Single(textDict);
+        Assert.Equal(2, textDict[firstItemZeroText]);
+
+        // Kept accessors remain readable after the query loop finishes.
+        int savedIdAfterLoop = savedFromFirstPage.Id;
+        string savedTextAfterLoop = savedTextFromFirstPage.GetValue();
+        Assert.Equal($"item-{savedIdAfterLoop}", savedTextAfterLoop);
+
+        // Kept accessors remain readable even after closing the partition and engine.
+        await part.DisposeAsync();
+        await engine.DisposeAsync();
+        Assert.Equal(savedIdAfterLoop, savedFromFirstPage.GetValue().Id);
+        Assert.Equal(savedTextAfterLoop, savedTextFromFirstPage.GetValue());
+        Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), savedTextFromFirstPage.Utf8.ToArray());
     }
 
     [Fact]
@@ -913,6 +978,209 @@ public sealed class GuideExamplesTests
                 }
             });
         }
+    }
+
+    [Fact]
+    public async Task LambdaFilters_OptionalNonConvertibleStructs_CompareAgainstNonNullableValues()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempFolder();
+        string dbPath = temp.PathOf("opt-filters.db");
+
+        var facts = new FactsBuilder();
+        PartitionKey<Year> years = facts.PartitionKey<Year>();
+        FactKind<OptionalFilterFact> kind = facts.AddKind<OptionalFilterFact>("OptionalFilterFact");
+        kind.AddProperty<string>("Key", PropertyFlags.Key);
+        kind.AddOptionalProperty<DateOnly>("OptDate");
+        kind.AddOptionalProperty<DateTimeOffset>("OptTimestamp");
+        kind.AddOptionalProperty<Guid>("OptToken");
+        kind.AddOptionalProperty<Hash<string>>("OptTextHash");
+        kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
+
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
+        await engine.Migrate(ct);
+        var opts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        await using Partition part = await engine.OpenPartition(years, new Year(2026), opts, ct);
+
+        var targetDate = new DateOnly(2026, 6, 15);
+        var targetTs = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+        var targetGuid = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        Hash<string> targetHash = Hash.Of("hello");
+        Fingerprint<string> targetFp = Fingerprint.Of("world");
+
+        var full = new OptionalFilterFact("full", targetDate, targetTs, targetGuid, targetHash, targetFp);
+        var empty = new OptionalFilterFact("empty", OptDate: null, OptTimestamp: null, OptToken: null, OptTextHash: null, OptTextFp: null);
+
+        using (ChangeSet cs = part.NewChangeSet())
+        {
+            cs.RecordRange([full, empty]);
+            await cs.Save(ct);
+        }
+
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptDate == targetDate, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTimestamp == targetTs, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptToken == targetGuid, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTextHash == targetHash, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTextFp == targetFp, ct)));
+        Assert.Equal(["empty"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptDate == null, ct)));
+
+        static async Task<List<string>> QueryKeys(IAsyncEnumerable<Accessor<OptionalFilterFact>> query)
+        {
+            var keys = new List<string>();
+            await foreach (Accessor<OptionalFilterFact> row in query)
+            {
+                keys.Add(row.GetValue().Key);
+            }
+            return keys;
+        }
+    }
+
+    [Fact]
+    public async Task ByHandFactCodec_NewHiddenInternalAndMismatchValidation()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempFolder();
+        string dbPath = temp.PathOf("byhand-hidden.db");
+
+        var facts = new FactsBuilder();
+        PartitionKey<Year> years = facts.PartitionKey<Year>();
+        FactKind<HiddenDerivedFact> kind = facts.AddKind<HiddenDerivedFact>("HiddenDerived");
+        kind.AddProperty<string>("Key", PropertyFlags.Key);
+        kind.AddProperty<string>("Value");
+        kind.AddProperty<int>("InternalScore");
+
+        await using (FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct))
+        {
+            await engine.Migrate(ct);
+            var opts = new PartitionOptions
+            {
+                Mode = PartitionMode.OpenOrCreate,
+            };
+            await using Partition part = await engine.OpenPartition(years, new Year(2026), opts, ct);
+
+            var item = new HiddenDerivedFact
+            {
+                Key = "k1",
+                Value = "derived-text",
+                InternalScore = 99,
+            };
+            using (ChangeSet cs = part.NewChangeSet())
+            {
+                cs.Record(item);
+                await cs.Save(ct);
+            }
+
+            var loaded = new List<HiddenDerivedFact>();
+            await foreach (Accessor<HiddenDerivedFact> row in part.QueryAllCurrent<HiddenDerivedFact>(ct))
+            {
+                loaded.Add(row.GetValue());
+            }
+            HiddenDerivedFact single = Assert.Single(loaded);
+            Assert.Equal("k1", single.Key);
+            Assert.Equal("derived-text", single.Value);
+            Assert.Equal(99, single.InternalScore);
+        }
+
+        // Declared type mismatch throws ArgumentException at Open.
+        var badType = new FactsBuilder();
+        FactKind<HiddenDerivedFact> badTypeKind = badType.AddKind<HiddenDerivedFact>("HiddenDerived");
+        badTypeKind.AddProperty<string>("Key", PropertyFlags.Key);
+        badTypeKind.AddProperty<int>("Value");
+        badTypeKind.AddProperty<int>("InternalScore");
+        string badTypeDb = temp.PathOf("bad-type.db");
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            badType.Open($"Data Source={badTypeDb}", ct));
+
+        // Declared optionality mismatch throws ArgumentException at Open.
+        var badOpt = new FactsBuilder();
+        FactKind<HiddenDerivedFact> badOptKind = badOpt.AddKind<HiddenDerivedFact>("HiddenDerived");
+        badOptKind.AddProperty<string>("Key", PropertyFlags.Key);
+        badOptKind.AddOptionalProperty<string>("Value");
+        badOptKind.AddProperty<int>("InternalScore");
+        string badOptDb = temp.PathOf("bad-opt.db");
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            badOpt.Open($"Data Source={badOptDb}", ct));
+    }
+
+    [Fact]
+    public async Task UlongEnumAndInvalidOpenModeAndCaseDistinctMembers_WorkCorrectly()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempFolder();
+        string dbPath = temp.PathOf("edge-cases.db");
+
+        // Invalid Mode=ReadOnly must fail without freezing the builder.
+        var builder = new FactsBuilder();
+        PartitionKey<Year> years = builder.PartitionKey<Year>();
+        FactKind<UlongEnumFact> enumKind = builder.AddKind<UlongEnumFact>("UlongEnumFact");
+        enumKind.AddProperty<string>("Key", PropertyFlags.Key);
+        enumKind.AddProperty<BigFlags>("Flags");
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            builder.Open($"Data Source={dbPath};Mode=ReadOnly", ct));
+
+        // Builder is still mutable after failed Open.
+        FactKind<CaseDistinctFact> caseKind = builder.AddKind<CaseDistinctFact>("CaseDistinct");
+        caseKind.AddProperty<string>("Id", PropertyFlags.Key);
+        caseKind.AddProperty<string>("id");
+        Assert.Equal(expected: 2, actual: CompositeLayout.GetLeafCount(typeof(CaseDistinctFact)));
+
+        await using FactsEngine engine = await builder.Open($"Data Source={dbPath}", ct);
+        await engine.Migrate(ct);
+        var opts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        await using Partition part = await engine.OpenPartition(years, new Year(2026), opts, ct);
+
+        using (ChangeSet cs = part.NewChangeSet())
+        {
+            cs.RecordRange([
+                new UlongEnumFact("none", BigFlags.None),
+                new UlongEnumFact("high", BigFlags.HighBit),
+                new UlongEnumFact("all", BigFlags.All),
+            ]);
+            cs.RecordRange([
+                new CaseDistinctFact(Id: "UPPER-1", id: "lower-1"),
+                new CaseDistinctFact(Id: "UPPER-2", id: "lower-2"),
+            ]);
+            await cs.Save(ct);
+        }
+
+        var enumRows = new Dictionary<string, BigFlags>(StringComparer.Ordinal);
+        await foreach (Accessor<UlongEnumFact> row in part.QueryAllCurrent<UlongEnumFact>(ct))
+        {
+            UlongEnumFact value = row.GetValue();
+            enumRows[value.Key] = value.Flags;
+        }
+        Assert.Equal(expected: BigFlags.None, actual: enumRows["none"]);
+        Assert.Equal(expected: BigFlags.HighBit, actual: enumRows["high"]);
+        Assert.Equal(expected: BigFlags.All, actual: enumRows["all"]);
+
+        var caseRows = new List<CaseDistinctFact>();
+        Accessor<CaseDistinctFact> firstCaseAccessor = default;
+        Accessor<CaseDistinctFact> secondCaseAccessor = default;
+        await foreach (Accessor<CaseDistinctFact> row in part.QueryAllCurrent<CaseDistinctFact>(ct))
+        {
+            CaseDistinctFact value = row.GetValue();
+            caseRows.Add(value);
+            if (value.Id == "UPPER-1")
+            {
+                firstCaseAccessor = row;
+            }
+            else
+            {
+                secondCaseAccessor = row;
+            }
+        }
+        Assert.Equal(expected: 2, actual: caseRows.Count);
+        Assert.Contains(expected: new CaseDistinctFact(Id: "UPPER-1", id: "lower-1"), collection: caseRows);
+        Assert.Contains(expected: new CaseDistinctFact(Id: "UPPER-2", id: "lower-2"), collection: caseRows);
+        Assert.NotEqual(expected: firstCaseAccessor, actual: secondCaseAccessor);
+        Assert.Equal(expected: firstCaseAccessor, actual: firstCaseAccessor);
     }
 
     private static void AssertTextFormatting(Accessor<string> accessor, string expected)

@@ -46,7 +46,7 @@ internal sealed class DataPage : IDisposable
         var ptr = Volatile.Read(ref _ptr);
         if (ptr == 0)
         {
-            throw new ObjectDisposedException("Accessor", "The query has moved past this page.");
+            throw new ObjectDisposedException("Accessor", "The chunk has ended.");
         }
         return ptr;
     }
@@ -62,7 +62,7 @@ internal sealed class DataPage : IDisposable
     }
 }
 
-/// <summary>Reads a fact or property value in place until the query moves to its next page.</summary>
+/// <summary>Reads a fact or property value in place. Query results stay readable; chunk inputs stop working when the chunk ends.</summary>
 public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, IUtf8SpanFormattable
     where T : notnull
 {
@@ -78,6 +78,8 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         _property = property;
         _kind = kind;
     }
+
+    internal void KeepAlive() => GC.KeepAlive(_page);
 
     internal AccessorLocation RequireAlive()
     {
@@ -105,6 +107,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
                 fullPath: out _,
                 file: out _,
                 present: out var p);
+            GC.KeepAlive(loc.Page);
             NativeCall.ThrowIfErrorCode(fileCode);
             if (p == 0)
             {
@@ -119,6 +122,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             row: loc.Row,
             value: out var text,
             present: out var present);
+        GC.KeepAlive(loc.Page);
         NativeCall.ThrowIfErrorCode(code);
         if (present == 0)
         {
@@ -138,6 +142,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             row: loc.Row,
             value: out var text,
             present: out var present);
+        GC.KeepAlive(loc.Page);
         NativeCall.ThrowIfErrorCode(code);
         if (present == 0)
         {
@@ -160,6 +165,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             fullPath: out _,
             file: out var file,
             present: out var present);
+        GC.KeepAlive(loc.Page);
         NativeCall.ThrowIfErrorCode(code);
         if (present == 0)
         {
@@ -177,35 +183,45 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         if (typeof(T) == typeof(string))
         {
             var str = Encoding.UTF8.GetString(GetUtf8Span());
+            GC.KeepAlive(loc.Page);
             return Unsafe.As<string, T>(ref str);
         }
         if (typeof(T) == typeof(byte[]))
         {
             var bytes = GetBytesSpan().ToArray();
+            GC.KeepAlive(loc.Page);
             return Unsafe.As<byte[], T>(ref bytes);
         }
         if (PropertyCodec.IsSupportedLeafType(typeof(T)))
         {
-            return PropertyCodec.ReadValue<T>(
+            var leafValue = PropertyCodec.ReadValue<T>(
                 data,
                 row: loc.Row,
                 property: loc.Property,
                 loc.Page.KindSchema.OwnerSchema);
+            GC.KeepAlive(loc.Page);
+            return leafValue;
         }
         if (_kind == AccessorKind.Fact)
         {
             if (loc.Page.KindSchema.HasByHandReader)
             {
-                return (T) loc.Page.KindSchema.ReadByHand(data, loc.Row);
+                var byHandValue = (T) loc.Page.KindSchema.ReadByHand(data, loc.Row);
+                GC.KeepAlive(loc.Page);
+                return byHandValue;
             }
             if (FactShape<T>.Registered is { } factShape)
             {
-                return factShape.Read(this);
+                var factValue = factShape.Read(this);
+                GC.KeepAlive(loc.Page);
+                return factValue;
             }
         }
         if (NestedShape<T>.Registered is { } nestedShape)
         {
-            return nestedShape.Read(this);
+            var nestedValue = nestedShape.Read(this);
+            GC.KeepAlive(loc.Page);
+            return nestedValue;
         }
         var message = $"No reader is available for '{typeof(T).FullName}'.";
         throw new InvalidOperationException(message);
@@ -217,11 +233,13 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var loc = RequireAlive();
         var prop = property.RequireFor(loc.Page.KindSchema);
         var data = loc.Page.CheckAlive();
-        return PropertyCodec.ReadValue<TValue>(
+        var value = PropertyCodec.ReadValue<TValue>(
             data,
             row: loc.Row,
             property: prop.NativeId,
             loc.Page.KindSchema.OwnerSchema);
+        GC.KeepAlive(loc.Page);
+        return value;
     }
 
     /// <summary>Reads a required property in place from this fact.</summary>
@@ -244,6 +262,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             property: prop.NativeId,
             prop.Descriptor.Type,
             prop.Descriptor.Keep);
+        GC.KeepAlive(loc.Page);
         if (!present)
         {
             return null;
@@ -256,11 +275,13 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var loc = RequireAlive();
         var data = loc.Page.CheckAlive();
         var propertyId = checked(loc.Property + (uint) position);
-        return PropertyCodec.ReadValue<TValue>(
+        var value = PropertyCodec.ReadValue<TValue>(
             data,
             row: loc.Row,
             property: propertyId,
             loc.Page.KindSchema.OwnerSchema);
+        GC.KeepAlive(loc.Page);
+        return value;
     }
 
     internal TValue? ReadOptionalStructAt<TValue>(int position) where TValue : struct
@@ -268,11 +289,13 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var loc = RequireAlive();
         var data = loc.Page.CheckAlive();
         var propertyId = checked(loc.Property + (uint) position);
-        return PropertyCodec.ReadOptionalStruct<TValue>(
+        var value = PropertyCodec.ReadOptionalStruct<TValue>(
             data,
             row: loc.Row,
             property: propertyId,
             loc.Page.KindSchema.OwnerSchema);
+        GC.KeepAlive(loc.Page);
+        return value;
     }
 
     internal Accessor<TValue> ReadAccessorAt<TValue>(int position) where TValue : notnull
@@ -316,6 +339,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
                 break;
             }
         }
+        GC.KeepAlive(loc.Page);
         if (!anyPresent)
         {
             return null;
@@ -331,11 +355,13 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         var loc = RequireAlive();
         var prop = property.RequireFor(loc.Page.KindSchema);
         var data = loc.Page.CheckAlive();
-        return PropertyCodec.ReadOptionalStruct<TValue>(
+        var value = PropertyCodec.ReadOptionalStruct<TValue>(
             data,
             row: loc.Row,
             property: prop.NativeId,
             loc.Page.KindSchema.OwnerSchema);
+        GC.KeepAlive(loc.Page);
+        return value;
     }
 
     internal TValue? ReadOptionalClassProperty<TValue>(OptionalPropertyId<T, TValue> property)
@@ -350,6 +376,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             property: prop.NativeId,
             loc.Page.KindSchema.OwnerSchema,
             out var present);
+        GC.KeepAlive(loc.Page);
         if (present)
         {
             return result;
@@ -362,11 +389,15 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         if (typeof(T) == typeof(string))
         {
-            return Encoding.UTF8.GetString(GetUtf8Span());
+            var text = Encoding.UTF8.GetString(GetUtf8Span());
+            GC.KeepAlive(_page);
+            return text;
         }
         if (typeof(T) == typeof(byte[]))
         {
-            return Convert.ToHexStringLower(GetBytesSpan());
+            var hex = Convert.ToHexStringLower(GetBytesSpan());
+            GC.KeepAlive(_page);
+            return hex;
         }
         var valueText = GetValue().ToString();
         if (valueText is not null)
@@ -382,11 +413,15 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         if (typeof(T) == typeof(string))
         {
             var sameText = GetUtf8Span().SequenceEqual(other.GetUtf8Span());
+            GC.KeepAlive(_page);
+            GC.KeepAlive(other._page);
             return sameText;
         }
         if (typeof(T) == typeof(byte[]))
         {
             var sameBytes = GetBytesSpan().SequenceEqual(other.GetBytesSpan());
+            GC.KeepAlive(_page);
+            GC.KeepAlive(other._page);
             return sameBytes;
         }
         if (typeof(T) == typeof(FileContent))
@@ -402,11 +437,9 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
                 folderB: b.Folder,
                 pathB: b.Path,
                 fileB: in fileB);
-            if (sameFile)
-            {
-                return true;
-            }
-            return false;
+            GC.KeepAlive(_page);
+            GC.KeepAlive(other._page);
+            return sameFile;
         }
         if (!PropertyCodec.IsSupportedLeafType(typeof(T)))
         {
@@ -454,12 +487,14 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         {
             var hc = new HashCode();
             hc.AddBytes(GetUtf8Span());
+            GC.KeepAlive(_page);
             return hc.ToHashCode();
         }
         if (typeof(T) == typeof(byte[]))
         {
             var hc = new HashCode();
             hc.AddBytes(GetBytesSpan());
+            GC.KeepAlive(_page);
             return hc.ToHashCode();
         }
         if (typeof(T) == typeof(FileContent))
@@ -468,6 +503,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             var file = a.File;
             var hc = new HashCode();
             CompositeLayout.AddNativeFileHash(ref hc, folder: a.Folder, path: a.Path, file: in file);
+            GC.KeepAlive(_page);
             return hc.ToHashCode();
         }
         if (!PropertyCodec.IsSupportedLeafType(typeof(T)))
@@ -518,6 +554,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
                 bytesRead: out _,
                 charsWritten: out w,
                 replaceInvalidSequences: false);
+            GC.KeepAlive(_page);
             if (status == OperationStatus.Done)
             {
                 return true;
@@ -527,11 +564,9 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         if (typeof(T) == typeof(byte[]))
         {
             var bytes = GetBytesSpan();
-            if (Convert.TryToHexStringLower(bytes, d, out w))
-            {
-                return true;
-            }
-            return false;
+            var ok = Convert.TryToHexStringLower(bytes, d, out w);
+            GC.KeepAlive(_page);
+            return ok;
         }
         var value = GetValue();
         if (value is ISpanFormattable sf)
@@ -557,22 +592,17 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         if (typeof(T) == typeof(string))
         {
             var utf8 = GetUtf8Span();
-            if (utf8.TryCopyTo(d))
-            {
-                w = utf8.Length;
-                return true;
-            }
-            w = 0;
-            return false;
+            var ok = utf8.TryCopyTo(d);
+            w = ok ? utf8.Length : 0;
+            GC.KeepAlive(_page);
+            return ok;
         }
         if (typeof(T) == typeof(byte[]))
         {
             var bytes = GetBytesSpan();
-            if (Convert.TryToHexStringLower(bytes, d, out w))
-            {
-                return true;
-            }
-            return false;
+            var ok = Convert.TryToHexStringLower(bytes, d, out w);
+            GC.KeepAlive(_page);
+            return ok;
         }
         var value = GetValue();
         if (value is IUtf8SpanFormattable uf)
@@ -598,7 +628,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     }
 }
 
-/// <summary>Reads a fact of an untyped kind in place until the query moves to its next page.</summary>
+/// <summary>Reads a fact of an untyped kind in place. Query results stay readable; chunk inputs stop working when the chunk ends.</summary>
 public readonly struct Accessor : IEquatable<Accessor>
 {
     private readonly DataPage? _page;
@@ -609,6 +639,8 @@ public readonly struct Accessor : IEquatable<Accessor>
         _page = page;
         _row = row;
     }
+
+    internal void KeepAlive() => GC.KeepAlive(_page);
 
     /// <summary>The fact kind of this row.</summary>
     public FactKind Kind
@@ -639,11 +671,13 @@ public readonly struct Accessor : IEquatable<Accessor>
         var loc = RequireAlive();
         var prop = property.RequireFor(loc.Page.KindSchema);
         var data = loc.Page.CheckAlive();
-        return PropertyCodec.ReadValue<T>(
+        var value = PropertyCodec.ReadValue<T>(
             data,
             row: loc.Row,
             property: prop.NativeId,
             loc.Page.KindSchema.OwnerSchema);
+        GC.KeepAlive(loc.Page);
+        return value;
     }
 
     /// <summary>Reads a required property in place.</summary>
@@ -666,6 +700,7 @@ public readonly struct Accessor : IEquatable<Accessor>
             property: prop.NativeId,
             prop.Descriptor.Type,
             prop.Descriptor.Keep);
+        GC.KeepAlive(loc.Page);
         if (!present)
         {
             return null;
@@ -678,11 +713,13 @@ public readonly struct Accessor : IEquatable<Accessor>
         var loc = RequireAlive();
         var prop = property.RequireFor(loc.Page.KindSchema);
         var data = loc.Page.CheckAlive();
-        return PropertyCodec.ReadOptionalStruct<T>(
+        var value = PropertyCodec.ReadOptionalStruct<T>(
             data,
             row: loc.Row,
             property: prop.NativeId,
             loc.Page.KindSchema.OwnerSchema);
+        GC.KeepAlive(loc.Page);
+        return value;
     }
 
     internal T? ReadOptionalClassProperty<T>(OptionalPropertyId<T> property) where T : class
@@ -696,6 +733,7 @@ public readonly struct Accessor : IEquatable<Accessor>
             property: prop.NativeId,
             loc.Page.KindSchema.OwnerSchema,
             out var present);
+        GC.KeepAlive(loc.Page);
         if (present)
         {
             return result;
@@ -742,6 +780,7 @@ public readonly struct Accessor : IEquatable<Accessor>
                 sb.Append(value);
             }
         }
+        GC.KeepAlive(loc.Page);
         sb.Append(" }");
         return sb.ToString();
     }
@@ -862,11 +901,11 @@ public static class FileAccessors
             {
                 var loc = file.RequireAlive();
                 var native = file.GetNativeFile();
-                if (native.Folder.Length == 0)
-                {
-                    return null;
-                }
-                return loc.Page.KindSchema.OwnerSchema.GetInputFolder(native.Folder.ToString());
+                InputFolder? folder = native.Folder.Length == 0
+                    ? null
+                    : loc.Page.KindSchema.OwnerSchema.GetInputFolder(native.Folder.ToString());
+                GC.KeepAlive(loc.Page);
+                return folder;
             }
         }
 
@@ -881,11 +920,26 @@ public static class FileAccessors
         }
 
         /// <summary>The file size in bytes.</summary>
-        public long Size => file.GetNativeFile().File.Size;
+        public long Size
+        {
+            get
+            {
+                var size = file.GetNativeFile().File.Size;
+                file.KeepAlive();
+                return size;
+            }
+        }
 
         /// <summary>The file's last modification time in UTC.</summary>
-        public DateTimeOffset ModifiedAt =>
-            PropertyCodec.FromUnixTicks(file.GetNativeFile().File.ModifiedAt.Ticks);
+        public DateTimeOffset ModifiedAt
+        {
+            get
+            {
+                var modifiedAt = PropertyCodec.FromUnixTicks(file.GetNativeFile().File.ModifiedAt.Ticks);
+                file.KeepAlive();
+                return modifiedAt;
+            }
+        }
 
         /// <summary>The BLAKE3-256 hash of the file's contents.</summary>
         public Hash<byte[]> Hash
@@ -894,7 +948,9 @@ public static class FileAccessors
             {
                 var native = file.GetNativeFile();
                 var nativeFile = native.File;
-                return new Hash<byte[]>(in nativeFile.Hash);
+                var hash = new Hash<byte[]>(in nativeFile.Hash);
+                file.KeepAlive();
+                return hash;
             }
         }
     }
@@ -944,6 +1000,7 @@ internal static class CompositeLayout
         var dataB = locB.Page.CheckAlive();
         var schemaA = kindA.OwnerSchema;
         var schemaB = kindB.OwnerSchema;
+        var equal = true;
         for (var i = 0; i < count; i++)
         {
             var propA = kindA.Properties[(int) startA + i];
@@ -951,7 +1008,8 @@ internal static class CompositeLayout
             if (!requireSameKind
                 && (propA.Descriptor != propB.Descriptor || propA.ClrType != propB.ClrType))
             {
-                return false;
+                equal = false;
+                break;
             }
             if (!PropertyEquals(
                     dataA: dataA,
@@ -963,10 +1021,13 @@ internal static class CompositeLayout
                     schemaB: schemaB,
                     propB: propB))
             {
-                return false;
+                equal = false;
+                break;
             }
         }
-        return true;
+        GC.KeepAlive(locA.Page);
+        GC.KeepAlive(locB.Page);
+        return equal;
     }
 
     internal static int HashLeaves(RowLocation loc, uint start, int count, string? kindName = null)
@@ -1037,6 +1098,7 @@ internal static class CompositeLayout
                 hc.Add(val);
             }
         }
+        GC.KeepAlive(loc.Page);
         return hc.ToHashCode();
     }
 
@@ -1211,20 +1273,15 @@ internal static class CompositeLayout
                 var message = $"Type '{type.FullName}' exceeds maximum nesting depth ({MaxNestingDepth}).";
                 throw new ArgumentException(message);
             }
-            var members = CollectAccessibleMembers(type);
-
-            var ctor = SelectConstructor(type, members);
-            var usedMembers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var members = TypeMemberLayout.Collect(type);
+            _ = TypeMemberLayout.SelectConstructor(type, members, out var ctorMembers);
+            var usedMembers = new HashSet<string>(StringComparer.Ordinal);
             var count = 0;
 
-            if (ctor is not null)
+            foreach (var binding in ctorMembers)
             {
-                foreach (var param in ctor.GetParameters())
-                {
-                    var member = members[param.Name!];
-                    usedMembers.Add(member.Name);
-                    count += CountPropertyLeaves(member.Type, ancestors, depth);
-                }
+                usedMembers.Add(binding.Member.Name);
+                count += CountPropertyLeaves(binding.Member.Type, ancestors, depth);
             }
 
             foreach (var member in members.Values)
@@ -1244,18 +1301,74 @@ internal static class CompositeLayout
         }
     }
 
-    private readonly record struct CompositeMember(string Name, Type Type, bool IsSettable);
+    private static int CountPropertyLeaves(Type propertyType, HashSet<Type> ancestors, int depth)
+    {
+        var nonNull = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+        if (PropertyCodec.IsSupportedLeafType(nonNull))
+        {
+            return 1;
+        }
+        return CountLeaves(nonNull, ancestors, depth + 1);
+    }
+}
 
-    private static Dictionary<string, CompositeMember> CollectAccessibleMembers(Type type)
+internal readonly record struct AccessibleMember(
+    string Name,
+    Type Type,
+    bool IsSettable,
+    PropertyInfo? Property,
+    FieldInfo? Field)
+{
+    internal object? GetValue(object instance) =>
+        Property is not null ? Property.GetValue(instance) : Field!.GetValue(instance);
+
+    internal void SetValue(object instance, object? value)
+    {
+        if (Property is not null)
+        {
+            Property.SetValue(obj: instance, value: value);
+        }
+        else
+        {
+            Field!.SetValue(obj: instance, value: value);
+        }
+    }
+
+    internal bool IsNullableReference(NullabilityInfoContext nullability)
+    {
+        if (Type.IsValueType)
+        {
+            return false;
+        }
+        var info = Property is not null
+            ? nullability.Create(Property)
+            : nullability.Create(Field!);
+        if (info.ReadState == NullabilityState.Nullable)
+        {
+            return true;
+        }
+        return false;
+    }
+}
+
+internal readonly record struct ConstructorMemberBinding(
+    ParameterInfo Parameter,
+    AccessibleMember Member);
+
+internal static class TypeMemberLayout
+{
+    internal static Dictionary<string, AccessibleMember> Collect(Type type)
     {
         var chain = new List<Type>();
-        for (var current = type; current is not null && current != typeof(object) && current != typeof(ValueType); current = current.BaseType)
+        for (var current = type;
+             current is not null && current != typeof(object) && current != typeof(ValueType);
+             current = current.BaseType)
         {
             chain.Add(current);
         }
         chain.Reverse();
 
-        var members = new Dictionary<string, CompositeMember>(StringComparer.OrdinalIgnoreCase);
+        var members = new Dictionary<string, AccessibleMember>(StringComparer.Ordinal);
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         foreach (var current in chain)
         {
@@ -1274,9 +1387,18 @@ internal static class CompositeLayout
                 {
                     continue;
                 }
+                if (getter.GetBaseDefinition() != getter && members.ContainsKey(prop.Name))
+                {
+                    continue;
+                }
                 var setter = prop.GetSetMethod(nonPublic: true);
                 var isSettable = setter is not null && IsAccessible(setter);
-                members[prop.Name] = new CompositeMember(prop.Name, prop.PropertyType, isSettable);
+                members[prop.Name] = new AccessibleMember(
+                    prop.Name,
+                    prop.PropertyType,
+                    isSettable,
+                    Property: prop,
+                    Field: null);
             }
 
             foreach (var field in current.GetFields(flags))
@@ -1293,32 +1415,22 @@ internal static class CompositeLayout
                 {
                     continue;
                 }
-                members[field.Name] = new CompositeMember(field.Name, field.FieldType, IsSettable: !field.IsInitOnly);
+                members[field.Name] = new AccessibleMember(
+                    field.Name,
+                    field.FieldType,
+                    IsSettable: !field.IsInitOnly,
+                    Property: null,
+                    Field: field);
             }
         }
 
         return members;
     }
 
-    private static bool IsAccessible(MethodBase method) =>
-        method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
-
-    private static bool IsAccessible(FieldInfo field) =>
-        field.IsPublic || field.IsAssembly || field.IsFamilyOrAssembly;
-
-    private static int CountPropertyLeaves(Type propertyType, HashSet<Type> ancestors, int depth)
-    {
-        var nonNull = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
-        if (PropertyCodec.IsSupportedLeafType(nonNull))
-        {
-            return 1;
-        }
-        return CountLeaves(nonNull, ancestors, depth + 1);
-    }
-
-    private static ConstructorInfo? SelectConstructor(
+    internal static ConstructorInfo? SelectConstructor(
         Type type,
-        Dictionary<string, CompositeMember> members)
+        Dictionary<string, AccessibleMember> members,
+        out ConstructorMemberBinding[] bindings)
     {
         var ctors = type
             .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
@@ -1326,50 +1438,94 @@ internal static class CompositeLayout
             .OrderByDescending(static c => c.GetParameters().Length)
             .ToArray();
 
+        ConstructorInfo? parameterless = null;
         foreach (var ctor in ctors)
         {
             var parameters = ctor.GetParameters();
             if (parameters.Length == 0)
             {
-                return ctor;
+                parameterless = ctor;
+                continue;
             }
             if (parameters.Length == 1 && parameters[0].ParameterType == type)
             {
                 continue;
             }
+            var candidateBindings = new ConstructorMemberBinding[parameters.Length];
             var allMatch = true;
-            foreach (var p in parameters)
+            for (var i = 0; i < parameters.Length; i++)
             {
-                if (p.Name is null || p.IsOut)
+                if (!TryMatchMember(parameters[i], members, out var matched))
                 {
                     allMatch = false;
                     break;
                 }
-                if (p.ParameterType.IsByRef && !p.IsIn)
-                {
-                    allMatch = false;
-                    break;
-                }
-                var paramType = p.ParameterType.IsByRef
-                    ? p.ParameterType.GetElementType()!
-                    : p.ParameterType;
-                if (!members.TryGetValue(p.Name, out var member))
-                {
-                    allMatch = false;
-                    break;
-                }
-                if (member.Type != paramType)
-                {
-                    allMatch = false;
-                    break;
-                }
+                candidateBindings[i] = new ConstructorMemberBinding(parameters[i], matched);
             }
             if (allMatch)
             {
+                bindings = candidateBindings;
                 return ctor;
             }
         }
 
-        return null;
+        bindings = [];
+        return parameterless;
     }
+
+    private static bool TryMatchMember(
+        ParameterInfo parameter,
+        Dictionary<string, AccessibleMember> members,
+        out AccessibleMember matched)
+    {
+        matched = default;
+        if (parameter.Name is null || parameter.IsOut)
+        {
+            return false;
+        }
+        if (parameter.ParameterType.IsByRef && !parameter.IsIn)
+        {
+            return false;
+        }
+        var paramType = parameter.ParameterType.IsByRef
+            ? parameter.ParameterType.GetElementType()!
+            : parameter.ParameterType;
+
+        if (members.TryGetValue(parameter.Name, out var exact))
+        {
+            if (exact.Type == paramType)
+            {
+                matched = exact;
+                return true;
+            }
+            return false;
+        }
+
+        AccessibleMember? caseInsensitiveMatch = null;
+        foreach (var candidate in members.Values)
+        {
+            if (!string.Equals(candidate.Name, parameter.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (caseInsensitiveMatch is not null)
+            {
+                return false;
+            }
+            caseInsensitiveMatch = candidate;
+        }
+
+        if (caseInsensitiveMatch is { } unique && unique.Type == paramType)
+        {
+            matched = unique;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsAccessible(MethodBase method) =>
+        method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
+
+    private static bool IsAccessible(FieldInfo field) =>
+        field.IsPublic || field.IsAssembly || field.IsFamilyOrAssembly;
 }

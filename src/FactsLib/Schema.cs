@@ -114,10 +114,6 @@ public sealed class FactsBuilder
         ArgumentException.ThrowIfNullOrEmpty(connectionString);
         ct.ThrowIfCancellationRequested();
 
-        _opened = true;
-        _schema.Freeze();
-        _schema.FinalizeAndValidate();
-
         var csb = new SqliteConnectionStringBuilder(connectionString);
         if (string.IsNullOrEmpty(csb.DataSource))
         {
@@ -141,6 +137,10 @@ public sealed class FactsBuilder
         var password = csb.Password ?? string.Empty;
         var timeoutSeconds = Math.Max(val1: 0, val2: csb.DefaultTimeout);
         var busyTimeoutMs = checked((uint) timeoutSeconds * 1000u);
+
+        _opened = true;
+        _schema.Freeze();
+        _schema.FinalizeAndValidate();
 
         var dataSource = csb.DataSource;
         return await Task.Run(
@@ -953,16 +953,29 @@ internal sealed class ByHandFactCodec
 
     internal static ByHandFactCodec Build(Type type, KindSchema kind)
     {
-        var leafMap = new Dictionary<string, PropertySchema>(StringComparer.Ordinal);
+        var leafMap = new Dictionary<string, ExpectedLeaf>(StringComparer.Ordinal);
         var ancestors = new HashSet<Type>();
-        var root = BuildNode(type, prefix: string.Empty, kind, leafMap, ancestors, depth: 0);
+        var root = BuildNode(
+            type,
+            prefix: string.Empty,
+            parentOptional: false,
+            kind,
+            leafMap,
+            ancestors,
+            depth: 0);
 
         var missing = new List<string>();
-        foreach (var path in leafMap.Keys)
+        foreach (var (path, expected) in leafMap)
         {
-            if (!kind.TryGetProperty(path, out _))
+            if (!kind.TryGetProperty(path, out var declared))
             {
                 missing.Add(path);
+                continue;
+            }
+            if (declared.Descriptor != expected.Descriptor || declared.IsOptional != expected.IsOptional)
+            {
+                var message = $"Property '{path}' on kind '{kind.Name}' for type '{type.FullName}' does not match CLR member: expected ({expected.Descriptor.Type}, {expected.Descriptor.Keep}, optional={expected.IsOptional}), declared ({declared.Descriptor.Type}, {declared.Descriptor.Keep}, optional={declared.IsOptional}).";
+                throw new ArgumentException(message);
             }
         }
         if (missing.Count > 0)
@@ -1109,8 +1122,9 @@ internal sealed class ByHandFactCodec
     private static ObjectNode BuildNode(
         Type type,
         string prefix,
+        bool parentOptional,
         KindSchema kind,
-        Dictionary<string, PropertySchema> leafMap,
+        Dictionary<string, ExpectedLeaf> leafMap,
         HashSet<Type> ancestors,
         int depth)
     {
@@ -1127,47 +1141,57 @@ internal sealed class ByHandFactCodec
                 throw new ArgumentException(message);
             }
 
-            var properties = type
-                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0)
-                .ToDictionary(
-                    keySelector: static p => p.Name,
-                    elementSelector: static p => p,
-                    comparer: StringComparer.OrdinalIgnoreCase);
+            var accessibleMembers = TypeMemberLayout.Collect(type);
+            var ctor = TypeMemberLayout.SelectConstructor(type, accessibleMembers, out var ctorBindings);
+            if (ctor is null && !type.IsValueType)
+            {
+                var message = $"Type '{type.FullName}' has no suitable public or internal constructor for AddKind.";
+                throw new InvalidOperationException(message);
+            }
 
-            var ctor = SelectConstructor(type, properties);
             var nullability = new NullabilityInfoContext();
             var members = new List<MemberPlan>();
-            var usedProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var usedMembers = new HashSet<string>(StringComparer.Ordinal);
             var ctorMembers = new List<MemberPlan>();
 
-            if (ctor is not null)
+            foreach (var binding in ctorBindings)
             {
-                foreach (var param in ctor.GetParameters())
-                {
-                    var prop = properties[param.Name!];
-                    usedProps.Add(prop.Name);
-                    var plan = BuildMemberPlan(prop, prefix, kind, leafMap, nullability, ancestors, depth);
-                    members.Add(plan);
-                    ctorMembers.Add(plan);
-                }
+                usedMembers.Add(binding.Member.Name);
+                var paramOptional = !binding.Parameter.ParameterType.IsValueType
+                    && nullability.Create(binding.Parameter).ReadState == NullabilityState.Nullable;
+                var plan = BuildMemberPlan(
+                    binding.Member,
+                    prefix,
+                    parentOptional: parentOptional,
+                    extraOptional: paramOptional,
+                    kind,
+                    leafMap,
+                    nullability,
+                    ancestors,
+                    depth);
+                members.Add(plan);
+                ctorMembers.Add(plan);
             }
 
             var setters = new List<SetterBinding>();
-            foreach (var prop in properties.Values)
+            foreach (var member in accessibleMembers.Values)
             {
-                if (usedProps.Contains(prop.Name) || !prop.CanWrite)
+                if (usedMembers.Contains(member.Name) || !member.IsSettable)
                 {
                     continue;
                 }
-                var setter = prop.GetSetMethod(nonPublic: false);
-                if (setter is null)
-                {
-                    continue;
-                }
-                var plan = BuildMemberPlan(prop, prefix, kind, leafMap, nullability, ancestors, depth);
+                var plan = BuildMemberPlan(
+                    member,
+                    prefix,
+                    parentOptional: parentOptional,
+                    extraOptional: false,
+                    kind,
+                    leafMap,
+                    nullability,
+                    ancestors,
+                    depth);
                 members.Add(plan);
-                setters.Add(new SetterBinding(plan, prop.SetValue));
+                setters.Add(new SetterBinding(plan, member.SetValue));
             }
 
             return new ObjectNode(type, ctor, Members: [.. members], CtorMembers: [.. ctorMembers], [.. setters]);
@@ -1179,96 +1203,54 @@ internal sealed class ByHandFactCodec
     }
 
     private static MemberPlan BuildMemberPlan(
-        PropertyInfo prop,
+        AccessibleMember member,
         string prefix,
+        bool parentOptional,
+        bool extraOptional,
         KindSchema kind,
-        Dictionary<string, PropertySchema> leafMap,
+        Dictionary<string, ExpectedLeaf> leafMap,
         NullabilityInfoContext nullability,
         HashSet<Type> ancestors,
         int depth)
     {
-        var path = prop.Name;
+        var path = member.Name;
         if (!string.IsNullOrEmpty(prefix))
         {
-            path = $"{prefix}.{prop.Name}";
+            path = $"{prefix}.{member.Name}";
         }
-        var isNullableValue = Nullable.GetUnderlyingType(prop.PropertyType) is not null;
-        var isNullableRef = !prop.PropertyType.IsValueType
-            && nullability.Create(prop).ReadState == NullabilityState.Nullable;
-        var isOptional = isNullableValue || isNullableRef;
+        var isNullableValue = Nullable.GetUnderlyingType(member.Type) is not null;
+        var isNullableRef = member.IsNullableReference(nullability);
+        var isOptional = parentOptional || extraOptional;
+        if (isNullableValue || isNullableRef)
+        {
+            isOptional = true;
+        }
 
-        var nonNullType = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+        var nonNullType = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
         if (PropertyCodec.IsSupportedLeafType(nonNullType))
         {
             kind.TryGetProperty(path, out var schemaProp);
-            leafMap[path] = schemaProp!;
+            leafMap[path] = new ExpectedLeaf(PropertyCodec.Describe(nonNullType), isOptional);
             return new MemberPlan(
-                Name: prop.Name,
-                Type: prop.PropertyType,
+                Name: member.Name,
+                Type: member.Type,
                 IsOptional: isOptional,
-                Getter: prop.GetValue,
+                Getter: member.GetValue,
                 Leaf: schemaProp,
                 Child: null);
         }
 
-        var child = BuildNode(nonNullType, path, kind, leafMap, ancestors, depth + 1);
+        var child = BuildNode(nonNullType, path, isOptional, kind, leafMap, ancestors, depth + 1);
         return new MemberPlan(
-            Name: prop.Name,
-            Type: prop.PropertyType,
+            Name: member.Name,
+            Type: member.Type,
             IsOptional: isOptional,
-            Getter: prop.GetValue,
+            Getter: member.GetValue,
             Leaf: null,
             Child: child);
     }
 
-    private static ConstructorInfo? SelectConstructor(
-        Type type,
-        Dictionary<string, PropertyInfo> properties)
-    {
-        var ctors = type
-            .GetConstructors(BindingFlags.Public | BindingFlags.Instance)
-            .OrderByDescending(static c => c.GetParameters().Length)
-            .ToArray();
-
-        foreach (var ctor in ctors)
-        {
-            var parameters = ctor.GetParameters();
-            if (parameters.Length == 0)
-            {
-                return ctor;
-            }
-            var allMatch = true;
-            foreach (var p in parameters)
-            {
-                if (p.Name is null)
-                {
-                    allMatch = false;
-                    break;
-                }
-                if (!properties.TryGetValue(p.Name, out var prop))
-                {
-                    allMatch = false;
-                    break;
-                }
-                if (prop.PropertyType != p.ParameterType)
-                {
-                    allMatch = false;
-                    break;
-                }
-            }
-            if (allMatch)
-            {
-                return ctor;
-            }
-        }
-
-        if (type.IsValueType)
-        {
-            return null;
-        }
-        var message = $"Type '{type.FullName}' has no suitable public constructor for AddKind.";
-        throw new InvalidOperationException(message);
-    }
+    private readonly record struct ExpectedLeaf(PropertyDescriptor Descriptor, bool IsOptional);
 
     private readonly record struct SetterBinding(MemberPlan Member, Action<object, object?> Setter);
 

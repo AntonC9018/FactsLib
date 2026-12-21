@@ -165,6 +165,11 @@ internal static class TypeClassification
             return false;
         }
 
+        if (!IsAccessible(named) || IsOpenGeneric(named))
+        {
+            return false;
+        }
+
         if (named.IsTupleType || named.IsAnonymousType)
         {
             return false;
@@ -378,6 +383,80 @@ internal static class TypeClassification
             or MetadataNames.PropertyId2
             or MetadataNames.OptionalPropertyId1
             or MetadataNames.OptionalPropertyId2)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    public static bool IsAccessible(Accessibility accessibility)
+    {
+        return accessibility is Accessibility.Public
+            or Accessibility.Internal
+            or Accessibility.ProtectedOrInternal;
+    }
+
+    public static bool IsAccessible(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
+        {
+            if (!IsAccessible(current.DeclaredAccessibility))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool HasTypeParameters(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
+        {
+            if (current.TypeParameters.Length > 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsOpenGeneric(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
+        {
+            if (current.IsUnboundGenericType)
+            {
+                return true;
+            }
+
+            foreach (ITypeSymbol arg in current.TypeArguments)
+            {
+                if (ContainsTypeParameter(arg))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsTypeParameter(ITypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            return true;
+        }
+
+        if (type is IArrayTypeSymbol array && ContainsTypeParameter(array.ElementType))
+        {
+            return true;
+        }
+
+        if (type is INamedTypeSymbol named && IsOpenGeneric(named))
         {
             return true;
         }

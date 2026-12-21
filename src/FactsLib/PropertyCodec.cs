@@ -129,8 +129,16 @@ internal static class PropertyCodec
 
     internal static long ToUnixTicks(DateTimeOffset value) => value.UtcTicks - UnixEpochTicks;
 
-    internal static DateTimeOffset FromUnixTicks(long ticks) =>
-        new(ticks + UnixEpochTicks, TimeSpan.Zero);
+    internal static DateTimeOffset FromUnixTicks(long ticks)
+    {
+        const long minUnixTicks = -UnixEpochTicks;
+        var maxUnixTicks = DateTimeOffset.MaxValue.Ticks - UnixEpochTicks;
+        if (ticks < minUnixTicks || ticks > maxUnixTicks)
+        {
+            throw new DamagedDataException("Timestamp value is out of range for DateTimeOffset.");
+        }
+        return new DateTimeOffset(ticks + UnixEpochTicks, TimeSpan.Zero);
+    }
 
     internal static FactValue BoxValue<T>(T value) where T : notnull => BoxValueObject(value);
 
@@ -146,7 +154,11 @@ internal static class PropertyCodec
                 var boolInt = b ? 1 : 0;
                 return FactValue.FromInteger(boolInt);
             case Enum e:
-                return FactValue.FromInteger(Convert.ToInt64(e, CultureInfo.InvariantCulture));
+                var underlying = Enum.GetUnderlyingType(e.GetType());
+                var raw = underlying == typeof(ulong)
+                    ? unchecked((long) Convert.ToUInt64(e, CultureInfo.InvariantCulture))
+                    : Convert.ToInt64(e, CultureInfo.InvariantCulture);
+                return FactValue.FromInteger(raw);
             case DateOnly d:
                 return FactValue.FromInteger(d.DayNumber);
             case DateTimeOffset dto:
@@ -180,12 +192,15 @@ internal static class PropertyCodec
         {
             var strAccessor = Unsafe.As<Accessor<T>, Accessor<string>>(ref accessor);
             var utf8 = strAccessor.GetUtf8Span().ToArray();
+            strAccessor.KeepAlive();
             return FactValue.FromTextBytes(utf8);
         }
         if (type == typeof(byte[]))
         {
             var bytesAccessor = Unsafe.As<Accessor<T>, Accessor<byte[]>>(ref accessor);
-            return FactValue.FromBytes(bytesAccessor.GetBytesSpan());
+            var value = FactValue.FromBytes(bytesAccessor.GetBytesSpan());
+            bytesAccessor.KeepAlive();
+            return value;
         }
         if (type == typeof(FileContent))
         {
@@ -391,21 +406,27 @@ internal static class PropertyCodec
         {
             var strAccessor = Unsafe.As<Accessor<T>, Accessor<string>>(ref accessor);
             var span = strAccessor.GetUtf8Span();
+            FactsErrorCode code;
             fixed (byte* ptr = span)
             {
                 var text = NativeText.FromBytes(ptr, span.Length);
-                NativeCall.ThrowIfErrorCode(NativeMethods.BatchSetText(batch, propertyIndex, text));
+                code = NativeMethods.BatchSetText(batch, propertyIndex, text);
             }
+            strAccessor.KeepAlive();
+            NativeCall.ThrowIfErrorCode(code);
         }
         else if (typeof(T) == typeof(byte[]))
         {
             var bytesAccessor = Unsafe.As<Accessor<T>, Accessor<byte[]>>(ref accessor);
             var span = bytesAccessor.GetBytesSpan();
+            FactsErrorCode code;
             fixed (byte* ptr = span)
             {
                 var text = NativeText.FromBytes(ptr, span.Length);
-                NativeCall.ThrowIfErrorCode(NativeMethods.BatchSetText(batch, propertyIndex, text));
+                code = NativeMethods.BatchSetText(batch, propertyIndex, text);
             }
+            bytesAccessor.KeepAlive();
+            NativeCall.ThrowIfErrorCode(code);
         }
         else if (typeof(T) == typeof(FileContent))
         {
@@ -418,6 +439,7 @@ internal static class PropertyCodec
                 folder: fileData.Folder,
                 path: fileData.Path,
                 in nativeFile);
+            fileAccessor.KeepAlive();
             NativeCall.ThrowIfErrorCode(code);
         }
         else
@@ -534,7 +556,9 @@ internal static class PropertyCodec
                 return default!;
             }
             var underlying = Enum.GetUnderlyingType(typeof(T));
-            var converted = Convert.ChangeType(v, underlying, CultureInfo.InvariantCulture);
+            object converted = underlying == typeof(ulong)
+                ? unchecked((ulong) v)
+                : Convert.ChangeType(v, underlying, CultureInfo.InvariantCulture);
             return (T) Enum.ToObject(typeof(T), converted);
         }
         if (typeof(T) == typeof(DateTimeOffset))

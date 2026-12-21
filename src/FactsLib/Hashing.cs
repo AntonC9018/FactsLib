@@ -77,6 +77,7 @@ public static class Hash
     public static Hash<string> Of(Accessor<string> text)
     {
         var native = ComputeNativeHash(text.GetUtf8Span());
+        text.KeepAlive();
         return new Hash<string>(in native);
     }
 
@@ -99,6 +100,7 @@ public static class Hash
     public static Hash<byte[]> Of(Accessor<byte[]> bytes)
     {
         var native = ComputeNativeHash(bytes.GetBytesSpan());
+        bytes.KeepAlive();
         return new Hash<byte[]>(in native);
     }
 
@@ -215,8 +217,12 @@ public static class Fingerprint
     }
 
     /// <summary>Computes the fingerprint of <paramref name="text" /> without copying.</summary>
-    public static Fingerprint<string> Of(Accessor<string> text) =>
-        FromSpan<string>(text.GetUtf8Span());
+    public static Fingerprint<string> Of(Accessor<string> text)
+    {
+        var result = FromSpan<string>(text.GetUtf8Span());
+        text.KeepAlive();
+        return result;
+    }
 
     /// <summary>Computes the fingerprint of <paramref name="bytes" />.</summary>
     public static Fingerprint<byte[]> Of(byte[] bytes)
@@ -230,8 +236,12 @@ public static class Fingerprint
         FromSpan<byte[]>(bytes);
 
     /// <summary>Computes the fingerprint of <paramref name="bytes" /> without copying.</summary>
-    public static Fingerprint<byte[]> Of(Accessor<byte[]> bytes) =>
-        FromSpan<byte[]>(bytes.GetBytesSpan());
+    public static Fingerprint<byte[]> Of(Accessor<byte[]> bytes)
+    {
+        var result = FromSpan<byte[]>(bytes.GetBytesSpan());
+        bytes.KeepAlive();
+        return result;
+    }
 
     /// <summary>Streams <paramref name="bytes" /> into a fingerprint.</summary>
     public static async Task<Fingerprint<byte[]>> Of(Stream bytes, CancellationToken ct)

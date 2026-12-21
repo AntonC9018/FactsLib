@@ -12,8 +12,8 @@ use crate::database::{
     StoredValue, VersionContent,
 };
 use crate::schema::{
-    DeclarationError, FactId, Kind, KindId, PartitionId, PropertyRole, PropertyType, Schema,
-    VersionId,
+    DeclarationError, FactId, Kind, KindId, PartitionId, PropertyId, PropertyRole, PropertyType,
+    Schema, VersionId,
 };
 use crate::value::{Fingerprint, Timestamp, Value};
 
@@ -93,6 +93,7 @@ impl From<DatabaseError> for EngineError {
 pub struct Engine<D> {
     database: D,
     schema: Schema,
+    mapping: SchemaMapping,
     needs_migration: bool,
 }
 
@@ -101,10 +102,17 @@ impl<D: Database> Engine<D> {
     pub fn open(mut database: D, schema: Schema) -> Result<Self, EngineError> {
         schema.validate_keys_present()?;
         let saved = database.read_schema()?;
-        let needs_migration = saved.as_ref() != Some(&schema);
+        let (mapping, needs_migration) = match saved.as_ref() {
+            Some(saved_schema) => match SchemaMapping::build(&schema, saved_schema)? {
+                Some(mapping) => (mapping, false),
+                None => (SchemaMapping::identity(), true),
+            },
+            None => (SchemaMapping::identity(), true),
+        };
         Ok(Self {
             database,
             schema,
+            mapping,
             needs_migration,
         })
     }
@@ -127,24 +135,29 @@ impl<D: Database> Engine<D> {
             return Ok(());
         }
         self.database.begin()?;
-        let result = (|| -> Result<(), EngineError> {
+        let result = (|| -> Result<SchemaMapping, EngineError> {
             if let Some(saved) = self.database.read_schema()? {
-                if saved == self.schema {
+                if let Some(mapping) = SchemaMapping::build(&self.schema, &saved)? {
                     self.database.commit()?;
-                    return Ok(());
+                    return Ok(mapping);
                 }
                 return Err(EngineError::MigrationRefused);
             }
             self.database.create_tables(&self.schema)?;
             self.database.commit()?;
-            Ok(())
+            Ok(SchemaMapping::identity())
         })();
-        if result.is_err() {
-            roll_back(&mut self.database);
-        } else {
-            self.needs_migration = false;
+        match result {
+            Ok(mapping) => {
+                self.mapping = mapping;
+                self.needs_migration = false;
+                Ok(())
+            }
+            Err(err) => {
+                roll_back(&mut self.database);
+                Err(err)
+            }
         }
-        result
     }
 
     /// Opens, creates, or opens-or-creates a partition matching `key`.
@@ -155,17 +168,19 @@ impl<D: Database> Engine<D> {
     ) -> Result<PartitionId, EngineError> {
         self.require_migrated()?;
         validate_partition_key(&self.schema, key)?;
+        let translated = self.mapping.translate_partition_key(key)?;
+        let db_key = translated.as_ref().unwrap_or(key);
         match mode {
             PartitionMode::Open => self
                 .database
-                .find_partition(key)?
+                .find_partition(db_key)?
                 .ok_or(EngineError::PartitionNotFound),
-            PartitionMode::Create => self.create_partition(key),
+            PartitionMode::Create => self.create_partition(db_key),
             PartitionMode::OpenOrCreate => {
-                if let Some(existing) = self.database.find_partition(key)? {
+                if let Some(existing) = self.database.find_partition(db_key)? {
                     return Ok(existing);
                 }
-                self.open_or_create_in_tx(key)
+                self.open_or_create_in_tx(db_key)
             }
         }
     }
@@ -193,9 +208,16 @@ impl<D: Database> Engine<D> {
         if let Some(filter_expr) = filter {
             validate_filter(kind_schema, filter_expr)?;
         }
-        Ok(self
+        let saved_kind = self.mapping.saved_kind(kind)?;
+        let translated_filter = match filter {
+            Some(filter_expr) => self.mapping.translate_filter(kind, filter_expr)?,
+            None => None,
+        };
+        let db_filter = translated_filter.as_ref().or(filter);
+        let page = self
             .database
-            .current_page(partition, kind, filter, after, max_rows, cancelled)?)
+            .current_page(partition, saved_kind, db_filter, after, max_rows, cancelled)?;
+        self.mapping.translate_page(&self.schema, kind, page)
     }
 
     /// Applies `changes` to `partition` in a single transaction.
@@ -280,7 +302,6 @@ impl<D: Database> Engine<D> {
     ) -> Result<ChangeCounts, EngineError> {
         let mut counts = ChangeCounts::default();
         let mut kind_writes: Vec<(KindId, Vec<PlannedWrite<'_>>)> = Vec::new();
-        let mut new_fact_count: usize = 0;
         let mut version_count: usize = 0;
 
         for &kind_index in touched_kinds {
@@ -293,29 +314,35 @@ impl<D: Database> Engine<D> {
             let kind_id = u32::try_from(kind_index)
                 .map(KindId)
                 .map_err(|err| EngineError::Internal(format!("kind index exceeds u32: {err}")))?;
+            let saved_kind = self.mapping.saved_kind(kind_id)?;
 
             let writes = if let Some(rescan_note) = plan.rescan_note {
-                let stored = self.database.facts_of_kind(partition, kind_id)?;
+                let raw_stored = self.database.facts_of_kind(partition, saved_kind)?;
+                let stored = self.mapping.translate_stored_facts(kind_id, raw_stored)?;
                 plan_rescan(kind_schema, &stored, plan, rescan_note, &mut counts)?
             } else {
-                let key_batch = build_key_batch(&self.schema, kind_id, kind_schema, &plan.entries)?;
+                let key_batch = build_key_batch(
+                    &self.schema,
+                    &self.mapping,
+                    kind_id,
+                    kind_schema,
+                    &plan.entries,
+                )?;
                 let key_rows: Vec<BatchRow<'_>> = (0..key_batch.len())
                     .map(|row| BatchRow {
                         batch: &key_batch,
                         row,
                     })
                     .collect();
-                let stored = self.database.facts_by_key(partition, kind_id, &key_rows)?;
+                let raw_stored = self
+                    .database
+                    .facts_by_key(partition, saved_kind, &key_rows)?;
+                let stored = self
+                    .mapping
+                    .translate_opt_stored_facts(kind_id, raw_stored)?;
                 plan_targeted(kind_schema, &stored, plan, &mut counts)?
             };
 
-            for write in &writes {
-                if write.fact.is_none() {
-                    new_fact_count = new_fact_count
-                        .checked_add(1)
-                        .ok_or_else(|| EngineError::Internal("fact count overflow".to_owned()))?;
-                }
-            }
             version_count = version_count
                 .checked_add(writes.len())
                 .ok_or_else(|| EngineError::Internal("version count overflow".to_owned()))?;
@@ -325,11 +352,8 @@ impl<D: Database> Engine<D> {
             }
         }
 
-        let total_ids = new_fact_count
-            .checked_add(version_count)
-            .ok_or_else(|| EngineError::Internal("id allocation count overflow".to_owned()))?;
-        let mut next_id = if total_ids > 0 {
-            let count_u32 = u32::try_from(total_ids).map_err(|err| {
+        let mut next_id = if version_count > 0 {
+            let count_u32 = u32::try_from(version_count).map_err(|err| {
                 EngineError::Internal(format!("id allocation count exceeds u32: {err}"))
             })?;
             Some(self.database.take_ids(count_u32)?)
@@ -338,29 +362,477 @@ impl<D: Database> Engine<D> {
         };
 
         for (kind_id, writes) in kind_writes {
-            let mut versions = Vec::with_capacity(writes.len());
-            for write in writes {
-                let fact = match write.fact {
-                    Some(existing) => existing,
-                    None => FactId(take_next_id(&mut next_id)?),
-                };
-                let version = VersionId(take_next_id(&mut next_id)?);
-                versions.push(NewVersion {
-                    version,
-                    fact,
-                    content: write.content,
-                    note: write.note,
-                    recorded_at,
-                });
-            }
-            self.database
-                .insert_versions(partition, kind_id, &versions)?;
+            write_kind_versions(
+                &mut self.database,
+                &self.mapping,
+                partition,
+                kind_id,
+                writes,
+                &mut next_id,
+                recorded_at,
+            )?;
         }
 
         check_cancelled(cancelled)?;
         self.database.commit()?;
         Ok(counts)
     }
+}
+
+fn write_kind_versions<D: Database>(
+    database: &mut D,
+    mapping: &SchemaMapping,
+    partition: PartitionId,
+    kind_id: KindId,
+    writes: Vec<PlannedWrite<'_>>,
+    next_id: &mut Option<i64>,
+    recorded_at: Timestamp,
+) -> Result<(), EngineError> {
+    let saved_kind = mapping.saved_kind(kind_id)?;
+    if let Some(saved_schema) = mapping.saved_schema.as_ref() {
+        let kind_map = mapping.kind_mapping(kind_id)?;
+        if saved_schema.kind(saved_kind).is_none() {
+            return Err(EngineError::Internal("saved kind missing".to_owned()));
+        }
+        let mut saved_batch = FactBatch::new(saved_schema);
+        let mut meta_writes: Vec<(VersionId, FactId, Option<usize>, &str)> =
+            Vec::with_capacity(writes.len());
+        for write in writes {
+            let version_raw = take_next_id(next_id)?;
+            let fact = write.fact.unwrap_or(FactId(version_raw));
+            let version = VersionId(version_raw);
+            let row_slot = match write.content {
+                VersionContent::Values(row) => {
+                    let saved_row_index = saved_batch.len();
+                    append_translated_row(&mut saved_batch, saved_kind, kind_map, row)?;
+                    Some(saved_row_index)
+                }
+                VersionContent::Retraction => None,
+            };
+            meta_writes.push((version, fact, row_slot, write.note));
+        }
+        let versions: Vec<NewVersion<'_>> = meta_writes
+            .into_iter()
+            .map(|(version, fact, row_slot, note)| NewVersion {
+                version,
+                fact,
+                content: match row_slot {
+                    Some(row) => VersionContent::Values(BatchRow {
+                        batch: &saved_batch,
+                        row,
+                    }),
+                    None => VersionContent::Retraction,
+                },
+                note,
+                recorded_at,
+            })
+            .collect();
+        database.insert_versions(partition, saved_kind, &versions)?;
+        return Ok(());
+    }
+
+    let mut versions = Vec::with_capacity(writes.len());
+    for write in writes {
+        let version_raw = take_next_id(next_id)?;
+        let fact = write.fact.unwrap_or(FactId(version_raw));
+        let version = VersionId(version_raw);
+        versions.push(NewVersion {
+            version,
+            fact,
+            content: write.content,
+            note: write.note,
+            recorded_at,
+        });
+    }
+    database.insert_versions(partition, kind_id, &versions)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct KindMapping {
+    saved_kind: KindId,
+    decl_to_saved: Vec<PropertyId>,
+    saved_to_decl: Vec<PropertyId>,
+    decl_key_to_saved_key: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct SchemaMapping {
+    saved_schema: Option<Schema>,
+    partition_decl_to_saved: Vec<usize>,
+    kinds: Vec<KindMapping>,
+}
+
+impl SchemaMapping {
+    fn identity() -> Self {
+        Self {
+            saved_schema: None,
+            partition_decl_to_saved: Vec::new(),
+            kinds: Vec::new(),
+        }
+    }
+
+    fn build(declared: &Schema, saved: &Schema) -> Result<Option<Self>, EngineError> {
+        if declared.input_folders().len() != saved.input_folders().len() {
+            return Ok(None);
+        }
+        for folder in declared.input_folders() {
+            if !saved.has_input_folder(folder) {
+                return Ok(None);
+            }
+        }
+
+        if declared.partition_properties().len() != saved.partition_properties().len() {
+            return Ok(None);
+        }
+        let mut is_identity = true;
+        let mut partition_decl_to_saved = Vec::with_capacity(declared.partition_properties().len());
+        for (decl_idx, decl_prop) in declared.partition_properties().iter().enumerate() {
+            let Some((saved_idx, saved_prop)) = saved
+                .partition_properties()
+                .iter()
+                .enumerate()
+                .find(|(_, candidate)| candidate.name == decl_prop.name)
+            else {
+                return Ok(None);
+            };
+            if saved_prop != decl_prop {
+                return Ok(None);
+            }
+            if saved_idx != decl_idx {
+                is_identity = false;
+            }
+            partition_decl_to_saved.push(saved_idx);
+        }
+
+        if declared.kinds().len() != saved.kinds().len() {
+            return Ok(None);
+        }
+        let mut kinds = Vec::with_capacity(declared.kinds().len());
+        for (decl_kind_idx, decl_kind) in declared.kinds().iter().enumerate() {
+            let Some((saved_kind_idx, saved_kind)) = saved
+                .kinds()
+                .iter()
+                .enumerate()
+                .find(|(_, candidate)| candidate.name == decl_kind.name)
+            else {
+                return Ok(None);
+            };
+            if saved_kind_idx != decl_kind_idx {
+                is_identity = false;
+            }
+            let Some((kind_map, kind_is_identity)) =
+                build_kind_mapping(decl_kind, saved_kind_idx, saved_kind)?
+            else {
+                return Ok(None);
+            };
+            if !kind_is_identity {
+                is_identity = false;
+            }
+            kinds.push(kind_map);
+        }
+
+        if is_identity {
+            return Ok(Some(Self::identity()));
+        }
+        Ok(Some(Self {
+            saved_schema: Some(saved.clone()),
+            partition_decl_to_saved,
+            kinds,
+        }))
+    }
+
+    fn saved_kind(&self, declared: KindId) -> Result<KindId, EngineError> {
+        if self.saved_schema.is_none() {
+            return Ok(declared);
+        }
+        Ok(self.kind_mapping(declared)?.saved_kind)
+    }
+
+    fn kind_mapping(&self, declared: KindId) -> Result<&KindMapping, EngineError> {
+        let index = usize::try_from(declared.0)
+            .map_err(|err| EngineError::Internal(format!("kind id exceeds usize: {err}")))?;
+        self.kinds
+            .get(index)
+            .ok_or_else(|| EngineError::Internal("kind mapping missing".to_owned()))
+    }
+
+    fn translate_partition_key(&self, key: &FactBatch) -> Result<Option<FactBatch>, EngineError> {
+        let Some(saved_schema) = self.saved_schema.as_ref() else {
+            return Ok(None);
+        };
+        let mut saved_key = FactBatch::new(saved_schema);
+        saved_key.add(RowKind::PartitionKey);
+        for (decl_idx, &saved_idx) in self.partition_decl_to_saved.iter().enumerate() {
+            let decl_prop = property_id_from_index(decl_idx)
+                .map_err(|err| EngineError::Internal(err.to_string()))?;
+            let saved_prop = property_id_from_index(saved_idx)
+                .map_err(|err| EngineError::Internal(err.to_string()))?;
+            let value = key
+                .get(0, decl_prop)
+                .ok_or_else(|| EngineError::Internal("missing partition key slot".to_owned()))?;
+            saved_key
+                .set(saved_prop, value)
+                .map_err(|err| EngineError::Internal(err.to_string()))?;
+        }
+        Ok(Some(saved_key))
+    }
+
+    fn translate_filter(
+        &self,
+        kind: KindId,
+        filter: &Filter,
+    ) -> Result<Option<Filter>, EngineError> {
+        if self.saved_schema.is_none() {
+            return Ok(None);
+        }
+        let kind_map = self.kind_mapping(kind)?;
+        Ok(Some(translate_filter_with_map(kind_map, filter)?))
+    }
+
+    fn translate_stored_facts(
+        &self,
+        kind: KindId,
+        stored: Vec<StoredFact>,
+    ) -> Result<Vec<StoredFact>, EngineError> {
+        if self.saved_schema.is_none() {
+            return Ok(stored);
+        }
+        let kind_map = self.kind_mapping(kind)?;
+        stored
+            .into_iter()
+            .map(|fact| translate_stored_fact(kind_map, fact))
+            .collect()
+    }
+
+    fn translate_opt_stored_facts(
+        &self,
+        kind: KindId,
+        stored: Vec<Option<StoredFact>>,
+    ) -> Result<Vec<Option<StoredFact>>, EngineError> {
+        if self.saved_schema.is_none() {
+            return Ok(stored);
+        }
+        let kind_map = self.kind_mapping(kind)?;
+        stored
+            .into_iter()
+            .map(|opt| match opt {
+                Some(fact) => translate_stored_fact(kind_map, fact).map(Some),
+                None => Ok(None),
+            })
+            .collect()
+    }
+
+    fn translate_page(
+        &self,
+        declared_schema: &Schema,
+        decl_kind: KindId,
+        page: Page,
+    ) -> Result<Page, EngineError> {
+        if self.saved_schema.is_none() {
+            return Ok(page);
+        }
+        let kind_map = self.kind_mapping(decl_kind)?;
+        let mut decl_facts = FactBatch::new(declared_schema);
+        for row in 0..page.facts.len() {
+            if page.facts.row_kind(row) != Some(RowKind::Kind(kind_map.saved_kind)) {
+                return Err(EngineError::Internal(
+                    "current_page returned unexpected row kind".to_owned(),
+                ));
+            }
+            decl_facts.add(RowKind::Kind(decl_kind));
+            for (decl_idx, &saved_prop) in kind_map.decl_to_saved.iter().enumerate() {
+                let decl_prop = property_id_from_index(decl_idx)
+                    .map_err(|err| EngineError::Internal(err.to_string()))?;
+                let value = page.facts.get(row, saved_prop).ok_or_else(|| {
+                    EngineError::Internal("missing saved property slot".to_owned())
+                })?;
+                decl_facts
+                    .set(decl_prop, value)
+                    .map_err(|err| EngineError::Internal(err.to_string()))?;
+            }
+        }
+        Ok(Page {
+            facts: decl_facts,
+            next_after: page.next_after,
+        })
+    }
+}
+
+fn build_kind_mapping(
+    decl_kind: &Kind,
+    saved_kind_index: usize,
+    saved_kind: &Kind,
+) -> Result<Option<(KindMapping, bool)>, EngineError> {
+    if decl_kind.properties.len() != saved_kind.properties.len() {
+        return Ok(None);
+    }
+    let saved_kind_id = u32::try_from(saved_kind_index)
+        .map(KindId)
+        .map_err(|err| EngineError::Internal(format!("kind index exceeds u32: {err}")))?;
+
+    let mut saved_key_ordinal = Vec::with_capacity(saved_kind.properties.len());
+    let mut next_saved_key: usize = 0;
+    for prop in &saved_kind.properties {
+        if prop.role == PropertyRole::Key {
+            saved_key_ordinal.push(Some(next_saved_key));
+            next_saved_key = next_saved_key
+                .checked_add(1)
+                .ok_or_else(|| EngineError::Internal("key ordinal overflow".to_owned()))?;
+        } else {
+            saved_key_ordinal.push(None);
+        }
+    }
+
+    let mut decl_to_saved = Vec::with_capacity(decl_kind.properties.len());
+    let mut saved_to_decl = vec![PropertyId(0); saved_kind.properties.len()];
+    let mut decl_key_to_saved_key = Vec::new();
+    let mut is_identity = true;
+
+    for (decl_idx, decl_prop) in decl_kind.properties.iter().enumerate() {
+        let Some((saved_idx, saved_prop)) = saved_kind
+            .properties
+            .iter()
+            .enumerate()
+            .find(|(_, candidate)| candidate.name == decl_prop.name)
+        else {
+            return Ok(None);
+        };
+        if saved_prop != decl_prop {
+            return Ok(None);
+        }
+        if saved_idx != decl_idx {
+            is_identity = false;
+        }
+        let decl_prop_id = property_id_from_index(decl_idx)
+            .map_err(|err| EngineError::Internal(err.to_string()))?;
+        let saved_prop_id = property_id_from_index(saved_idx)
+            .map_err(|err| EngineError::Internal(err.to_string()))?;
+        decl_to_saved.push(saved_prop_id);
+        let slot = saved_to_decl
+            .get_mut(saved_idx)
+            .ok_or_else(|| EngineError::Internal("saved property index out of range".to_owned()))?;
+        *slot = decl_prop_id;
+        if decl_prop.role == PropertyRole::Key {
+            let ordinal = saved_key_ordinal
+                .get(saved_idx)
+                .copied()
+                .flatten()
+                .ok_or_else(|| EngineError::Internal("missing saved key ordinal".to_owned()))?;
+            if ordinal != decl_key_to_saved_key.len() {
+                is_identity = false;
+            }
+            decl_key_to_saved_key.push(ordinal);
+        }
+    }
+
+    Ok(Some((
+        KindMapping {
+            saved_kind: saved_kind_id,
+            decl_to_saved,
+            saved_to_decl,
+            decl_key_to_saved_key,
+        },
+        is_identity,
+    )))
+}
+
+fn translate_filter_with_map(
+    kind_map: &KindMapping,
+    filter: &Filter,
+) -> Result<Filter, EngineError> {
+    match filter {
+        Filter::Equals(prop_id, fp) => {
+            let index = usize::try_from(prop_id.0).map_err(|err| {
+                EngineError::Internal(format!("property id exceeds usize: {err}"))
+            })?;
+            let saved_prop =
+                kind_map.decl_to_saved.get(index).copied().ok_or_else(|| {
+                    EngineError::Internal("filter property out of range".to_owned())
+                })?;
+            Ok(Filter::Equals(saved_prop, *fp))
+        }
+        Filter::And(left, right) => Ok(Filter::And(
+            Box::new(translate_filter_with_map(kind_map, left)?),
+            Box::new(translate_filter_with_map(kind_map, right)?),
+        )),
+        Filter::Or(left, right) => Ok(Filter::Or(
+            Box::new(translate_filter_with_map(kind_map, left)?),
+            Box::new(translate_filter_with_map(kind_map, right)?),
+        )),
+    }
+}
+
+fn translate_stored_fact(
+    kind_map: &KindMapping,
+    fact: StoredFact,
+) -> Result<StoredFact, EngineError> {
+    if fact.key.len() != kind_map.decl_key_to_saved_key.len() {
+        return Err(EngineError::Internal(
+            "stored fact key length does not match schema".to_owned(),
+        ));
+    }
+    let mut decl_key = Vec::with_capacity(kind_map.decl_key_to_saved_key.len());
+    for &saved_key_idx in &kind_map.decl_key_to_saved_key {
+        let fp = fact
+            .key
+            .get(saved_key_idx)
+            .copied()
+            .ok_or_else(|| EngineError::Internal("stored key index out of range".to_owned()))?;
+        decl_key.push(fp);
+    }
+
+    let content = match fact.content {
+        StoredContent::Retracted => StoredContent::Retracted,
+        StoredContent::Present(saved_values) => {
+            if saved_values.len() != kind_map.decl_to_saved.len() {
+                return Err(EngineError::Internal(
+                    "stored fact property count does not match schema".to_owned(),
+                ));
+            }
+            let mut decl_values = Vec::with_capacity(kind_map.decl_to_saved.len());
+            for &saved_prop in &kind_map.decl_to_saved {
+                let saved_idx = usize::try_from(saved_prop.0).map_err(|err| {
+                    EngineError::Internal(format!("saved property id exceeds usize: {err}"))
+                })?;
+                let val = saved_values
+                    .get(saved_idx)
+                    .ok_or_else(|| {
+                        EngineError::Internal("stored property index out of range".to_owned())
+                    })?
+                    .clone();
+                decl_values.push(val);
+            }
+            StoredContent::Present(decl_values)
+        }
+    };
+
+    Ok(StoredFact {
+        fact: fact.fact,
+        key: decl_key,
+        content,
+    })
+}
+
+fn append_translated_row(
+    target: &mut FactBatch,
+    saved_kind: KindId,
+    kind_map: &KindMapping,
+    source_row: BatchRow<'_>,
+) -> Result<(), EngineError> {
+    target.add(RowKind::Kind(saved_kind));
+    for (saved_idx, &decl_prop) in kind_map.saved_to_decl.iter().enumerate() {
+        let saved_prop = property_id_from_index(saved_idx)
+            .map_err(|err| EngineError::Internal(err.to_string()))?;
+        let value = source_row
+            .batch
+            .get(source_row.row, decl_prop)
+            .ok_or_else(|| EngineError::Internal("missing source property slot".to_owned()))?;
+        target
+            .set(saved_prop, value)
+            .map_err(|err| EngineError::Internal(err.to_string()))?;
+    }
+    Ok(())
 }
 
 fn take_next_id(next_id: &mut Option<i64>) -> Result<i64, EngineError> {
@@ -635,18 +1107,56 @@ fn extract_key(
 }
 
 fn build_key_batch(
-    schema: &Schema,
-    kind: KindId,
-    kind_schema: &Kind,
+    declared_schema: &Schema,
+    mapping: &SchemaMapping,
+    decl_kind: KindId,
+    decl_kind_schema: &Kind,
     entries: &[DesiredEntry<'_>],
 ) -> Result<FactBatch, EngineError> {
-    let mut batch = FactBatch::new(schema);
+    if let Some(saved_schema) = mapping.saved_schema.as_ref() {
+        let kind_map = mapping.kind_mapping(decl_kind)?;
+        let saved_kind_schema = saved_schema
+            .kind(kind_map.saved_kind)
+            .ok_or_else(|| EngineError::Internal("saved kind missing".to_owned()))?;
+        let mut batch = FactBatch::new(saved_schema);
+        for entry in entries {
+            let source_row = match entry.state {
+                DesiredState::Present { row, .. } | DesiredState::Retracted { row, .. } => row,
+            };
+            batch.add(RowKind::Kind(kind_map.saved_kind));
+            for (saved_idx, property) in saved_kind_schema.properties.iter().enumerate() {
+                if property.role != PropertyRole::Key {
+                    continue;
+                }
+                let saved_prop = property_id_from_index(saved_idx)
+                    .map_err(|err| EngineError::Internal(err.to_string()))?;
+                let decl_prop =
+                    kind_map
+                        .saved_to_decl
+                        .get(saved_idx)
+                        .copied()
+                        .ok_or_else(|| {
+                            EngineError::Internal("saved property mapping missing".to_owned())
+                        })?;
+                let value = source_row
+                    .batch
+                    .get(source_row.row, decl_prop)
+                    .ok_or_else(|| EngineError::Internal("missing key property slot".to_owned()))?;
+                batch
+                    .set(saved_prop, value)
+                    .map_err(|err| EngineError::Internal(err.to_string()))?;
+            }
+        }
+        return Ok(batch);
+    }
+
+    let mut batch = FactBatch::new(declared_schema);
     for entry in entries {
         let source_row = match entry.state {
             DesiredState::Present { row, .. } | DesiredState::Retracted { row, .. } => row,
         };
-        batch.add(RowKind::Kind(kind));
-        for (prop_index, property) in kind_schema.properties.iter().enumerate() {
+        batch.add(RowKind::Kind(decl_kind));
+        for (prop_index, property) in decl_kind_schema.properties.iter().enumerate() {
             if property.role != PropertyRole::Key {
                 continue;
             }

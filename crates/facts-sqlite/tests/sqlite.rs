@@ -442,9 +442,10 @@ fn all_property_types_roundtrip_and_version_semantics() -> TestResult {
     let part_id = run_version_lifecycle(temp.path_str()?, &rs, row1, row2, &cancel)?;
 
     let raw = Connection::open(temp.path_str()?)?;
-    let version_count: i64 = raw.query_row("SELECT COUNT(*) FROM fact_k0_versions", [], |row| {
-        row.get(0)
-    })?;
+    let version_count: i64 =
+        raw.query_row("SELECT COUNT(*) FROM facts_k0_versions", [], |row| {
+            row.get(0)
+        })?;
     drop(raw);
     assert_eq!(version_count, 8);
 
@@ -806,7 +807,8 @@ fn tampering_triggers_damaged_error() -> TestResult {
 
     // Tamper with property value.
     let (temp, part) = seed_simple_db("tamper_val", &simple)?;
-    Connection::open(temp.path_str()?)?.execute("UPDATE fact_k0_versions SET p1 = 'hacked'", [])?;
+    Connection::open(temp.path_str()?)?
+        .execute("UPDATE facts_k0_versions SET p1 = 'hacked'", [])?;
     let mut engine = Engine::open(
         SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
         simple.schema.clone(),
@@ -819,7 +821,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     // Tamper with integrity hash.
     let (temp, part) = seed_simple_db("tamper_hash", &simple)?;
     Connection::open(temp.path_str()?)?
-        .execute("UPDATE fact_k0_versions SET integrity = zeroblob(32)", [])?;
+        .execute("UPDATE facts_k0_versions SET integrity = zeroblob(32)", [])?;
     let mut engine = Engine::open(
         SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
         simple.schema.clone(),
@@ -835,14 +837,18 @@ fn tampering_triggers_damaged_error() -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    // Tamper with key_blob.
+    // Tamper with key_blob (both save and current_page must reject).
     let (temp, part) = seed_simple_db("tamper_key", &simple)?;
     Connection::open(temp.path_str()?)?
-        .execute("UPDATE fact_k0_facts SET key_blob = zeroblob(9)", [])?;
+        .execute("UPDATE facts_k0_facts SET key_blob = zeroblob(9)", [])?;
     let mut engine = Engine::open(
         SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
         simple.schema.clone(),
     )?;
+    assert!(matches!(
+        engine.current_page(part, simple.kind, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
     let mut cs = ChangeSet::new(&simple.schema);
     cs.rescan(simple.kind, &FactBatch::new(&simple.schema), "rescan")?;
     assert!(matches!(
@@ -853,7 +859,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     // Tamper with format_version.
     let (temp, _) = seed_simple_db("tamper_meta", &simple)?;
     Connection::open(temp.path_str()?)?.execute(
-        "UPDATE _facts_meta SET int_value = 99 WHERE key = 'format_version'",
+        "UPDATE facts_meta SET int_value = 99 WHERE key = 'format_version'",
         [],
     )?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
@@ -862,10 +868,10 @@ fn tampering_triggers_damaged_error() -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    // Stray _facts_* table without _facts_meta.
+    // Stray facts_* table without facts_meta.
     let temp = TempDbFile::new("stray_meta");
     Connection::open(temp.path_str()?)?
-        .execute_batch("CREATE TABLE _facts_kinds (position INTEGER PRIMARY KEY);")?;
+        .execute_batch("CREATE TABLE facts_kinds (position INTEGER PRIMARY KEY);")?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
@@ -875,7 +881,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     // Dangling current_version_id must return Damaged instead of hiding the fact.
     let (temp, part) = seed_simple_db("dangling_ver", &simple)?;
     Connection::open(temp.path_str()?)?
-        .execute("UPDATE fact_k0_facts SET current_version_id = 999999", [])?;
+        .execute("UPDATE facts_k0_facts SET current_version_id = 999999", [])?;
     let mut engine = Engine::open(
         SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
         simple.schema.clone(),
@@ -885,9 +891,83 @@ fn tampering_triggers_damaged_error() -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    // Dropped required index must fail Engine::open with Damaged.
-    let (temp, _) = seed_simple_db("missing_idx", &simple)?;
-    Connection::open(temp.path_str()?)?.execute("DROP INDEX idx_fact_k0_facts_part_id", [])?;
+    verify_corrupt_version_flags(&simple)?;
+    verify_structure_and_file_damage(&simple)
+}
+
+fn verify_corrupt_version_flags(simple: &SimpleSchema) -> TestResult {
+    let cancel = AtomicBool::new(false);
+    // NULL current_version_id must return Damaged instead of hiding the fact.
+    let (temp, part) = seed_simple_db("null_ver", simple)?;
+    Connection::open(temp.path_str()?)?
+        .execute("UPDATE facts_k0_facts SET current_version_id = NULL", [])?;
+    let mut engine = Engine::open(
+        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        simple.schema.clone(),
+    )?;
+    assert!(matches!(
+        engine.current_page(part, simple.kind, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Corrupt retracted flag (2 and NULL) must return Damaged in current_page.
+    let (temp, part) = seed_simple_db("bad_retracted_2", simple)?;
+    Connection::open(temp.path_str()?)?
+        .execute("UPDATE facts_k0_versions SET retracted = 2", [])?;
+    let mut engine = Engine::open(
+        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        simple.schema.clone(),
+    )?;
+    assert!(matches!(
+        engine.current_page(part, simple.kind, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    let (temp, part) = seed_simple_db("bad_retracted_null", simple)?;
+    {
+        let conn = Connection::open(temp.path_str()?)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP VIEW facts_k0_current;
+             DROP INDEX facts_idx_k0_versions_fact;
+             CREATE TABLE facts_k0_versions_tmp (
+                 version_id INTEGER PRIMARY KEY,
+                 fact_id INTEGER NOT NULL REFERENCES facts_k0_facts(fact_id),
+                 partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id),
+                 retracted INTEGER,
+                 note TEXT NOT NULL,
+                 recorded_at INTEGER NOT NULL,
+                 integrity BLOB NOT NULL,
+                 p0 INTEGER,
+                 p1 TEXT,
+                 p1_fp BLOB
+             );
+             INSERT INTO facts_k0_versions_tmp SELECT * FROM facts_k0_versions;
+             UPDATE facts_k0_versions_tmp SET retracted = NULL;
+             DROP TABLE facts_k0_versions;
+             ALTER TABLE facts_k0_versions_tmp RENAME TO facts_k0_versions;
+             CREATE INDEX facts_idx_k0_versions_fact ON facts_k0_versions(fact_id);
+             CREATE VIEW facts_k0_current AS
+                 SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
+                 FROM facts_k0_facts f
+                 JOIN facts_k0_versions v ON v.version_id = f.current_version_id
+                 WHERE v.retracted = 0;",
+        )?;
+    }
+    let mut engine = Engine::open(
+        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        simple.schema.clone(),
+    )?;
+    assert!(matches!(
+        engine.current_page(part, simple.kind, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+    Ok(())
+}
+
+fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
+    let (temp, _) = seed_simple_db("missing_idx", simple)?;
+    Connection::open(temp.path_str()?)?.execute("DROP INDEX facts_idx_k0_facts_part_key", [])?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
@@ -895,16 +975,216 @@ fn tampering_triggers_damaged_error() -> TestResult {
     ));
 
     // Renamed property column must fail Engine::open with Damaged.
-    let (temp, _) = seed_simple_db("renamed_col", &simple)?;
+    let (temp, _) = seed_simple_db("renamed_col", simple)?;
     Connection::open(temp.path_str()?)?.execute(
-        "ALTER TABLE fact_k0_versions RENAME COLUMN p1 TO p1_gone",
+        "ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO p1_gone",
         [],
     )?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     assert!(matches!(
-        Engine::open(db, simple.schema),
+        Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
+    // Extra column on metadata or kind table must fail with Damaged.
+    let (temp, _) = seed_simple_db("extra_col", simple)?;
+    Connection::open(temp.path_str()?)?
+        .execute("ALTER TABLE facts_meta ADD COLUMN bogus TEXT", [])?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Changed column type must fail with Damaged.
+    let (temp, _) = seed_simple_db("bad_col_type", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "CREATE TABLE facts_partitions_tmp (partition_id INTEGER PRIMARY KEY, key_blob TEXT NOT NULL UNIQUE);
+         DROP TABLE facts_partitions;
+         ALTER TABLE facts_partitions_tmp RENAME TO facts_partitions;",
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Stray facts_* object must fail with Damaged, while non-facts_ user table is allowed.
+    let (temp, _) = seed_simple_db("stray_facts_obj", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch("CREATE TABLE facts_stray (id INTEGER);")?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    let (temp, _) = seed_simple_db("user_table_ok", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "CREATE TABLE user_notes (id INTEGER PRIMARY KEY, body TEXT);
+         CREATE INDEX user_idx_p0 ON facts_k0_versions(p0);",
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let engine = Engine::open(db, simple.schema.clone())?;
+    assert!(!engine.needs_migration());
+
+    // Corrupt metadata column value type maps to Damaged.
+    let (temp, _) = seed_simple_db("bad_meta_type", simple)?;
+    Connection::open(temp.path_str()?)?.execute(
+        "UPDATE facts_meta SET int_value = 'not-an-int' WHERE key = 'next_id'",
+        [],
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Garbage non-SQLite file maps to Damaged.
+    let temp = TempDbFile::new("garbage_file");
+    std::fs::write(&temp.path, b"this is definitely not a sqlite database")?;
+    let err = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500);
+    assert!(matches!(err, Err(DatabaseError::Damaged { .. })));
+
+    Ok(())
+}
+
+struct ReorderedSchema {
+    schema: Schema,
+    p_env: PropertyId,
+    p_year: PropertyId,
+    k_doc: KindId,
+    d_k1: PropertyId,
+    d_k2: PropertyId,
+    d_val: PropertyId,
+    k_note: KindId,
+    n_id: PropertyId,
+}
+
+fn build_sqlite_reorder_pair() -> Result<(ReorderedSchema, ReorderedSchema), Box<dyn Error>> {
+    Ok((
+        build_one_reorder_schema(false)?,
+        build_one_reorder_schema(true)?,
+    ))
+}
+
+fn build_one_reorder_schema(reordered: bool) -> Result<ReorderedSchema, Box<dyn Error>> {
+    use PropertyRole::{Key, Required};
+    use PropertyType::{Integer, Text};
+
+    let mut schema = Schema::default();
+    let folders = if reordered {
+        ["beta", "alpha"]
+    } else {
+        ["alpha", "beta"]
+    };
+    for name in folders {
+        schema.add_input_folder(name)?;
+    }
+    let (p_env, p_year) = if reordered {
+        let y = schema.add_partition_property(prop("year", Integer, Keep::Value, Key))?;
+        let e = schema.add_partition_property(prop("env", Text, Keep::Value, Key))?;
+        (e, y)
+    } else {
+        let e = schema.add_partition_property(prop("env", Text, Keep::Value, Key))?;
+        let y = schema.add_partition_property(prop("year", Integer, Keep::Value, Key))?;
+        (e, y)
+    };
+    let (k_note, n_id, k_doc, d_k1, d_k2, d_val) = if reordered {
+        let k_doc = schema.add_kind("doc")?;
+        let d_val = add_prop(&mut schema, k_doc, "val", Text, Keep::Value, Required)?;
+        let d_k2 = add_prop(&mut schema, k_doc, "k2", Integer, Keep::Value, Key)?;
+        let d_k1 = add_prop(&mut schema, k_doc, "k1", Text, Keep::Value, Key)?;
+        let k_note = schema.add_kind("note")?;
+        let n_id = add_prop(&mut schema, k_note, "id", Integer, Keep::Value, Key)?;
+        (k_note, n_id, k_doc, d_k1, d_k2, d_val)
+    } else {
+        let k_note = schema.add_kind("note")?;
+        let n_id = add_prop(&mut schema, k_note, "id", Integer, Keep::Value, Key)?;
+        let k_doc = schema.add_kind("doc")?;
+        let d_k1 = add_prop(&mut schema, k_doc, "k1", Text, Keep::Value, Key)?;
+        let d_val = add_prop(&mut schema, k_doc, "val", Text, Keep::Value, Required)?;
+        let d_k2 = add_prop(&mut schema, k_doc, "k2", Integer, Keep::Value, Key)?;
+        (k_note, n_id, k_doc, d_k1, d_k2, d_val)
+    };
+    Ok(ReorderedSchema {
+        schema,
+        p_env,
+        p_year,
+        k_doc,
+        d_k1,
+        d_k2,
+        d_val,
+        k_note,
+        n_id,
+    })
+}
+
+#[test]
+fn reopen_sqlite_with_reordered_schema_needs_no_migration() -> TestResult {
+    init_sqlite()?;
+    let temp = TempDbFile::new("reordered_e2e");
+    let cancel = AtomicBool::new(false);
+    let (original, reordered) = build_sqlite_reorder_pair()?;
+
+    {
+        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+        let mut engine = Engine::open(db, original.schema.clone())?;
+        engine.migrate()?;
+        let mut pk = FactBatch::new(&original.schema);
+        pk.add(RowKind::PartitionKey);
+        pk.set(original.p_env, Value::Text("prod"))?;
+        pk.set(original.p_year, Value::Integer(2026))?;
+        let part = engine.open_partition(&pk, PartitionMode::Create)?;
+        let mut batch = FactBatch::new(&original.schema);
+        batch.add(RowKind::Kind(original.k_doc));
+        batch.set(original.d_k1, Value::Text("a"))?;
+        batch.set(original.d_val, Value::Text("first"))?;
+        batch.set(original.d_k2, Value::Integer(1))?;
+        batch.add(RowKind::Kind(original.k_note));
+        batch.set(original.n_id, Value::Integer(99))?;
+        let mut cs = ChangeSet::new(&original.schema);
+        cs.record(&batch, "seed")?;
+        engine.save(part, &cs, Timestamp(1), &cancel)?;
+    }
+
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let mut engine = Engine::open(db, reordered.schema.clone())?;
+    assert!(!engine.needs_migration());
+    let mut rpk = FactBatch::new(&reordered.schema);
+    rpk.add(RowKind::PartitionKey);
+    rpk.set(reordered.p_year, Value::Integer(2026))?;
+    rpk.set(reordered.p_env, Value::Text("prod"))?;
+    let part = engine.open_partition(&rpk, PartitionMode::Open)?;
+
+    let filter = Filter::Equals(reordered.d_val, Some(fp(Value::Text("first"))?));
+    let page = engine.current_page(part, reordered.k_doc, Some(&filter), None, 10, &cancel)?;
+    assert_eq!(page.facts.len(), 1);
+    assert_eq!(page.facts.get(0, reordered.d_k1), Some(Value::Text("a")));
+    assert_eq!(page.facts.get(0, reordered.d_k2), Some(Value::Integer(1)));
+    assert_eq!(
+        page.facts.get(0, reordered.d_val),
+        Some(Value::Text("first"))
+    );
+
+    let notes = engine.current_page(part, reordered.k_note, None, None, 10, &cancel)?;
+    assert_eq!(notes.facts.len(), 1);
+    assert_eq!(notes.facts.get(0, reordered.n_id), Some(Value::Integer(99)));
+
+    // Update and rescan via reordered schema.
+    let mut upd = FactBatch::new(&reordered.schema);
+    upd.add(RowKind::Kind(reordered.k_doc));
+    upd.set(reordered.d_k1, Value::Text("a"))?;
+    upd.set(reordered.d_k2, Value::Integer(1))?;
+    upd.set(reordered.d_val, Value::Text("second"))?;
+    let mut cs = ChangeSet::new(&reordered.schema);
+    cs.rescan(reordered.k_doc, &upd, "rescan")?;
+    assert_eq!(engine.save(part, &cs, Timestamp(2), &cancel)?.changed, 1);
+
+    let after = engine.current_page(part, reordered.k_doc, None, None, 10, &cancel)?;
+    assert_eq!(after.facts.len(), 1);
+    assert_eq!(
+        after.facts.get(0, reordered.d_val),
+        Some(Value::Text("second"))
+    );
     Ok(())
 }

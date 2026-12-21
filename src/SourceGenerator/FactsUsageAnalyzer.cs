@@ -19,7 +19,9 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             FactsDiagnostics.MissingFactKey,
             FactsDiagnostics.OptionalFactKey,
             FactsDiagnostics.UnsupportedPropertyType,
-            FactsDiagnostics.FileContentFactKey);
+            FactsDiagnostics.FileContentFactKey,
+            FactsDiagnostics.InvalidFactKind,
+            FactsDiagnostics.NoAccessibleConstructor);
 
     public override void Initialize(AnalysisContext context)
     {

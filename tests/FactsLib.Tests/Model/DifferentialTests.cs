@@ -435,6 +435,263 @@ public sealed class DifferentialTests
         }
     }
 
+    public sealed record LambdaAllTypesRow(
+        int Id,
+        string KeyText,
+        long LongVal,
+        bool BoolVal,
+        SampleCategory Category,
+        DateTimeOffset Timestamp,
+        DateOnly Date,
+        Guid Token,
+        string TextVal,
+        byte[] BytesVal,
+        FileContent FileVal,
+        Hash<string> TextHash,
+        Hash<byte[]> BytesHash,
+        Fingerprint<string> TextFp,
+        Fingerprint<byte[]> BytesFp,
+        int? OptInt,
+        long? OptLong,
+        bool? OptBool,
+        SampleCategory? OptCategory,
+        DateTimeOffset? OptTimestamp,
+        DateOnly? OptDate,
+        Guid? OptToken,
+        string? OptText,
+        byte[]? OptBytes,
+        FileContent? OptFile,
+        Hash<string>? OptTextHash,
+        Hash<byte[]>? OptBytesHash,
+        Fingerprint<string>? OptTextFp,
+        Fingerprint<byte[]>? OptBytesFp);
+
+    [XunitFact]
+    public async Task MultiPageAndLambdaQueriesMatchReferenceModel()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var env = await TestHarness.Create(ct);
+
+        var pair = await env.OpenPartition(env.PartitionSpecs[0], PartitionMode.Create, ct);
+        var files = env.SeedFiles();
+        var rng = new Random(42);
+        const int rowCount = 300;
+
+        using (var cs = pair.Real.NewChangeSet())
+        {
+            var mcs = pair.Model.NewChangeSet();
+            var rows = new List<Dictionary<string, object?>>(rowCount);
+            for (var i = 0; i < rowCount; i++)
+            {
+                var key = new AllTypesKey(i, $"row-{i:D4}");
+                rows.Add(GenerateAllTypesRow(rng, key, files));
+            }
+            env.RecordAllTypesRange(cs, mcs, rows, "multi-page-seed");
+            var modelCounts = mcs.Save(DateTimeOffset.UtcNow);
+            var realCounts = await cs.Save(ct);
+            Assert.Equal(expected: modelCounts, actual: realCounts);
+        }
+
+        // Full multi-page QueryAllCurrent (>256 rows).
+        await env.AssertAllCurrentEqual(pair, ct);
+
+        // Filtered multi-page QueryCurrent across page boundaries.
+        var boolReal = env.AllTypesBoolVal.EqualTo(true);
+        var boolModel = ModelFilter.EqualsValue("BoolVal", true);
+        var boolFilter = new FilterPair(Real: boolReal, Model: boolModel);
+        await env.AssertAllTypesQueryEqual(pair, boolFilter.Real, boolFilter.Model, ct);
+
+        for (var q = 0; q < 10; q++)
+        {
+            var filterPair = BuildRandomAllTypesFilter(rng, env, [new(0, "row-0000"), new(150, "row-0150"), new(299, "row-0299")], files);
+            await env.AssertAllTypesQueryEqual(pair, filterPair.Real, filterPair.Model, ct);
+        }
+
+        // Lambda filter overloads on the same data via a dedicated typed engine.
+        var folderName = $"factslib-lambda-diff-{Guid.NewGuid():N}";
+        var lambdaDir = Path.Combine(path1: Path.GetTempPath(), path2: folderName);
+        Directory.CreateDirectory(lambdaDir);
+        try
+        {
+            var lambdaDb = Path.Combine(lambdaDir, "lambda.db");
+            var lambdaAssets = Path.Combine(lambdaDir, "assets");
+            Directory.CreateDirectory(lambdaAssets);
+            var sampleBytes = "lambda-asset"u8.ToArray();
+            File.WriteAllBytes(Path.Combine(lambdaAssets, "a.bin"), sampleBytes);
+
+            var builder = new FactsBuilder();
+            var folder = builder.InputFolder("assets");
+            var pk = builder.PartitionKey<int>();
+            var kind = builder.AddKind<LambdaAllTypesRow>("AllTypes");
+            kind.AddProperty<int>("Id", PropertyFlags.Key);
+            kind.AddProperty<string>("KeyText", PropertyFlags.Key);
+            kind.AddProperty<long>("LongVal");
+            kind.AddProperty<bool>("BoolVal");
+            kind.AddProperty<SampleCategory>("Category");
+            kind.AddProperty<DateTimeOffset>("Timestamp");
+            kind.AddProperty<DateOnly>("Date");
+            kind.AddProperty<Guid>("Token");
+            kind.AddProperty<string>("TextVal");
+            kind.AddProperty<byte[]>("BytesVal");
+            kind.AddProperty<FileContent>("FileVal");
+            kind.AddProperty<Hash<string>>("TextHash");
+            kind.AddProperty<Hash<byte[]>>("BytesHash");
+            kind.AddProperty<Fingerprint<string>>("TextFp");
+            kind.AddProperty<Fingerprint<byte[]>>("BytesFp");
+            kind.AddOptionalProperty<int>("OptInt");
+            kind.AddOptionalProperty<long>("OptLong");
+            kind.AddOptionalProperty<bool>("OptBool");
+            kind.AddOptionalProperty<SampleCategory>("OptCategory");
+            kind.AddOptionalProperty<DateTimeOffset>("OptTimestamp");
+            kind.AddOptionalProperty<DateOnly>("OptDate");
+            kind.AddOptionalProperty<Guid>("OptToken");
+            kind.AddOptionalProperty<string>("OptText");
+            kind.AddOptionalProperty<byte[]>("OptBytes");
+            kind.AddOptionalProperty<FileContent>("OptFile");
+            kind.AddOptionalProperty<Hash<string>>("OptTextHash");
+            kind.AddOptionalProperty<Hash<byte[]>>("OptBytesHash");
+            kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
+            kind.AddOptionalProperty<Fingerprint<byte[]>>("OptBytesFp");
+
+            await using var engine = await builder.Open($"Data Source={lambdaDb}", ct);
+            await engine.Migrate(ct);
+            var opts = new PartitionOptions
+            {
+                Mode = PartitionMode.OpenOrCreate,
+            };
+            opts.InputFolders[folder] = lambdaAssets;
+            await using var part = await engine.OpenPartition(pk, 1, opts, ct);
+            var file = await part.InputFile(folder, "a.bin", ct);
+
+            var expectedList = new List<LambdaAllTypesRow>(rowCount);
+            var dates = DatePool();
+            var timestamps = TimestampPool();
+            var guids = GuidPool();
+            var texts = TextPool();
+            var bytesPool = BytesPool();
+            var categories = Enum.GetValues<SampleCategory>();
+            for (var i = 0; i < rowCount; i++)
+            {
+                var t = texts[rng.Next(texts.Length)];
+                var b = bytesPool[rng.Next(bytesPool.Length)];
+                var longVal = (i % 4) * 10_000_000_000L;
+                var textHash = Hash.Of(t);
+                var bytesHash = Hash.Of(b);
+                var textFp = Fingerprint.Of(t);
+                var bytesFp = Fingerprint.Of(b);
+                var optInt = rng.Next(2) == 0 ? (int?) null : i % 5;
+                var optLong = rng.Next(2) == 0 ? (long?) null : (i % 5) * 100L;
+                var optBool = rng.Next(2) == 0 ? (bool?) null : i % 3 == 0;
+                var optCategory = rng.Next(2) == 0 ? (SampleCategory?) null : categories[i % categories.Length];
+                var optDate = rng.Next(2) == 0 ? (DateOnly?) null : dates[rng.Next(dates.Length)];
+                var optTs = rng.Next(2) == 0 ? (DateTimeOffset?) null : timestamps[rng.Next(timestamps.Length)];
+                var optToken = rng.Next(2) == 0 ? (Guid?) null : guids[rng.Next(guids.Length)];
+                var optText = rng.Next(2) == 0 ? null : t;
+                var optBytes = rng.Next(2) == 0 ? null : b.ToArray();
+                var optFile = rng.Next(2) == 0 ? null : file;
+                var optHash = rng.Next(2) == 0 ? (Hash<string>?) null : textHash;
+                var optBytesHash = rng.Next(2) == 0 ? (Hash<byte[]>?) null : bytesHash;
+                var optFp = rng.Next(2) == 0 ? (Fingerprint<string>?) null : textFp;
+                var optBytesFp = rng.Next(2) == 0 ? (Fingerprint<byte[]>?) null : bytesFp;
+                var row = new LambdaAllTypesRow(
+                    Id: i,
+                    KeyText: $"k-{i}",
+                    LongVal: longVal,
+                    BoolVal: i % 2 == 0,
+                    Category: categories[i % categories.Length],
+                    Timestamp: timestamps[i % timestamps.Length],
+                    Date: dates[i % dates.Length],
+                    Token: guids[i % guids.Length],
+                    TextVal: t,
+                    BytesVal: b.ToArray(),
+                    FileVal: file,
+                    TextHash: textHash,
+                    BytesHash: bytesHash,
+                    TextFp: textFp,
+                    BytesFp: bytesFp,
+                    OptInt: optInt,
+                    OptLong: optLong,
+                    OptBool: optBool,
+                    OptCategory: optCategory,
+                    OptTimestamp: optTs,
+                    OptDate: optDate,
+                    OptToken: optToken,
+                    OptText: optText,
+                    OptBytes: optBytes,
+                    OptFile: optFile,
+                    OptTextHash: optHash,
+                    OptBytesHash: optBytesHash,
+                    OptTextFp: optFp,
+                    OptBytesFp: optBytesFp);
+                expectedList.Add(row);
+            }
+
+            using (var cs = part.NewChangeSet())
+            {
+                cs.RecordRange(expectedList);
+                await cs.Save(ct);
+            }
+
+            var targetDate = dates[1];
+            var targetTs = timestamps[1];
+            var targetGuid = guids[1];
+            var targetHash = Hash.Of(texts[1]);
+            var targetFp = Fingerprint.Of(texts[1]);
+
+            await AssertLambdaMatch(
+                part,
+                expectedList,
+                r => r.LongVal == 10_000_000_000L && r.BoolVal == true,
+                ct);
+            await AssertLambdaMatch(
+                part,
+                expectedList,
+                r => r.TextHash == targetHash || r.TextFp == targetFp,
+                ct);
+            await AssertLambdaMatch(
+                part,
+                expectedList,
+                r => r.OptDate == targetDate || r.OptTimestamp == targetTs,
+                ct);
+            await AssertLambdaMatch(
+                part,
+                expectedList,
+                r => r.OptToken == targetGuid && r.OptTextHash == targetHash,
+                ct);
+            await AssertLambdaMatch(
+                part,
+                expectedList,
+                r => r.OptTextFp == targetFp || r.OptDate == null,
+                ct);
+        }
+        finally
+        {
+            if (Directory.Exists(lambdaDir))
+            {
+                Directory.Delete(lambdaDir, recursive: true);
+            }
+        }
+
+        static async Task AssertLambdaMatch(
+            Partition p,
+            List<LambdaAllTypesRow> expectedRows,
+            System.Linq.Expressions.Expression<Func<LambdaAllTypesRow, bool>> expr,
+            CancellationToken token)
+        {
+            var expectedIds = expectedRows.Where(expr.Compile())
+                .Select(static r => r.Id)
+                .OrderBy(static id => id)
+                .ToArray();
+            var actualIds = new List<int>();
+            await foreach (var row in p.QueryCurrent(expr, token))
+            {
+                actualIds.Add(row.GetValue().Id);
+            }
+            actualIds.Sort();
+            Assert.Equal(expected: expectedIds, actual: actualIds.ToArray());
+        }
+    }
+
     private static AllTypesKey[] BuildAllTypesKeyPool()
     {
         return
@@ -784,7 +1041,7 @@ public sealed class DifferentialTests
         var guids = GuidPool();
         var categories = Enum.GetValues<SampleCategory>();
 
-        switch (rng.Next(14))
+        switch (rng.Next(22))
         {
             case 0:
                 {
@@ -857,11 +1114,72 @@ public sealed class DifferentialTests
                     var model = ModelFilter.EqualsValue("Date", value);
                     return new FilterPair(real, model);
                 }
-            default:
+            case 13:
                 {
                     var value = guids[rng.Next(guids.Length)];
                     var real = env.AllTypesToken.EqualTo(value);
                     var model = ModelFilter.EqualsValue("Token", value);
+                    return new FilterPair(real, model);
+                }
+            case 14:
+                {
+                    var value = rng.Next(4) * 10_000_000_000L;
+                    var real = env.AllTypesLongVal.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("LongVal", value);
+                    return new FilterPair(real, model);
+                }
+            case 15:
+                {
+                    var value = rng.Next(2) == 0;
+                    var real = env.AllTypesBoolVal.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("BoolVal", value);
+                    return new FilterPair(real, model);
+                }
+            case 16:
+                {
+                    var text = texts[rng.Next(texts.Length)];
+                    var value = Hash.Of(text);
+                    var real = env.AllTypesTextHash.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("TextHash", value);
+                    return new FilterPair(real, model);
+                }
+            case 17:
+                {
+                    var payload = bytes[rng.Next(bytes.Length)];
+                    var value = Hash.Of(payload);
+                    var real = env.AllTypesBytesHash.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("BytesHash", value);
+                    return new FilterPair(real, model);
+                }
+            case 18:
+                {
+                    var text = texts[rng.Next(texts.Length)];
+                    var value = Fingerprint.Of(text);
+                    var real = env.AllTypesTextFp.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("TextFp", value);
+                    return new FilterPair(real, model);
+                }
+            case 19:
+                {
+                    var payload = bytes[rng.Next(bytes.Length)];
+                    var value = Fingerprint.Of(payload);
+                    var real = env.AllTypesBytesFp.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("BytesFp", value);
+                    return new FilterPair(real, model);
+                }
+            case 20:
+                {
+                    var value = dates[rng.Next(dates.Length)];
+                    var real = env.AllTypesOptDate.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("OptDate", value);
+                    return new FilterPair(real, model);
+                }
+            default:
+                {
+                    var text = texts[rng.Next(texts.Length)];
+                    var value = Hash.Of(text);
+                    var real = env.AllTypesOptTextHash.EqualTo(value);
+                    var model = ModelFilter.EqualsValue("OptTextHash", value);
                     return new FilterPair(real, model);
                 }
         }

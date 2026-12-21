@@ -534,8 +534,8 @@ internal sealed class ModelChangeSet
                     if (currentValues is null)
                     {
                         added++;
-                        var factId = existing?.FactId ?? nextId++;
                         var versionId = nextId++;
+                        var factId = existing?.FactId ?? versionId;
                         var version = new ModelVersion(
                             versionId,
                             IsRetracted: false,

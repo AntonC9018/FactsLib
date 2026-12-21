@@ -40,6 +40,11 @@ impl ChangeSet {
 
     /// Adds a batch of facts to record with the given note.
     pub fn record(&mut self, facts: &FactBatch, note: &str) -> Result<(), ValueError> {
+        if !facts.matches_schema(&self.schema) {
+            return Err(ValueError::new(
+                "fact batch schema does not match change set schema",
+            ));
+        }
         validate_fact_rows(&self.schema, facts, None)?;
         self.ops.push(ChangeOp::Record {
             facts: facts.clone_internal(),
@@ -50,6 +55,11 @@ impl ChangeSet {
 
     /// Adds a batch of keys to retract with the given note.
     pub fn retract(&mut self, keys: &FactBatch, note: &str) -> Result<(), ValueError> {
+        if !keys.matches_schema(&self.schema) {
+            return Err(ValueError::new(
+                "key batch schema does not match change set schema",
+            ));
+        }
         validate_key_rows(&self.schema, keys)?;
         self.ops.push(ChangeOp::Retract {
             keys: keys.clone_internal(),

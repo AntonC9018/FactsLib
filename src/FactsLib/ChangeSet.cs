@@ -15,6 +15,7 @@ public sealed class ChangeSet : IDisposable
     private nint _handle;
     private nint _batch;
     private readonly SchemaModel _schema;
+    private int _activeMutations;
     private int _inFlightSaves;
     private bool _disposeRequested;
 
@@ -29,247 +30,373 @@ public sealed class ChangeSet : IDisposable
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(fact);
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        AddObjectToBatch(kind, fact);
-        CommitRecord(note);
+        EnterMutation();
+        try
+        {
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            AddObjectToBatch(kind, fact);
+            CommitRecord(note);
+        }
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records a fact with optional extra properties.</summary>
     public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull
     {
-        EnsureAlive();
-        var buffer = fact.RequireBuffer();
-        EnsureKindOwned(buffer.Kind);
-        NativeMethods.BatchClear(_batch);
-        buffer.WriteFactToBatch(_batch);
-        CommitRecord(note);
+        EnterMutation();
+        try
+        {
+            var buffer = fact.RequireBuffer();
+            EnsureKindOwned(buffer.Kind);
+            NativeMethods.BatchClear(_batch);
+            buffer.WriteFactToBatch(_batch);
+            CommitRecord(note);
+        }
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records an untyped fact.</summary>
     public void Record(Fact fact, string? note = null)
     {
-        EnsureAlive();
-        var buffer = fact.RequireBuffer();
-        EnsureKindOwned(buffer.Kind);
-        NativeMethods.BatchClear(_batch);
-        buffer.WriteFactToBatch(_batch);
-        CommitRecord(note);
+        EnterMutation();
+        try
+        {
+            var buffer = fact.RequireBuffer();
+            EnsureKindOwned(buffer.Kind);
+            NativeMethods.BatchClear(_batch);
+            buffer.WriteFactToBatch(_batch);
+            CommitRecord(note);
+        }
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records multiple facts.</summary>
     public void RecordRange<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            ArgumentNullException.ThrowIfNull(fact);
-            AddObjectToBatch(kind, fact);
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                ArgumentNullException.ThrowIfNull(fact);
+                AddObjectToBatch(kind, fact);
+            }
+            CommitRecord(note);
         }
-        CommitRecord(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records multiple facts with optional extra properties.</summary>
     public void RecordRange<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRecord(note);
         }
-        CommitRecord(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records multiple untyped facts.</summary>
     public void RecordRange(IEnumerable<Fact> facts, string? note = null)
     {
         ArgumentNullException.ThrowIfNull(facts);
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRecord(note);
         }
-        CommitRecord(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records multiple facts from a span.</summary>
     public void RecordRange<TFact>(ReadOnlySpan<TFact> facts, string? note = null) where TFact : notnull
     {
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            ArgumentNullException.ThrowIfNull(fact);
-            AddObjectToBatch(kind, fact);
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                ArgumentNullException.ThrowIfNull(fact);
+                AddObjectToBatch(kind, fact);
+            }
+            CommitRecord(note);
         }
-        CommitRecord(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records multiple facts with optional extra properties from a span.</summary>
     public void RecordRange<TFact>(ReadOnlySpan<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRecord(note);
         }
-        CommitRecord(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Records multiple untyped facts from a span.</summary>
     public void RecordRange(ReadOnlySpan<Fact> facts, string? note = null)
     {
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRecord(note);
         }
-        CommitRecord(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" />.</summary>
     public void Rescan<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            ArgumentNullException.ThrowIfNull(fact);
-            AddObjectToBatch(kind, fact);
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                ArgumentNullException.ThrowIfNull(fact);
+                AddObjectToBatch(kind, fact);
+            }
+            CommitRescan(kind.NativeId, note);
         }
-        CommitRescan(kind.NativeId, note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" />.</summary>
     public void Rescan<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRescan(kind.NativeId, note);
         }
-        CommitRescan(kind.NativeId, note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Replaces all current input facts of <paramref name="kind" />.</summary>
     public void Rescan(FactKind kind, IEnumerable<Fact> facts, string? note = null)
     {
         ArgumentNullException.ThrowIfNull(facts);
-        EnsureAlive();
-        var schema = kind.RequireSchema();
-        EnsureKindOwned(schema);
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            var schema = kind.RequireSchema();
+            EnsureKindOwned(schema);
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRescan(schema.NativeId, note);
         }
-        CommitRescan(schema.NativeId, note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" /> from a span.</summary>
     public void Rescan<TFact>(ReadOnlySpan<TFact> facts, string? note = null) where TFact : notnull
     {
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            ArgumentNullException.ThrowIfNull(fact);
-            AddObjectToBatch(kind, fact);
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                ArgumentNullException.ThrowIfNull(fact);
+                AddObjectToBatch(kind, fact);
+            }
+            CommitRescan(kind.NativeId, note);
         }
-        CommitRescan(kind.NativeId, note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" /> from a span.</summary>
     public void Rescan<TFact>(ReadOnlySpan<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
-        EnsureAlive();
-        var kind = RequireKindForType<TFact>();
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            var kind = RequireKindForType<TFact>();
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRescan(kind.NativeId, note);
         }
-        CommitRescan(kind.NativeId, note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Replaces all current input facts of <paramref name="kind" /> from a span.</summary>
     public void Rescan(FactKind kind, ReadOnlySpan<Fact> facts, string? note = null)
     {
-        EnsureAlive();
-        var schema = kind.RequireSchema();
-        EnsureKindOwned(schema);
-        NativeMethods.BatchClear(_batch);
-        foreach (var fact in facts)
+        EnterMutation();
+        try
         {
-            var buffer = fact.RequireBuffer();
-            EnsureKindOwned(buffer.Kind);
-            buffer.WriteFactToBatch(_batch);
+            var schema = kind.RequireSchema();
+            EnsureKindOwned(schema);
+            NativeMethods.BatchClear(_batch);
+            foreach (var fact in facts)
+            {
+                var buffer = fact.RequireBuffer();
+                EnsureKindOwned(buffer.Kind);
+                buffer.WriteFactToBatch(_batch);
+            }
+            CommitRescan(schema.NativeId, note);
         }
-        CommitRescan(schema.NativeId, note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Retracts the fact identified by <paramref name="key" />.</summary>
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey
     {
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        WriteKey(key);
-        CommitRetract(note);
+        EnterMutation();
+        try
+        {
+            NativeMethods.BatchClear(_batch);
+            WriteKey(key);
+            CommitRetract(note);
+        }
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Retracts the facts identified by <paramref name="keys" />.</summary>
     public void RetractRange<TKey>(IEnumerable<TKey> keys, string? note = null) where TKey : IFactKey
     {
         ArgumentNullException.ThrowIfNull(keys);
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        foreach (var key in keys)
+        EnterMutation();
+        try
         {
-            WriteKey(key);
+            NativeMethods.BatchClear(_batch);
+            foreach (var key in keys)
+            {
+                WriteKey(key);
+            }
+            CommitRetract(note);
         }
-        CommitRetract(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Retracts the facts identified by <paramref name="keys" />.</summary>
     public void RetractRange<TKey>(ReadOnlySpan<TKey> keys, string? note = null) where TKey : IFactKey
     {
-        EnsureAlive();
-        NativeMethods.BatchClear(_batch);
-        foreach (var key in keys)
+        EnterMutation();
+        try
         {
-            WriteKey(key);
+            NativeMethods.BatchClear(_batch);
+            foreach (var key in keys)
+            {
+                WriteKey(key);
+            }
+            CommitRetract(note);
         }
-        CommitRetract(note);
+        finally
+        {
+            ExitMutation();
+        }
     }
 
     /// <summary>Saves all pending changes in one transaction.</summary>
@@ -282,6 +409,10 @@ public sealed class ChangeSet : IDisposable
             if (_inFlightSaves > 0)
             {
                 throw new InvalidOperationException("A save is already in progress on this change set.");
+            }
+            if (_activeMutations > 0)
+            {
+                throw new InvalidOperationException("Cannot call Save while another operation is in progress on this change set.");
             }
             ct.ThrowIfCancellationRequested();
             _inFlightSaves++;
@@ -314,8 +445,8 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Frees the native change set and reusable batch buffers.</summary>
     public void Dispose()
     {
-        nint batch = 0;
-        nint handle = 0;
+        nint batch;
+        nint handle;
         lock (_gate)
         {
             if (_disposeRequested)
@@ -323,13 +454,7 @@ public sealed class ChangeSet : IDisposable
                 return;
             }
             _disposeRequested = true;
-            if (_inFlightSaves == 0)
-            {
-                batch = _batch;
-                _batch = 0;
-                handle = _handle;
-                _handle = 0;
-            }
+            TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
         }
         FreeHandles(batch: batch, handle: handle);
     }
@@ -341,15 +466,56 @@ public sealed class ChangeSet : IDisposable
         lock (_gate)
         {
             _inFlightSaves--;
-            if (_disposeRequested && _inFlightSaves == 0)
+            if (_disposeRequested)
             {
-                batch = _batch;
-                _batch = 0;
-                handle = _handle;
-                _handle = 0;
+                TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
             }
         }
         FreeHandles(batch: batch, handle: handle);
+    }
+
+    private void EnterMutation()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
+            if (_inFlightSaves > 0)
+            {
+                throw new InvalidOperationException("Cannot modify a ChangeSet while Save is in progress.");
+            }
+            _activeMutations++;
+        }
+    }
+
+    private void ExitMutation()
+    {
+        nint batch = 0;
+        nint handle = 0;
+        lock (_gate)
+        {
+            _activeMutations--;
+            if (_disposeRequested)
+            {
+                TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
+            }
+        }
+        FreeHandles(batch: batch, handle: handle);
+    }
+
+    private void TakeHandlesIfIdleLocked(out nint batch, out nint handle)
+    {
+        if (_activeMutations == 0 && _inFlightSaves == 0)
+        {
+            batch = _batch;
+            _batch = 0;
+            handle = _handle;
+            _handle = 0;
+        }
+        else
+        {
+            batch = 0;
+            handle = 0;
+        }
     }
 
     private static void FreeHandles(nint batch, nint handle)
@@ -361,18 +527,6 @@ public sealed class ChangeSet : IDisposable
         if (handle != 0)
         {
             NativeMethods.ChangeSetFree(handle);
-        }
-    }
-
-    private void EnsureAlive()
-    {
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
-            if (_inFlightSaves > 0)
-            {
-                throw new InvalidOperationException("Cannot modify a ChangeSet while Save is in progress.");
-            }
         }
     }
 

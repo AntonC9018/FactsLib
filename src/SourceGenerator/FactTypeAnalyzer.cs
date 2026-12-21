@@ -21,6 +21,44 @@ internal static class FactTypeAnalyzer
     public static FactKindAnalysisResult AnalyzeFactKind(INamedTypeSymbol type)
     {
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+
+        bool isInvalid = false;
+        Location typeLocation = type.Locations.FirstOrDefault() ?? Location.None;
+        if (TypeClassification.HasTypeParameters(type))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                FactsDiagnostics.InvalidFactKind,
+                typeLocation,
+                type.Name,
+                "generic types and types nested inside generic types are not supported"));
+            isInvalid = true;
+        }
+
+        if (type.IsAbstract || type.IsStatic || type.TypeKind is not (TypeKind.Class or TypeKind.Struct))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                FactsDiagnostics.InvalidFactKind,
+                typeLocation,
+                type.Name,
+                "type must be a non-abstract class or struct"));
+            isInvalid = true;
+        }
+
+        if (!TypeClassification.IsAccessible(type))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                FactsDiagnostics.InvalidFactKind,
+                typeLocation,
+                type.Name,
+                "type and all containing types must be public or internal"));
+            isInvalid = true;
+        }
+
+        if (isInvalid)
+        {
+            return new FactKindAnalysisResult(null, diagnostics.ToImmutable());
+        }
+
         var nestedTypes = new Dictionary<string, ObjectModel>(StringComparer.Ordinal);
         var ancestors = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default)
         {
@@ -36,12 +74,11 @@ internal static class FactTypeAnalyzer
             out ImmutableArray<KeyMemberModel> keys);
 
         bool hasError = build.HasError;
-        if (keys.Length == 0)
+        if (!hasError && keys.Length == 0)
         {
-            Location location = type.Locations.FirstOrDefault() ?? Location.None;
             diagnostics.Add(Diagnostic.Create(
                 FactsDiagnostics.MissingFactKey,
-                location,
+                typeLocation,
                 type.Name));
             hasError = true;
         }
@@ -201,13 +238,26 @@ internal static class FactTypeAnalyzer
         IMethodSymbol? chosenCtor = SelectBestConstructor(
             type,
             out List<CollectedMember> collected,
+            out List<string> ctorArgNames,
             out bool useObjectInitializer);
+
+        if (useObjectInitializer && !HasAccessibleParameterlessConstructor(type))
+        {
+            Location location = type.Locations.FirstOrDefault() ?? Location.None;
+            diagnostics.Add(Diagnostic.Create(
+                FactsDiagnostics.NoAccessibleConstructor,
+                location,
+                type.Name));
+            keyMembers = ImmutableArray<KeyMemberModel>.Empty;
+            return new ObjectBuildResult(null, HasError: true);
+        }
 
         var memberModels = ImmutableArray.CreateBuilder<MemberModel>();
         var leafModels = ImmutableArray.CreateBuilder<LeafPropertyModel>();
         var ctorArgs = ImmutableArray.CreateBuilder<CtorArgModel>();
         var initMembers = ImmutableArray.CreateBuilder<CtorArgModel>();
-        var memberByName = new Dictionary<string, MemberFlags>(StringComparer.OrdinalIgnoreCase);
+        var memberByName = new Dictionary<string, MemberFlags>(StringComparer.Ordinal);
+        var usedKeyParamNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (CollectedMember member in collected)
         {
@@ -270,7 +320,7 @@ internal static class FactTypeAnalyzer
 
                 if (isFactKind && member.IsKey)
                 {
-                    string paramName = TypeClassification.ToParameterName(member.Name);
+                    string paramName = AllocateUniqueParameterName(member.Name, usedKeyParamNames);
                     EquatableArray<LeafPropertyModel> singleLeaf = ImmutableArray
                         .Create(leaf)
                         .AsEquatableArray();
@@ -397,7 +447,7 @@ internal static class FactTypeAnalyzer
 
                 if (isFactKind && member.IsKey)
                 {
-                    string paramName = TypeClassification.ToParameterName(member.Name);
+                    string paramName = AllocateUniqueParameterName(member.Name, usedKeyParamNames);
                     keyBuilder.Add(new KeyMemberModel(
                         MemberName: member.Name,
                         ParamName: paramName,
@@ -422,14 +472,12 @@ internal static class FactTypeAnalyzer
 
         if (!useObjectInitializer && chosenCtor is not null)
         {
-            foreach (IParameterSymbol param in chosenCtor.Parameters)
+            foreach (string argName in ctorArgNames)
             {
-                CollectedMember? matched = collected.FirstOrDefault(
-                    m => ParameterMatches(param, m.Name, m.Type));
-                if (matched is not null && memberByName.TryGetValue(matched.Name, out MemberFlags info))
+                if (memberByName.TryGetValue(argName, out MemberFlags info))
                 {
                     ctorArgs.Add(new CtorArgModel(
-                        MemberName: matched.Name,
+                        MemberName: argName,
                         IsInPlace: info.IsInPlace,
                         IsOptional: info.IsOptional,
                         LeafStartIndex: info.LeafStartIndex));
@@ -501,9 +549,47 @@ internal static class FactTypeAnalyzer
         return new ObjectBuildResult(result, HasError: false);
     }
 
+    private static string AllocateUniqueParameterName(string memberName, HashSet<string> usedNames)
+    {
+        string baseName = TypeClassification.ToParameterName(memberName);
+        if (usedNames.Add(baseName))
+        {
+            return baseName;
+        }
+
+        int suffix = 1;
+        string candidate = $"{baseName}_{suffix}";
+        while (!usedNames.Add(candidate))
+        {
+            suffix++;
+            candidate = $"{baseName}_{suffix}";
+        }
+
+        return candidate;
+    }
+
+    private static bool HasAccessibleParameterlessConstructor(INamedTypeSymbol type)
+    {
+        if (type.IsValueType)
+        {
+            return true;
+        }
+
+        foreach (IMethodSymbol ctor in type.InstanceConstructors)
+        {
+            if (ctor.Parameters.Length == 0 && TypeClassification.IsAccessible(ctor.DeclaredAccessibility))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static IMethodSymbol? SelectBestConstructor(
         INamedTypeSymbol type,
         out List<CollectedMember> collected,
+        out List<string> ctorArgNames,
         out bool useObjectInitializer)
     {
         List<MemberCandidate> properties = GetReadableCandidateProperties(type, includeFields: true);
@@ -518,7 +604,7 @@ internal static class FactTypeAnalyzer
                 continue;
             }
 
-            if (ctor.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
+            if (!TypeClassification.IsAccessible(ctor.DeclaredAccessibility))
             {
                 continue;
             }
@@ -541,8 +627,7 @@ internal static class FactTypeAnalyzer
             bool allMatch = true;
             foreach (IParameterSymbol param in ctor.Parameters)
             {
-                bool found = properties.Any(p => ParameterMatches(param, p.Name, p.Type));
-                if (!found)
+                if (FindMatchingMember(param, properties) is null)
                 {
                     allMatch = false;
                     break;
@@ -557,6 +642,7 @@ internal static class FactTypeAnalyzer
         }
 
         collected = new List<CollectedMember>();
+        ctorArgNames = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         if (bestCtor is not null)
@@ -564,8 +650,13 @@ internal static class FactTypeAnalyzer
             useObjectInitializer = false;
             foreach (IParameterSymbol param in bestCtor.Parameters)
             {
-                MemberCandidate matched = properties.First(p => ParameterMatches(param, p.Name, p.Type));
-                seen.Add(matched.Name);
+                MemberCandidate matched = FindMatchingMember(param, properties)!;
+                ctorArgNames.Add(matched.Name);
+                if (!seen.Add(matched.Name))
+                {
+                    continue;
+                }
+
                 bool isKey = matched.IsKey || TypeClassification.HasAttribute(param, MetadataNames.FactKeyAttribute);
                 bool isOptional = matched.IsOptional || param.NullableAnnotation == NullableAnnotation.Annotated;
                 Location location = param.Locations.FirstOrDefault() ?? matched.Location;
@@ -622,24 +713,42 @@ internal static class FactTypeAnalyzer
         return bestCtor;
     }
 
-    private static bool ParameterMatches(IParameterSymbol param, string memberName, ITypeSymbol memberType)
+    private static MemberCandidate? FindMatchingMember(
+        IParameterSymbol param,
+        List<MemberCandidate> members)
     {
         if (param.RefKind is not (RefKind.None or RefKind.In))
         {
-            return false;
+            return null;
         }
 
-        if (!string.Equals(memberName, param.Name, StringComparison.OrdinalIgnoreCase))
+        // Prefer an exact case-sensitive match first.
+        foreach (MemberCandidate member in members)
         {
-            return false;
+            if (string.Equals(member.Name, param.Name, StringComparison.Ordinal)
+                && SymbolEqualityComparer.Default.Equals(param.Type, member.Type))
+            {
+                return member;
+            }
         }
 
-        if (SymbolEqualityComparer.Default.Equals(param.Type, memberType))
+        // Otherwise allow a unique case-insensitive match.
+        MemberCandidate? match = null;
+        foreach (MemberCandidate member in members)
         {
-            return true;
+            if (string.Equals(member.Name, param.Name, StringComparison.OrdinalIgnoreCase)
+                && SymbolEqualityComparer.Default.Equals(param.Type, member.Type))
+            {
+                if (match is not null)
+                {
+                    return null;
+                }
+
+                match = member;
+            }
         }
 
-        return false;
+        return match;
     }
 
     private static List<MemberCandidate> GetReadableCandidateProperties(INamedTypeSymbol type, bool includeFields)

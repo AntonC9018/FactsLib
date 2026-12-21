@@ -454,6 +454,22 @@ impl FactBatch {
         }
     }
 
+    pub(crate) fn matches_schema(&self, schema: &Schema) -> bool {
+        if self.kinds.len() != schema.kinds().len() {
+            return false;
+        }
+        if !self
+            .partition_key
+            .matches_properties(schema.partition_properties())
+        {
+            return false;
+        }
+        self.kinds
+            .iter()
+            .zip(schema.kinds().iter())
+            .all(|(table, kind)| table.matches_properties(&kind.properties))
+    }
+
     pub(crate) fn kind_matches_properties(&self, kind: KindId, properties: &[Property]) -> bool {
         let Some(index) = usize::try_from(kind.0).ok() else {
             return false;

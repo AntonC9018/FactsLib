@@ -31,7 +31,8 @@ files and records as accessors.
 - `Set` and `EqualTo` take strings and spans directly, so there is no implicit conversion from
   `string`, which would hide a copy. Accessors have no `==` with a value.
 - Conditions written as lambdas use the fact class, so they compare plain values. The engine
-  translates them and copies nothing.
+  translates equality and missing checks and copies nothing; other conditions run in C# on the
+  materialized fact.
 - Fact classes keep `string` and `byte[]`, since the object from `GetValue()` outlives the chunk.
 
 Behaviour: [The C interface](../guide/21-c-interface.md),

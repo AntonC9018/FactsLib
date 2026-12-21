@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use facts_core::{Engine, KindId, PartitionMode};
+use facts_core::{DatabaseError, Engine, KindId, PartitionMode, PropertyRole};
 use facts_sqlite::{OpenMode, SqliteDatabase};
 
 use crate::batch::FactsBatch;
@@ -70,6 +70,26 @@ pub extern "C" fn facts_open(
             )
         }?;
 
+        if !password.is_empty() {
+            return Err(DatabaseError::Failed {
+                code: 0,
+                message: "SQLite encryption passwords are not supported".to_owned(),
+            }
+            .into());
+        }
+        for kind in schema.inner.kinds() {
+            if !kind
+                .properties
+                .iter()
+                .any(|property| property.role == PropertyRole::Key)
+            {
+                return Err(Failure::invalid_declaration(format!(
+                    "kind '{}' must have at least one key property",
+                    kind.name
+                )));
+            }
+        }
+
         if facts_sqlite_init::info()?.is_none() {
             facts_sqlite_init::use_bundled()?;
         }
@@ -83,10 +103,11 @@ pub extern "C" fn facts_open(
         let migrate_flag = u32::from(core_engine.needs_migration());
 
         let handle = Arc::new(EngineHandle {
+            poisoned: AtomicBool::new(false),
             gate: ActiveGate::new(),
             state: Mutex::new(EngineState {
                 open: true,
-                engine: core_engine,
+                engine: Some(core_engine),
                 shuffle_seed,
                 child_partitions: Vec::new(),
                 child_queries: Vec::new(),
@@ -116,64 +137,69 @@ pub extern "C" fn facts_close(
         let handle = lock(&ENGINES)?
             .get(engine.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))?;
-        if !handle.gate.begin_close()? {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
+        guard::call_engine(&handle, || {
+            if !handle.gate.begin_close()? {
+                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
+            }
 
-        let (mut all_partitions, mut all_queries) = {
-            let mut state = lock(&handle.state)?;
-            (
-                std::mem::take(&mut state.child_partitions),
-                std::mem::take(&mut state.child_queries),
-            )
-        };
+            let (mut all_partitions, mut all_queries) = {
+                let mut state = lock(&handle.state)?;
+                (
+                    std::mem::take(&mut state.child_partitions),
+                    std::mem::take(&mut state.child_queries),
+                )
+            };
 
-        for (_, _, query) in &all_queries {
-            let _ = query.gate.begin_close()?;
-        }
-        for (_, partition) in &all_partitions {
-            let _ = partition.gate.begin_close()?;
-        }
-        for (_, _, query) in &all_queries {
-            query.gate.wait_idle()?;
-        }
-        for (_, partition) in &all_partitions {
-            partition.gate.wait_idle()?;
-        }
-        handle.gate.wait_idle()?;
+            for (_, _, query) in &all_queries {
+                let _ = query.gate.begin_close()?;
+            }
+            for (_, partition) in &all_partitions {
+                let _ = partition.gate.begin_close()?;
+            }
+            for (_, _, query) in &all_queries {
+                query.gate.wait_idle()?;
+            }
+            for (_, partition) in &all_partitions {
+                partition.gate.wait_idle()?;
+            }
+            handle.gate.wait_idle()?;
 
-        // Drain any children registered by operations that entered the engine gate before closing.
-        let (extra_partitions, extra_queries) = {
-            let mut state = lock(&handle.state)?;
-            state.open = false;
-            (
-                std::mem::take(&mut state.child_partitions),
-                std::mem::take(&mut state.child_queries),
-            )
-        };
-        for (_, _, query) in &extra_queries {
-            let _ = query.gate.begin_close()?;
-        }
-        for (_, partition) in &extra_partitions {
-            let _ = partition.gate.begin_close()?;
-        }
-        for (_, _, query) in &extra_queries {
-            query.gate.wait_idle()?;
-        }
-        for (_, partition) in &extra_partitions {
-            partition.gate.wait_idle()?;
-        }
-        all_partitions.extend(extra_partitions);
-        all_queries.extend(extra_queries);
+            // Drain any children registered by operations that entered the engine gate before closing,
+            // and take ownership of the SQLite engine so it drops even if a FactsChangeSet stays alive.
+            let (extra_partitions, extra_queries, dropped_engine) = {
+                let mut state = lock(&handle.state)?;
+                state.open = false;
+                (
+                    std::mem::take(&mut state.child_partitions),
+                    std::mem::take(&mut state.child_queries),
+                    state.engine.take(),
+                )
+            };
+            for (_, _, query) in &extra_queries {
+                let _ = query.gate.begin_close()?;
+            }
+            for (_, partition) in &extra_partitions {
+                let _ = partition.gate.begin_close()?;
+            }
+            for (_, _, query) in &extra_queries {
+                query.gate.wait_idle()?;
+            }
+            for (_, partition) in &extra_partitions {
+                partition.gate.wait_idle()?;
+            }
+            all_partitions.extend(extra_partitions);
+            all_queries.extend(extra_queries);
 
-        for (query_id, _, _) in all_queries {
-            let _ = lock(&QUERIES)?.remove(query_id);
-        }
-        for (partition_id, _) in all_partitions {
-            let _ = lock(&PARTITIONS)?.remove(partition_id);
-        }
-        let _ = lock(&ENGINES)?.remove(engine.id);
-        Ok(())
+            for (query_id, _, _) in all_queries {
+                let _ = lock(&QUERIES)?.remove(query_id);
+            }
+            for (partition_id, _) in all_partitions {
+                let _ = lock(&PARTITIONS)?.remove(partition_id);
+            }
+            let _ = lock(&ENGINES)?.remove(engine.id);
+            drop(dropped_engine);
+            Ok(())
+        })
     })
 }
 
@@ -196,13 +222,12 @@ pub extern "C" fn facts_migrate(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let handle = get_engine(engine)?;
-        let _guard = handle.gate.enter("Invalid or closed engine handle")?;
-        let mut state = lock(&handle.state)?;
-        if !state.open {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
-        state.engine.migrate()?;
-        Ok(())
+        guard::call_engine(&handle, || {
+            let _guard = handle.gate.enter("Invalid or closed engine handle")?;
+            let mut state = lock(&handle.state)?;
+            state.engine_mut()?.migrate()?;
+            Ok(())
+        })
     })
 }
 
@@ -229,18 +254,17 @@ pub extern "C" fn facts_kind_id(
         let name =
             unsafe { text_as_str(name, "`name.data` is NULL", "`name` is not valid UTF-8") }?;
         let handle = get_engine(engine)?;
-        let _guard = handle.gate.enter("Invalid or closed engine handle")?;
-        let state = lock(&handle.state)?;
-        if !state.open {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
-        let id = state
-            .engine
-            .schema()
-            .kind_id(name)
-            .ok_or_else(|| Failure::invalid_argument("Unknown kind name"))?;
-        kind_out.write(id.0);
-        Ok(())
+        guard::call_engine(&handle, || {
+            let _guard = handle.gate.enter("Invalid or closed engine handle")?;
+            let state = lock(&handle.state)?;
+            let id = state
+                .engine()?
+                .schema()
+                .kind_id(name)
+                .ok_or_else(|| Failure::invalid_argument("Unknown kind name"))?;
+            kind_out.write(id.0);
+            Ok(())
+        })
     })
 }
 
@@ -269,18 +293,17 @@ pub extern "C" fn facts_property_id(
         let name =
             unsafe { text_as_str(name, "`name.data` is NULL", "`name` is not valid UTF-8") }?;
         let handle = get_engine(engine)?;
-        let _guard = handle.gate.enter("Invalid or closed engine handle")?;
-        let state = lock(&handle.state)?;
-        if !state.open {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
-        let id = state
-            .engine
-            .schema()
-            .property_id(KindId(kind), name)
-            .ok_or_else(|| Failure::invalid_argument("Unknown kind or property name"))?;
-        prop_out.write(id.0);
-        Ok(())
+        guard::call_engine(&handle, || {
+            let _guard = handle.gate.enter("Invalid or closed engine handle")?;
+            let state = lock(&handle.state)?;
+            let id = state
+                .engine()?
+                .schema()
+                .property_id(KindId(kind), name)
+                .ok_or_else(|| Failure::invalid_argument("Unknown kind or property name"))?;
+            prop_out.write(id.0);
+            Ok(())
+        })
     })
 }
 
@@ -408,60 +431,60 @@ pub unsafe extern "C" fn facts_partition_open(
         };
 
         let engine_handle = get_engine(engine)?;
-        let _engine_guard = engine_handle
-            .gate
-            .enter("Invalid or closed engine handle")?;
-        let (partition_id, folder_roots) = {
-            let mut state = lock(&engine_handle.state)?;
-            if !state.open {
-                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-            }
-            let declared_folders = state.engine.schema().input_folders();
-            if folder_texts.len() != declared_folders.len() {
-                return Err(Failure::invalid_argument(
-                    "`folder_count` does not match the schema's input folders",
-                ));
-            }
-            let mut roots = Vec::with_capacity(declared_folders.len());
-            for (folder_name, text) in declared_folders.iter().zip(folder_texts.iter()) {
-                let root = if text.length == 0 {
-                    None
-                } else {
-                    // SAFETY: C callers pass readable `FactsText` entries valid for the call.
-                    let path = unsafe {
-                        text_as_str(
-                            *text,
-                            "`folders[i].data` is NULL",
-                            "`folders[i]` is not valid UTF-8",
-                        )
-                    }?;
-                    Some(path.to_owned())
-                };
-                roots.push((folder_name.clone(), root));
-            }
-            let id = state.engine.open_partition(&key.inner, partition_mode)?;
-            (id, roots)
-        };
+        guard::call_engine(&engine_handle, || {
+            let _engine_guard = engine_handle
+                .gate
+                .enter("Invalid or closed engine handle")?;
+            let (partition_id, folder_roots) = {
+                let mut state = lock(&engine_handle.state)?;
+                let core_engine = state.engine_mut()?;
+                let declared_folders = core_engine.schema().input_folders();
+                if folder_texts.len() != declared_folders.len() {
+                    return Err(Failure::invalid_argument(
+                        "`folder_count` does not match the schema's input folders",
+                    ));
+                }
+                let mut roots = Vec::with_capacity(declared_folders.len());
+                for (folder_name, text) in declared_folders.iter().zip(folder_texts.iter()) {
+                    let root = if text.length == 0 {
+                        None
+                    } else {
+                        // SAFETY: C callers pass readable `FactsText` entries valid for the call.
+                        let path = unsafe {
+                            text_as_str(
+                                *text,
+                                "`folders[i].data` is NULL",
+                                "`folders[i]` is not valid UTF-8",
+                            )
+                        }?;
+                        Some(path.to_owned())
+                    };
+                    roots.push((folder_name.clone(), root));
+                }
+                let id = core_engine.open_partition(&key.inner, partition_mode)?;
+                (id, roots)
+            };
 
-        let handle = Arc::new(PartitionHandle {
-            engine: Arc::clone(&engine_handle),
-            partition_id,
-            folder_roots,
-            gate: ActiveGate::new(),
-        });
-        let handle_ref = Arc::clone(&handle);
-        let id = lock(&PARTITIONS)?.insert(handle)?;
-        {
-            let mut state = lock(&engine_handle.state)?;
-            if !state.open {
-                drop(state);
-                let _ = lock(&PARTITIONS)?.remove(id);
-                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
+            let handle = Arc::new(PartitionHandle {
+                engine: Arc::clone(&engine_handle),
+                partition_id,
+                folder_roots,
+                gate: ActiveGate::new(),
+            });
+            let handle_ref = Arc::clone(&handle);
+            let id = lock(&PARTITIONS)?.insert(handle)?;
+            {
+                let mut state = lock(&engine_handle.state)?;
+                if !state.open {
+                    drop(state);
+                    let _ = lock(&PARTITIONS)?.remove(id);
+                    return Err(Failure::invalid_handle("Invalid or closed engine handle"));
+                }
+                state.child_partitions.push((id, handle_ref));
             }
-            state.child_partitions.push((id, handle_ref));
-        }
-        partition_out.write(FactsPartition { id });
-        Ok(())
+            partition_out.write(FactsPartition { id });
+            Ok(())
+        })
     })
 }
 
@@ -482,56 +505,66 @@ pub extern "C" fn facts_partition_close(
         let handle = lock(&PARTITIONS)?
             .get(partition.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed partition handle"))?;
-        if handle.engine.gate.is_closing()? {
-            return Err(Failure::invalid_handle(
-                "Invalid or closed partition handle",
-            ));
-        }
-        if !handle.gate.begin_close()? {
-            return Err(Failure::invalid_handle(
-                "Invalid or closed partition handle",
-            ));
-        }
+        guard::call_engine(&handle.engine, || {
+            if handle.engine.gate.is_closing()? {
+                return Err(Failure::invalid_handle(
+                    "Invalid or closed partition handle",
+                ));
+            }
+            if !handle.gate.begin_close()? {
+                return Err(Failure::invalid_handle(
+                    "Invalid or closed partition handle",
+                ));
+            }
 
-        let removed_queries = drain_partition_queries(&handle.engine, partition.id)?;
-        close_queries(&removed_queries)?;
-        handle.gate.wait_idle()?;
+            let matching_queries = clone_partition_queries(&handle.engine, partition.id)?;
+            close_queries(&matching_queries)?;
+            remove_partition_queries(&handle.engine, &matching_queries)?;
+            handle.gate.wait_idle()?;
 
-        // Remove the partition from its engine and drain any query opened before closing began.
-        let straggler_queries = {
-            let mut state = lock(&handle.engine.state)?;
-            state.child_partitions.retain(|&(id, _)| id != partition.id);
-            drain_partition_queries_locked(&mut state, partition.id)
-        };
-        close_queries(&straggler_queries)?;
-        let _ = lock(&PARTITIONS)?.remove(partition.id);
-        Ok(())
+            // Remove the partition from its engine and drain any query opened before closing began.
+            let straggler_queries = clone_partition_queries(&handle.engine, partition.id)?;
+            close_queries(&straggler_queries)?;
+            {
+                let mut state = lock(&handle.engine.state)?;
+                state.child_partitions.retain(|&(id, _)| id != partition.id);
+                retain_out_queries(&mut state, &straggler_queries);
+            }
+            let _ = lock(&PARTITIONS)?.remove(partition.id);
+            Ok(())
+        })
     })
 }
 
-fn drain_partition_queries(
+fn clone_partition_queries(
     engine: &EngineHandle,
     partition_id: u64,
 ) -> Result<Vec<(u64, Arc<crate::handles::QueryHandle>)>, Failure> {
-    let mut state = lock(&engine.state)?;
-    Ok(drain_partition_queries_locked(&mut state, partition_id))
+    let state = lock(&engine.state)?;
+    Ok(state
+        .child_queries
+        .iter()
+        .filter(|(_, part_id, _)| *part_id == partition_id)
+        .map(|(query_id, _, query_handle)| (*query_id, Arc::clone(query_handle)))
+        .collect())
 }
 
-fn drain_partition_queries_locked(
-    state: &mut EngineState,
-    partition_id: u64,
-) -> Vec<(u64, Arc<crate::handles::QueryHandle>)> {
-    let mut removed = Vec::new();
-    let mut remaining = Vec::with_capacity(state.child_queries.len());
-    for (query_id, part_id, query_handle) in state.child_queries.drain(..) {
-        if part_id == partition_id {
-            removed.push((query_id, query_handle));
-        } else {
-            remaining.push((query_id, part_id, query_handle));
-        }
+fn remove_partition_queries(
+    engine: &EngineHandle,
+    closed: &[(u64, Arc<crate::handles::QueryHandle>)],
+) -> Result<(), Failure> {
+    if closed.is_empty() {
+        return Ok(());
     }
-    state.child_queries = remaining;
-    removed
+    let mut state = lock(&engine.state)?;
+    retain_out_queries(&mut state, closed);
+    Ok(())
+}
+
+fn retain_out_queries(state: &mut EngineState, closed: &[(u64, Arc<crate::handles::QueryHandle>)]) {
+    state
+        .child_queries
+        .retain(|&(id, _, _)| !closed.iter().any(|&(closed_id, _)| closed_id == id));
 }
 
 fn close_queries(queries: &[(u64, Arc<crate::handles::QueryHandle>)]) -> Result<(), Failure> {

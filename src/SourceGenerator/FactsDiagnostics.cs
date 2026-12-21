@@ -76,4 +76,20 @@ internal static class FactsDiagnostics
         category: DiagnosticIds.Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidFactKind = new(
+        id: DiagnosticIds.InvalidFactKind,
+        title: "Invalid FactKind type",
+        messageFormat: "Fact kind '{0}' is invalid: {1}",
+        category: DiagnosticIds.Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor NoAccessibleConstructor = new(
+        id: DiagnosticIds.NoAccessibleConstructor,
+        title: "No accessible constructor",
+        messageFormat: "Type '{0}' must have an accessible matching constructor or an accessible parameterless constructor",
+        category: DiagnosticIds.Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
 }

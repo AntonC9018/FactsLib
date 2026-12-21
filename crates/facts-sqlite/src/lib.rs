@@ -15,9 +15,7 @@ use facts_core::{
     VersionContent,
 };
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params, params_from_iter,
-};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params, params_from_iter};
 
 use crate::encoding::{
     OwnedField, VersionField, VersionMeta, compile_filter, decode_key_blob, encode_key_blob,
@@ -147,16 +145,16 @@ impl Database for SqliteDatabase {
     fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError> {
         let schema = self.require_schema()?;
         let key_blob = encode_partition_key(schema, key)?;
-        let id: Option<i64> = self
+        let mut stmt = self
             .conn
-            .query_row(
-                "SELECT partition_id FROM _facts_partitions WHERE key_blob = ?1",
-                params![key_blob],
-                |row| row.get(0),
-            )
-            .optional()
+            .prepare("SELECT partition_id FROM facts_partitions WHERE key_blob = ?1")
             .map_err(map_sqlite_error)?;
-        Ok(id.map(PartitionId))
+        let mut rows = stmt.query(params![key_blob]).map_err(map_sqlite_error)?;
+        let Some(row) = rows.next().map_err(map_sqlite_error)? else {
+            return Ok(None);
+        };
+        let id = read_i64(row, &mut 0, "partition_id")?;
+        Ok(Some(PartitionId(id)))
     }
 
     fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError> {
@@ -164,7 +162,7 @@ impl Database for SqliteDatabase {
         let key_blob = encode_partition_key(schema, key)?;
         self.conn
             .execute(
-                "INSERT INTO _facts_partitions (partition_id, key_blob) VALUES (?1, ?2)",
+                "INSERT INTO facts_partitions (partition_id, key_blob) VALUES (?1, ?2)",
                 params![id.0, key_blob],
             )
             .map_err(map_sqlite_error)?;
@@ -172,17 +170,18 @@ impl Database for SqliteDatabase {
     }
 
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {
-        let current: i64 = self
-            .conn
-            .query_row(
-                "SELECT int_value FROM _facts_meta WHERE key = 'next_id'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(map_sqlite_error)?
-            .flatten()
-            .ok_or_else(|| damaged("missing or invalid next_id in _facts_meta".to_owned()))?;
+        let current = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT int_value FROM facts_meta WHERE key = 'next_id'")
+                .map_err(map_sqlite_error)?;
+            let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
+            let row = rows
+                .next()
+                .map_err(map_sqlite_error)?
+                .ok_or_else(|| damaged("missing next_id in facts_meta".to_owned()))?;
+            read_i64(row, &mut 0, "next_id")?
+        };
         if current < 1 {
             return Err(damaged(format!("next_id must be >= 1, found {current}")));
         }
@@ -192,7 +191,7 @@ impl Database for SqliteDatabase {
         if count > 0 {
             self.conn
                 .execute(
-                    "UPDATE _facts_meta SET int_value = ?1 WHERE key = 'next_id'",
+                    "UPDATE facts_meta SET int_value = ?1 WHERE key = 'next_id'",
                     params![next],
                 )
                 .map_err(map_sqlite_error)?;
@@ -291,27 +290,29 @@ impl Database for SqliteDatabase {
             .map_err(map_sqlite_error)?;
 
         for entry in versions {
-            let (retracted, fields) = match entry.content {
-                VersionContent::Values(batch_row) => {
-                    let key_blob = encode_key_from_row(&kind_schema.properties, batch_row, true)?;
-                    insert_fact
-                        .execute(params![entry.fact.0, partition.0, key_blob])
-                        .map_err(map_sqlite_error)?;
-                    (false, extract_row_fields(kind_schema, batch_row)?)
-                }
-                VersionContent::Retraction => (true, Vec::new()),
-            };
-
             let meta = VersionMeta {
                 version_id: entry.version.0,
                 fact_id: entry.fact.0,
                 partition_id: partition.0,
-                retracted,
+                retracted: matches!(entry.content, VersionContent::Retraction),
                 note: entry.note,
                 recorded_at: entry.recorded_at.0,
             };
+            let (new_fact_key, fields) = match entry.content {
+                VersionContent::Values(batch_row) => {
+                    let fields = extract_row_fields(kind_schema, batch_row)?;
+                    let key_blob = encode_key_from_row(&kind_schema.properties, batch_row, true)?;
+                    (Some(key_blob), fields)
+                }
+                VersionContent::Retraction => (None, Vec::new()),
+            };
             let sql_params = build_version_params(kind_schema, meta, &fields, param_count)?;
 
+            if let Some(key_blob) = new_fact_key {
+                insert_fact
+                    .execute(params![entry.fact.0, partition.0, key_blob])
+                    .map_err(map_sqlite_error)?;
+            }
             insert_version
                 .execute(params_from_iter(sql_params))
                 .map_err(map_sqlite_error)?;
@@ -347,7 +348,7 @@ impl Database for SqliteDatabase {
 
         let mut sql_params = vec![SqlValue::Integer(partition.0)];
         let mut sql = format!(
-            "SELECT f.fact_id, f.partition_id, v.version_id, v.fact_id, v.partition_id,
+            "SELECT f.fact_id, f.partition_id, f.key_blob, v.version_id, v.fact_id, v.partition_id,
                     v.retracted, v.note, v.recorded_at, v.integrity{prop_cols}
              FROM {facts_table} f
              LEFT JOIN {versions_table} v ON v.version_id = f.current_version_id
@@ -362,9 +363,7 @@ impl Database for SqliteDatabase {
                 }
             })?;
         }
-        sql.push_str(
-            " AND f.current_version_id IS NOT NULL AND (v.version_id IS NULL OR (v.retracted = 0",
-        );
+        sql.push_str(" AND (v.version_id IS NULL OR (v.retracted IS NOT 1");
         if let Some(filter_expr) = filter {
             sql.push_str(" AND (");
             compile_filter(kind_schema, filter_expr, &mut sql, &mut sql_params)?;
@@ -405,27 +404,30 @@ impl Database for SqliteDatabase {
                 next_after = last_fact_id;
                 break;
             }
-            let f_fact_id = read_i64(row, &mut 0, "f.fact_id")?;
-            let f_partition_id = read_i64(row, &mut 1, "f.partition_id")?;
+            let mut col: usize = 0;
+            let f_fact_id = read_i64(row, &mut col, "f.fact_id")?;
+            let f_partition_id = read_i64(row, &mut col, "f.partition_id")?;
             if f_partition_id != partition.0 {
                 return Err(damaged(format!(
                     "fact {f_fact_id} belongs to partition {f_partition_id}, expected {}",
                     partition.0
                 )));
             }
-            let version_id_opt = read_opt_i64(row, &mut 2, "v.version_id")?;
+            let key_blob = read_blob(row, &mut col, "f.key_blob")?;
+            let version_id_opt = read_opt_i64(row, &mut col, "v.version_id")?;
             if version_id_opt.is_none() {
                 return Err(damaged(format!(
                     "fact {f_fact_id} is missing its current version row"
                 )));
             }
-            let (fact_id, fields) = read_and_verify_version(row, 2, partition, kind_schema, true)?;
+            let (fact_id, fields) = read_and_verify_version(row, 3, partition, kind_schema, true)?;
             if f_fact_id != fact_id.0 {
                 return Err(damaged(format!(
                     "fact {f_fact_id} points to version belonging to fact {}",
                     fact_id.0
                 )));
             }
+            verify_key_blob(f_fact_id, &key_blob, kind_schema, &fields)?;
             facts.add(RowKind::Kind(kind));
             for (prop_index, field) in fields.iter().enumerate() {
                 let prop_id = property_id_from_index(prop_index)?;
@@ -593,13 +595,7 @@ fn read_stored_fact(
     let content = match fields_opt {
         None => StoredContent::Retracted,
         Some(fields) => {
-            let version_key = extract_key_fingerprints(kind, &fields)?;
-            let encoded_version_key = encode_key_blob(&version_key)?;
-            if encoded_version_key != key_blob {
-                return Err(damaged(format!(
-                    "fact {fact_id_raw} key_blob does not match current version key properties"
-                )));
-            }
+            verify_key_blob(fact_id_raw, &key_blob, kind, &fields)?;
             let mut stored_values: Vec<Option<StoredValue>> = Vec::with_capacity(fields.len());
             for field in &fields {
                 stored_values.push(field.to_stored_value()?);
@@ -613,6 +609,22 @@ fn read_stored_fact(
         key: stored_key,
         content,
     })
+}
+
+fn verify_key_blob(
+    fact_id_raw: i64,
+    key_blob: &[u8],
+    kind: &Kind,
+    fields: &[OwnedField],
+) -> Result<(), DatabaseError> {
+    let version_key = extract_key_fingerprints(kind, fields)?;
+    let encoded_version_key = encode_key_blob(&version_key)?;
+    if encoded_version_key != key_blob {
+        return Err(damaged(format!(
+            "fact {fact_id_raw} key_blob does not match current version key properties"
+        )));
+    }
+    Ok(())
 }
 
 fn read_and_verify_version(
@@ -704,7 +716,7 @@ fn read_and_verify_version_inner(
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
-    if cancelled.load(Ordering::Relaxed) {
+    if cancelled.load(Ordering::Acquire) {
         return Err(DatabaseError::Cancelled);
     }
     Ok(())
@@ -720,6 +732,14 @@ pub(crate) fn map_sqlite_error(err: rusqlite::Error) -> DatabaseError {
         }
         if ffi_err.code == ErrorCode::OperationInterrupted {
             return DatabaseError::Cancelled;
+        }
+        if matches!(
+            ffi_err.code,
+            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
+        ) {
+            return DatabaseError::Damaged {
+                what: msg.unwrap_or_else(|| ffi_err.to_string()),
+            };
         }
         return DatabaseError::Failed {
             code: ffi_err.extended_code.get(),

@@ -74,27 +74,27 @@ pub extern "C" fn facts_filter_create(
     guard::call(error, || {
         let filter_out = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let engine = get_engine(engine)?;
-        let _guard = engine.gate.enter("Invalid or closed engine handle")?;
-        let schema = {
-            let state = lock(&engine.state)?;
-            if !state.open {
-                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-            }
-            let kind_index = usize::try_from(kind)
-                .ok()
-                .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
-            if kind_index >= state.engine.schema().kinds().len() {
-                return Err(Failure::invalid_argument("`kind` is out of range"));
-            }
-            state.engine.schema().clone()
-        };
-        let created = Box::new(FactsFilter {
-            schema,
-            kind: KindId(kind),
-            stack: Vec::new(),
-        });
-        *filter_out = Box::into_raw(created);
-        Ok(())
+        guard::call_engine(&engine, || {
+            let _guard = engine.gate.enter("Invalid or closed engine handle")?;
+            let schema = {
+                let state = lock(&engine.state)?;
+                let core_engine = state.engine()?;
+                let kind_index = usize::try_from(kind)
+                    .ok()
+                    .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
+                if kind_index >= core_engine.schema().kinds().len() {
+                    return Err(Failure::invalid_argument("`kind` is out of range"));
+                }
+                core_engine.schema().clone()
+            };
+            let created = Box::new(FactsFilter {
+                schema,
+                kind: KindId(kind),
+                stack: Vec::new(),
+            });
+            *filter_out = Box::into_raw(created);
+            Ok(())
+        })
     })
 }
 
@@ -411,78 +411,78 @@ pub extern "C" fn facts_query_current(
         let query_out = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
         let partition_handle_id = partition.id;
         let partition = get_partition(partition)?;
-        let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
-        let _engine_guard = partition
-            .engine
-            .gate
-            .enter("Invalid or closed partition handle")?;
-        let kind_id = KindId(kind);
+        guard::call_engine(&partition.engine, || {
+            let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
+            let _engine_guard = partition
+                .engine
+                .gate
+                .enter("Invalid or closed partition handle")?;
+            let kind_id = KindId(kind);
 
-        let cloned_filter = {
-            let state = lock(&partition.engine.state)?;
-            if !state.open {
-                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-            }
-            if state.engine.needs_migration() {
-                return Err(Failure::new(
-                    FactsErrorCode::FactsErrorNeedsMigration,
-                    "The database needs migration",
-                ));
-            }
-            let kind_index = usize::try_from(kind)
-                .ok()
-                .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
-            if kind_index >= state.engine.schema().kinds().len() {
-                return Err(Failure::invalid_argument("`kind` is out of range"));
-            }
-            if let Some(f) = filter {
-                if f.kind != kind_id {
-                    return Err(Failure::invalid_argument(
-                        "Filter was created for a different kind",
+            let cloned_filter = {
+                let state = lock(&partition.engine.state)?;
+                let core_engine = state.engine()?;
+                if core_engine.needs_migration() {
+                    return Err(Failure::new(
+                        FactsErrorCode::FactsErrorNeedsMigration,
+                        "The database needs migration",
                     ));
                 }
-                if f.schema != *state.engine.schema() {
-                    return Err(Failure::invalid_argument(
-                        "Filter schema does not match engine schema",
-                    ));
+                let kind_index = usize::try_from(kind)
+                    .ok()
+                    .ok_or_else(|| Failure::invalid_argument("`kind` is out of range"))?;
+                if kind_index >= core_engine.schema().kinds().len() {
+                    return Err(Failure::invalid_argument("`kind` is out of range"));
                 }
-                if f.stack.len() != 1 {
-                    return Err(Failure::invalid_argument(
-                        "Filter must contain exactly one combined expression",
-                    ));
+                if let Some(f) = filter {
+                    if f.kind != kind_id {
+                        return Err(Failure::invalid_argument(
+                            "Filter was created for a different kind",
+                        ));
+                    }
+                    if f.schema != *core_engine.schema() {
+                        return Err(Failure::invalid_argument(
+                            "Filter schema does not match engine schema",
+                        ));
+                    }
+                    if f.stack.len() != 1 {
+                        return Err(Failure::invalid_argument(
+                            "Filter must contain exactly one combined expression",
+                        ));
+                    }
+                    f.stack.first().map(clone_filter)
+                } else {
+                    None
                 }
-                f.stack.first().map(clone_filter)
-            } else {
-                None
-            }
-        };
+            };
 
-        let engine = Arc::clone(&partition.engine);
-        let handle = Arc::new(QueryHandle {
-            partition: Arc::clone(&partition),
-            kind: kind_id,
-            filter: cloned_filter,
-            gate: ActiveGate::new(),
-            state: Mutex::new(QueryState {
-                next_after: None,
-                done: false,
-            }),
-        });
-        let handle_ref = Arc::clone(&handle);
-        let id = lock(&QUERIES)?.insert(handle)?;
-        {
-            let mut state = lock(&engine.state)?;
-            if !state.open {
-                drop(state);
-                let _ = lock(&QUERIES)?.remove(id);
-                return Err(Failure::invalid_handle("Invalid or closed handle"));
+            let engine = Arc::clone(&partition.engine);
+            let handle = Arc::new(QueryHandle {
+                partition: Arc::clone(&partition),
+                kind: kind_id,
+                filter: cloned_filter,
+                gate: ActiveGate::new(),
+                state: Mutex::new(QueryState {
+                    next_after: None,
+                    done: false,
+                }),
+            });
+            let handle_ref = Arc::clone(&handle);
+            let id = lock(&QUERIES)?.insert(handle)?;
+            {
+                let mut state = lock(&engine.state)?;
+                if !state.open {
+                    drop(state);
+                    let _ = lock(&QUERIES)?.remove(id);
+                    return Err(Failure::invalid_handle("Invalid or closed handle"));
+                }
+                state
+                    .child_queries
+                    .push((id, partition_handle_id, handle_ref));
             }
-            state
-                .child_queries
-                .push((id, partition_handle_id, handle_ref));
-        }
-        query_out.write(FactsQuery { id });
-        Ok(())
+            query_out.write(FactsQuery { id });
+            Ok(())
+        })
     })
 }
 
@@ -519,68 +519,69 @@ pub extern "C" fn facts_query_next(
             ));
         }
         let handle = get_query(query)?;
-        let _query_guard = handle.gate.enter("Invalid or closed query handle")?;
-        let _partition_guard = handle
-            .partition
-            .gate
-            .enter("Invalid or closed query handle")?;
-        let _engine_guard = handle
-            .partition
-            .engine
-            .gate
-            .enter("Invalid or closed query handle")?;
-        let cancel_flag = get_cancel_flag(cancel)?;
-        let default_cancel = AtomicBool::new(false);
-        let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
-
-        let mut query_state = lock(&handle.state)?;
-        if query_state.done {
-            *data_out = std::ptr::null_mut();
-            return Ok(());
-        }
-
-        let (page, kind_schema) = {
-            let mut engine_state = lock(&handle.partition.engine.state)?;
-            if !engine_state.open {
-                return Err(Failure::invalid_handle("Invalid or closed query handle"));
-            }
-            let kind_index = usize::try_from(handle.kind.0)
-                .map_err(|err| Failure::internal(format!("kind id overflow: {err}")))?;
-            let kind_schema = engine_state
+        guard::call_engine(&handle.partition.engine, || {
+            let _query_guard = handle.gate.enter("Invalid or closed query handle")?;
+            let _partition_guard = handle
+                .partition
+                .gate
+                .enter("Invalid or closed query handle")?;
+            let _engine_guard = handle
+                .partition
                 .engine
-                .schema()
-                .kinds()
-                .get(kind_index)
-                .cloned()
-                .ok_or_else(|| Failure::internal("query kind missing from schema".to_owned()))?;
-            let page = engine_state.engine.current_page(
-                handle.partition.partition_id,
-                handle.kind,
-                handle.filter.as_ref(),
-                query_state.next_after,
-                max_rows,
-                flag,
-            )?;
-            (page, kind_schema)
-        };
+                .gate
+                .enter("Invalid or closed query handle")?;
+            let cancel_flag = get_cancel_flag(cancel)?;
+            let default_cancel = AtomicBool::new(false);
+            let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
 
-        if page.facts.is_empty() && page.next_after.is_none() {
-            query_state.done = true;
-            *data_out = std::ptr::null_mut();
-            return Ok(());
-        }
+            let mut query_state = lock(&handle.state)?;
+            if query_state.done {
+                *data_out = std::ptr::null_mut();
+                return Ok(());
+            }
 
-        query_state.next_after = page.next_after;
-        if page.next_after.is_none() {
-            query_state.done = true;
-        }
-        let wrapped = Box::new(FactsData::from_page(
-            page.facts,
-            kind_schema,
-            &handle.partition,
-        ));
-        *data_out = Box::into_raw(wrapped);
-        Ok(())
+            let (page, kind_schema) = {
+                let mut engine_state = lock(&handle.partition.engine.state)?;
+                let core_engine = engine_state.engine_mut()?;
+                let kind_index = usize::try_from(handle.kind.0)
+                    .map_err(|err| Failure::internal(format!("kind id overflow: {err}")))?;
+                let kind_schema = core_engine
+                    .schema()
+                    .kinds()
+                    .get(kind_index)
+                    .cloned()
+                    .ok_or_else(|| {
+                        Failure::internal("query kind missing from schema".to_owned())
+                    })?;
+                let page = core_engine.current_page(
+                    handle.partition.partition_id,
+                    handle.kind,
+                    handle.filter.as_ref(),
+                    query_state.next_after,
+                    max_rows,
+                    flag,
+                )?;
+                (page, kind_schema)
+            };
+
+            if page.facts.is_empty() && page.next_after.is_none() {
+                query_state.done = true;
+                *data_out = std::ptr::null_mut();
+                return Ok(());
+            }
+
+            query_state.next_after = page.next_after;
+            if page.next_after.is_none() {
+                query_state.done = true;
+            }
+            let wrapped = Box::new(FactsData::from_page(
+                page.facts,
+                kind_schema,
+                &handle.partition,
+            ));
+            *data_out = Box::into_raw(wrapped);
+            Ok(())
+        })
     })
 }
 
@@ -601,19 +602,21 @@ pub extern "C" fn facts_query_close(
         let handle = lock(&QUERIES)?
             .get(query.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
-        if handle.partition.gate.is_closing()? || handle.partition.engine.gate.is_closing()? {
-            return Err(Failure::invalid_handle("Invalid or closed query handle"));
-        }
-        if !handle.gate.begin_close()? {
-            return Err(Failure::invalid_handle("Invalid or closed query handle"));
-        }
-        handle.gate.wait_idle()?;
-        let _ = lock(&QUERIES)?.remove(query.id);
-        {
-            let mut state = lock(&handle.partition.engine.state)?;
-            state.child_queries.retain(|&(id, _, _)| id != query.id);
-        }
-        Ok(())
+        guard::call_engine(&handle.partition.engine, || {
+            if handle.partition.gate.is_closing()? || handle.partition.engine.gate.is_closing()? {
+                return Err(Failure::invalid_handle("Invalid or closed query handle"));
+            }
+            if !handle.gate.begin_close()? {
+                return Err(Failure::invalid_handle("Invalid or closed query handle"));
+            }
+            handle.gate.wait_idle()?;
+            let _ = lock(&QUERIES)?.remove(query.id);
+            {
+                let mut state = lock(&handle.partition.engine.state)?;
+                state.child_queries.retain(|&(id, _, _)| id != query.id);
+            }
+            Ok(())
+        })
     })
 }
 

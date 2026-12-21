@@ -1764,3 +1764,285 @@ fn partition_close_waits_for_active_call_and_rejects_new_save() {
     assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
     free_schema(schema_ptr);
 }
+
+#[test]
+fn close_releases_engine_even_with_live_change_set() {
+    let dir = temp_dir("close-live-cs");
+    let db_path = dir.join("facts.db").to_string_lossy().into_owned();
+    let (schema_ptr, ids) = build_full_schema();
+    let mut err = MaybeUninit::uninit();
+
+    let (engine, _) = open_engine(
+        &db_path,
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let folders = [empty_txt(), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "live",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+    let cs_ptr = prepare_unsaved_change_set(engine, partition, &ids);
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+
+    // Another engine can immediately open and write the database file.
+    let (reopened, needs_migrate) = open_engine(
+        &db_path,
+        FactsOpenMode::FactsOpenExisting,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(needs_migrate, 0);
+    let p2 = open_partition(
+        reopened,
+        "live",
+        &folders,
+        FactsPartitionMode::FactsPartitionOpen,
+    );
+    let reopened_cs_ptr = prepare_unsaved_change_set(reopened, p2, &ids);
+    let mut counts = MaybeUninit::uninit();
+    assert_eq!(
+        facts_change_set_save(
+            Some(as_mut(reopened_cs_ptr)),
+            NO_CANCEL,
+            Some(&mut counts),
+            Some(&mut err)
+        ),
+        FactsErrorCode::FactsOk
+    );
+    free_change_set(reopened_cs_ptr);
+    assert_eq!(
+        facts_close(reopened, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+
+    // Freeing the old change set after its engine was closed succeeds cleanly.
+    free_change_set(cs_ptr);
+    free_schema(schema_ptr);
+    remove_dir_quietly(&dir);
+}
+
+#[test]
+fn open_validates_password_and_schema_before_creating_file() {
+    let dir = temp_dir("open-prevalidate");
+    let pw_path = dir.join("pw.db");
+    let pw_str = pw_path.to_string_lossy().into_owned();
+    let (schema_ptr, _) = build_full_schema();
+    let mut err = MaybeUninit::uninit();
+    let mut engine = MaybeUninit::uninit();
+    let mut needs_migrate = MaybeUninit::uninit();
+    let pw_code = facts_open(
+        txt(&pw_str),
+        txt("secret"),
+        open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+        500,
+        0,
+        Some(as_ref(schema_ptr)),
+        Some(&mut engine),
+        Some(&mut needs_migrate),
+        Some(&mut err),
+    );
+    assert_eq!(pw_code, FactsErrorCode::FactsErrorDatabase);
+    assert!(!pw_path.exists());
+    free_schema(schema_ptr);
+
+    // Schema with a keyless kind must fail before creating the DB file.
+    let bad_path = dir.join("bad_schema.db");
+    let bad_str = bad_path.to_string_lossy().into_owned();
+    let mut bad_schema_ptr: *mut FactsSchema = null_mut();
+    assert_eq!(
+        facts_schema_create(Some(&mut bad_schema_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let mut k = MaybeUninit::uninit();
+    assert_eq!(
+        facts_schema_add_kind(
+            Some(as_mut(bad_schema_ptr)),
+            txt("keyless"),
+            Some(&mut k),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    let bad_code = facts_open(
+        txt(&bad_str),
+        empty_txt(),
+        open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+        500,
+        0,
+        Some(as_ref(bad_schema_ptr)),
+        Some(&mut engine),
+        Some(&mut needs_migrate),
+        Some(&mut err),
+    );
+    assert_eq!(bad_code, FactsErrorCode::FactsErrorInvalidDeclaration);
+    assert!(!bad_path.exists());
+    free_schema(bad_schema_ptr);
+    remove_dir_quietly(&dir);
+}
+
+#[test]
+fn input_file_and_batch_set_file_validation() {
+    let dir = temp_dir("file-validation");
+    let docs_dir = dir.join("docs");
+    let sub_dir = docs_dir.join("sub");
+    assert!(fs::create_dir_all(&sub_dir).is_ok());
+    let outside_file = dir.join("outside.txt");
+    assert!(fs::write(&outside_file, b"secret").is_ok());
+    let docs_str = docs_dir.to_string_lossy().into_owned();
+
+    #[cfg(unix)]
+    {
+        let link_path = docs_dir.join("escape.txt");
+        assert!(std::os::unix::fs::symlink(&outside_file, link_path).is_ok());
+    }
+
+    let (schema_ptr, ids) = build_full_schema();
+    let mut err = MaybeUninit::uninit();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let folders = [txt(&docs_str), empty_txt()];
+    let partition = open_partition(
+        engine,
+        "val",
+        &folders,
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+
+    // NUL byte in relative path is rejected.
+    assert_eq!(
+        call_input_file_err(partition, "docs", "a\0b.txt", NO_CANCEL).0,
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    // Directory passed to facts_input_file is rejected.
+    assert_eq!(
+        call_input_file_err(partition, "docs", "sub", NO_CANCEL).0,
+        FactsErrorCode::FactsErrorInputFile
+    );
+    // Symlink escaping root is rejected.
+    #[cfg(unix)]
+    assert_eq!(
+        call_input_file_err(partition, "docs", "escape.txt", NO_CANCEL).0,
+        FactsErrorCode::FactsErrorInputFile
+    );
+
+    verify_batch_set_file_validation(engine, &ids);
+
+    assert_eq!(
+        facts_partition_close(partition, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+    remove_dir_quietly(&dir);
+}
+
+fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
+    let mut err = MaybeUninit::uninit();
+    let mut batch_ptr: *mut FactsBatch = null_mut();
+    assert_eq!(
+        facts_batch_create(engine, Some(&mut batch_ptr), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let batch = as_mut(batch_ptr);
+    assert_eq!(
+        facts_batch_add(Some(batch), ids.kind),
+        FactsErrorCode::FactsOk
+    );
+    let good_meta = FactsFile {
+        size: 10,
+        modified_at: FactsTimestamp { ticks: 1 },
+        hash: hash_str("x"),
+    };
+    let neg_meta = FactsFile {
+        size: -1,
+        modified_at: FactsTimestamp { ticks: 1 },
+        hash: hash_str("x"),
+    };
+    assert_eq!(
+        facts_batch_set_file(
+            Some(batch),
+            ids.p_file,
+            txt("docs"),
+            txt("ok.txt"),
+            Some(&neg_meta),
+        ),
+        FactsErrorCode::FactsErrorInvalidValue
+    );
+    assert_eq!(
+        facts_batch_set_file(
+            Some(batch),
+            ids.p_file,
+            txt("docs"),
+            txt("../bad.txt"),
+            Some(&good_meta),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    assert_eq!(
+        facts_batch_set_file(
+            Some(batch),
+            ids.p_file,
+            txt("docs"),
+            txt("bad\0.txt"),
+            Some(&good_meta),
+        ),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    assert_eq!(
+        facts_batch_set_file(
+            Some(batch),
+            ids.p_file,
+            txt("undeclared"),
+            txt("ok.txt"),
+            Some(&good_meta),
+        ),
+        FactsErrorCode::FactsErrorInvalidValue
+    );
+    free_batch(batch_ptr);
+}
+
+#[test]
+fn engine_panic_poisons_handle() {
+    let (schema_ptr, _) = build_full_schema();
+    let mut err = MaybeUninit::uninit();
+    let (engine, _) = open_engine(
+        ":memory:",
+        FactsOpenMode::FactsOpenOrCreate,
+        as_ref(schema_ptr),
+    );
+    let handle = crate::handles::get_engine(engine);
+    assert!(handle.is_ok());
+    let Ok(handle) = handle else {
+        return;
+    };
+    let panicked = crate::guard::catch(|| {
+        crate::guard::call_engine(&handle, || -> Result<(), crate::error::Failure> {
+            panic!("boom");
+        })
+    });
+    assert!(panicked.is_err());
+
+    // Subsequent operations must fail with FACTS_ERROR_INTERNAL.
+    assert_eq!(
+        facts_migrate(engine, Some(&mut err)),
+        FactsErrorCode::FactsErrorInternal
+    );
+    assert_eq!(
+        facts_close(engine, Some(&mut err)),
+        FactsErrorCode::FactsErrorInternal
+    );
+    free_schema(schema_ptr);
+}

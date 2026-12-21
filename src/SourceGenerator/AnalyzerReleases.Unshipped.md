@@ -14,3 +14,5 @@ FL0006 | FactsLib | Error | FactsUsageAnalyzer
 FL0007 | FactsLib | Error | FactsUsageAnalyzer
 FL0008 | FactsLib | Error | FactsUsageAnalyzer
 FL0009 | FactsLib | Error | FactsUsageAnalyzer
+FL0010 | FactsLib | Error | FactsUsageAnalyzer
+FL0011 | FactsLib | Error | FactsUsageAnalyzer

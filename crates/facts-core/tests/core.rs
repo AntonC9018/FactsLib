@@ -987,6 +987,10 @@ fn changeset_validation_errors() -> TestResult {
     other_batch.set(PropertyId(0), Value::Integer(1))?;
     assert!(changes.record(&other_batch, "bad").is_err());
 
+    let empty_other = FactBatch::new(&other_schema);
+    assert!(changes.record(&empty_other, "empty-bad").is_err());
+    assert!(changes.retract(&empty_other, "empty-bad").is_err());
+
     let (mut engine, pid, _) = open_migrated_engine(&schema, Fault::None)?;
     let other_changes = ChangeSet::new(&other_schema);
     assert!(matches!(
@@ -1104,7 +1108,13 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
     let mut c1 = ChangeSet::new(&schema);
     c1.record(&seed, "seed")?;
     let _ = engine.save(pid, &c1, Timestamp(10), &cancelled)?;
-    let d2_fact_id = read_trace(&trace)?.versions.get(1).map(|(_, _, v)| v.fact);
+    let trace_after_seed = read_trace(&trace)?;
+    let d1_v = trace_after_seed.versions.first().map(|(_, _, v)| v);
+    let d2_v = trace_after_seed.versions.get(1).map(|(_, _, v)| v);
+    assert!(d1_v.is_some_and(|v| v.fact.0 == v.version.0));
+    assert!(d2_v.is_some_and(|v| v.fact.0 == v.version.0));
+    let d2_fact_id = d2_v.map(|v| v.fact);
+    let d2_first_version = d2_v.map(|v| v.version);
 
     // Retract d2 (present) and d3 (absent).
     let mut retract_keys = FactBatch::new(&schema);
@@ -1162,7 +1172,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
     assert_eq!(last_version.map(|v| v.note.as_str()), Some("back"));
     assert_eq!(last_version.map(|v| v.recorded_at), Some(Timestamp(40)));
     assert_eq!(last_version.map(|v| v.retracted), Some(false));
-    assert!(last_version.is_some_and(|v| v.version.0 > 0));
+    assert!(last_version.is_some_and(|v| Some(v.version.0) > d2_first_version.map(|f| f.0)));
 
     // Record then retract new key cancels out to unchanged.
     let mut temp_row = FactBatch::new(&schema);
@@ -1324,5 +1334,366 @@ fn error_display_messages_are_non_empty() -> TestResult {
     for err in engine_errs {
         assert_ne!(err.to_string(), "");
     }
+    Ok(())
+}
+
+struct SharedMockDb(Arc<Mutex<MockDb>>);
+
+impl SharedMockDb {
+    fn with_db<R>(
+        &self,
+        f: impl FnOnce(&mut MockDb) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        let mut guard = self.0.lock().map_err(|err| DatabaseError::Damaged {
+            what: format!("mock db lock poisoned: {err}"),
+        })?;
+        f(&mut guard)
+    }
+}
+
+impl Database for SharedMockDb {
+    fn begin(&mut self) -> Result<(), DatabaseError> {
+        self.with_db(MockDb::begin)
+    }
+
+    fn commit(&mut self) -> Result<(), DatabaseError> {
+        self.with_db(MockDb::commit)
+    }
+
+    fn roll_back(&mut self) -> Result<(), DatabaseError> {
+        self.with_db(MockDb::roll_back)
+    }
+
+    fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError> {
+        self.with_db(MockDb::read_schema)
+    }
+
+    fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError> {
+        self.with_db(|db| db.create_tables(schema))
+    }
+
+    fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError> {
+        self.with_db(|db| db.find_partition(key))
+    }
+
+    fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError> {
+        self.with_db(|db| db.insert_partition(id, key))
+    }
+
+    fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {
+        self.with_db(|db| db.take_ids(count))
+    }
+
+    fn facts_by_key(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        keys: &[BatchRow<'_>],
+    ) -> Result<Vec<Option<StoredFact>>, DatabaseError> {
+        self.with_db(|db| db.facts_by_key(partition, kind, keys))
+    }
+
+    fn facts_of_kind(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+    ) -> Result<Vec<StoredFact>, DatabaseError> {
+        self.with_db(|db| db.facts_of_kind(partition, kind))
+    }
+
+    fn insert_versions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        versions: &[NewVersion<'_>],
+    ) -> Result<(), DatabaseError> {
+        self.with_db(|db| db.insert_versions(partition, kind, versions))
+    }
+
+    fn current_page(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        filter: Option<&Filter>,
+        _after: Option<FactId>,
+        _max_rows: u32,
+        _cancelled: &AtomicBool,
+    ) -> Result<Page, DatabaseError> {
+        if let Some(Filter::Equals(prop_id, _)) = filter {
+            assert_eq!(*prop_id, PropertyId(1), "filter must use saved property id");
+        }
+        self.with_db(|db| {
+            let Some(schema) = db.schema.as_ref() else {
+                return Err(DatabaseError::Damaged {
+                    what: "missing schema".to_owned(),
+                });
+            };
+            let mut batch = FactBatch::new(schema);
+            let kind_schema = schema.kinds().get(usize::try_from(kind.0).unwrap_or(0));
+            for ((p, k, _), fact) in &db.facts {
+                if *p != partition || *k != kind {
+                    continue;
+                }
+                if let StoredContent::Present(values) = &fact.content
+                    && let Some(ks) = kind_schema
+                {
+                    batch.add(RowKind::Kind(kind));
+                    for (idx, (prop, val)) in ks.properties.iter().zip(values.iter()).enumerate() {
+                        if let Some(StoredValue::Fingerprint(fp_val)) = val {
+                            let pid = u32::try_from(idx).map_or(PropertyId(0), PropertyId);
+                            let decoded = match prop.property_type {
+                                PropertyType::Integer => {
+                                    let b: [u8; 8] = fp_val.as_bytes().try_into().unwrap_or([0; 8]);
+                                    Value::Integer(i64::from_le_bytes(b))
+                                }
+                                PropertyType::Text => {
+                                    let s = std::str::from_utf8(fp_val.as_bytes()).unwrap_or("");
+                                    Value::Text(s)
+                                }
+                                PropertyType::Timestamp
+                                | PropertyType::Boolean
+                                | PropertyType::Bytes
+                                | PropertyType::File => Value::Missing,
+                            };
+                            batch
+                                .set(pid, decoded)
+                                .map_err(|err| DatabaseError::Damaged {
+                                    what: err.to_string(),
+                                })?;
+                        }
+                    }
+                }
+            }
+            Ok(Page {
+                facts: batch,
+                next_after: None,
+            })
+        })
+    }
+}
+
+struct ReorderSchemaIds {
+    schema: Schema,
+    p_env: PropertyId,
+    p_year: PropertyId,
+    k_doc: KindId,
+    d_k1: PropertyId,
+    d_k2: PropertyId,
+    d_title: PropertyId,
+    k_note: KindId,
+    n_id: PropertyId,
+}
+
+fn build_reorder_pair() -> Result<(ReorderSchemaIds, ReorderSchemaIds), Box<dyn Error>> {
+    let mut orig = Schema::default();
+    orig.add_input_folder("alpha")?;
+    orig.add_input_folder("beta")?;
+    let p_env = orig.add_partition_property(prop(
+        "env",
+        PropertyType::Text,
+        Keep::Value,
+        PropertyRole::Key,
+    ))?;
+    let p_year = orig.add_partition_property(prop(
+        "year",
+        PropertyType::Integer,
+        Keep::Value,
+        PropertyRole::Key,
+    ))?;
+    let k_note = orig.add_kind("note")?;
+    let n_id = orig.add_property(
+        k_note,
+        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+    let k_doc = orig.add_kind("doc")?;
+    let d_k1 = orig.add_property(
+        k_doc,
+        prop("k1", PropertyType::Text, Keep::Value, PropertyRole::Key),
+    )?;
+    let d_title = orig.add_property(
+        k_doc,
+        prop(
+            "title",
+            PropertyType::Text,
+            Keep::Value,
+            PropertyRole::Required,
+        ),
+    )?;
+    let d_k2 = orig.add_property(
+        k_doc,
+        prop("k2", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+
+    let mut reordered = Schema::default();
+    reordered.add_input_folder("beta")?;
+    reordered.add_input_folder("alpha")?;
+    let rp_year = reordered.add_partition_property(prop(
+        "year",
+        PropertyType::Integer,
+        Keep::Value,
+        PropertyRole::Key,
+    ))?;
+    let rp_env = reordered.add_partition_property(prop(
+        "env",
+        PropertyType::Text,
+        Keep::Value,
+        PropertyRole::Key,
+    ))?;
+    let rk_doc = reordered.add_kind("doc")?;
+    let rd_title = reordered.add_property(
+        rk_doc,
+        prop(
+            "title",
+            PropertyType::Text,
+            Keep::Value,
+            PropertyRole::Required,
+        ),
+    )?;
+    let rd_k2 = reordered.add_property(
+        rk_doc,
+        prop("k2", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+    let rd_k1 = reordered.add_property(
+        rk_doc,
+        prop("k1", PropertyType::Text, Keep::Value, PropertyRole::Key),
+    )?;
+    let rk_note = reordered.add_kind("note")?;
+    let rn_id = reordered.add_property(
+        rk_note,
+        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+
+    Ok((
+        ReorderSchemaIds {
+            schema: orig,
+            p_env,
+            p_year,
+            k_doc,
+            d_k1,
+            d_k2,
+            d_title,
+            k_note,
+            n_id,
+        },
+        ReorderSchemaIds {
+            schema: reordered,
+            p_env: rp_env,
+            p_year: rp_year,
+            k_doc: rk_doc,
+            d_k1: rd_k1,
+            d_k2: rd_k2,
+            d_title: rd_title,
+            k_note: rk_note,
+            n_id: rn_id,
+        },
+    ))
+}
+
+fn doc_batch(
+    ids: &ReorderSchemaIds,
+    k1: &str,
+    k2: i64,
+    title: Option<&str>,
+) -> Result<FactBatch, Box<dyn Error>> {
+    let mut batch = FactBatch::new(&ids.schema);
+    batch.add(RowKind::Kind(ids.k_doc));
+    batch.set(ids.d_k1, Value::Text(k1))?;
+    batch.set(ids.d_k2, Value::Integer(k2))?;
+    if let Some(t) = title {
+        batch.set(ids.d_title, Value::Text(t))?;
+    }
+    Ok(batch)
+}
+
+#[test]
+fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> TestResult {
+    let (orig, reordered) = build_reorder_pair()?;
+    let cancelled = AtomicBool::new(false);
+    let shared = Arc::new(Mutex::new(MockDb::new().0));
+
+    let pid = {
+        let mut engine1 = Engine::open(SharedMockDb(Arc::clone(&shared)), orig.schema.clone())?;
+        engine1.migrate()?;
+        let mut pk1 = FactBatch::new(&orig.schema);
+        pk1.add(RowKind::PartitionKey);
+        pk1.set(orig.p_env, Value::Text("prod"))?;
+        pk1.set(orig.p_year, Value::Integer(2026))?;
+        let pid1 = engine1.open_partition(&pk1, PartitionMode::Create)?;
+        let mut seed = doc_batch(&orig, "a", 10, Some("v1"))?;
+        seed.add(RowKind::Kind(orig.k_note));
+        seed.set(orig.n_id, Value::Integer(7))?;
+        let mut cs = ChangeSet::new(&orig.schema);
+        cs.record(&seed, "seed")?;
+        engine1.save(pid1, &cs, Timestamp(1), &cancelled)?;
+        pid1
+    };
+
+    let mut engine2 = Engine::open(SharedMockDb(Arc::clone(&shared)), reordered.schema.clone())?;
+    assert!(!engine2.needs_migration());
+    let mut rpk = FactBatch::new(&reordered.schema);
+    rpk.add(RowKind::PartitionKey);
+    rpk.set(reordered.p_year, Value::Integer(2026))?;
+    rpk.set(reordered.p_env, Value::Text("prod"))?;
+    let pid2 = engine2.open_partition(&rpk, PartitionMode::Open)?;
+    assert_eq!(pid2, pid);
+
+    let filter = Filter::Equals(reordered.d_title, Some(fp(Value::Text("v1"))?));
+    let page = engine2.current_page(pid2, reordered.k_doc, Some(&filter), None, 10, &cancelled)?;
+    assert_eq!(page.facts.len(), 1);
+    assert_eq!(page.facts.get(0, reordered.d_k1), Some(Value::Text("a")));
+    assert_eq!(page.facts.get(0, reordered.d_k2), Some(Value::Integer(10)));
+    assert_eq!(
+        page.facts.get(0, reordered.d_title),
+        Some(Value::Text("v1"))
+    );
+
+    let mut rcs_same = ChangeSet::new(&reordered.schema);
+    rcs_same.record(&doc_batch(&reordered, "a", 10, Some("v1"))?, "same")?;
+    assert_eq!(
+        engine2
+            .save(pid2, &rcs_same, Timestamp(2), &cancelled)?
+            .unchanged,
+        1
+    );
+
+    let mut rcs_upd = ChangeSet::new(&reordered.schema);
+    rcs_upd.record(&doc_batch(&reordered, "a", 10, Some("v2"))?, "update")?;
+    assert_eq!(
+        engine2
+            .save(pid2, &rcs_upd, Timestamp(3), &cancelled)?
+            .changed,
+        1
+    );
+
+    let mut rcs_ret = ChangeSet::new(&reordered.schema);
+    rcs_ret.retract(&doc_batch(&reordered, "a", 10, None)?, "drop")?;
+    assert_eq!(
+        engine2
+            .save(pid2, &rcs_ret, Timestamp(4), &cancelled)?
+            .retracted,
+        1
+    );
+
+    let mut rcs_scan = ChangeSet::new(&reordered.schema);
+    rcs_scan.rescan(
+        reordered.k_doc,
+        &doc_batch(&reordered, "b", 20, Some("v3"))?,
+        "scan",
+    )?;
+    assert_eq!(
+        engine2
+            .save(pid2, &rcs_scan, Timestamp(5), &cancelled)?
+            .added,
+        1
+    );
+
+    let after = engine2.current_page(pid2, reordered.k_doc, None, None, 10, &cancelled)?;
+    assert_eq!(after.facts.len(), 1);
+    assert_eq!(after.facts.get(0, reordered.d_k1), Some(Value::Text("b")));
+    assert_eq!(after.facts.get(0, reordered.d_k2), Some(Value::Integer(20)));
+    assert_eq!(
+        after.facts.get(0, reordered.d_title),
+        Some(Value::Text("v3"))
+    );
     Ok(())
 }

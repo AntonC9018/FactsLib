@@ -1,10 +1,12 @@
 //! SQLite metadata tables, per-kind tables/views, and schema persistence.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use facts_core::{DatabaseError, Keep, Kind, KindId, Property, PropertyRole, PropertyType, Schema};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
+use crate::encoding::{read_i64, read_opt_i64, read_text};
 use crate::map_sqlite_error;
 
 const FORMAT_VERSION: i64 = 1;
@@ -12,48 +14,145 @@ const SCHEMA_VERSION: i64 = 1;
 const DECLARATION_VERSION: i64 = 1;
 
 const META_TABLE_NAMES: [&str; 6] = [
-    "_facts_meta",
-    "_facts_input_folders",
-    "_facts_partition_properties",
-    "_facts_kinds",
-    "_facts_properties",
-    "_facts_partitions",
+    "facts_meta",
+    "facts_input_folders",
+    "facts_partition_properties",
+    "facts_kinds",
+    "facts_properties",
+    "facts_partitions",
+];
+
+type ColumnSpec<'a> = (&'a str, &'a str, i64);
+
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<'static>]); 6] = [
+    (
+        "facts_meta",
+        &[
+            ("key", "TEXT", 1),
+            ("int_value", "INTEGER", 0),
+            ("text_value", "TEXT", 0),
+        ],
+    ),
+    (
+        "facts_input_folders",
+        &[("position", "INTEGER", 1), ("name", "TEXT", 0)],
+    ),
+    (
+        "facts_partition_properties",
+        &[
+            ("position", "INTEGER", 1),
+            ("name", "TEXT", 0),
+            ("prop_type", "INTEGER", 0),
+            ("keep", "INTEGER", 0),
+            ("role", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_kinds",
+        &[
+            ("position", "INTEGER", 1),
+            ("name", "TEXT", 0),
+            ("table_name", "TEXT", 0),
+            ("declaration_version", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_properties",
+        &[
+            ("kind_position", "INTEGER", 1),
+            ("position", "INTEGER", 2),
+            ("name", "TEXT", 0),
+            ("prop_type", "INTEGER", 0),
+            ("keep", "INTEGER", 0),
+            ("role", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_partitions",
+        &[("partition_id", "INTEGER", 1), ("key_blob", "BLOB", 0)],
+    ),
+];
+
+const FACTS_TABLE_COLUMNS: [ColumnSpec<'static>; 4] = [
+    ("fact_id", "INTEGER", 1),
+    ("partition_id", "INTEGER", 0),
+    ("key_blob", "BLOB", 0),
+    ("current_version_id", "INTEGER", 0),
+];
+
+const VERSION_META_COLUMNS: [ColumnSpec<'static>; 7] = [
+    ("version_id", "INTEGER", 1),
+    ("fact_id", "INTEGER", 0),
+    ("partition_id", "INTEGER", 0),
+    ("retracted", "INTEGER", 0),
+    ("note", "TEXT", 0),
+    ("recorded_at", "INTEGER", 0),
+    ("integrity", "BLOB", 0),
 ];
 
 pub(crate) fn kind_facts_table(kind_position: usize) -> String {
-    format!("fact_k{kind_position}_facts")
+    format!("facts_k{kind_position}_facts")
 }
 
 pub(crate) fn kind_versions_table(kind_position: usize) -> String {
-    format!("fact_k{kind_position}_versions")
+    format!("facts_k{kind_position}_versions")
 }
 
 pub(crate) fn kind_current_view(kind_position: usize) -> String {
-    format!("fact_k{kind_position}_current")
+    format!("facts_k{kind_position}_current")
 }
 
 pub(crate) fn kind_table_prefix(kind_position: usize) -> String {
-    format!("fact_k{kind_position}")
+    format!("facts_k{kind_position}")
+}
+
+fn kind_facts_part_key_index(kind_position: usize) -> String {
+    format!("facts_idx_k{kind_position}_facts_part_key")
+}
+
+fn kind_facts_current_ver_index(kind_position: usize) -> String {
+    format!("facts_idx_k{kind_position}_facts_current_ver")
+}
+
+fn kind_versions_fact_index(kind_position: usize) -> String {
+    format!("facts_idx_k{kind_position}_versions_fact")
 }
 
 pub(crate) fn property_column_names(
     prop_index: usize,
     property: &Property,
 ) -> Result<Vec<String>, DatabaseError> {
+    Ok(property_column_specs(prop_index, property)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
+fn property_column_specs(
+    prop_index: usize,
+    property: &Property,
+) -> Result<Vec<(String, &'static str)>, DatabaseError> {
     match (property.property_type, property.keep) {
-        (PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean, Keep::Value)
-        | (PropertyType::Text | PropertyType::Bytes, Keep::Hash | Keep::Fingerprint) => {
-            Ok(vec![format!("p{prop_index}")])
+        (PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean, Keep::Value) => {
+            Ok(vec![(format!("p{prop_index}"), "INTEGER")])
         }
-        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => {
-            Ok(vec![format!("p{prop_index}"), format!("p{prop_index}_fp")])
+        (PropertyType::Text, Keep::Value) => Ok(vec![
+            (format!("p{prop_index}"), "TEXT"),
+            (format!("p{prop_index}_fp"), "BLOB"),
+        ]),
+        (PropertyType::Bytes, Keep::Value) => Ok(vec![
+            (format!("p{prop_index}"), "BLOB"),
+            (format!("p{prop_index}_fp"), "BLOB"),
+        ]),
+        (PropertyType::Text | PropertyType::Bytes, Keep::Hash | Keep::Fingerprint) => {
+            Ok(vec![(format!("p{prop_index}"), "BLOB")])
         }
         (PropertyType::File, Keep::Value) => Ok(vec![
-            format!("p{prop_index}_folder"),
-            format!("p{prop_index}_path"),
-            format!("p{prop_index}_size"),
-            format!("p{prop_index}_mtime"),
-            format!("p{prop_index}_hash"),
+            (format!("p{prop_index}_folder"), "TEXT"),
+            (format!("p{prop_index}_path"), "TEXT"),
+            (format!("p{prop_index}_size"), "INTEGER"),
+            (format!("p{prop_index}_mtime"), "INTEGER"),
+            (format!("p{prop_index}_hash"), "BLOB"),
         ]),
         (
             PropertyType::Integer
@@ -76,29 +175,29 @@ pub(crate) fn create_tables(conn: &Connection, schema: &Schema) -> Result<(), Da
 
 fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
     conn.execute_batch(
-        "CREATE TABLE _facts_meta (
+        "CREATE TABLE facts_meta (
              key TEXT PRIMARY KEY,
              int_value INTEGER,
              text_value TEXT
          );
-         CREATE TABLE _facts_input_folders (
+         CREATE TABLE facts_input_folders (
              position INTEGER PRIMARY KEY,
              name TEXT NOT NULL UNIQUE
          );
-         CREATE TABLE _facts_partition_properties (
+         CREATE TABLE facts_partition_properties (
              position INTEGER PRIMARY KEY,
              name TEXT NOT NULL UNIQUE,
              prop_type INTEGER NOT NULL,
              keep INTEGER NOT NULL,
              role INTEGER NOT NULL
          );
-         CREATE TABLE _facts_kinds (
+         CREATE TABLE facts_kinds (
              position INTEGER PRIMARY KEY,
              name TEXT NOT NULL UNIQUE,
              table_name TEXT NOT NULL UNIQUE,
              declaration_version INTEGER NOT NULL
          );
-         CREATE TABLE _facts_properties (
+         CREATE TABLE facts_properties (
              kind_position INTEGER NOT NULL,
              position INTEGER NOT NULL,
              name TEXT NOT NULL,
@@ -108,7 +207,7 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              PRIMARY KEY (kind_position, position),
              UNIQUE (kind_position, name)
          );
-         CREATE TABLE _facts_partitions (
+         CREATE TABLE facts_partitions (
              partition_id INTEGER PRIMARY KEY,
              key_blob BLOB NOT NULL UNIQUE
          );",
@@ -116,17 +215,17 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
     .map_err(map_sqlite_error)?;
 
     conn.execute(
-        "INSERT INTO _facts_meta (key, int_value, text_value) VALUES (?1, ?2, NULL)",
+        "INSERT INTO facts_meta (key, int_value, text_value) VALUES (?1, ?2, NULL)",
         params!["format_version", FORMAT_VERSION],
     )
     .map_err(map_sqlite_error)?;
     conn.execute(
-        "INSERT INTO _facts_meta (key, int_value, text_value) VALUES (?1, ?2, NULL)",
+        "INSERT INTO facts_meta (key, int_value, text_value) VALUES (?1, ?2, NULL)",
         params!["next_id", 1_i64],
     )
     .map_err(map_sqlite_error)?;
     conn.execute(
-        "INSERT INTO _facts_meta (key, int_value, text_value) VALUES (?1, ?2, NULL)",
+        "INSERT INTO facts_meta (key, int_value, text_value) VALUES (?1, ?2, NULL)",
         params!["schema_version", SCHEMA_VERSION],
     )
     .map_err(map_sqlite_error)?;
@@ -137,7 +236,7 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
     for (pos, name) in schema.input_folders().iter().enumerate() {
         let pos_i64 = usize_to_i64(pos, "input folder position")?;
         conn.execute(
-            "INSERT INTO _facts_input_folders (position, name) VALUES (?1, ?2)",
+            "INSERT INTO facts_input_folders (position, name) VALUES (?1, ?2)",
             params![pos_i64, name],
         )
         .map_err(map_sqlite_error)?;
@@ -146,7 +245,7 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
     for (pos, prop) in schema.partition_properties().iter().enumerate() {
         let pos_i64 = usize_to_i64(pos, "partition property position")?;
         conn.execute(
-            "INSERT INTO _facts_partition_properties (position, name, prop_type, keep, role)
+            "INSERT INTO facts_partition_properties (position, name, prop_type, keep, role)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 pos_i64,
@@ -163,7 +262,7 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
         let kind_pos_i64 = usize_to_i64(kind_pos, "kind position")?;
         let table_prefix = kind_table_prefix(kind_pos);
         conn.execute(
-            "INSERT INTO _facts_kinds (position, name, table_name, declaration_version)
+            "INSERT INTO facts_kinds (position, name, table_name, declaration_version)
              VALUES (?1, ?2, ?3, ?4)",
             params![kind_pos_i64, kind.name, table_prefix, DECLARATION_VERSION],
         )
@@ -172,7 +271,7 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
         for (prop_pos, prop) in kind.properties.iter().enumerate() {
             let prop_pos_i64 = usize_to_i64(prop_pos, "property position")?;
             conn.execute(
-                "INSERT INTO _facts_properties
+                "INSERT INTO facts_properties
                  (kind_position, position, name, prop_type, keep, role)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
@@ -195,101 +294,81 @@ fn create_kind_tables(
     kind_pos: usize,
     kind: &Kind,
 ) -> Result<(), DatabaseError> {
-    let prefix = kind_table_prefix(kind_pos);
     let facts_table = kind_facts_table(kind_pos);
     let versions_table = kind_versions_table(kind_pos);
     let current_view = kind_current_view(kind_pos);
+    let idx_part_key = kind_facts_part_key_index(kind_pos);
+    let idx_current_ver = kind_facts_current_ver_index(kind_pos);
+    let idx_versions_fact = kind_versions_fact_index(kind_pos);
 
     let mut prop_defs = String::new();
     for (prop_index, property) in kind.properties.iter().enumerate() {
-        prop_defs.push_str(",\n");
-        append_property_sql_def(prop_index, property, &mut prop_defs)?;
+        for (col_name, sql_type) in property_column_specs(prop_index, property)? {
+            write!(prop_defs, ",\n{col_name} {sql_type}").map_err(|err| DatabaseError::Failed {
+                code: 0,
+                message: format!("failed to build SQL definition: {err}"),
+            })?;
+        }
     }
 
     let sql = format!(
         "CREATE TABLE {facts_table} (
              fact_id INTEGER PRIMARY KEY,
-             partition_id INTEGER NOT NULL REFERENCES _facts_partitions(partition_id),
+             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id),
              key_blob BLOB NOT NULL,
-             current_version_id INTEGER,
-             UNIQUE (partition_id, key_blob)
+             current_version_id INTEGER
          );
-         CREATE INDEX idx_{facts_table}_part_id ON {facts_table}(partition_id, fact_id);
+         CREATE UNIQUE INDEX {idx_part_key} ON {facts_table}(partition_id, key_blob);
+         CREATE INDEX {idx_current_ver} ON {facts_table}(current_version_id);
          CREATE TABLE {versions_table} (
              version_id INTEGER PRIMARY KEY,
              fact_id INTEGER NOT NULL REFERENCES {facts_table}(fact_id),
-             partition_id INTEGER NOT NULL REFERENCES _facts_partitions(partition_id),
+             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id),
              retracted INTEGER NOT NULL,
              note TEXT NOT NULL,
              recorded_at INTEGER NOT NULL,
              integrity BLOB NOT NULL{prop_defs}
          );
-         CREATE INDEX idx_{versions_table}_fact ON {versions_table}(fact_id);
+         CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
          CREATE VIEW {current_view} AS
              SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
              FROM {facts_table} f
              JOIN {versions_table} v ON v.version_id = f.current_version_id
-             WHERE v.retracted = 0;
-         -- prefix: {prefix}"
+             WHERE v.retracted = 0;"
     );
 
     conn.execute_batch(&sql).map_err(map_sqlite_error)
 }
 
-fn append_property_sql_def(
-    prop_index: usize,
-    property: &Property,
-    out: &mut String,
-) -> Result<(), DatabaseError> {
-    let write_res = match (property.property_type, property.keep) {
-        (PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean, Keep::Value) => {
-            write!(out, "p{prop_index} INTEGER")
-        }
-        (PropertyType::Text, Keep::Value) => {
-            write!(out, "p{prop_index} TEXT, p{prop_index}_fp BLOB")
-        }
-        (PropertyType::Bytes, Keep::Value) => {
-            write!(out, "p{prop_index} BLOB, p{prop_index}_fp BLOB")
-        }
-        (PropertyType::Text | PropertyType::Bytes, Keep::Hash | Keep::Fingerprint) => {
-            write!(out, "p{prop_index} BLOB")
-        }
-        (PropertyType::File, Keep::Value) => write!(
-            out,
-            "p{prop_index}_folder TEXT, p{prop_index}_path TEXT, p{prop_index}_size INTEGER, \
-             p{prop_index}_mtime INTEGER, p{prop_index}_hash BLOB"
-        ),
-        (
-            PropertyType::Integer
-            | PropertyType::Timestamp
-            | PropertyType::Boolean
-            | PropertyType::File,
-            Keep::Fingerprint | Keep::Hash,
-        ) => return Err(invalid_property_combo(property)),
-    };
-    write_res.map_err(|err| DatabaseError::Failed {
-        code: 0,
-        message: format!("failed to build SQL definition: {err}"),
-    })
-}
-
 pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseError> {
-    let meta_tables = list_meta_tables(conn)?;
-    let has_meta = meta_tables.iter().any(|name| name == "_facts_meta");
+    let facts_objects = list_facts_objects(conn)?;
+    let has_meta = facts_objects
+        .iter()
+        .any(|(obj_type, name)| obj_type == "table" && name == "facts_meta");
     if !has_meta {
-        if meta_tables.is_empty() {
+        if facts_objects.is_empty() {
             return Ok(None);
         }
+        let names: Vec<&str> = facts_objects
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect();
         return Err(damaged(format!(
-            "missing _facts_meta table while stray metadata tables exist: {}",
-            meta_tables.join(", ")
+            "missing facts_meta table while stray facts_* objects exist: {}",
+            names.join(", ")
         )));
     }
 
     for expected in META_TABLE_NAMES {
-        if !meta_tables.iter().any(|name| name == expected) {
+        if !facts_objects
+            .iter()
+            .any(|(obj_type, name)| obj_type == "table" && name == expected)
+        {
             return Err(damaged(format!("missing metadata table '{expected}'")));
         }
+    }
+    for (table, expected_cols) in META_TABLE_SPECS {
+        verify_table_columns(conn, table, expected_cols)?;
     }
 
     let format_version = read_meta_i64(conn, "format_version")?;
@@ -317,153 +396,251 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     load_partition_properties(conn, &mut schema)?;
     let kind_ids = load_kinds(conn, &mut schema)?;
     load_properties(conn, &mut schema, &kind_ids)?;
-    verify_kind_structure(conn, schema.kinds())?;
+    verify_structure(conn, &facts_objects, schema.kinds())?;
 
     Ok(Some(schema))
 }
 
 fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>, DatabaseError> {
     let mut stmt = conn
-        .prepare("SELECT int_value FROM _facts_meta WHERE key = ?1")
+        .prepare("SELECT int_value FROM facts_meta WHERE key = ?1")
         .map_err(map_sqlite_error)?;
     let mut rows = stmt.query(params![key]).map_err(map_sqlite_error)?;
     let Some(row) = rows.next().map_err(map_sqlite_error)? else {
         return Ok(None);
     };
-    crate::encoding::read_opt_i64(row, &mut 0, key)
+    read_opt_i64(row, &mut 0, key)
 }
 
-fn verify_kind_structure(conn: &Connection, kinds: &[Kind]) -> Result<(), DatabaseError> {
-    const FACTS_COLUMNS: [&str; 4] = ["fact_id", "partition_id", "key_blob", "current_version_id"];
-    const VERSION_META_COLUMNS: [&str; 7] = [
-        "version_id",
-        "fact_id",
-        "partition_id",
-        "retracted",
-        "note",
-        "recorded_at",
-        "integrity",
-    ];
+fn verify_structure(
+    conn: &Connection,
+    facts_objects: &[(String, String)],
+    kinds: &[Kind],
+) -> Result<(), DatabaseError> {
+    let mut expected_objects: HashSet<(&str, String)> = HashSet::new();
+    for table in META_TABLE_NAMES {
+        expected_objects.insert(("table", table.to_owned()));
+    }
 
     for (kind_pos, kind) in kinds.iter().enumerate() {
         let facts_table = kind_facts_table(kind_pos);
         let versions_table = kind_versions_table(kind_pos);
         let current_view = kind_current_view(kind_pos);
+        let idx_part_key = kind_facts_part_key_index(kind_pos);
+        let idx_current_ver = kind_facts_current_ver_index(kind_pos);
+        let idx_versions_fact = kind_versions_fact_index(kind_pos);
 
         for (obj_type, name) in [
-            ("table", facts_table.as_str()),
-            ("table", versions_table.as_str()),
-            ("view", current_view.as_str()),
+            ("table", &facts_table),
+            ("table", &versions_table),
+            ("view", &current_view),
+            ("index", &idx_part_key),
+            ("index", &idx_current_ver),
+            ("index", &idx_versions_fact),
         ] {
-            let exists: Option<i64> = conn
-                .query_row(
-                    "SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2",
-                    params![obj_type, name],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(map_sqlite_error)?;
-            if exists.is_none() {
+            if !facts_objects
+                .iter()
+                .any(|(actual_type, actual_name)| actual_type == obj_type && actual_name == name)
+            {
                 return Err(damaged(format!("missing {obj_type} '{name}'")));
             }
+            expected_objects.insert((obj_type, name.clone()));
         }
 
-        let facts_cols = list_pragma_names(conn, &format!("PRAGMA table_info({facts_table})"))?;
-        require_names(&facts_cols, &FACTS_COLUMNS, "column", &facts_table)?;
+        verify_table_columns(conn, &facts_table, &FACTS_TABLE_COLUMNS)?;
 
-        let mut expected_version_cols: Vec<String> = VERSION_META_COLUMNS
+        let mut expected_version_owned: Vec<(String, &'static str, i64)> = VERSION_META_COLUMNS
             .iter()
-            .map(|&col| col.to_owned())
+            .map(|&(name, sql_type, pk)| (name.to_owned(), sql_type, pk))
             .collect();
         for (prop_index, property) in kind.properties.iter().enumerate() {
-            expected_version_cols.extend(property_column_names(prop_index, property)?);
+            for (col_name, sql_type) in property_column_specs(prop_index, property)? {
+                expected_version_owned.push((col_name, sql_type, 0));
+            }
         }
-        let expected_version_refs: Vec<&str> =
-            expected_version_cols.iter().map(String::as_str).collect();
-        let versions_cols =
-            list_pragma_names(conn, &format!("PRAGMA table_info({versions_table})"))?;
-        require_names(
-            &versions_cols,
-            &expected_version_refs,
-            "column",
-            &versions_table,
+        let expected_version_refs: Vec<ColumnSpec<'_>> = expected_version_owned
+            .iter()
+            .map(|(name, sql_type, pk)| (name.as_str(), *sql_type, *pk))
+            .collect();
+        verify_table_columns(conn, &versions_table, &expected_version_refs)?;
+
+        let mut expected_view_owned: Vec<(String, &'static str, i64)> = vec![
+            ("_partition_id".to_owned(), "INTEGER", 0),
+            ("_fact_id".to_owned(), "INTEGER", 0),
+        ];
+        for (name, sql_type, _) in &expected_version_owned {
+            expected_view_owned.push((name.clone(), *sql_type, 0));
+        }
+        let expected_view_refs: Vec<ColumnSpec<'_>> = expected_view_owned
+            .iter()
+            .map(|(name, sql_type, pk)| (name.as_str(), *sql_type, *pk))
+            .collect();
+        verify_table_columns(conn, &current_view, &expected_view_refs)?;
+
+        verify_index(
+            conn,
+            &facts_table,
+            &idx_part_key,
+            true,
+            &["partition_id", "key_blob"],
         )?;
-
-        let facts_index = format!("idx_{facts_table}_part_id");
-        let facts_indexes = list_pragma_names(conn, &format!("PRAGMA index_list({facts_table})"))?;
-        require_names(&facts_indexes, &[&facts_index], "index", &facts_table)?;
-
-        let versions_index = format!("idx_{versions_table}_fact");
-        let versions_indexes =
-            list_pragma_names(conn, &format!("PRAGMA index_list({versions_table})"))?;
-        require_names(
-            &versions_indexes,
-            &[&versions_index],
-            "index",
+        verify_index(
+            conn,
+            &facts_table,
+            &idx_current_ver,
+            false,
+            &["current_version_id"],
+        )?;
+        verify_index(
+            conn,
             &versions_table,
+            &idx_versions_fact,
+            false,
+            &["fact_id"],
         )?;
     }
+
+    for (obj_type, name) in facts_objects {
+        if !expected_objects.contains(&(obj_type.as_str(), name.clone())) {
+            return Err(damaged(format!(
+                "unexpected {obj_type} '{name}' in facts_* namespace"
+            )));
+        }
+    }
+
     Ok(())
 }
 
-fn list_pragma_names(conn: &Connection, sql: &str) -> Result<Vec<String>, DatabaseError> {
-    let mut stmt = conn.prepare(sql).map_err(map_sqlite_error)?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(map_sqlite_error)?;
-    let mut names = Vec::new();
-    for row in rows {
-        names.push(row.map_err(map_sqlite_error)?);
-    }
-    Ok(names)
-}
-
-fn require_names(
-    actual: &[String],
-    expected: &[&str],
-    what: &str,
+fn verify_table_columns(
+    conn: &Connection,
     table: &str,
+    expected: &[ColumnSpec<'_>],
 ) -> Result<(), DatabaseError> {
-    for &name in expected {
-        if !actual.iter().any(|item| item == name) {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql).map_err(map_sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
+    let mut actual: Vec<(String, String, i64)> = Vec::new();
+    while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+        let mut name_col = 1;
+        let name = read_text(row, &mut name_col, "table_info.name")?;
+        let mut type_col = 2;
+        let col_type = read_text(row, &mut type_col, "table_info.type")?.to_ascii_uppercase();
+        let mut pk_col = 5;
+        let pk = read_i64(row, &mut pk_col, "table_info.pk")?;
+        actual.push((name, col_type, pk));
+    }
+
+    if actual.len() != expected.len() {
+        return Err(damaged(format!(
+            "object '{table}' has {} columns, expected {}",
+            actual.len(),
+            expected.len()
+        )));
+    }
+
+    for &(exp_name, exp_type, exp_pk) in expected {
+        let Some((_, actual_type, actual_pk)) = actual.iter().find(|(name, _, _)| name == exp_name)
+        else {
             return Err(damaged(format!(
-                "missing {what} '{name}' on table '{table}'"
+                "missing column '{exp_name}' on object '{table}'"
+            )));
+        };
+        if actual_type != exp_type {
+            return Err(damaged(format!(
+                "column '{exp_name}' on object '{table}' has type '{actual_type}', expected '{exp_type}'"
+            )));
+        }
+        if *actual_pk != exp_pk {
+            return Err(damaged(format!(
+                "column '{exp_name}' on object '{table}' has primary key position {actual_pk}, expected {exp_pk}"
             )));
         }
     }
     Ok(())
 }
 
-fn list_meta_tables(conn: &Connection) -> Result<Vec<String>, DatabaseError> {
+fn verify_index(
+    conn: &Connection,
+    table: &str,
+    index_name: &str,
+    expected_unique: bool,
+    expected_columns: &[&str],
+) -> Result<(), DatabaseError> {
+    let list_sql = format!("PRAGMA index_list({table})");
+    let mut list_stmt = conn.prepare(&list_sql).map_err(map_sqlite_error)?;
+    let mut list_rows = list_stmt.query([]).map_err(map_sqlite_error)?;
+    let mut found_unique: Option<bool> = None;
+    while let Some(row) = list_rows.next().map_err(map_sqlite_error)? {
+        let mut name_col = 1;
+        let name = read_text(row, &mut name_col, "index_list.name")?;
+        if name == index_name {
+            let mut unique_col = 2;
+            let unique_flag = read_i64(row, &mut unique_col, "index_list.unique")?;
+            found_unique = Some(unique_flag != 0);
+            break;
+        }
+    }
+    let Some(actual_unique) = found_unique else {
+        return Err(damaged(format!(
+            "missing index '{index_name}' on table '{table}'"
+        )));
+    };
+    if actual_unique != expected_unique {
+        return Err(damaged(format!(
+            "index '{index_name}' on table '{table}' has unique={actual_unique}, expected {expected_unique}"
+        )));
+    }
+
+    let info_sql = format!("PRAGMA index_info({index_name})");
+    let mut info_stmt = conn.prepare(&info_sql).map_err(map_sqlite_error)?;
+    let mut info_rows = info_stmt.query([]).map_err(map_sqlite_error)?;
+    let mut actual_cols: Vec<(i64, String)> = Vec::new();
+    while let Some(row) = info_rows.next().map_err(map_sqlite_error)? {
+        let mut seq_col = 0;
+        let seq = read_i64(row, &mut seq_col, "index_info.seqno")?;
+        let mut name_col = 2;
+        let name = read_text(row, &mut name_col, "index_info.name")?;
+        actual_cols.push((seq, name));
+    }
+    actual_cols.sort_by_key(|(seq, _)| *seq);
+    let actual_names: Vec<&str> = actual_cols.iter().map(|(_, name)| name.as_str()).collect();
+    if actual_names != expected_columns {
+        return Err(damaged(format!(
+            "index '{index_name}' on table '{table}' has columns {actual_names:?}, expected {expected_columns:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn list_facts_objects(conn: &Connection) -> Result<Vec<(String, String)>, DatabaseError> {
     let mut stmt = conn
         .prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name GLOB '_facts_*'
+            "SELECT type, name FROM sqlite_master
+             WHERE name GLOB 'facts_*'
              ORDER BY name ASC",
         )
         .map_err(map_sqlite_error)?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(map_sqlite_error)?;
-    let mut tables = Vec::new();
-    for row in rows {
-        tables.push(row.map_err(map_sqlite_error)?);
+    let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
+    let mut objects = Vec::new();
+    while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+        let mut col = 0;
+        let obj_type = read_text(row, &mut col, "sqlite_master.type")?;
+        let name = read_text(row, &mut col, "sqlite_master.name")?;
+        objects.push((obj_type, name));
     }
-    Ok(tables)
+    Ok(objects)
 }
 
 fn load_input_folders(conn: &Connection, schema: &mut Schema) -> Result<(), DatabaseError> {
     let mut stmt = conn
-        .prepare("SELECT position, name FROM _facts_input_folders ORDER BY position ASC")
+        .prepare("SELECT position, name FROM facts_input_folders ORDER BY position ASC")
         .map_err(map_sqlite_error)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(map_sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
     let mut expected_pos: i64 = 0;
-    for row in rows {
-        let (pos, name) = row.map_err(map_sqlite_error)?;
+    while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+        let mut col = 0;
+        let pos = read_i64(row, &mut col, "facts_input_folders.position")?;
+        let name = read_text(row, &mut col, "facts_input_folders.name")?;
         if pos != expected_pos {
             return Err(damaged(format!(
                 "non-contiguous input folder position {pos}, expected {expected_pos}"
@@ -483,24 +660,19 @@ fn load_partition_properties(conn: &Connection, schema: &mut Schema) -> Result<(
     let mut stmt = conn
         .prepare(
             "SELECT position, name, prop_type, keep, role
-             FROM _facts_partition_properties
+             FROM facts_partition_properties
              ORDER BY position ASC",
         )
         .map_err(map_sqlite_error)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-            ))
-        })
-        .map_err(map_sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
     let mut expected_pos: i64 = 0;
-    for row in rows {
-        let (pos, name, prop_type, keep, role) = row.map_err(map_sqlite_error)?;
+    while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+        let mut col = 0;
+        let pos = read_i64(row, &mut col, "facts_partition_properties.position")?;
+        let name = read_text(row, &mut col, "facts_partition_properties.name")?;
+        let prop_type = read_i64(row, &mut col, "facts_partition_properties.prop_type")?;
+        let keep = read_i64(row, &mut col, "facts_partition_properties.keep")?;
+        let role = read_i64(row, &mut col, "facts_partition_properties.role")?;
         if pos != expected_pos {
             return Err(damaged(format!(
                 "non-contiguous partition property position {pos}, expected {expected_pos}"
@@ -526,24 +698,19 @@ fn load_kinds(conn: &Connection, schema: &mut Schema) -> Result<Vec<KindId>, Dat
     let mut stmt = conn
         .prepare(
             "SELECT position, name, table_name, declaration_version
-             FROM _facts_kinds
+             FROM facts_kinds
              ORDER BY position ASC",
         )
         .map_err(map_sqlite_error)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })
-        .map_err(map_sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
     let mut kind_ids = Vec::new();
     let mut expected_pos: usize = 0;
-    for row in rows {
-        let (pos, name, table_name, decl_version) = row.map_err(map_sqlite_error)?;
+    while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+        let mut col = 0;
+        let pos = read_i64(row, &mut col, "facts_kinds.position")?;
+        let name = read_text(row, &mut col, "facts_kinds.name")?;
+        let table_name = read_text(row, &mut col, "facts_kinds.table_name")?;
+        let decl_version = read_i64(row, &mut col, "facts_kinds.declaration_version")?;
         let expected_i64 = usize_to_i64(expected_pos, "kind position")?;
         if pos != expected_i64 {
             return Err(damaged(format!(
@@ -580,34 +747,29 @@ fn load_properties(
     let mut stmt = conn
         .prepare(
             "SELECT kind_position, position, name, prop_type, keep, role
-             FROM _facts_properties
+             FROM facts_properties
              ORDER BY kind_position ASC, position ASC",
         )
         .map_err(map_sqlite_error)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, i64>(5)?,
-            ))
-        })
-        .map_err(map_sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
 
     let mut next_positions = vec![0_i64; kind_ids.len()];
-    for row in rows {
-        let (kind_pos, prop_pos, name, prop_type, keep, role) = row.map_err(map_sqlite_error)?;
+    while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+        let mut col = 0;
+        let kind_pos = read_i64(row, &mut col, "facts_properties.kind_position")?;
+        let prop_pos = read_i64(row, &mut col, "facts_properties.position")?;
+        let name = read_text(row, &mut col, "facts_properties.name")?;
+        let prop_type = read_i64(row, &mut col, "facts_properties.prop_type")?;
+        let keep = read_i64(row, &mut col, "facts_properties.keep")?;
+        let role = read_i64(row, &mut col, "facts_properties.role")?;
         let kind_index = usize::try_from(kind_pos).map_err(|err| {
             damaged(format!(
-                "invalid kind_position {kind_pos} in _facts_properties: {err}"
+                "invalid kind_position {kind_pos} in facts_properties: {err}"
             ))
         })?;
         let kind_id = kind_ids.get(kind_index).copied().ok_or_else(|| {
             damaged(format!(
-                "unknown kind_position {kind_pos} in _facts_properties"
+                "unknown kind_position {kind_pos} in facts_properties"
             ))
         })?;
         let expected_prop_pos = next_positions

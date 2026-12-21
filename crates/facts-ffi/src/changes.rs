@@ -49,27 +49,24 @@ pub extern "C" fn facts_change_set_create(
     guard::call(error, || {
         let changes_out = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let partition = get_partition(partition)?;
-        let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
-        let _engine_guard = partition
-            .engine
-            .gate
-            .enter("Invalid or closed partition handle")?;
-        let schema = {
-            let state = lock(&partition.engine.state)?;
-            if !state.open {
-                return Err(Failure::invalid_handle(
-                    "Invalid or closed partition handle",
-                ));
-            }
-            state.engine.schema().clone()
-        };
-        let created = Box::new(FactsChangeSet {
-            partition: Arc::clone(&partition),
-            inner: ChangeSet::new(&schema),
-            saved: false,
-        });
-        *changes_out = Box::into_raw(created);
-        Ok(())
+        guard::call_engine(&partition.engine, || {
+            let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
+            let _engine_guard = partition
+                .engine
+                .gate
+                .enter("Invalid or closed partition handle")?;
+            let schema = {
+                let state = lock(&partition.engine.state)?;
+                state.engine()?.schema().clone()
+            };
+            let created = Box::new(FactsChangeSet {
+                partition: Arc::clone(&partition),
+                inner: ChangeSet::new(&schema),
+                saved: false,
+            });
+            *changes_out = Box::into_raw(created);
+            Ok(())
+        })
     })
 }
 
@@ -200,40 +197,38 @@ pub extern "C" fn facts_change_set_save(
         if changes.saved {
             return Err(Failure::already_saved());
         }
-        let _partition_guard = changes
-            .partition
-            .gate
-            .enter("Invalid or closed partition handle")?;
-        let _engine_guard = changes
-            .partition
-            .engine
-            .gate
-            .enter("Invalid or closed engine handle")?;
-        let cancel_flag = get_cancel_flag(cancel)?;
-        let default_cancel = AtomicBool::new(false);
-        let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
-        let recorded_at = system_time_to_ticks(SystemTime::now())?;
+        let engine_handle = Arc::clone(&changes.partition.engine);
+        guard::call_engine(&engine_handle, || {
+            let _partition_guard = changes
+                .partition
+                .gate
+                .enter("Invalid or closed partition handle")?;
+            let _engine_guard = engine_handle
+                .gate
+                .enter("Invalid or closed engine handle")?;
+            let cancel_flag = get_cancel_flag(cancel)?;
+            let default_cancel = AtomicBool::new(false);
+            let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
+            let recorded_at = system_time_to_ticks(SystemTime::now())?;
 
-        let saved_counts = {
-            let mut state = lock(&changes.partition.engine.state)?;
-            if !state.open {
-                return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-            }
-            state.engine.save(
-                changes.partition.partition_id,
-                &changes.inner,
-                recorded_at,
-                flag,
-            )?
-        };
-        changes.saved = true;
-        counts_out.write(FactsChanges {
-            added: saved_counts.added,
-            changed: saved_counts.changed,
-            retracted: saved_counts.retracted,
-            unchanged: saved_counts.unchanged,
-        });
-        Ok(())
+            let saved_counts = {
+                let mut state = lock(&engine_handle.state)?;
+                state.engine_mut()?.save(
+                    changes.partition.partition_id,
+                    &changes.inner,
+                    recorded_at,
+                    flag,
+                )?
+            };
+            changes.saved = true;
+            counts_out.write(FactsChanges {
+                added: saved_counts.added,
+                changed: saved_counts.changed,
+                retracted: saved_counts.retracted,
+                unchanged: saved_counts.unchanged,
+            });
+            Ok(())
+        })
     })
 }
 

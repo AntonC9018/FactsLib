@@ -9,7 +9,7 @@ namespace FactsLib;
 public sealed class FactsEngine : IAsyncDisposable
 {
     private NativeEngine _handle;
-    private bool _disposed;
+    private int _disposed;
     private bool _needsMigration;
 
     internal FactsEngine(NativeEngine handle, SchemaModel schema, bool needsMigration)
@@ -21,9 +21,22 @@ public sealed class FactsEngine : IAsyncDisposable
 
     internal SchemaModel Schema { get; }
 
+    private bool IsDisposed
+    {
+        get
+        {
+            var state = Volatile.Read(ref _disposed);
+            if (state != 0)
+            {
+                return true;
+            }
+            return false;
+        }
+    }
+
     internal NativeEngine RequireHandle()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return _handle;
     }
 
@@ -32,8 +45,8 @@ public sealed class FactsEngine : IAsyncDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            return _needsMigration;
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            return Volatile.Read(ref _needsMigration);
         }
     }
 
@@ -47,7 +60,7 @@ public sealed class FactsEngine : IAsyncDisposable
                 () =>
                 {
                     NativeCall.ThrowIfError(NativeMethods.Migrate(handle, out var error), in error);
-                    _needsMigration = false;
+                    Volatile.Write(location: ref _needsMigration, value: false);
                 },
                 ct)
             .ConfigureAwait(false);
@@ -204,9 +217,9 @@ public sealed class FactsEngine : IAsyncDisposable
     /// <summary>Closes this engine and invalidates all partitions and queries opened from it.</summary>
     public ValueTask DisposeAsync()
     {
-        if (!_disposed)
+        var previous = Interlocked.Exchange(location1: ref _disposed, value: 1);
+        if (previous == 0)
         {
-            _disposed = true;
             var handle = _handle;
             _handle = default;
             _ = NativeMethods.Close(handle, out _);
@@ -418,14 +431,11 @@ public sealed class Partition : IAsyncDisposable
         ct.ThrowIfCancellationRequested();
 
         var nativeQuery = OpenQuery(engineHandle, partitionHandle, kind, filterNode);
-        DataPage? currentPage = null;
         try
         {
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                currentPage?.Dispose();
-                currentPage = null;
 
                 var dataPtr = await Task.Run(() => FetchNextPage(nativeQuery, ct), ct)
                     .ConfigureAwait(false);
@@ -434,8 +444,13 @@ public sealed class Partition : IAsyncDisposable
                     break;
                 }
 
-                currentPage = new DataPage(dataPtr, kind);
+                // Query accessors share ownership of each page and stay readable afterwards;
+                // DataPage's finalizer frees the native memory once nothing references it.
+#pragma warning disable CA2000
+                var currentPage = new DataPage(dataPtr, kind);
+#pragma warning restore CA2000
                 var rowCountCode = NativeMethods.RowCount(dataPtr, table: 0, count: out var rowCount);
+                GC.KeepAlive(currentPage);
                 NativeCall.ThrowIfErrorCode(rowCountCode);
                 for (uint row = 0; row < rowCount; row++)
                 {
@@ -449,7 +464,6 @@ public sealed class Partition : IAsyncDisposable
         }
         finally
         {
-            currentPage?.Dispose();
             _ = NativeMethods.QueryClose(nativeQuery, out _);
         }
     }
@@ -464,14 +478,11 @@ public sealed class Partition : IAsyncDisposable
         ct.ThrowIfCancellationRequested();
 
         var nativeQuery = OpenQuery(engineHandle, partitionHandle, kind, filterNode);
-        DataPage? currentPage = null;
         try
         {
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                currentPage?.Dispose();
-                currentPage = null;
 
                 var dataPtr = await Task.Run(() => FetchNextPage(nativeQuery, ct), ct)
                     .ConfigureAwait(false);
@@ -480,8 +491,13 @@ public sealed class Partition : IAsyncDisposable
                     break;
                 }
 
-                currentPage = new DataPage(dataPtr, kind);
+                // Query accessors share ownership of each page and stay readable afterwards;
+                // DataPage's finalizer frees the native memory once nothing references it.
+#pragma warning disable CA2000
+                var currentPage = new DataPage(dataPtr, kind);
+#pragma warning restore CA2000
                 var rowCountCode = NativeMethods.RowCount(dataPtr, table: 0, count: out var rowCount);
+                GC.KeepAlive(currentPage);
                 NativeCall.ThrowIfErrorCode(rowCountCode);
                 for (uint row = 0; row < rowCount; row++)
                 {
@@ -491,7 +507,6 @@ public sealed class Partition : IAsyncDisposable
         }
         finally
         {
-            currentPage?.Dispose();
             _ = NativeMethods.QueryClose(nativeQuery, out _);
         }
     }

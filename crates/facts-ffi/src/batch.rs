@@ -44,18 +44,17 @@ pub extern "C" fn facts_batch_create(
     guard::call(error, || {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         let engine = get_engine(engine)?;
-        let _guard = engine.gate.enter("Invalid or closed engine handle")?;
-        let state = lock(&engine.state)?;
-        if !state.open {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
-        let schema = state.engine.schema().clone();
-        let created = Box::new(FactsBatch {
-            inner: FactBatch::new(&schema),
-            schema,
-        });
-        *batch = Box::into_raw(created);
-        Ok(())
+        guard::call_engine(&engine, || {
+            let _guard = engine.gate.enter("Invalid or closed engine handle")?;
+            let state = lock(&engine.state)?;
+            let schema = state.engine()?.schema().clone();
+            let created = Box::new(FactsBatch {
+                inner: FactBatch::new(&schema),
+                schema,
+            });
+            *batch = Box::into_raw(created);
+            Ok(())
+        })
     })
 }
 
@@ -261,17 +260,34 @@ pub extern "C" fn facts_batch_set_file(
             None
         } else {
             // SAFETY: C callers pass a readable `FactsText` valid for the call.
-            Some(unsafe {
+            let name = unsafe {
                 text_as_str(
                     folder,
                     "`folder.data` is NULL",
                     "`folder` is not valid UTF-8",
                 )
-            }?)
+            }?;
+            if !batch
+                .schema
+                .input_folders()
+                .iter()
+                .any(|declared| declared == name)
+            {
+                return Err(Failure::invalid_value(format!(
+                    "undeclared input folder '{name}'"
+                )));
+            }
+            Some(name)
         };
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
+        crate::files::validate_relative_path(path)?;
+        if file.size < 0 {
+            return Err(Failure::invalid_value(
+                "file size must not be negative".to_owned(),
+            ));
+        }
         set_value(
             batch,
             property,

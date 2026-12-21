@@ -2,10 +2,12 @@
 
 use std::cell::Cell;
 use std::mem::MaybeUninit;
-use std::panic::{AssertUnwindSafe, catch_unwind, set_hook, take_hook};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind, set_hook, take_hook};
 use std::sync::Once;
+use std::sync::atomic::Ordering;
 
 use crate::error::{FactsError, FactsErrorCode, Failure};
+use crate::handles::EngineHandle;
 
 thread_local! {
     static IN_CALL: Cell<bool> = const { Cell::new(false) };
@@ -38,6 +40,21 @@ pub(crate) fn call_code(body: impl FnOnce() -> Result<(), Failure>) -> FactsErro
     match catch(body) {
         Ok(()) => FactsErrorCode::FactsOk,
         Err(failure) => failure.code,
+    }
+}
+
+/// Runs `body` for `engine`, rejecting poisoned engines and poisoning `engine` if `body` panics.
+pub(crate) fn call_engine<T>(
+    engine: &EngineHandle,
+    body: impl FnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    engine.check_not_poisoned()?;
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(result) => result,
+        Err(payload) => {
+            engine.poisoned.store(true, Ordering::Release);
+            resume_unwind(payload);
+        }
     }
 }
 

@@ -924,19 +924,33 @@ internal static class LambdaFilterCompiler
         {
             return constant.Value;
         }
-        if (expr is UnaryExpression { NodeType: ExpressionType.Convert } convert)
+        if (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
         {
             var inner = Evaluate(convert.Operand);
             if (inner is null)
             {
                 return null;
             }
-            var target = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
-            if (target.IsEnum)
+            if (convert.Method is null)
             {
-                return Enum.ToObject(target, inner);
+                var target = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+                if (target.IsInstanceOfType(inner))
+                {
+                    return inner;
+                }
+                if (target.IsEnum && inner is IConvertible)
+                {
+                    return Enum.ToObject(target, inner);
+                }
+                if (inner is IConvertible)
+                {
+                    return Convert.ChangeType(inner, target, CultureInfo.InvariantCulture);
+                }
             }
-            return Convert.ChangeType(inner, target, CultureInfo.InvariantCulture);
+            var convertLambda = Expression.Lambda(expr)
+                .Compile();
+            var converted = convertLambda.DynamicInvoke();
+            return converted;
         }
         if (expr is MemberExpression member)
         {

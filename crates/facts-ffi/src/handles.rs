@@ -1,6 +1,6 @@
 //! Generational handles and internal handle tables.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use facts_core::{Engine, FactId, Filter, Hasher, KindId, PartitionId};
@@ -224,17 +224,49 @@ impl Drop for ActiveGuard<'_> {
 #[derive(Debug)]
 pub(crate) struct EngineState {
     pub(crate) open: bool,
-    pub(crate) engine: Engine<SqliteDatabase>,
+    pub(crate) engine: Option<Engine<SqliteDatabase>>,
     #[expect(dead_code, reason = "stored for later run/frontier shuffling steps")]
     pub(crate) shuffle_seed: u64,
     pub(crate) child_partitions: Vec<(u64, Arc<PartitionHandle>)>,
     pub(crate) child_queries: Vec<(u64, u64, Arc<QueryHandle>)>,
 }
 
+impl EngineState {
+    pub(crate) fn engine(&self) -> Result<&Engine<SqliteDatabase>, Failure> {
+        if !self.open {
+            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
+        }
+        self.engine
+            .as_ref()
+            .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))
+    }
+
+    pub(crate) fn engine_mut(&mut self) -> Result<&mut Engine<SqliteDatabase>, Failure> {
+        if !self.open {
+            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
+        }
+        self.engine
+            .as_mut()
+            .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct EngineHandle {
+    pub(crate) poisoned: AtomicBool,
     pub(crate) gate: ActiveGate,
     pub(crate) state: Mutex<EngineState>,
+}
+
+impl EngineHandle {
+    pub(crate) fn check_not_poisoned(&self) -> Result<(), Failure> {
+        if self.poisoned.load(Ordering::Acquire) {
+            return Err(Failure::internal(
+                "Engine handle was poisoned by a previous panic".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -302,15 +334,18 @@ pub(crate) static HASHERS: Mutex<HandleTable<Arc<HasherHandle>>> = Mutex::new(Ha
 pub(crate) static CANCELS: Mutex<HandleTable<Arc<CancelHandle>>> = Mutex::new(HandleTable::new());
 
 pub(crate) fn get_engine(handle: FactsEngine) -> Result<Arc<EngineHandle>, Failure> {
-    lock(&ENGINES)?
+    let engine = lock(&ENGINES)?
         .get(handle.id)
-        .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))
+        .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))?;
+    engine.check_not_poisoned()?;
+    Ok(engine)
 }
 
 pub(crate) fn get_partition(handle: FactsPartition) -> Result<Arc<PartitionHandle>, Failure> {
     let partition = lock(&PARTITIONS)?
         .get(handle.id)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed partition handle"))?;
+    partition.engine.check_not_poisoned()?;
     if partition.gate.is_closing()? || partition.engine.gate.is_closing()? {
         return Err(Failure::invalid_handle(
             "Invalid or closed partition handle",
@@ -323,6 +358,7 @@ pub(crate) fn get_query(handle: FactsQuery) -> Result<Arc<QueryHandle>, Failure>
     let query = lock(&QUERIES)?
         .get(handle.id)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
+    query.partition.engine.check_not_poisoned()?;
     if query.gate.is_closing()?
         || query.partition.gate.is_closing()?
         || query.partition.engine.gate.is_closing()?

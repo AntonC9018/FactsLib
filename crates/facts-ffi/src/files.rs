@@ -63,71 +63,89 @@ pub extern "C" fn facts_input_file(
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
 
         let partition = get_partition(partition)?;
-        let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
-        let _engine_guard = partition
-            .engine
-            .gate
-            .enter("Invalid or closed partition handle")?;
-        let cancel_flag = get_cancel_flag(cancel)?;
-        let default_cancel = AtomicBool::new(false);
-        let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
+        guard::call_engine(&partition.engine, || {
+            let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
+            let _engine_guard = partition
+                .engine
+                .gate
+                .enter("Invalid or closed partition handle")?;
+            let cancel_flag = get_cancel_flag(cancel)?;
+            let default_cancel = AtomicBool::new(false);
+            let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
 
-        let root = match partition.find_folder(folder) {
-            FolderLookup::Undeclared => {
-                return Err(Failure::invalid_argument("Input folder is not declared"));
-            }
-            FolderLookup::Unconfigured => {
-                return Err(Failure::input_file(folder.to_owned()));
-            }
-            FolderLookup::Configured(root) => root,
-        };
+            let root = match partition.find_folder(folder) {
+                FolderLookup::Undeclared => {
+                    return Err(Failure::invalid_argument("Input folder is not declared"));
+                }
+                FolderLookup::Unconfigured => {
+                    return Err(Failure::input_file(folder.to_owned()));
+                }
+                FolderLookup::Configured(root) => root,
+            };
 
-        validate_relative_path(rel_path)?;
-        let full_path = Path::new(root).join(rel_path);
-        let full_path_str = full_path.to_string_lossy().into_owned();
+            validate_relative_path(rel_path)?;
+            let full_path = Path::new(root).join(rel_path);
+            let full_path_str = full_path.to_string_lossy().into_owned();
 
-        check_cancelled(flag)?;
-        let mut handle = match File::open(&full_path) {
-            Ok(file) => file,
-            Err(_io) => return Err(Failure::input_file(full_path_str)),
-        };
-        let metadata = match handle.metadata() {
-            Ok(meta) => meta,
-            Err(_io) => return Err(Failure::input_file(full_path_str)),
-        };
-        let size = i64::try_from(metadata.len())
-            .ok()
-            .ok_or_else(|| Failure::input_file(full_path_str.clone()))?;
-        let modified = match metadata.modified() {
-            Ok(time) => time,
-            Err(_io) => return Err(Failure::input_file(full_path_str)),
-        };
-        let modified_at = system_time_to_ticks(modified)?;
-
-        let mut hasher = Hasher::new();
-        let mut buf = vec![0u8; HASH_CHUNK_SIZE];
-        loop {
             check_cancelled(flag)?;
-            let read = match handle.read(&mut buf) {
-                Ok(n) => n,
+            let canonical_root = std::fs::canonicalize(root)
+                .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
+            let canonical_full = std::fs::canonicalize(&full_path)
+                .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
+            if !canonical_full.starts_with(&canonical_root) {
+                return Err(Failure::input_file(full_path_str));
+            }
+            let pre_metadata = std::fs::metadata(&canonical_full)
+                .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
+            if !pre_metadata.is_file() {
+                return Err(Failure::input_file(full_path_str));
+            }
+
+            let mut handle = match File::open(&canonical_full) {
+                Ok(file) => file,
                 Err(_io) => return Err(Failure::input_file(full_path_str)),
             };
-            if read == 0 {
-                break;
+            let metadata = match handle.metadata() {
+                Ok(meta) => meta,
+                Err(_io) => return Err(Failure::input_file(full_path_str)),
+            };
+            if !metadata.is_file() {
+                return Err(Failure::input_file(full_path_str));
             }
-            let chunk = buf
-                .get(..read)
-                .ok_or_else(|| Failure::internal("read length exceeded buffer".to_owned()))?;
-            hasher.update(chunk);
-        }
+            let size = i64::try_from(metadata.len())
+                .ok()
+                .ok_or_else(|| Failure::input_file(full_path_str.clone()))?;
+            let modified = match metadata.modified() {
+                Ok(time) => time,
+                Err(_io) => return Err(Failure::input_file(full_path_str)),
+            };
+            let modified_at = system_time_to_ticks(modified)?;
 
-        let hash = hasher.finish();
-        file_out.write(FactsFile {
-            size,
-            modified_at: modified_at.into(),
-            hash: hash.into(),
-        });
-        Ok(())
+            let mut hasher = Hasher::new();
+            let mut buf = vec![0u8; HASH_CHUNK_SIZE];
+            loop {
+                check_cancelled(flag)?;
+                let read = match handle.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(_io) => return Err(Failure::input_file(full_path_str)),
+                };
+                if read == 0 {
+                    break;
+                }
+                let chunk = buf
+                    .get(..read)
+                    .ok_or_else(|| Failure::internal("read length exceeded buffer".to_owned()))?;
+                hasher.update(chunk);
+            }
+
+            let hash = hasher.finish();
+            file_out.write(FactsFile {
+                size,
+                modified_at: modified_at.into(),
+                hash: hash.into(),
+            });
+            Ok(())
+        })
     })
 }
 
@@ -255,9 +273,14 @@ pub extern "C" fn facts_hasher_close(
     })
 }
 
-fn validate_relative_path(path: &str) -> Result<(), Failure> {
+pub(crate) fn validate_relative_path(path: &str) -> Result<(), Failure> {
     if path.is_empty() {
         return Err(Failure::invalid_argument("`path` must not be empty"));
+    }
+    if path.contains('\0') {
+        return Err(Failure::invalid_argument(
+            "`path` must not contain NUL bytes",
+        ));
     }
     let parsed = Path::new(path);
     if parsed.is_absolute() {

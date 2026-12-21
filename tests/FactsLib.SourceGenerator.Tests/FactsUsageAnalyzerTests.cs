@@ -253,8 +253,10 @@ public sealed class FactsUsageAnalyzerTests
         const string source = """
             using FactsLib;
 
+            public sealed record Grow<T>(Grow<Grow<T>>? Next);
+
             [FactKind]
-            public sealed record Grow<T>([FactKey] int Id, Grow<Grow<T>>? Next);
+            public sealed record Root([FactKey] int Id, Grow<int>? Start);
             """;
 
         ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(
@@ -268,5 +270,155 @@ public sealed class FactsUsageAnalyzerTests
             expectedSubstring: "Next",
             actualString: diag.GetMessage(),
             comparisonType: StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InvalidFactKindDeclarations_ReportFL0010AndEmitNoCode()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            public sealed record Wrapper<T>([FactKey] int Id, T Value);
+
+            public sealed class Outer<T>
+            {
+                [FactKind]
+                public sealed record Inner([FactKey] int Id);
+            }
+
+            [FactKind]
+            public abstract record AbstractFact([FactKey] int Id);
+
+            [FactKind]
+            public static class StaticFact
+            {
+            }
+
+            public sealed class Container
+            {
+                [FactKind]
+                private sealed record PrivateFact([FactKey] int Id);
+
+                [FactKind]
+                protected sealed record ProtectedFact([FactKey] int Id);
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        Assert.Null(genRun.GeneratedSource);
+
+        ImmutableArray<Diagnostic> compileErrors = CompilationHelper.GetErrors(
+            genRun.OutputCompilation.GetDiagnostics(ct));
+        Assert.Empty(compileErrors);
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(6, errors.Length);
+        Assert.All(errors, static d => Assert.Equal(DiagnosticIds.InvalidFactKind, d.Id));
+    }
+
+    [Fact]
+    public async Task InaccessibleNestedComposite_ReportsUnsupportedPropertyTypeAndEmitsNoCode()
+    {
+        const string source = """
+            using FactsLib;
+
+            public sealed class Holder
+            {
+                private readonly record struct Hidden(int Value);
+
+                [FactKind]
+                public sealed record FactWithHidden([FactKey] int Id, Hidden Detail);
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        Assert.Null(genRun.GeneratedSource);
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        Diagnostic diag = Assert.Single(
+            CompilationHelper.GetErrors(diagnostics),
+            static d => d.Id == DiagnosticIds.UnsupportedPropertyType);
+        Assert.Contains(
+            expectedSubstring: "Detail",
+            actualString: diag.GetMessage(),
+            comparisonType: StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NoAccessibleConstructor_ReportsFL0011AndEmitsNoCode()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            public sealed class UnmatchedCtorOnly
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public UnmatchedCtorOnly(string unrelated)
+                {
+                    _ = unrelated;
+                }
+            }
+
+            [FactKind]
+            public sealed class PrivateParameterlessCtorOnly
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                private PrivateParameterlessCtorOnly()
+                {
+                }
+            }
+
+            public sealed class NestedNoCtor
+            {
+                public int Value { get; init; }
+
+                private NestedNoCtor()
+                {
+                }
+            }
+
+            [FactKind]
+            public sealed class WithInvalidNested
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public required NestedNoCtor Detail { get; init; }
+            }
+
+            [FactKind]
+            public sealed class AmbiguousCtorOnly
+            {
+                [FactKey]
+                public int Id { get; init; }
+                public int ID { get; init; }
+
+                public AmbiguousCtorOnly(int id)
+                {
+                    Id = id;
+                }
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        Assert.Null(genRun.GeneratedSource);
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(expected: 4, actual: errors.Length);
+        Assert.All(errors, static d => Assert.Equal(expected: DiagnosticIds.NoAccessibleConstructor, actual: d.Id));
     }
 }

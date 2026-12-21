@@ -612,4 +612,85 @@ public sealed class FactsGeneratorTests
             expectedSubstring: "p.Add<int>(\"Field\"",
             actualString: generated);
     }
+
+    [Fact]
+    public void CaseSensitiveMembers_EmitDistinctLeavesAndReadWriteIndependently()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            public sealed class CaseSensitiveNested
+            {
+                public int Id { get; init; }
+                public int id { get; init; }
+            }
+
+            [FactKind]
+            public sealed class CaseSensitiveInit
+            {
+                [FactKey]
+                public int Id { get; init; }
+                public int id { get; init; }
+                public required CaseSensitiveNested Detail { get; init; }
+            }
+
+            [FactKind]
+            public sealed class CaseSensitiveCtor
+            {
+                [FactKey]
+                public int Id { get; }
+                [FactKey]
+                public int id { get; }
+
+                public CaseSensitiveCtor(int Id, int id)
+                {
+                    this.Id = Id;
+                    this.id = id;
+                }
+            }
+
+            public static class CaseSensitiveCaller
+            {
+                public static void Use(Accessor<CaseSensitiveInit> init, Accessor<CaseSensitiveCtor> ctor)
+                {
+                    int a = init.Id;
+                    int b = init.id;
+                    int c = init.Detail.Id;
+                    int d = init.Detail.id;
+                    int e = ctor.Id;
+                    int f = ctor.id;
+                    FactKey<CaseSensitiveCtor, (int, int)> key = CaseSensitiveCtor.NewKey(1, 2);
+                    _ = (a, b, c, d, e, f, key);
+                }
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
+        Assert.Contains(expectedSubstring: "p.Add<int>(\"Id\", global::FactsLib.PropertyFlags.Key);", actualString: generated);
+        Assert.Contains(expectedSubstring: "p.Add<int>(\"id\", global::FactsLib.PropertyFlags.None);", actualString: generated);
+        Assert.Contains(expectedSubstring: "p.Add<int>(\"Detail.Id\", global::FactsLib.PropertyFlags.None);", actualString: generated);
+        Assert.Contains(expectedSubstring: "p.Add<int>(\"Detail.id\", global::FactsLib.PropertyFlags.None);", actualString: generated);
+        Assert.Contains(expectedSubstring: "t.Set(0, v.Id);", actualString: generated);
+        Assert.Contains(expectedSubstring: "t.Set(1, v.id);", actualString: generated);
+        Assert.Contains(expectedSubstring: "t.Set(2, v.Detail.Id);", actualString: generated);
+        Assert.Contains(expectedSubstring: "t.Set(3, v.Detail.id);", actualString: generated);
+        Assert.Contains(expectedSubstring: "Id = global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveInit, int>(s, 0),", actualString: generated);
+        Assert.Contains(expectedSubstring: "id = global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveInit, int>(s, 1),", actualString: generated);
+        Assert.Contains(expectedSubstring: "Id = global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveNested, int>(s, 0),", actualString: generated);
+        Assert.Contains(expectedSubstring: "id = global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveNested, int>(s, 1),", actualString: generated);
+        Assert.Contains(expectedSubstring: "return new global::Sample.CaseSensitiveCtor(global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveCtor, int>(s, 0), global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveCtor, int>(s, 1));", actualString: generated);
+        Assert.Contains(expectedSubstring: "NewKey(int id, int id_1)", actualString: generated);
+    }
 }
