@@ -23,7 +23,9 @@ public sealed class FactsGenerator : IIncrementalGenerator
                         return null;
                     }
 
-                    FactKindAnalysisResult result = FactTypeAnalyzer.AnalyzeFactKind(type);
+                    FactKindAnalysisResult result = FactTypeAnalyzer.AnalyzeFactKind(
+                        type,
+                        ctx.SemanticModel.Compilation);
                     return result.Model;
                 })
             .Where(static m => m is not null);
@@ -51,7 +53,9 @@ public sealed class FactsGenerator : IIncrementalGenerator
                         return null;
                     }
 
-                    PartitionKeyModel? partitionKey = FactTypeAnalyzer.AnalyzePartitionKey(method.TypeArguments[0]);
+                    PartitionKeyModel? partitionKey = FactTypeAnalyzer.AnalyzePartitionKey(
+                        method.TypeArguments[0],
+                        ctx.SemanticModel.Compilation);
                     return partitionKey;
                 })
             .Where(static m => m is not null);
@@ -278,15 +282,15 @@ public sealed class FactsGenerator : IIncrementalGenerator
         var emittedAccessors = new HashSet<string>(StringComparer.Ordinal);
         void AddAccessorGroup(ObjectModel obj)
         {
-            if (!emittedAccessors.Add(obj.GlobalTypeName))
+            if (obj.Extension.IsInReference || !emittedAccessors.Add(obj.GlobalTypeName))
             {
                 return;
             }
 
             AddToGroup(
                 ns: obj.Namespace,
-                isPublic: obj.IsPublic,
-                ownerKey: obj.GlobalTypeName,
+                isPublic: obj.Extension.IsPublic,
+                ownerKey: obj.Extension.OwnerKey,
                 (builder, indent) =>
                 {
                     EmitAccessorExtensions(builder, indent, obj);
@@ -298,8 +302,8 @@ public sealed class FactsGenerator : IIncrementalGenerator
             KeyShapeEntry keyEntry = kindKeyShapeMap[kind.Object.GlobalTypeName];
             AddToGroup(
                 ns: kind.Object.Namespace,
-                isPublic: kind.Object.IsPublic,
-                ownerKey: kind.Object.GlobalTypeName,
+                isPublic: kind.Object.Extension.IsPublic,
+                ownerKey: kind.Object.Extension.OwnerKey,
                 (builder, indent) =>
                 {
                     EmitFactKeyExtensions(builder, indent, kind, keyEntry);
@@ -621,7 +625,9 @@ public sealed class FactsGenerator : IIncrementalGenerator
             }
 
             string shapeClassName = inPlace ? keyEntry.InPlaceClassName : keyEntry.ShapeClassName;
-            sb.AppendLine($"{indent}    public static global::FactsLib.FactKey<{factType}, {keyTypeName}> NewKey({parameters})");
+            bool newKeyPublic = kind.Object.Extension.IsPublic && km.All(static k => k.IsPublic);
+            string newKeyAccessibility = newKeyPublic ? "public" : "internal";
+            sb.AppendLine($"{indent}    {newKeyAccessibility} static global::FactsLib.FactKey<{factType}, {keyTypeName}> NewKey({parameters})");
             sb.AppendLine($"{indent}        => global::FactsLib.Generated.Parts.NewKey<{factType}, {keyTypeName}>({argument}, {shapeClassName}.Shape);");
         }
 
@@ -664,13 +670,14 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 getter = member.IsOptional ? "GetOptionalValueAt" : "GetValueAt";
             }
 
-            sb.AppendLine($"{indent}    public {propType} {propName} => global::FactsLib.Generated.Parts.{getter}<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
+            string memberAccessibility = obj.Extension.IsPublic && member.IsPublic ? "public" : "internal";
+            sb.AppendLine($"{indent}    {memberAccessibility} {propType} {propName} => global::FactsLib.Generated.Parts.{getter}<{obj.GlobalTypeName}, {member.GlobalTypeName}>(a, {member.LeafStartIndex});");
         }
 
         sb.AppendLine($"{indent}}}");
     }
 
-    private static string BuildExtensionClassName(string ownerKey)
+    internal static string BuildExtensionClassName(string ownerKey)
     {
         const string globalPrefix = "global::";
         const int maxSanitizedLength = 80;

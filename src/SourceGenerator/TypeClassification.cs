@@ -2,6 +2,7 @@ using System.Text;
 using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using SourceGeneration.Extensions;
 
 namespace FactsLib.SourceGenerator;
 
@@ -340,6 +341,28 @@ internal static class TypeClassification
         }
 
         return false;
+    }
+
+    public static bool IsEffectivelyPublic(ITypeSymbol type)
+    {
+        if (type is IArrayTypeSymbol array)
+        {
+            bool isElementPublic = IsEffectivelyPublic(array.ElementType);
+            return isElementPublic;
+        }
+
+        if (type is not INamedTypeSymbol named)
+        {
+            return true;
+        }
+
+        if (named.GetEffectiveAccessibility() != Accessibility.Public)
+        {
+            return false;
+        }
+
+        bool areArgumentsPublic = named.TypeArguments.All(IsEffectivelyPublic);
+        return areArgumentsPublic;
     }
 
     public static bool IsAccessible(Accessibility accessibility)

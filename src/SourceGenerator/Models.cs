@@ -19,6 +19,7 @@ internal sealed record MemberModel(
     bool IsInPlace,
     bool IsNested,
     bool IsKey,
+    bool IsPublic,
     int LeafStartIndex,
     int LeafCount);
 
@@ -28,11 +29,17 @@ internal sealed record CtorArgModel(
     bool IsOptional,
     int LeafStartIndex);
 
+/// <summary>The class with the accessor properties of a type.</summary>
+internal sealed record AccessorExtension(
+    string OwnerKey,
+    bool IsPublic,
+    bool IsInReference);
+
 internal sealed record ObjectModel(
     string ShortName,
     string GlobalTypeName,
     string Namespace,
-    bool IsPublic,
+    AccessorExtension Extension,
     bool UseObjectInitializer,
     EquatableArray<CtorArgModel> CtorArgs,
     EquatableArray<CtorArgModel> InitMembers,
@@ -45,6 +52,7 @@ internal sealed record KeyMemberModel(
     string GlobalTypeName,
     bool IsInPlace,
     bool IsNested,
+    bool IsPublic,
     EquatableArray<LeafPropertyModel> Leaves);
 
 internal sealed record FactKindModel(

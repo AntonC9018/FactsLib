@@ -72,6 +72,11 @@ internal static class CompilationHelper
     public static GeneratorRunOutput RunGenerator(bool treatWarningsAsErrors, params string[] sources)
     {
         CSharpCompilation input = CreateCompilation(treatWarningsAsErrors, sources);
+        return RunGenerator(input);
+    }
+
+    public static GeneratorRunOutput RunGenerator(CSharpCompilation input)
+    {
         var generator = new FactsGenerator();
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             generators: [generator.AsSourceGenerator()],

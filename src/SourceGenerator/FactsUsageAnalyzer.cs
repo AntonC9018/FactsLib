@@ -44,7 +44,7 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        FactKindAnalysisResult result = FactTypeAnalyzer.AnalyzeFactKind(type);
+        FactKindAnalysisResult result = FactTypeAnalyzer.AnalyzeFactKind(type, context.Compilation);
         foreach (Diagnostic diagnostic in result.Diagnostics)
         {
             context.ReportDiagnostic(diagnostic);

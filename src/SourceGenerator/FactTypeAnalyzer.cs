@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
-using SourceGeneration.Extensions;
 using SourceGeneration.Helpers;
 
 namespace FactsLib.SourceGenerator;
@@ -23,7 +22,9 @@ internal static class FactTypeAnalyzer
         return symbol.Locations.FirstOrDefault() ?? Location.None;
     }
 
-    public static FactKindAnalysisResult AnalyzeFactKind(INamedTypeSymbol type)
+    public static FactKindAnalysisResult AnalyzeFactKind(
+        INamedTypeSymbol type,
+        Compilation compilation)
     {
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
 
@@ -62,6 +63,12 @@ internal static class FactTypeAnalyzer
             isInvalid = true;
         }
 
+        if (type.Name == "NewKey")
+        {
+            AddInvalidFactKind("a fact kind cannot be named 'NewKey' because it collides with the generated NewKey extension");
+            isInvalid = true;
+        }
+
         if (isInvalid)
         {
             return new FactKindAnalysisResult(null, diagnostics.ToImmutable());
@@ -76,6 +83,7 @@ internal static class FactTypeAnalyzer
         ObjectBuildResult build = BuildObjectModel(
             type,
             isFactKind: true,
+            compilation: compilation,
             ancestors,
             nestedTypes,
             diagnostics,
@@ -107,7 +115,7 @@ internal static class FactTypeAnalyzer
         return new FactKindAnalysisResult(model, diagnostics.ToImmutable());
     }
 
-    public static PartitionKeyModel? AnalyzePartitionKey(ITypeSymbol type)
+    public static PartitionKeyModel? AnalyzePartitionKey(ITypeSymbol type, Compilation compilation)
     {
         ITypeSymbol underlying = TypeClassification.UnwrapNullableType(type).Underlying;
         if (underlying.IsRefLikeType || !TypeClassification.IsAccessible(underlying))
@@ -149,6 +157,7 @@ internal static class FactTypeAnalyzer
         ObjectBuildResult build = BuildObjectModel(
             named,
             isFactKind: false,
+            compilation: compilation,
             ancestors,
             nestedTypes,
             diagnostics,
@@ -189,6 +198,7 @@ internal static class FactTypeAnalyzer
             bool isSettable,
             bool isRequired,
             bool isFromCtor,
+            bool isPublic,
             Location location,
             ISymbol symbol)
         {
@@ -199,6 +209,7 @@ internal static class FactTypeAnalyzer
             IsSettable = isSettable;
             IsRequired = isRequired;
             IsFromCtor = isFromCtor;
+            IsPublic = isPublic;
             Location = location;
             Symbol = symbol;
         }
@@ -210,6 +221,7 @@ internal static class FactTypeAnalyzer
         public bool IsSettable { get; }
         public bool IsRequired { get; }
         public bool IsFromCtor { get; }
+        public bool IsPublic { get; }
         public Location Location { get; }
         public ISymbol Symbol { get; }
     }
@@ -217,6 +229,7 @@ internal static class FactTypeAnalyzer
     private static ObjectBuildResult BuildObjectModel(
         INamedTypeSymbol type,
         bool isFactKind,
+        Compilation compilation,
         HashSet<INamedTypeSymbol> ancestors,
         Dictionary<string, ObjectModel> nestedTypes,
         ImmutableArray<Diagnostic>.Builder diagnostics,
@@ -278,9 +291,21 @@ internal static class FactTypeAnalyzer
 
         foreach (MemberCandidate member in collected)
         {
+            if (member.Name == "Accessor")
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    FactsDiagnostics.InvalidFactKind,
+                    member.Location,
+                    type.Name,
+                    "a property cannot be named 'Accessor' because it collides with the generated Accessor extension"));
+                hasError = true;
+                continue;
+            }
+
             UnwrappedType unwrapped = TypeClassification.UnwrapNullableType(member.Type);
             bool isOptional = member.IsOptional || unwrapped.IsOptional;
             string memberGlobalType = TypeClassification.GetGlobalTypeName(unwrapped.Underlying);
+            bool memberIsPublic = member.IsPublic && TypeClassification.IsEffectivelyPublic(unwrapped.Underlying);
             int leafStart = leafModels.Count;
 
             void RegisterMember(bool isInPlace, bool isNested, int leafCount)
@@ -292,6 +317,7 @@ internal static class FactTypeAnalyzer
                     IsInPlace: isInPlace,
                     IsNested: isNested,
                     IsKey: member.IsKey,
+                    IsPublic: memberIsPublic,
                     LeafStartIndex: leafStart,
                     LeafCount: leafCount));
                 memberByName[member.Name] = new MemberFlags(
@@ -309,6 +335,7 @@ internal static class FactTypeAnalyzer
                     GlobalTypeName: memberGlobalType,
                     IsInPlace: isInPlace,
                     IsNested: isNested,
+                    IsPublic: memberIsPublic,
                     Leaves: leaves));
             }
 
@@ -370,6 +397,7 @@ internal static class FactTypeAnalyzer
                 ObjectBuildResult nestedBuild = BuildObjectModel(
                     nestedSymbol,
                     isFactKind: false,
+                    compilation: compilation,
                     ancestors,
                     nestedTypes,
                     diagnostics,
@@ -517,13 +545,13 @@ internal static class FactTypeAnalyzer
         string shortName = TypeClassification.SanitizeIdentifier(type.Name);
         string globalTypeName = TypeClassification.GetGlobalTypeName(type);
         string ns = TypeClassification.GetNamespace(type);
-        bool isPublic = type.GetEffectiveAccessibility() == Accessibility.Public;
+        AccessorExtension extension = FindAccessorExtension(type, compilation);
 
         var result = new ObjectModel(
             ShortName: shortName,
             GlobalTypeName: globalTypeName,
             Namespace: ns,
-            IsPublic: isPublic,
+            Extension: extension,
             UseObjectInitializer: useObjectInitializer,
             CtorArgs: ctorArgs.ToImmutable().AsEquatableArray(),
             InitMembers: initMembers.ToImmutable().AsEquatableArray(),
@@ -531,6 +559,33 @@ internal static class FactTypeAnalyzer
             Leaves: leafModels.ToImmutable().AsEquatableArray());
 
         return new ObjectBuildResult(result, HasError: false);
+    }
+
+    /// <summary>
+    /// Both the project of a type and one that uses it can generate its accessor properties. The
+    /// user's code compiles only if it sees one of them.
+    /// </summary>
+    private static AccessorExtension FindAccessorExtension(INamedTypeSymbol type, Compilation compilation)
+    {
+        string globalTypeName = TypeClassification.GetGlobalTypeName(type);
+        if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+        {
+            return new AccessorExtension(
+                OwnerKey: globalTypeName,
+                IsPublic: TypeClassification.IsEffectivelyPublic(type),
+                IsInReference: false);
+        }
+
+        string className = FactsGenerator.BuildExtensionClassName(globalTypeName);
+        string ns = TypeClassification.GetNamespace(type);
+        string metadataName = ns.Length == 0 ? className : $"{ns}.{className}";
+        bool isInReference = compilation
+            .GetTypesByMetadataName(metadataName)
+            .Any(found => compilation.IsSymbolAccessibleWithin(symbol: found, within: compilation.Assembly));
+        return new AccessorExtension(
+            OwnerKey: $"{globalTypeName}@{compilation.AssemblyName}",
+            IsPublic: false,
+            IsInReference: isInReference);
     }
 
     private static string AllocateUniqueParameterName(string memberName, HashSet<string> usedNames)
@@ -705,6 +760,7 @@ internal static class FactTypeAnalyzer
                     isSettable: matched.IsSettable,
                     isRequired: matched.IsRequired,
                     isFromCtor: true,
+                    isPublic: matched.IsPublic,
                     location: location,
                     symbol: matched.Symbol));
             }
@@ -727,6 +783,7 @@ internal static class FactTypeAnalyzer
                 isSettable: candidate.IsSettable,
                 isRequired: candidate.IsRequired,
                 isFromCtor: false,
+                isPublic: candidate.IsPublic,
                 location: candidate.Location,
                 symbol: candidate.Symbol));
         }
@@ -846,6 +903,7 @@ internal static class FactTypeAnalyzer
                         continue;
                     }
 
+                    bool isPublic = prop.GetMethod.DeclaredAccessibility == Accessibility.Public;
                     bool isSettable = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal };
                     bool isKey = TypeClassification.HasAttribute(prop, MetadataNames.FactKeyAttribute);
                     bool isOptional = prop.NullableAnnotation == NullableAnnotation.Annotated;
@@ -863,12 +921,13 @@ internal static class FactTypeAnalyzer
 
                             result[existingIndex] = new MemberCandidate(
                                 name: existing.Name,
-                                type: existing.Type,
+                                type: prop.Type,
                                 isOptional: isOptional,
                                 isKey: existing.IsKey || isKey,
                                 isSettable: existing.IsSettable || isSettable,
                                 isRequired: existing.IsRequired || prop.IsRequired,
                                 isFromCtor: false,
+                                isPublic: isPublic,
                                 location: location,
                                 symbol: existing.Symbol);
                             continue;
@@ -883,6 +942,7 @@ internal static class FactTypeAnalyzer
                         isSettable: isSettable,
                         isRequired: prop.IsRequired,
                         isFromCtor: false,
+                        isPublic: isPublic,
                         location: GetLocation(prop),
                         symbol: prop);
                     AddOrReplace(propCandidate);
@@ -899,6 +959,7 @@ internal static class FactTypeAnalyzer
                         continue;
                     }
 
+                    bool isPublic = field.DeclaredAccessibility == Accessibility.Public;
                     bool isKey = TypeClassification.HasAttribute(field, MetadataNames.FactKeyAttribute);
                     bool isOptional = field.NullableAnnotation == NullableAnnotation.Annotated;
 
@@ -910,6 +971,7 @@ internal static class FactTypeAnalyzer
                         isSettable: !field.IsReadOnly,
                         isRequired: field.IsRequired,
                         isFromCtor: false,
+                        isPublic: isPublic,
                         location: GetLocation(field),
                         symbol: field);
                     AddOrReplace(fieldCandidate);
