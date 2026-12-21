@@ -2,28 +2,22 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use facts_core::{
     FileMeta, Fingerprint, Hash, Keep, Property, PropertyRole, PropertyType, Timestamp, Value,
 };
 
-static INIT_SQLITE: Once = Once::new();
+static INIT_SQLITE: OnceLock<Result<(), String>> = OnceLock::new();
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Makes the process use the bundled SQLite.
 pub fn init_sqlite() -> Result<(), Box<dyn Error>> {
-    let mut err: Option<String> = None;
-    INIT_SQLITE.call_once(|| {
-        if let Err(e) = facts_sqlite_init::use_bundled() {
-            err = Some(format!("{e:?}"));
-        }
-    });
-    match err {
-        Some(message) => Err(message.into()),
-        None => Ok(()),
-    }
+    INIT_SQLITE
+        .get_or_init(|| facts_sqlite_init::use_bundled().map_err(|e| format!("{e:?}")))
+        .clone()
+        .map_err(Into::into)
 }
 
 /// Where tests put their files. On Linux this is in memory, so that they do not wait for the disk.

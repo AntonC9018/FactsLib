@@ -38,19 +38,22 @@ fn compile_equals(
         .property(id)
         .ok_or_else(|| internal(format!("filter has unknown property id {}", id.0)))?;
     let compared = format!("v.{}", compared_column(id, property)?.0);
-    // The column that has the value if that is another.
-    let value = match (property.property_type, property.keep) {
-        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => Some(format!("v.p{}", id.0)),
-        (PropertyType::File, _) => Some(format!("v.p{}_path", id.0)),
-        _ => None,
-    };
     if let Some(fingerprint) = fingerprint {
         params.push(compared_param(property, fingerprint)?);
         return Ok(format!("{compared} = ?{}", params.len()));
     }
-    // A row where only one of the two is NULL is damaged. Reading it reports that.
-    Ok(match value {
-        Some(value) => format!("({compared} IS NULL OR {value} IS NULL)"),
-        None => format!("{compared} IS NULL"),
-    })
+    // A row where only some of the columns are NULL is damaged. Reading it reports that.
+    let other_columns: &[&str] = match (property.property_type, property.keep) {
+        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => &[""],
+        (PropertyType::File, _) => &["_path", "_size", "_mtime"],
+        _ => &[],
+    };
+    let conditions: Vec<String> = std::iter::once(format!("{compared} IS NULL"))
+        .chain(
+            other_columns
+                .iter()
+                .map(|suffix| format!("v.p{}{suffix} IS NULL", id.0)),
+        )
+        .collect();
+    Ok(format!("({})", conditions.join(" OR ")))
 }

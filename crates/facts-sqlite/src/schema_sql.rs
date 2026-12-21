@@ -89,6 +89,12 @@ pub(crate) fn kind_table_prefix(kind: KindId) -> String {
     format!("facts_k{}", kind.0)
 }
 
+/// Holds the facts of a partition in the order of their ids, in which pages are read. Without it,
+/// SQLite sorts the whole partition for each page.
+fn kind_facts_part_index(kind: KindId) -> String {
+    format!("facts_idx_k{}_facts_part", kind.0)
+}
+
 fn kind_facts_part_key_index(kind: KindId) -> String {
     format!("facts_idx_k{}_facts_part_key", kind.0)
 }
@@ -354,6 +360,7 @@ fn create_kind_tables(
 ) -> Result<(), DatabaseError> {
     let facts_table = kind_facts_table(kind_id);
     let versions_table = kind_versions_table(kind_id);
+    let idx_part = kind_facts_part_index(kind_id);
     let idx_part_key = kind_facts_part_key_index(kind_id);
     let idx_current_ver = kind_facts_current_ver_index(kind_id);
     let idx_versions_fact = kind_versions_fact_index(kind_id);
@@ -370,6 +377,7 @@ fn create_kind_tables(
              partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id){key_definitions},
              current_version_id INTEGER
          );
+         CREATE INDEX {idx_part} ON {facts_table}(partition_id);
          CREATE UNIQUE INDEX {idx_part_key} ON {facts_table}(partition_id, {key_names});
          CREATE INDEX {idx_current_ver} ON {facts_table}(current_version_id);
          CREATE TABLE {versions_table} (
@@ -498,6 +506,7 @@ fn verify_structure(
         let facts_table = kind_facts_table(kind_id);
         let versions_table = kind_versions_table(kind_id);
         let current_view = kind_current_view(kind_id);
+        let idx_part = kind_facts_part_index(kind_id);
         let idx_part_key = kind_facts_part_key_index(kind_id);
         let idx_current_ver = kind_facts_current_ver_index(kind_id);
         let idx_versions_fact = kind_versions_fact_index(kind_id);
@@ -506,6 +515,7 @@ fn verify_structure(
             ("table", &facts_table),
             ("table", &versions_table),
             ("view", &current_view),
+            ("index", &idx_part),
             ("index", &idx_part_key),
             ("index", &idx_current_ver),
             ("index", &idx_versions_fact),
@@ -533,6 +543,7 @@ fn verify_structure(
         let mut unique_columns = vec!["partition_id"];
         unique_columns.extend(names(&key));
         for (table, index, unique, columns) in [
+            (&facts_table, &idx_part, false, &["partition_id"][..]),
             (&facts_table, &idx_part_key, true, unique_columns.as_slice()),
             (
                 &facts_table,
@@ -781,9 +792,9 @@ fn load_properties(conn: &Connection, schema: &mut Schema) -> Result<(), Databas
         [],
         |mut columns| {
             let kind_position = columns.integer("facts_properties.kind_position")?;
-            let (kind_id, kind) = schema
-                .kinds_with_ids()
-                .find(|(id, _)| i64::from(id.0) == kind_position)
+            let kind_id = u32::try_from(kind_position).ok().map(KindId);
+            let (kind_id, kind) = kind_id
+                .and_then(|id| schema.kind(id).map(|kind| (id, kind)))
                 .ok_or_else(|| {
                     damaged(format!(
                         "unknown kind_position {kind_position} in facts_properties"

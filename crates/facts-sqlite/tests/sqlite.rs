@@ -1139,14 +1139,18 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     let (temp, _) = seed_simple_db("bad_col_type", simple)?;
     Connection::open(temp.path_str()?)?.execute_batch(
         "DROP TABLE facts_partitions;
-         CREATE TABLE facts_partitions (partition_id INTEGER PRIMARY KEY, p0 TEXT NOT NULL);
-         CREATE UNIQUE INDEX facts_idx_partitions_key ON facts_partitions(p0);",
+         CREATE TABLE facts_partitions (partition_id INTEGER PRIMARY KEY, p0_fp TEXT NOT NULL);
+         CREATE UNIQUE INDEX facts_idx_partitions_key ON facts_partitions(p0_fp);",
     )?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
-    assert!(matches!(
-        Engine::open(db, simple.schema.clone()),
-        Err(EngineError::Database(DatabaseError::Damaged { .. }))
-    ));
+    match Engine::open(db, simple.schema.clone()) {
+        Err(EngineError::Database(DatabaseError::Damaged { what })) => {
+            assert!(what.contains("has type 'TEXT', expected 'BLOB'"), "{what}");
+        }
+        other => {
+            return Err(format!("expected Damaged column type mismatch, got {other:?}").into());
+        }
+    }
 
     // Stray facts_* object must fail with Damaged, while non-facts_ user table is allowed.
     let (temp, _) = seed_simple_db("stray_facts_obj", simple)?;
@@ -1253,5 +1257,219 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
+    Ok(())
+}
+
+#[test]
+fn tampering_retracted_fact_key_is_detected() -> TestResult {
+    init_sqlite()?;
+    let simple = open_simple_schema()?;
+    let (temp, pid) = seed_simple_db("retracted_key_tamper", &simple)?;
+    let cancel = AtomicBool::new(false);
+
+    {
+        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+        let mut engine = Engine::open(db, simple.schema.clone())?;
+        let mut key_batch = FactBatch::new(&simple.schema);
+        key_batch.add(RowKind::Kind(simple.kind))?;
+        key_batch.set(simple.id_prop, Value::Integer(42))?;
+        let mut cs = ChangeSet::new(&simple.schema);
+        cs.retract(&key_batch, "retract")?;
+        assert_eq!(engine.save(pid, &cs, Timestamp(2), &cancel)?.retracted, 1);
+    }
+
+    // Tamper with the retracted fact's key in facts_k0_facts.
+    Connection::open(temp.path_str()?)?
+        .execute("UPDATE facts_k0_facts SET p0 = 999 WHERE p0 = 42", [])?;
+
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let mut engine = Engine::open(db, simple.schema.clone())?;
+    let mut rec = FactBatch::new(&simple.schema);
+    rec.add(RowKind::Kind(simple.kind))?;
+    rec.set(simple.id_prop, Value::Integer(999))?;
+    rec.set(simple.val_prop, Value::Text("hijacked"))?;
+    let mut cs = ChangeSet::new(&simple.schema);
+    cs.record(&rec, "hijack")?;
+    assert!(matches!(
+        engine.save(pid, &cs, Timestamp(3), &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+    Ok(())
+}
+
+#[test]
+fn cross_kind_row_move_and_fact_id_collision_are_rejected() -> TestResult {
+    init_sqlite()?;
+    let mut schema = Schema::default();
+    let k0 = schema.add_kind("alpha")?;
+    let a_id = schema.add_property(
+        k0,
+        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+    let k1 = schema.add_kind("beta")?;
+    let _b_id = schema.add_property(
+        k1,
+        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+    let schema = Arc::new(schema);
+
+    let temp = TempDbFile::new("cross_kind_and_collision");
+    let cancel = AtomicBool::new(false);
+    let pid = {
+        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+        let mut engine = Engine::open(db, schema.clone())?;
+        engine.migrate()?;
+        let mut pk = FactBatch::new(&schema);
+        pk.add(RowKind::PartitionKey)?;
+        let pid = engine.open_partition(&pk, PartitionMode::Create)?;
+        let mut batch = FactBatch::new(&schema);
+        batch.add(RowKind::Kind(k0))?;
+        batch.set(a_id, Value::Integer(10))?;
+        let mut cs = ChangeSet::new(&schema);
+        cs.record(&batch, "seed")?;
+        engine.save(pid, &cs, Timestamp(1), &cancel)?;
+        pid
+    };
+
+    // Copy alpha's rows into beta; kind name is part of integrity hash, so beta must fail.
+    let conn = Connection::open(temp.path_str()?)?;
+    conn.execute_batch(
+        "INSERT INTO facts_k1_facts SELECT * FROM facts_k0_facts;
+         INSERT INTO facts_k1_versions SELECT * FROM facts_k0_versions;",
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let mut engine = Engine::open(db, schema.clone())?;
+    assert!(matches!(
+        engine.current_page(pid, k1, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+    drop(engine);
+
+    // Rewind next_id to collide with an existing fact_id (while version_id is absent in k0_versions
+    // after deleting it would break FK; instead insert a stray facts_k0_facts row at next_id).
+    let next_id: i64 = conn.query_row(
+        "SELECT int_value FROM facts_meta WHERE key = 'next_id'",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO facts_k0_facts (fact_id, partition_id, p0, current_version_id)
+         VALUES (?1, ?2, 999, NULL)",
+        rusqlite::params![next_id, pid.0],
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let mut engine = Engine::open(db, schema.clone())?;
+    let mut batch = FactBatch::new(&schema);
+    batch.add(RowKind::Kind(k0))?;
+    batch.set(a_id, Value::Integer(20))?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&batch, "collide")?;
+    assert!(engine.save(pid, &cs, Timestamp(2), &cancel).is_err());
+    Ok(())
+}
+
+#[test]
+fn pages_are_read_in_index_order() -> TestResult {
+    init_sqlite()?;
+    let simple = open_simple_schema()?;
+    let (temp, pid) = seed_simple_db("large_or_and_plan", &simple)?;
+    // Verify EXPLAIN QUERY PLAN uses the partition index without a temp B-tree sort.
+    let conn = Connection::open(temp.path_str()?)?;
+    let mut stmt = conn.prepare(
+        "EXPLAIN QUERY PLAN
+         SELECT f.fact_id FROM facts_k0_facts f
+         LEFT JOIN facts_k0_versions v ON v.version_id = f.current_version_id
+         WHERE f.partition_id = ?1 AND f.fact_id > ?2
+         ORDER BY f.fact_id ASC LIMIT 10",
+    )?;
+    let plan: Vec<String> = stmt
+        .query_map(rusqlite::params![pid.0, 0_i64], |r| r.get::<_, String>(3))?
+        .collect::<Result<_, _>>()?;
+    let joined = plan.join(" | ");
+    assert!(
+        joined.contains("facts_idx_k0_facts_part"),
+        "expected facts_idx_k0_facts_part in plan: {joined}"
+    );
+    assert!(
+        !joined.contains("TEMP B-TREE"),
+        "unexpected temp B-tree in plan: {joined}"
+    );
+    Ok(())
+}
+
+#[test]
+fn file_missing_filter_catches_null_size_and_mtime_and_duplicate_keys() -> TestResult {
+    init_sqlite()?;
+    let mut schema = Schema::default();
+    schema.add_input_folder("scans")?;
+    let k = schema.add_kind("doc")?;
+    let id = schema.add_property(
+        k,
+        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    )?;
+    let file = schema.add_property(
+        k,
+        prop(
+            "file",
+            PropertyType::File,
+            Keep::Value,
+            PropertyRole::Optional,
+        ),
+    )?;
+    let schema = Arc::new(schema);
+
+    let temp = TempDbFile::new("file_half_null");
+    let cancel = AtomicBool::new(false);
+    let pid = {
+        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+        let mut engine = Engine::open(db, schema.clone())?;
+        engine.migrate()?;
+        let mut pk = FactBatch::new(&schema);
+        pk.add(RowKind::PartitionKey)?;
+        let pid = engine.open_partition(&pk, PartitionMode::Create)?;
+        let mut batch = FactBatch::new(&schema);
+        batch.add(RowKind::Kind(k))?;
+        batch.set(id, Value::Integer(1))?;
+        batch.set(
+            file,
+            Value::File {
+                folder: Some("scans"),
+                path: "a.pdf",
+                meta: file_meta(10, 100, b"0123456789"),
+            },
+        )?;
+        let mut cs = ChangeSet::new(&schema);
+        cs.record(&batch, "seed")?;
+        engine.save(pid, &cs, Timestamp(1), &cancel)?;
+        pid
+    };
+
+    // Corrupt only p1_size to NULL: IsMissing filter must surface Damaged.
+    let conn = Connection::open(temp.path_str()?)?;
+    conn.execute("UPDATE facts_k0_versions SET p1_size = NULL", [])?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let mut engine = Engine::open(db, schema.clone())?;
+    let missing_filter = Filter::Equals(file, None);
+    assert!(matches!(
+        engine.current_page(pid, k, Some(&missing_filter), None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Also verify duplicate fact rows for the same key are reported as Damaged by facts_by_key.
+    conn.execute_batch(
+        "UPDATE facts_k0_versions SET p1_size = 10;
+         DROP INDEX facts_idx_k0_facts_part_key;
+         INSERT INTO facts_k0_facts (fact_id, partition_id, p0, current_version_id)
+         VALUES (99, 1, 1, 2);",
+    )?;
+    let mut rec = FactBatch::new(&schema);
+    rec.add(RowKind::Kind(k))?;
+    rec.set(id, Value::Integer(1))?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&rec, "dup-key-check")?;
+    assert!(matches!(
+        engine.save(pid, &cs, Timestamp(2), &cancel),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
     Ok(())
 }

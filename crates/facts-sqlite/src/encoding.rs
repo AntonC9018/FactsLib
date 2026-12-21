@@ -81,12 +81,12 @@ pub(crate) fn key_of_fields(
         .collect()
 }
 
-/// Returns a parameter for each column of a key.
-pub(crate) fn key_params<'a>(
-    key_properties: impl Iterator<Item = (PropertyId, &'a Property)>,
+/// Appends a parameter for each column of a key into `params`.
+pub(crate) fn push_key_params(
+    properties: &[&Property],
     key: &[Fingerprint],
-) -> Result<Vec<SqlValue>, DatabaseError> {
-    let properties: Vec<_> = key_properties.map(|(_, property)| property).collect();
+    params: &mut Vec<SqlValue>,
+) -> Result<(), DatabaseError> {
     if key.len() != properties.len() {
         return Err(internal(format!(
             "key has {} values instead of {}",
@@ -94,11 +94,21 @@ pub(crate) fn key_params<'a>(
             properties.len()
         )));
     }
-    properties
-        .into_iter()
-        .zip(key)
-        .map(|(property, &fingerprint)| compared_param(property, fingerprint))
-        .collect()
+    for (property, &fingerprint) in properties.iter().zip(key) {
+        params.push(compared_param(property, fingerprint)?);
+    }
+    Ok(())
+}
+
+/// Returns a parameter for each column of a key.
+pub(crate) fn key_params<'a>(
+    key_properties: impl Iterator<Item = (PropertyId, &'a Property)>,
+    key: &[Fingerprint],
+) -> Result<Vec<SqlValue>, DatabaseError> {
+    let properties: Vec<_> = key_properties.map(|(_, property)| property).collect();
+    let mut params = Vec::with_capacity(properties.len());
+    push_key_params(&properties, key, &mut params)?;
+    Ok(params)
 }
 
 /// Returns the parameter to compare with, or store in, the [`compared_column`] of `property`.
@@ -109,19 +119,30 @@ pub(crate) fn compared_param(
     fingerprint: Fingerprint,
 ) -> Result<SqlValue, DatabaseError> {
     let bytes = fingerprint.as_bytes();
-    match property.property_type {
-        PropertyType::Integer | PropertyType::Timestamp => bytes
+    match (property.property_type, property.keep) {
+        (PropertyType::Integer | PropertyType::Timestamp, _) => bytes
             .try_into()
             .map(|bytes| SqlValue::Integer(i64::from_le_bytes(bytes)))
             .map_err(internal),
-        PropertyType::Boolean => match bytes {
+        (PropertyType::Boolean, _) => match bytes {
             [value @ (0 | 1)] => Ok(SqlValue::Integer(i64::from(*value))),
             _ => Err(internal(format!(
                 "the fingerprint of '{}' is not that of a boolean",
                 property.name
             ))),
         },
-        PropertyType::Text | PropertyType::Bytes | PropertyType::File => {
+        (PropertyType::File, _) | (PropertyType::Text | PropertyType::Bytes, Keep::Hash) => {
+            if bytes.len() != size_of::<Hash>() {
+                return Err(internal(format!(
+                    "the hash of '{}' has {} bytes instead of {}",
+                    property.name,
+                    bytes.len(),
+                    size_of::<Hash>()
+                )));
+            }
+            Ok(SqlValue::Blob(bytes.to_vec()))
+        }
+        (PropertyType::Text | PropertyType::Bytes, Keep::Value | Keep::Fingerprint) => {
             Ok(SqlValue::Blob(bytes.to_vec()))
         }
     }
@@ -135,13 +156,15 @@ pub(crate) fn read_key(
     kind.key_properties()
         .map(|(_, property)| {
             let name = &property.name;
-            let fingerprint = match property.property_type {
-                PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean => {
+            let fingerprint = match (property.property_type, property.keep) {
+                (PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean, _) => {
                     read_field(columns, property)?.fingerprint
                 }
-                PropertyType::Text | PropertyType::Bytes | PropertyType::File => {
-                    read_fingerprint(columns, name)?
-                }
+                (PropertyType::Text | PropertyType::Bytes, Keep::Hash) => columns
+                    .optional_hash(name)?
+                    .and_then(|hash| Fingerprint::of(Value::Hash(hash))),
+                (PropertyType::Text | PropertyType::Bytes, Keep::Value | Keep::Fingerprint)
+                | (PropertyType::File, _) => read_fingerprint(columns, name)?,
             };
             fingerprint.ok_or_else(|| damaged(format!("key property '{name}' is NULL")))
         })
@@ -293,15 +316,22 @@ fn read_file<'a>(
     let hash = columns.optional_hash(name)?;
     match (folder, path, size, modified_at, hash) {
         (None, None, None, None, None) => Ok(None),
-        (folder, Some(path), Some(size), Some(modified_at), Some(hash)) => Ok(Some(Value::File {
-            folder,
-            path,
-            meta: FileMeta {
-                size,
-                modified_at: Timestamp(modified_at),
-                hash,
-            },
-        })),
+        (folder, Some(path), Some(size), Some(modified_at), Some(hash)) => {
+            if size < 0 {
+                return Err(damaged(format!(
+                    "file property '{name}' has negative size {size}"
+                )));
+            }
+            Ok(Some(Value::File {
+                folder,
+                path,
+                meta: FileMeta {
+                    size,
+                    modified_at: Timestamp(modified_at),
+                    hash,
+                },
+            }))
+        }
         _ => Err(damaged(format!(
             "some columns of file property '{name}' are NULL"
         ))),
@@ -322,37 +352,54 @@ pub(crate) struct VersionMeta<'a> {
 /// Hashes the versions of one kind. The values are ordered by property name and missing ones are
 /// left out. So the hashes stay valid if the declared order changes or a property is added.
 pub(crate) struct VersionHasher<'a> {
+    kind_name: &'a str,
     properties: Vec<(usize, &'a Property)>,
+    key_properties: Vec<(usize, &'a Property)>,
 }
 
 impl<'a> VersionHasher<'a> {
     pub(crate) fn new(kind: &'a Kind) -> Self {
         Self {
+            kind_name: &kind.name,
             properties: sorted_by_name(kind.properties.iter()),
+            key_properties: sorted_by_name(kind.key_properties().map(|(_, property)| property)),
         }
     }
 
-    /// `fields` has one for each property, in the declared order.
+    /// `key` has the fingerprints of the key properties and `fields` has all properties, both in
+    /// the declared order.
     pub(crate) fn hash(
         &self,
         meta: VersionMeta<'_>,
+        key: &[Fingerprint],
         fields: &[Field<'_>],
     ) -> Result<Hash, DatabaseError> {
         let mut hasher = Hasher::new();
         hasher.update(INTEGRITY_TAG);
+        hash_with_length(&mut hasher, self.kind_name.as_bytes())?;
         hasher.update(&meta.version_id.to_le_bytes());
         hasher.update(&meta.fact_id.to_le_bytes());
         hasher.update(&meta.partition_id.to_le_bytes());
         hasher.update(&[u8::from(meta.retracted)]);
         hash_with_length(&mut hasher, meta.note.as_bytes())?;
         hasher.update(&meta.recorded_at.to_le_bytes());
-        for &(position, property) in &self.properties {
-            let field = fields
-                .get(position)
-                .ok_or_else(|| internal(format!("no field for property '{}'", property.name)))?;
-            if let Some(fingerprint) = field.fingerprint {
+        if meta.retracted {
+            for &(position, property) in &self.key_properties {
+                let fingerprint = key.get(position).ok_or_else(|| {
+                    internal(format!("no key value for property '{}'", property.name))
+                })?;
                 hash_with_length(&mut hasher, property.name.as_bytes())?;
-                hash_value(&mut hasher, field.value, fingerprint)?;
+                hash_with_length(&mut hasher, fingerprint.as_bytes())?;
+            }
+        } else {
+            for &(position, property) in &self.properties {
+                let field = fields.get(position).ok_or_else(|| {
+                    internal(format!("no field for property '{}'", property.name))
+                })?;
+                if let Some(fingerprint) = field.fingerprint {
+                    hash_with_length(&mut hasher, property.name.as_bytes())?;
+                    hash_value(&mut hasher, field.value, fingerprint)?;
+                }
             }
         }
         Ok(hasher.finish())

@@ -23,7 +23,7 @@ use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
 use crate::encoding::{
     Field, VersionHasher, VersionMeta, fields_of_row, key_of_fields, key_params, push_field_params,
-    read_field, read_key,
+    push_key_params, read_field, read_key,
 };
 use crate::error::{damaged, internal, map_sqlite_error};
 use crate::filter::compile_filter;
@@ -44,6 +44,8 @@ pub struct SqliteDatabase {
     conn: Connection,
     /// The saved schema, once it was read or created.
     schema: Option<Arc<Schema>>,
+    /// What a roll back sets `schema` to.
+    schema_before_transaction: Option<Arc<Schema>>,
 }
 
 impl SqliteDatabase {
@@ -77,7 +79,11 @@ impl SqliteDatabase {
                 .map_err(map_sqlite_error)?;
         }
 
-        Ok(Self { conn, schema: None })
+        Ok(Self {
+            conn,
+            schema: None,
+            schema_before_transaction: None,
+        })
     }
 
     fn require_schema(&self) -> Result<&Arc<Schema>, DatabaseError> {
@@ -97,7 +103,9 @@ impl Database for SqliteDatabase {
     fn begin(&mut self) -> Result<(), DatabaseError> {
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
-            .map_err(map_sqlite_error)
+            .map_err(map_sqlite_error)?;
+        self.schema_before_transaction.clone_from(&self.schema);
+        Ok(())
     }
 
     fn commit(&mut self) -> Result<(), DatabaseError> {
@@ -105,6 +113,7 @@ impl Database for SqliteDatabase {
     }
 
     fn roll_back(&mut self) -> Result<(), DatabaseError> {
+        self.schema = self.schema_before_transaction.take();
         // SQLite rolls back by itself after some errors.
         if self.conn.is_autocommit() {
             return Ok(());
@@ -115,7 +124,16 @@ impl Database for SqliteDatabase {
     }
 
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError> {
+        // One transaction for all the reads, so that another process cannot create the tables in
+        // between. It ends when dropped.
+        let transaction = if self.conn.is_autocommit() {
+            let begun = self.conn.unchecked_transaction();
+            Some(begun.map_err(map_sqlite_error)?)
+        } else {
+            None
+        };
         let schema = schema_sql::read_schema(&self.conn)?;
+        drop(transaction);
         self.schema = schema.clone().map(Arc::new);
         Ok(schema)
     }
@@ -191,23 +209,35 @@ impl Database for SqliteDatabase {
         }
         let kind = self.require_kind(kind_id)?;
         let hasher = VersionHasher::new(kind);
+        let key_props: Vec<_> = kind
+            .key_properties()
+            .map(|(_, property)| property)
+            .collect();
         let sql = format!(
             "{}{}",
             select_facts(kind_id, kind)?,
             key_condition("f", &key_columns(kind.key_properties())?, 2)
         );
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        let mut params = Vec::with_capacity(key_props.len().saturating_add(1));
         keys.iter()
             .map(|key| {
-                let mut params = vec![SqlValue::Integer(partition.0)];
-                params.extend(key_params(kind.key_properties(), key)?);
+                params.clear();
+                params.push(SqlValue::Integer(partition.0));
+                push_key_params(&key_props, key, &mut params)?;
                 let mut found =
-                    read_rows(&mut statement, params_from_iter(params), |mut columns| {
+                    read_rows(&mut statement, params_from_iter(&params), |mut columns| {
                         Ok(
                             read_current_version(&mut columns, partition, kind, &hasher)?
                                 .into_stored_fact(),
                         )
                     })?;
+                if found.len() > 1 {
+                    return Err(damaged(format!(
+                        "several facts of kind '{}' have the same key",
+                        kind.name
+                    )));
+                }
                 Ok(found.pop())
             })
             .collect()
@@ -238,20 +268,32 @@ impl Database for SqliteDatabase {
         let kind = self.require_kind(kind_id)?;
         let hasher = VersionHasher::new(kind);
         let facts_table = kind_facts_table(kind_id);
+        let key_cols = key_columns(kind.key_properties())?;
+        let key_props: Vec<_> = kind
+            .key_properties()
+            .map(|(_, property)| property)
+            .collect();
         let prepare = |sql: &str| self.conn.prepare(sql).map_err(map_sqlite_error);
-        let mut insert_fact = prepare(&format!(
-            "{} ON CONFLICT(fact_id) DO NOTHING",
-            insert_sql(
-                &facts_table,
-                ["fact_id", "partition_id"],
-                &key_columns(kind.key_properties())?
-            )
+        let mut insert_fact = prepare(&insert_sql(
+            &facts_table,
+            ["fact_id", "partition_id"],
+            &key_cols,
+        ))?;
+        let select_key_cols = key_cols
+            .iter()
+            .map(|(name, _, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut select_fact_key = prepare(&format!(
+            "SELECT {select_key_cols} FROM {facts_table}
+             WHERE fact_id = ?1 AND partition_id = ?2"
         ))?;
         let mut insert_version = prepare(&insert_version_sql(kind_id, kind)?)?;
         let mut update_fact = prepare(&format!(
             "UPDATE {facts_table} SET current_version_id = ?1
              WHERE fact_id = ?2 AND partition_id = ?3"
         ))?;
+        let mut fact_params = Vec::with_capacity(key_props.len().saturating_add(2));
 
         for version in versions {
             let meta = VersionMeta {
@@ -262,27 +304,40 @@ impl Database for SqliteDatabase {
                 note: version.note,
                 recorded_at: version.recorded_at.0,
             };
-            let fields = match version.content {
+            let is_new_fact = meta.fact_id == meta.version_id;
+            let (key, fields) = match version.content {
                 VersionContent::Values(row) => {
                     let fields = fields_of_row(kind, row)?;
-                    let mut params = vec![
-                        SqlValue::Integer(meta.fact_id),
-                        SqlValue::Integer(meta.partition_id),
-                    ];
-                    params.extend(key_params(
-                        kind.key_properties(),
-                        &key_of_fields(kind, &fields)?,
-                    )?);
-                    insert_fact
-                        .execute(params_from_iter(params))
-                        .map_err(map_sqlite_error)?;
-                    fields
+                    let key = key_of_fields(kind, &fields)?;
+                    if is_new_fact {
+                        fact_params.clear();
+                        fact_params.push(SqlValue::Integer(meta.fact_id));
+                        fact_params.push(SqlValue::Integer(meta.partition_id));
+                        push_key_params(&key_props, &key, &mut fact_params)?;
+                        insert_fact
+                            .execute(params_from_iter(&fact_params))
+                            .map_err(map_sqlite_error)?;
+                    }
+                    (key, fields)
                 }
-                VersionContent::Retraction => vec![Field::MISSING; kind.properties.len()],
+                VersionContent::Retraction => {
+                    if is_new_fact {
+                        return Err(internal("cannot create a new fact as retracted"));
+                    }
+                    let mut keys = read_rows(
+                        &mut select_fact_key,
+                        params![meta.fact_id, meta.partition_id],
+                        |mut columns| read_key(&mut columns, kind),
+                    )?;
+                    let key = keys.pop().ok_or_else(|| {
+                        damaged(format!("cannot retract missing fact {}", meta.fact_id))
+                    })?;
+                    (key, vec![Field::MISSING; kind.properties.len()])
+                }
             };
             insert_version
                 .execute(params_from_iter(version_params(
-                    kind, &hasher, meta, &fields,
+                    kind, &hasher, meta, &key, &fields,
                 )?))
                 .map_err(map_sqlite_error)?;
             let updated = update_fact
@@ -429,9 +484,10 @@ fn version_params(
     kind: &Kind,
     hasher: &VersionHasher<'_>,
     meta: VersionMeta<'_>,
+    key: &[Fingerprint],
     fields: &[Field<'_>],
 ) -> Result<Vec<SqlValue>, DatabaseError> {
-    let integrity = hasher.hash(meta, fields)?;
+    let integrity = hasher.hash(meta, key, fields)?;
     let mut sql_params = vec![
         SqlValue::Integer(meta.version_id),
         SqlValue::Integer(meta.fact_id),
@@ -541,7 +597,7 @@ fn read_current_version<'a>(
             )));
         }
     }
-    if hasher.hash(meta, &fields)? != integrity {
+    if hasher.hash(meta, &key, &fields)? != integrity {
         return Err(damaged(format!(
             "integrity check failed for version {version_id}"
         )));

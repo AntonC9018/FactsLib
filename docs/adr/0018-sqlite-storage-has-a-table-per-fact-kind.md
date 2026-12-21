@@ -22,7 +22,8 @@ views directly (#30).
 - Tables and columns are numbered in the declared order, so after a change of order `Migrate` only
   renames them. Each key property has its own column in the tables of facts and partitions. An
   integrity hash orders the values by property name and leaves out missing ones. So no row changes
-  when the order does, or when a property is added.
+  when the order does, or when a property is added. The hash covers the kind's name too, and the
+  key of a retracted fact, which has no other values.
 - `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
   host code that changes many declarations needs no manual bumps. The host's implementation
   version covers only the rule's code.
@@ -37,7 +38,8 @@ views directly (#30).
 - Every declaration version is kept, because an observation's columns are read by the declaration
   of its attempt. A set lookup takes a row per fact it found (ADR 0027).
 - Indexes that search by values start with the partition, since the same key in two partitions is
-  two facts. Indexes on ids do not.
+  two facts. Indexes on ids do not. An index on just the partition keeps its facts in the order of
+  their ids, so reading them page by page needs no sorting.
 - Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
   compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
   the engine hashes them. Both paths call the same Rust function.
