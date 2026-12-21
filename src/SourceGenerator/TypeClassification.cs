@@ -51,8 +51,7 @@ internal static class TypeClassification
 
     public static string GetMetadataKey(ITypeSymbol type)
     {
-        ITypeSymbol nonNull = UnwrapNullableType(type).Underlying;
-        return nonNull.ToDisplayString(GlobalNonNullableFormat);
+        return GetGlobalTypeName(type);
     }
 
     public static UnwrappedType UnwrapNullableType(ITypeSymbol type)
@@ -144,17 +143,8 @@ internal static class TypeClassification
 
     public static bool IsFileContent(ITypeSymbol underlyingType)
     {
-        if (underlyingType is not INamedTypeSymbol named)
-        {
-            return false;
-        }
-
-        if (GetFullMetadataName(named) == MetadataNames.FileContent)
-        {
-            return true;
-        }
-
-        return false;
+        return underlyingType is INamedTypeSymbol named
+            && GetFullMetadataName(named) == MetadataNames.FileContent;
     }
 
     public static bool IsNestedCompositeCandidate(ITypeSymbol underlyingType)
@@ -210,8 +200,7 @@ internal static class TypeClassification
         }
 
         // Do not recurse into generic framework collections or Span/ReadOnlySpan.
-        string origName = GetFullMetadataName(named.OriginalDefinition);
-        if (origName is MetadataNames.Span or MetadataNames.ReadOnlySpan or MetadataNames.IEnumerableGeneric)
+        if (IsSpanOrEnumerable(named))
         {
             return false;
         }
@@ -239,48 +228,20 @@ internal static class TypeClassification
 
     public static bool IsUntypedFact(ITypeSymbol type)
     {
-        if (type is not INamedTypeSymbol named)
-        {
-            return false;
-        }
-
-        if (GetFullMetadataName(named) == MetadataNames.Fact)
-        {
-            return true;
-        }
-
-        return false;
+        return type is INamedTypeSymbol named
+            && GetFullMetadataName(named) == MetadataNames.Fact;
     }
 
     public static bool IsTypedFact(ITypeSymbol type)
     {
-        if (type is not INamedTypeSymbol named)
-        {
-            return false;
-        }
-
-        if (GetFullMetadataName(named.OriginalDefinition) == MetadataNames.FactGeneric)
-        {
-            return true;
-        }
-
-        return false;
+        return type is INamedTypeSymbol named
+            && GetFullMetadataName(named.OriginalDefinition) == MetadataNames.FactGeneric;
     }
 
     public static bool IsAccessorType(ITypeSymbol type)
     {
-        if (type is not INamedTypeSymbol named)
-        {
-            return false;
-        }
-
-        string name = GetFullMetadataName(named.OriginalDefinition);
-        if (name is MetadataNames.Accessor or MetadataNames.AccessorGeneric)
-        {
-            return true;
-        }
-
-        return false;
+        return type is INamedTypeSymbol named
+            && GetFullMetadataName(named.OriginalDefinition) is MetadataNames.Accessor or MetadataNames.AccessorGeneric;
     }
 
     public static bool ImplementsIFactKey(ITypeSymbol type)
@@ -313,13 +274,9 @@ internal static class TypeClassification
             return true;
         }
 
-        if (type is INamedTypeSymbol named)
+        if (type is INamedTypeSymbol named && IsSpanOrEnumerable(named))
         {
-            string origName = GetFullMetadataName(named.OriginalDefinition);
-            if (origName is MetadataNames.Span or MetadataNames.ReadOnlySpan or MetadataNames.IEnumerableGeneric)
-            {
-                return true;
-            }
+            return true;
         }
 
         foreach (INamedTypeSymbol iface in type.AllInterfaces)
@@ -335,34 +292,30 @@ internal static class TypeClassification
 
     public static bool IsKnownNonFactType(ITypeSymbol type)
     {
+        if (GetLeafKind(type) != LeafKind.None)
+        {
+            return true;
+        }
+
         switch (type.SpecialType)
         {
             case SpecialType.System_Object:
             case SpecialType.System_ValueType:
             case SpecialType.System_Enum:
-            case SpecialType.System_Boolean:
             case SpecialType.System_Char:
             case SpecialType.System_SByte:
             case SpecialType.System_Byte:
             case SpecialType.System_Int16:
             case SpecialType.System_UInt16:
-            case SpecialType.System_Int32:
             case SpecialType.System_UInt32:
-            case SpecialType.System_Int64:
             case SpecialType.System_UInt64:
             case SpecialType.System_Decimal:
             case SpecialType.System_Single:
             case SpecialType.System_Double:
-            case SpecialType.System_String:
             case SpecialType.System_IntPtr:
             case SpecialType.System_UIntPtr:
             case SpecialType.System_DateTime:
                 return true;
-        }
-
-        if (type.TypeKind == TypeKind.Enum || IsByteArray(type))
-        {
-            return true;
         }
 
         if (type is not INamedTypeSymbol named)
@@ -372,13 +325,8 @@ internal static class TypeClassification
 
         string name = GetFullMetadataName(named.OriginalDefinition);
         if (name is
-            MetadataNames.DateTimeOffset
-            or MetadataNames.DateOnly
-            or MetadataNames.TimeOnly
+            MetadataNames.TimeOnly
             or MetadataNames.TimeSpan
-            or MetadataNames.DateTime
-            or MetadataNames.Guid
-            or MetadataNames.FileContent
             or MetadataNames.HashGeneric
             or MetadataNames.FingerprintGeneric
             or MetadataNames.FactKind
@@ -504,6 +452,12 @@ internal static class TypeClassification
         }
 
         return false;
+    }
+
+    private static bool IsSpanOrEnumerable(INamedTypeSymbol named)
+    {
+        string origName = GetFullMetadataName(named.OriginalDefinition);
+        return origName is MetadataNames.Span or MetadataNames.ReadOnlySpan or MetadataNames.IEnumerableGeneric;
     }
 
     public static string GetFullMetadataName(INamespaceOrTypeSymbol symbol)
