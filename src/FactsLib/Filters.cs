@@ -18,11 +18,24 @@ public readonly struct Filter
         Node = node;
     }
 
-    internal static Filter Missing(KindSchema owner, PropertySchema property) =>
-        new(owner, new MissingFilterNode(property));
+    internal static Filter Missing(PropertySchema? property)
+    {
+        var required = PropertySchema.Require(property);
+        return new Filter(required.Kind, new MissingFilterNode(required));
+    }
 
-    internal static Filter Equals(KindSchema owner, PropertySchema property, FactValue value) =>
-        new(owner, new EqualsFilterNode(property, value));
+    internal static Filter EqualTo(PropertySchema? property, FactValue value)
+    {
+        var required = PropertySchema.Require(property);
+        return new Filter(required.Kind, new EqualsFilterNode(required, value));
+    }
+
+    internal static Filter EqualToValue<T>(PropertySchema? property, T value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var copy = PropertyCodec.ToFactValue(value);
+        return EqualTo(property, copy);
+    }
 
     /// <summary>Combines two filters with logical AND.</summary>
     public static Filter operator &(Filter left, Filter right) =>
@@ -54,46 +67,23 @@ public readonly struct Filter
 /// <summary>A filter built from property ids of a fact kind bound to <typeparamref name="TFact" />.</summary>
 public readonly struct Filter<TFact> where TFact : notnull
 {
-    internal readonly FilterNode? Node;
-    internal readonly KindSchema? Owner;
+    private readonly Filter _filter;
 
-    internal Filter(KindSchema owner, FilterNode node)
+    internal Filter(Filter filter)
     {
-        Owner = owner;
-        Node = node;
+        _filter = filter;
     }
 
-    internal static Filter<TFact> Missing(KindSchema owner, PropertySchema property) =>
-        new(owner, new MissingFilterNode(property));
-
-    internal static Filter<TFact> Equals(KindSchema owner, PropertySchema property, FactValue value) =>
-        new(owner, new EqualsFilterNode(property, value));
+    internal FilterNode? Node => _filter.Node;
+    internal KindSchema? Owner => _filter.Owner;
 
     /// <summary>Combines two filters with logical AND.</summary>
     public static Filter<TFact> operator &(Filter<TFact> left, Filter<TFact> right) =>
-        Combine(left: left, right: right, isAnd: true);
+        new(left._filter & right._filter);
 
     /// <summary>Combines two filters with logical OR.</summary>
     public static Filter<TFact> operator |(Filter<TFact> left, Filter<TFact> right) =>
-        Combine(left: left, right: right, isAnd: false);
-
-    private static Filter<TFact> Combine(Filter<TFact> left, Filter<TFact> right, bool isAnd)
-    {
-        if (left.Owner is null || left.Node is null)
-        {
-            throw new ArgumentException("Filter is not initialized.");
-        }
-        if (right.Owner is null || right.Node is null)
-        {
-            throw new ArgumentException("Filter is not initialized.");
-        }
-        if (!ReferenceEquals(objA: left.Owner, objB: right.Owner))
-        {
-            throw new ArgumentException("Cannot combine filters for different fact kinds.");
-        }
-        var combined = new BinaryFilterNode(left: left.Node, right: right.Node, isAnd: isAnd);
-        return new Filter<TFact>(left.Owner, combined);
-    }
+        new(left._filter | right._filter);
 }
 
 /// <summary>Extension methods for building property filters.</summary>
@@ -103,212 +93,130 @@ public static class Filters
     extension<T>(PropertyId<T> property) where T : notnull
     {
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(T value)
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.ToFactValue(value);
-            return Filter.Equals(owner, property.Property!, boxed);
-        }
+        public Filter EqualTo(T value) =>
+            Filter.EqualToValue(property.Property, value);
 
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(Accessor<T> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = value.ToFactValue();
-            return Filter.Equals(owner, property.Property!, boxed);
-        }
+        public Filter EqualTo(Accessor<T> value) =>
+            Filter.EqualTo(property.Property, value.ToFactValue());
     }
 
     extension<T>(OptionalPropertyId<T> property) where T : notnull
     {
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(T value)
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.ToFactValue(value);
-            return Filter.Equals(owner, property.Property!, boxed);
-        }
+        public Filter EqualTo(T value) =>
+            Filter.EqualToValue(property.Property, value);
 
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(Accessor<T> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = value.ToFactValue();
-            return Filter.Equals(owner, property.Property!, boxed);
-        }
+        public Filter EqualTo(Accessor<T> value) =>
+            Filter.EqualTo(property.Property, value.ToFactValue());
     }
 
     extension(PropertyId<string> property)
     {
         /// <summary>Matches facts where this text property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(ReadOnlySpan<char> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromText(value);
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(ReadOnlySpan<char> value) =>
+            Filter.EqualTo(property.Property, FactValue.FromText(value));
 
         /// <summary>Matches facts where this text property equals <paramref name="utf8" />.</summary>
-        public Filter EqualTo(ReadOnlySpan<byte> utf8)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(utf8);
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(ReadOnlySpan<byte> utf8) =>
+            Filter.EqualTo(property.Property, FactValue.FromBytes(utf8));
     }
 
     extension(OptionalPropertyId<string> property)
     {
         /// <summary>Matches facts where this text property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(ReadOnlySpan<char> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromText(value);
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(ReadOnlySpan<char> value) =>
+            Filter.EqualTo(property.Property, FactValue.FromText(value));
 
         /// <summary>Matches facts where this text property equals <paramref name="utf8" />.</summary>
-        public Filter EqualTo(ReadOnlySpan<byte> utf8)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(utf8);
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(ReadOnlySpan<byte> utf8) =>
+            Filter.EqualTo(property.Property, FactValue.FromBytes(utf8));
     }
 
     extension(PropertyId<byte[]> property)
     {
         /// <summary>Matches facts where this bytes property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(ReadOnlySpan<byte> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value);
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(ReadOnlySpan<byte> value) =>
+            Filter.EqualTo(property.Property, FactValue.FromBytes(value));
     }
 
     extension(OptionalPropertyId<byte[]> property)
     {
         /// <summary>Matches facts where this bytes property equals <paramref name="value" />.</summary>
-        public Filter EqualTo(ReadOnlySpan<byte> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value);
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(ReadOnlySpan<byte> value) =>
+            Filter.EqualTo(property.Property, FactValue.FromBytes(value));
     }
 
     extension<TFact, T>(PropertyId<TFact, T> property) where TFact : notnull where T : notnull
     {
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
-        public Filter<TFact> EqualTo(T value)
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.ToFactValue(value);
-            return Filter<TFact>.Equals(owner, property.Property!, boxed);
-        }
+        public Filter<TFact> EqualTo(T value) =>
+            new(Filter.EqualToValue(property.Property, value));
 
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
         public Filter<TFact> EqualTo(Accessor<T> value)
         {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = value.ToFactValue();
-            return Filter<TFact>.Equals(owner, property.Property!, boxed);
+            var filter = Filter.EqualTo(property.Property, value.ToFactValue());
+            return new Filter<TFact>(filter);
         }
     }
 
     extension<TFact, T>(OptionalPropertyId<TFact, T> property) where TFact : notnull where T : notnull
     {
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
-        public Filter<TFact> EqualTo(T value)
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = PropertyCodec.ToFactValue(value);
-            return Filter<TFact>.Equals(owner, property.Property!, boxed);
-        }
+        public Filter<TFact> EqualTo(T value) =>
+            new(Filter.EqualToValue(property.Property, value));
 
         /// <summary>Matches facts where this property equals <paramref name="value" />.</summary>
         public Filter<TFact> EqualTo(Accessor<T> value)
         {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var boxed = value.ToFactValue();
-            return Filter<TFact>.Equals(owner, property.Property!, boxed);
+            var filter = Filter.EqualTo(property.Property, value.ToFactValue());
+            return new Filter<TFact>(filter);
         }
     }
 
     extension<TFact>(PropertyId<TFact, string> property) where TFact : notnull
     {
         /// <summary>Matches facts where this text property equals <paramref name="value" />.</summary>
-        public Filter<TFact> EqualTo(ReadOnlySpan<char> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromText(value);
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(ReadOnlySpan<char> value) =>
+            new(Filter.EqualTo(property.Property, FactValue.FromText(value)));
 
         /// <summary>Matches facts where this text property equals <paramref name="utf8" />.</summary>
-        public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(utf8);
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8) =>
+            new(Filter.EqualTo(property.Property, FactValue.FromBytes(utf8)));
     }
 
     extension<TFact>(OptionalPropertyId<TFact, string> property) where TFact : notnull
     {
         /// <summary>Matches facts where this text property equals <paramref name="value" />.</summary>
-        public Filter<TFact> EqualTo(ReadOnlySpan<char> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromText(value);
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(ReadOnlySpan<char> value) =>
+            new(Filter.EqualTo(property.Property, FactValue.FromText(value)));
 
         /// <summary>Matches facts where this text property equals <paramref name="utf8" />.</summary>
-        public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(utf8);
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> utf8) =>
+            new(Filter.EqualTo(property.Property, FactValue.FromBytes(utf8)));
     }
 
     extension<TFact>(PropertyId<TFact, byte[]> property) where TFact : notnull
     {
         /// <summary>Matches facts where this bytes property equals <paramref name="value" />.</summary>
-        public Filter<TFact> EqualTo(ReadOnlySpan<byte> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value);
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> value) =>
+            new(Filter.EqualTo(property.Property, FactValue.FromBytes(value)));
     }
 
     extension<TFact>(OptionalPropertyId<TFact, byte[]> property) where TFact : notnull
     {
         /// <summary>Matches facts where this bytes property equals <paramref name="value" />.</summary>
-        public Filter<TFact> EqualTo(ReadOnlySpan<byte> value)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromBytes(value);
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(ReadOnlySpan<byte> value) =>
+            new(Filter.EqualTo(property.Property, FactValue.FromBytes(value)));
     }
 
     extension<TFact>(PropertyId<TFact, FileContent> property) where TFact : notnull
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
-        public Filter<TFact> EqualTo(Hash<byte[]> hash)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromHash(hash.ToNative());
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(Hash<byte[]> hash) =>
+            new(Filter.EqualToValue(property.Property, hash));
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
@@ -322,12 +230,8 @@ public static class Filters
     extension<TFact>(OptionalPropertyId<TFact, FileContent> property) where TFact : notnull
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
-        public Filter<TFact> EqualTo(Hash<byte[]> hash)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromHash(hash.ToNative());
-            return Filter<TFact>.Equals(owner, property.Property!, factValue);
-        }
+        public Filter<TFact> EqualTo(Hash<byte[]> hash) =>
+            new(Filter.EqualToValue(property.Property, hash));
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
@@ -341,12 +245,8 @@ public static class Filters
     extension(PropertyId<FileContent> property)
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
-        public Filter EqualTo(Hash<byte[]> hash)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromHash(hash.ToNative());
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(Hash<byte[]> hash) =>
+            Filter.EqualToValue(property.Property, hash);
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
@@ -360,12 +260,8 @@ public static class Filters
     extension(OptionalPropertyId<FileContent> property)
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
-        public Filter EqualTo(Hash<byte[]> hash)
-        {
-            var owner = RequireOwner(property.Owner, property.Property);
-            var factValue = FactValue.FromHash(hash.ToNative());
-            return Filter.Equals(owner, property.Property!, factValue);
-        }
+        public Filter EqualTo(Hash<byte[]> hash) =>
+            Filter.EqualToValue(property.Property, hash);
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
@@ -374,15 +270,6 @@ public static class Filters
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
         public Filter EqualTo(Accessor<FileContent> file) => throw null!;
-    }
-
-    private static KindSchema RequireOwner(KindSchema? owner, PropertySchema? property)
-    {
-        if (owner is null || property is null)
-        {
-            throw new ArgumentException("PropertyId is not initialized.");
-        }
-        return owner;
     }
 }
 
@@ -535,23 +422,13 @@ internal static class LambdaFilterCompiler
     {
         node = null!;
 
-        if (expr is BinaryExpression { NodeType: ExpressionType.AndAlso } and)
+        if (expr is BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } combined)
         {
-            if (TryBuildPushable(and.Left, param, kind, out var left)
-                && TryBuildPushable(and.Right, param, kind, out var right))
+            if (TryBuildPushable(combined.Left, param, kind, out var left)
+                && TryBuildPushable(combined.Right, param, kind, out var right))
             {
-                node = new BinaryFilterNode(left: left, right: right, isAnd: true);
-                return true;
-            }
-            return false;
-        }
-
-        if (expr is BinaryExpression { NodeType: ExpressionType.OrElse } or)
-        {
-            if (TryBuildPushable(or.Left, param, kind, out var left)
-                && TryBuildPushable(or.Right, param, kind, out var right))
-            {
-                node = new BinaryFilterNode(left: left, right: right, isAnd: false);
+                var isAnd = combined.NodeType == ExpressionType.AndAlso;
+                node = new BinaryFilterNode(left: left, right: right, isAnd: isAnd);
                 return true;
             }
             return false;
@@ -702,32 +579,14 @@ internal static class LambdaFilterCompiler
     private static bool TryExtractPropertyId(Expression expr, KindSchema kind, out PropertySchema property)
     {
         property = null!;
-        var value = Evaluate(expr);
-        if (value is null)
+        if (Evaluate(expr) is not IFactPropertyId id)
         {
             return false;
         }
-
-        var type = value.GetType();
-        if (!type.IsGenericType)
+        if (id.Property is { } candidate && ReferenceEquals(objA: candidate.Kind, objB: kind))
         {
-            return false;
-        }
-        var def = type.GetGenericTypeDefinition();
-        if (def != typeof(PropertyId<,>) && def != typeof(OptionalPropertyId<,>))
-        {
-            return false;
-        }
-
-        var ownerField = type.GetField(name: "Owner", bindingAttr: BindingFlags.Instance | BindingFlags.NonPublic);
-        var propField = type.GetField(name: "Property", bindingAttr: BindingFlags.Instance | BindingFlags.NonPublic);
-        if (ownerField?.GetValue(value) is KindSchema owner && propField?.GetValue(value) is PropertySchema prop)
-        {
-            if (ReferenceEquals(objA: owner, objB: kind))
-            {
-                property = prop;
-                return true;
-            }
+            property = candidate;
+            return true;
         }
 
         throw new ArgumentException("PropertyId in query expression does not belong to this fact kind.");

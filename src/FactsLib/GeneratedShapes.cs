@@ -86,23 +86,22 @@ public sealed class ShapeBuilder
     /// <summary>Adds a required or key property.</summary>
     public void Add<T>(string name, PropertyFlags flags) where T : notnull
     {
-        var nativeFlags = (flags & PropertyFlags.Key) != 0 ? FactsPropertyFlags.Key : FactsPropertyFlags.None;
-        var property = new DeclaredProperty(
-            Name: name,
-            ClrType: typeof(T),
-            Codec: PropertyCodec<T>.Required,
-            Flags: nativeFlags);
-        _properties.Add(property);
+        Declare<T>(name, flags.ToNative());
     }
 
     /// <summary>Adds an optional property.</summary>
     public void AddOptional<T>(string name) where T : notnull
     {
+        Declare<T>(name, FactsPropertyFlags.Optional);
+    }
+
+    private void Declare<T>(string name, FactsPropertyFlags flags)
+    {
         var property = new DeclaredProperty(
             Name: name,
             ClrType: typeof(T),
             Codec: PropertyCodec<T>.Required,
-            Flags: FactsPropertyFlags.Optional);
+            Flags: flags);
         _properties.Add(property);
     }
 }

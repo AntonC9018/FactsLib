@@ -9,61 +9,76 @@ internal sealed class FactRowBuffer : IShapeTarget
 {
     private readonly KindSchema _kind;
     private readonly FactValue[] _values;
+    private readonly bool _keyOnly; // Refuses to set properties that are not part of the key.
 
-    internal FactRowBuffer(KindSchema kind)
+    internal FactRowBuffer(KindSchema kind, bool keyOnly = false)
     {
         _kind = kind;
         _values = new FactValue[kind.Properties.Count];
-    }
-
-    internal FactRowBuffer(KindSchema kind, FactValue[] values)
-    {
-        _kind = kind;
-        _values = values;
+        _keyOnly = keyOnly;
     }
 
     internal KindSchema Kind => _kind;
 
-    public void SetMissing(int propertyIndex)
-    {
-        _values[propertyIndex] = FactValue.Missing;
-    }
+    void IShapeTarget.SetMissing(int propertyIndex) => _values[propertyIndex] = FactValue.Missing;
 
-    public void SetValue<T>(int propertyIndex, T value)
-    {
+    void IShapeTarget.SetValue<T>(int propertyIndex, T value) =>
         _values[propertyIndex] = PropertyCodec.ToFactValue(value);
-    }
 
-    public void SetAccessor<T>(int propertyIndex, Accessor<T> accessor) where T : notnull
-    {
+    void IShapeTarget.SetAccessor<T>(int propertyIndex, Accessor<T> accessor) =>
         _values[propertyIndex] = accessor.ToFactValue();
+
+    internal void Set<T>(PropertySchema? property, T value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        SlotOf(property) = PropertyCodec.ToFactValue(value);
     }
 
-    internal void SetRaw(int propertyIndex, in FactValue value)
+    internal void SetFrom<T>(PropertySchema? property, Accessor<T> value) where T : notnull =>
+        SlotOf(property) = value.ToFactValue();
+
+    internal void SetText(PropertySchema? property, ReadOnlySpan<char> value) =>
+        SlotOf(property) = FactValue.FromText(value);
+
+    /// <summary>Sets UTF-8 text or bytes.</summary>
+    internal void SetBytes(PropertySchema? property, ReadOnlySpan<byte> value) =>
+        SlotOf(property) = FactValue.FromBytes(value);
+
+    /// <summary>Sets a property, or clears it when the value is <c>null</c>.</summary>
+    internal void SetOptional<T>(PropertySchema? property, T value) =>
+        SlotOf(property) = PropertyCodec.ToFactValue(value);
+
+    /// <summary>Copies a property, or clears it when the accessor is <c>null</c>.</summary>
+    internal void SetOptionalFrom<T>(PropertySchema? property, Accessor<T>? value) where T : notnull =>
+        SlotOf(property) = value?.ToFactValue() ?? FactValue.Missing;
+
+    private ref FactValue SlotOf(PropertySchema? property)
     {
-        _values[propertyIndex] = value;
+        var required = PropertySchema.Require(property, _kind);
+        if (_keyOnly && !required.IsKey)
+        {
+            var message = $"Property '{required.Name}' is not a key property.";
+            throw new ArgumentException(message);
+        }
+        return ref _values[required.Index];
     }
 
-    internal void WriteFactToBatch(nint batch)
+    internal void WriteFactToBatch(nint batch) => WriteAllTo(batch, _kind.NativeId);
+
+    internal void WritePartitionKeyToBatch(nint batch) => WriteAllTo(batch, NativeMethods.PartitionKeyKind);
+
+    private void WriteAllTo(nint batch, uint kindId)
     {
-        NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, _kind.NativeId));
+        NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, kindId));
         for (var i = 0; i < _values.Length; i++)
         {
             _values[i].WriteToBatch(batch, _kind.Properties[i].NativeId);
         }
     }
 
-    internal void WritePartitionKeyToBatch(nint batch)
+    internal void WriteKeyToBatch(SchemaModel schema, nint batch)
     {
-        NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, NativeMethods.PartitionKeyKind));
-        for (var i = 0; i < _values.Length; i++)
-        {
-            _values[i].WriteToBatch(batch, _kind.Properties[i].NativeId);
-        }
-    }
-
-    internal void WriteKeyToBatch(nint batch)
-    {
+        schema.EnsureKindOwned(_kind);
         NativeCall.ThrowIfErrorCode(NativeMethods.BatchAdd(batch, _kind.NativeId));
         foreach (var keyIndex in _kind.KeyPropertyIndices)
         {
@@ -111,57 +126,47 @@ internal sealed class KeyData : IShapeTarget
         return data;
     }
 
-    public void SetMissing(int propertyIndex)
-    {
-        EnsureCapacity(propertyIndex);
-        _values[propertyIndex] = FactValue.Missing;
-    }
+    public void SetMissing(int propertyIndex) => SetSlot(propertyIndex, FactValue.Missing);
 
     public void SetValue<T>(int propertyIndex, T value)
     {
-        EnsureCapacity(propertyIndex);
-        _values[propertyIndex] = PropertyCodec.ToFactValue(value);
+        var copy = PropertyCodec.ToFactValue(value);
+        SetSlot(propertyIndex, copy);
     }
 
     public void SetAccessor<T>(int propertyIndex, Accessor<T> accessor) where T : notnull
     {
-        EnsureCapacity(propertyIndex);
-        _values[propertyIndex] = accessor.ToFactValue();
+        var copy = accessor.ToFactValue();
+        SetSlot(propertyIndex, copy);
     }
 
     internal void WriteToBatch(SchemaModel schema, nint batch)
     {
-        var kind = Kind;
-        if (kind is null)
+        var kind = Kind ?? schema.RequireKindByType(FactType);
+        schema.EnsureKindOwned(kind);
+        var keyIndices = kind.KeyPropertyIndices;
+        if (_values.Count > keyIndices.Length)
         {
-            if (FactType is null || !schema.TryGetKindByType(FactType, out kind))
-            {
-                var message = $"Type '{FactType?.FullName}' is not a declared fact kind on this engine.";
-                throw new ArgumentException(message);
-            }
-        }
-        else if (!ReferenceEquals(objA: kind.OwnerSchema, objB: schema))
-        {
-            var message = $"Fact kind '{kind.Name}' does not belong to this engine.";
+            var message = $"The key has {_values.Count} values, but fact kind '{kind.Name}' has {keyIndices.Length} key properties.";
             throw new ArgumentException(message);
         }
 
         var code = NativeMethods.BatchAdd(batch: batch, kind: kind.NativeId);
         NativeCall.ThrowIfErrorCode(code);
-        var keyIndices = kind.KeyPropertyIndices;
-        for (var i = 0; i < keyIndices.Length && i < _values.Count; i++)
+        for (var i = 0; i < _values.Count; i++)
         {
             var propertyId = kind.Properties[keyIndices[i]].NativeId;
             _values[i].WriteToBatch(batch, propertyId);
         }
     }
 
-    private void EnsureCapacity(int index)
+    private void SetSlot(int index, FactValue value)
     {
         while (_values.Count <= index)
         {
             _values.Add(FactValue.Missing);
         }
+        _values[index] = value;
     }
 }
 
@@ -210,7 +215,7 @@ public readonly struct Fact
         Buffer = new FactRowBuffer(kind);
     }
 
-    internal Fact(FactRowBuffer buffer)
+    internal Fact(FactRowBuffer? buffer)
     {
         Buffer = buffer;
     }
@@ -240,19 +245,16 @@ public readonly struct Fact
     /// <summary>Sets a required property value.</summary>
     public Fact Set<T>(PropertyId<T> property, T value) where T : notnull
     {
-        ArgumentNullException.ThrowIfNull(value);
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetValue(prop.Index, value);
+        RequireBuffer()
+            .Set(property.Property, value);
         return this;
     }
 
     /// <summary>Copies a required property value from an accessor.</summary>
     public Fact Set<T>(PropertyId<T> property, Accessor<T> value) where T : notnull
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetAccessor(prop.Index, value);
+        RequireBuffer()
+            .SetFrom(property.Property, value);
         return this;
     }
 
@@ -260,16 +262,8 @@ public readonly struct Fact
     [OverloadResolutionPriority(1)]
     public Fact Set<T>(OptionalPropertyId<T> property, T? value) where T : struct
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        if (value is { } v)
-        {
-            buffer.SetValue(prop.Index, v);
-        }
-        else
-        {
-            buffer.SetMissing(prop.Index);
-        }
+        RequireBuffer()
+            .SetOptional(property.Property, value);
         return this;
     }
 
@@ -277,86 +271,64 @@ public readonly struct Fact
     [OverloadResolutionPriority(1)]
     public Fact Set<T>(OptionalPropertyId<T> property, T? value) where T : class
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        if (value is not null)
-        {
-            buffer.SetValue(prop.Index, value);
-        }
-        else
-        {
-            buffer.SetMissing(prop.Index);
-        }
+        RequireBuffer()
+            .SetOptional(property.Property, value);
         return this;
     }
 
     /// <summary>Copies an optional property from an accessor, or clears it when <c>null</c>.</summary>
     public Fact Set<T>(OptionalPropertyId<T> property, Accessor<T>? value) where T : notnull
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        if (value is { } accessor)
-        {
-            buffer.SetAccessor(prop.Index, accessor);
-        }
-        else
-        {
-            buffer.SetMissing(prop.Index);
-        }
+        RequireBuffer()
+            .SetOptionalFrom(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a required text property.</summary>
     public Fact Set(PropertyId<string> property, ReadOnlySpan<char> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        RequireBuffer()
+            .SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a required text property from UTF-8 bytes.</summary>
     public Fact Set(PropertyId<string> property, ReadOnlySpan<byte> utf8)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        RequireBuffer()
+            .SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets a required bytes property.</summary>
     public Fact Set(PropertyId<byte[]> property, ReadOnlySpan<byte> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        RequireBuffer()
+            .SetBytes(property.Property, value);
         return this;
     }
 
     /// <summary>Sets an optional text property.</summary>
     public Fact Set(OptionalPropertyId<string> property, ReadOnlySpan<char> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        RequireBuffer()
+            .SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets an optional text property from UTF-8 bytes.</summary>
     public Fact Set(OptionalPropertyId<string> property, ReadOnlySpan<byte> utf8)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        RequireBuffer()
+            .SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets an optional bytes property.</summary>
     public Fact Set(OptionalPropertyId<byte[]> property, ReadOnlySpan<byte> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        RequireBuffer()
+            .SetBytes(property.Property, value);
         return this;
     }
 }
@@ -385,19 +357,16 @@ public readonly struct Fact<TFact> where TFact : notnull
     /// <summary>Sets a required property value.</summary>
     public Fact<TFact> Set<T>(PropertyId<TFact, T> property, T value) where T : notnull
     {
-        ArgumentNullException.ThrowIfNull(value);
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetValue(prop.Index, value);
+        RequireBuffer()
+            .Set(property.Property, value);
         return this;
     }
 
     /// <summary>Copies a required property value from an accessor.</summary>
     public Fact<TFact> Set<T>(PropertyId<TFact, T> property, Accessor<T> value) where T : notnull
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetAccessor(prop.Index, value);
+        RequireBuffer()
+            .SetFrom(property.Property, value);
         return this;
     }
 
@@ -405,16 +374,8 @@ public readonly struct Fact<TFact> where TFact : notnull
     [OverloadResolutionPriority(1)]
     public Fact<TFact> Set<T>(OptionalPropertyId<TFact, T> property, T? value) where T : struct
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        if (value is { } v)
-        {
-            buffer.SetValue(prop.Index, v);
-        }
-        else
-        {
-            buffer.SetMissing(prop.Index);
-        }
+        RequireBuffer()
+            .SetOptional(property.Property, value);
         return this;
     }
 
@@ -422,98 +383,69 @@ public readonly struct Fact<TFact> where TFact : notnull
     [OverloadResolutionPriority(1)]
     public Fact<TFact> Set<T>(OptionalPropertyId<TFact, T> property, T? value) where T : class
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        if (value is not null)
-        {
-            buffer.SetValue(prop.Index, value);
-        }
-        else
-        {
-            buffer.SetMissing(prop.Index);
-        }
+        RequireBuffer()
+            .SetOptional(property.Property, value);
         return this;
     }
 
     /// <summary>Copies an optional property from an accessor, or clears it when <c>null</c>.</summary>
     public Fact<TFact> Set<T>(OptionalPropertyId<TFact, T> property, Accessor<T>? value) where T : notnull
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        if (value is { } accessor)
-        {
-            buffer.SetAccessor(prop.Index, accessor);
-        }
-        else
-        {
-            buffer.SetMissing(prop.Index);
-        }
+        RequireBuffer()
+            .SetOptionalFrom(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a required text property.</summary>
     public Fact<TFact> Set(PropertyId<TFact, string> property, ReadOnlySpan<char> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        RequireBuffer()
+            .SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a required text property from UTF-8 bytes.</summary>
     public Fact<TFact> Set(PropertyId<TFact, string> property, ReadOnlySpan<byte> utf8)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        RequireBuffer()
+            .SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets a required bytes property.</summary>
     public Fact<TFact> Set(PropertyId<TFact, byte[]> property, ReadOnlySpan<byte> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        RequireBuffer()
+            .SetBytes(property.Property, value);
         return this;
     }
 
     /// <summary>Sets an optional text property.</summary>
     public Fact<TFact> Set(OptionalPropertyId<TFact, string> property, ReadOnlySpan<char> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        RequireBuffer()
+            .SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets an optional text property from UTF-8 bytes.</summary>
     public Fact<TFact> Set(OptionalPropertyId<TFact, string> property, ReadOnlySpan<byte> utf8)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        RequireBuffer()
+            .SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets an optional bytes property.</summary>
     public Fact<TFact> Set(OptionalPropertyId<TFact, byte[]> property, ReadOnlySpan<byte> value)
     {
-        var buffer = RequireBuffer();
-        var prop = property.RequireFor(buffer.Kind);
-        buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        RequireBuffer()
+            .SetBytes(property.Property, value);
         return this;
     }
 
     /// <summary>Converts to an untyped <see cref="Fact" />.</summary>
-    public static implicit operator Fact(Fact<TFact> fact)
-    {
-        if (fact.Buffer is null)
-        {
-            return default;
-        }
-        return new Fact(fact.Buffer);
-    }
+    public static implicit operator Fact(Fact<TFact> fact) => new(fact.Buffer);
 }
 
 /// <summary>A fact key. Only the library can implement this interface.</summary>
@@ -546,51 +478,38 @@ public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>, IRetractableKey
 
     void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch)
     {
-        if (_shape is null)
-        {
-            var message = $"FactKey<{typeof(TFact).Name}, {typeof(TKey).Name}> is not initialized.";
-            throw new ArgumentException(message);
-        }
-        if (!schema.TryGetKindByType(typeof(TFact), out var kind))
-        {
-            var message = $"Type '{typeof(TFact).FullName}' is not a declared fact kind on this engine.";
-            throw new ArgumentException(message);
-        }
+        var shape = RequireShape();
+        var kind = schema.RequireKindByType(typeof(TFact));
         var code = NativeMethods.BatchAdd(batch: batch, kind: kind.NativeId);
         NativeCall.ThrowIfErrorCode(code);
         var target = new BatchRowTarget(batch, kind);
-        _shape.Write(Value, new ShapeWriter(target, kind.KeyPropertyIndices));
+        shape.Write(Value, new ShapeWriter(target, kind.KeyPropertyIndices));
     }
 
-    private KeyData Snapshot()
+    private KeyShape<TKey> RequireShape()
     {
         if (_shape is null)
         {
             var message = $"FactKey<{typeof(TFact).Name}, {typeof(TKey).Name}> is not initialized.";
             throw new ArgumentException(message);
+        }
+        return _shape;
+    }
+
+    private KeyData? Snapshot()
+    {
+        if (_shape is null)
+        {
+            return null;
         }
         return KeyData.Capture<TFact, TKey>(Value, _shape);
     }
 
     /// <summary>Snapshots the key into a <see cref="FactKey{TFact}" />.</summary>
-    public static implicit operator FactKey<TFact>(FactKey<TFact, TKey> key)
-    {
-        if (key._shape is null)
-        {
-            return default;
-        }
-        return new FactKey<TFact>(key.Snapshot());
-    }
+    public static implicit operator FactKey<TFact>(FactKey<TFact, TKey> key) => new(key.Snapshot());
 
     /// <summary>Snapshots the key into an untyped <see cref="FactKey" />.</summary>
-    public static implicit operator FactKey(FactKey<TFact, TKey> key)
-    {
-        if (key._shape is null)
-        {
-            return default;
-        }
-        return new FactKey(key.Snapshot());
-    }
+    public static implicit operator FactKey(FactKey<TFact, TKey> key) => new(key.Snapshot());
 }
 
 /// <summary>A snapshotted key identifying a fact of kind <typeparamref name="TFact" />.</summary>
@@ -598,7 +517,7 @@ public readonly struct FactKey<TFact> : IFactKey<TFact>, IRetractableKey where T
 {
     private readonly KeyData? _data;
 
-    internal FactKey(KeyData data)
+    internal FactKey(KeyData? data)
     {
         _data = data;
     }
@@ -618,14 +537,7 @@ public readonly struct FactKey<TFact> : IFactKey<TFact>, IRetractableKey where T
     }
 
     /// <summary>Converts to an untyped <see cref="FactKey" />.</summary>
-    public static implicit operator FactKey(FactKey<TFact> key)
-    {
-        if (key._data is null)
-        {
-            return default;
-        }
-        return new FactKey(key._data);
-    }
+    public static implicit operator FactKey(FactKey<TFact> key) => new(key._data);
 }
 
 /// <summary>A snapshotted untyped fact key.</summary>
@@ -633,7 +545,7 @@ public readonly struct FactKey : IFactKey, IRetractableKey
 {
     private readonly KeyData? _data;
 
-    internal FactKey(KeyData data)
+    internal FactKey(KeyData? data)
     {
         _data = data;
     }
@@ -668,53 +580,45 @@ public readonly struct FactKey : IFactKey, IRetractableKey
 /// <summary>Builds a key for an untyped fact kind. Key properties are never optional.</summary>
 public sealed class FactKeyBuilder : IFactKey, IRetractableKey
 {
-    internal readonly KindSchema Schema;
     internal readonly FactRowBuffer Buffer;
 
     internal FactKeyBuilder(KindSchema schema)
     {
-        Schema = schema;
-        Buffer = new FactRowBuffer(schema);
+        Buffer = new FactRowBuffer(schema, keyOnly: true);
     }
 
     /// <summary>Sets a key property value.</summary>
     public FactKeyBuilder Set<T>(PropertyId<T> property, T value) where T : notnull
     {
-        ArgumentNullException.ThrowIfNull(value);
-        var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetValue(prop.Index, value);
+        Buffer.Set(property.Property, value);
         return this;
     }
 
     /// <summary>Copies a key property value from an accessor.</summary>
     public FactKeyBuilder Set<T>(PropertyId<T> property, Accessor<T> value) where T : notnull
     {
-        var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetAccessor(prop.Index, value);
+        Buffer.SetFrom(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a text key property value.</summary>
     public FactKeyBuilder Set(PropertyId<string> property, ReadOnlySpan<char> value)
     {
-        var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        Buffer.SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a text key property value from UTF-8 bytes.</summary>
     public FactKeyBuilder Set(PropertyId<string> property, ReadOnlySpan<byte> utf8)
     {
-        var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        Buffer.SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets a bytes key property value.</summary>
     public FactKeyBuilder Set(PropertyId<byte[]> property, ReadOnlySpan<byte> value)
     {
-        var prop = RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        Buffer.SetBytes(property.Property, value);
         return this;
     }
 
@@ -722,81 +626,55 @@ public sealed class FactKeyBuilder : IFactKey, IRetractableKey
     {
     }
 
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch)
-    {
-        if (!ReferenceEquals(objA: Schema.OwnerSchema, objB: schema))
-        {
-            var message = $"Fact kind '{Schema.Name}' does not belong to this engine.";
-            throw new ArgumentException(message);
-        }
-        Buffer.WriteKeyToBatch(batch);
-    }
+    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
 
     /// <summary>Snapshots the builder into an untyped <see cref="FactKey" />.</summary>
     public static implicit operator FactKey(FactKeyBuilder key) =>
         new(key.Buffer.SnapshotKey());
-
-    internal static PropertySchema RequireKeyProperty(PropertySchema prop)
-    {
-        if (!prop.IsKey)
-        {
-            var message = $"Property '{prop.Name}' is not a key property.";
-            throw new ArgumentException(message);
-        }
-        return prop;
-    }
 }
 
 /// <summary>Builds a key for a fact kind bound to <typeparamref name="TFact" />.</summary>
 public sealed class FactKeyBuilder<TFact> : IFactKey<TFact>, IRetractableKey where TFact : notnull
 {
-    internal readonly KindSchema Schema;
     internal readonly FactRowBuffer Buffer;
 
     internal FactKeyBuilder(KindSchema schema)
     {
-        Schema = schema;
-        Buffer = new FactRowBuffer(schema);
+        Buffer = new FactRowBuffer(schema, keyOnly: true);
     }
 
     /// <summary>Sets a key property value.</summary>
     public FactKeyBuilder<TFact> Set<T>(PropertyId<TFact, T> property, T value) where T : notnull
     {
-        ArgumentNullException.ThrowIfNull(value);
-        var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetValue(prop.Index, value);
+        Buffer.Set(property.Property, value);
         return this;
     }
 
     /// <summary>Copies a key property value from an accessor.</summary>
     public FactKeyBuilder<TFact> Set<T>(PropertyId<TFact, T> property, Accessor<T> value) where T : notnull
     {
-        var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetAccessor(prop.Index, value);
+        Buffer.SetFrom(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a text key property value.</summary>
     public FactKeyBuilder<TFact> Set(PropertyId<TFact, string> property, ReadOnlySpan<char> value)
     {
-        var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        Buffer.SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a text key property value from UTF-8 bytes.</summary>
     public FactKeyBuilder<TFact> Set(PropertyId<TFact, string> property, ReadOnlySpan<byte> utf8)
     {
-        var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        Buffer.SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets a bytes key property value.</summary>
     public FactKeyBuilder<TFact> Set(PropertyId<TFact, byte[]> property, ReadOnlySpan<byte> value)
     {
-        var prop = FactKeyBuilder.RequireKeyProperty(property.RequireFor(Schema));
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        Buffer.SetBytes(property.Property, value);
         return this;
     }
 
@@ -804,15 +682,7 @@ public sealed class FactKeyBuilder<TFact> : IFactKey<TFact>, IRetractableKey whe
     {
     }
 
-    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch)
-    {
-        if (!ReferenceEquals(objA: Schema.OwnerSchema, objB: schema))
-        {
-            var message = $"Fact kind '{Schema.Name}' does not belong to this engine.";
-            throw new ArgumentException(message);
-        }
-        Buffer.WriteKeyToBatch(batch);
-    }
+    void IRetractableKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
 
     /// <summary>Snapshots the builder into a typed <see cref="FactKey{TFact}" />.</summary>
     public static implicit operator FactKey<TFact>(FactKeyBuilder<TFact> key) =>

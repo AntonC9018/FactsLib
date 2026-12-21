@@ -26,10 +26,7 @@ public sealed class FactsBuilder
         var kind = _schema.AddOrGetKind(kindName, typeof(TFact), shape);
         var builder = new ShapeBuilder();
         shape.Declare(builder);
-        foreach (var prop in builder.Properties)
-        {
-            kind.AddProperty(prop.Name, prop.ClrType, prop.Codec, prop.Flags);
-        }
+        kind.AddProperties(builder);
         return new FactKind<TFact>(kind);
     }
 
@@ -66,17 +63,14 @@ public sealed class FactsBuilder
             var pk = _schema.SetPartitionKey(typeof(TKey), shape);
             var sb = new ShapeBuilder();
             shape.Declare(sb);
-            foreach (var prop in sb.Properties)
-            {
-                pk.AddProperty(prop.Name, prop.ClrType, prop.Codec, FactsPropertyFlags.Key);
-            }
+            pk.AddProperties(sb);
             return new PartitionKey<TKey>(pk);
         }
 
-        if (PropertyCodec<TKey>.Instance is { } codec)
+        if (PropertyCodec<TKey>.Instance is not null)
         {
             var pk = _schema.SetPartitionKey(typeof(TKey), shape: null);
-            pk.AddProperty("Value", typeof(TKey), codec, FactsPropertyFlags.Key);
+            pk.Declare<TKey>("Value", FactsPropertyFlags.Key);
             return new PartitionKey<TKey>(pk);
         }
 
@@ -190,25 +184,7 @@ public sealed class FactsBuilder
 
             if (schema.PartitionKey is { } pk)
             {
-                foreach (var prop in pk.Properties)
-                {
-                    var propBytes = NativeCall.ToUtf8Bytes(prop.Name);
-                    fixed (byte* propPtr = propBytes)
-                    {
-                        var propText = NativeText.FromBytes(propPtr, propBytes.Length);
-                        var propCode = NativeMethods.SchemaAddProperty(
-                            nativeSchema,
-                            kind: NativeMethods.PartitionKeyKind,
-                            name: propText,
-                            type: prop.Descriptor.Type,
-                            keep: prop.Descriptor.Keep,
-                            flags: (uint) prop.Flags,
-                            property: out var propId,
-                            error: out error);
-                        NativeCall.ThrowIfError(propCode, in error);
-                        prop.NativeId = propId;
-                    }
-                }
+                AddNativeProperties(nativeSchema, NativeMethods.PartitionKeyKind, pk);
             }
 
             foreach (var kind in schema.Kinds)
@@ -223,25 +199,7 @@ public sealed class FactsBuilder
                 }
                 kind.NativeId = kindId;
 
-                foreach (var prop in kind.Properties)
-                {
-                    var propBytes = NativeCall.ToUtf8Bytes(prop.Name);
-                    fixed (byte* propPtr = propBytes)
-                    {
-                        var propText = NativeText.FromBytes(propPtr, propBytes.Length);
-                        var propCode = NativeMethods.SchemaAddProperty(
-                            nativeSchema,
-                            kind: kindId,
-                            name: propText,
-                            type: prop.Descriptor.Type,
-                            keep: prop.Descriptor.Keep,
-                            flags: (uint) prop.Flags,
-                            property: out var propId,
-                            error: out error);
-                        NativeCall.ThrowIfError(propCode, in error);
-                        prop.NativeId = propId;
-                    }
-                }
+                AddNativeProperties(nativeSchema, kindId, kind);
             }
 
             var pathBytes = NativeCall.ToUtf8Bytes(dataSource);
@@ -269,6 +227,29 @@ public sealed class FactsBuilder
         finally
         {
             NativeMethods.SchemaFree(nativeSchema);
+        }
+    }
+
+    private static unsafe void AddNativeProperties(nint nativeSchema, uint kindId, KindSchema kind)
+    {
+        foreach (var prop in kind.Properties)
+        {
+            var nameBytes = NativeCall.ToUtf8Bytes(prop.Name);
+            fixed (byte* namePtr = nameBytes)
+            {
+                var nameText = NativeText.FromBytes(namePtr, nameBytes.Length);
+                var code = NativeMethods.SchemaAddProperty(
+                    nativeSchema,
+                    kind: kindId,
+                    name: nameText,
+                    type: prop.Descriptor.Type,
+                    keep: prop.Descriptor.Keep,
+                    flags: (uint) prop.Flags,
+                    property: out var propId,
+                    error: out var error);
+                NativeCall.ThrowIfError(code, in error);
+                prop.NativeId = propId;
+            }
         }
     }
 }
@@ -304,20 +285,17 @@ public readonly record struct FactKind
     /// <summary>Adds a required or key property to this kind.</summary>
     public PropertyId<T> AddProperty<T>(string name, PropertyFlags flags = PropertyFlags.None) where T : notnull
     {
-        var schema = RequireSchema();
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        var nativeFlags = (flags & PropertyFlags.Key) != 0 ? FactsPropertyFlags.Key : FactsPropertyFlags.None;
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, nativeFlags);
-        return new PropertyId<T>(schema, prop);
+        var property = RequireSchema()
+            .Declare<T>(name, flags.ToNative());
+        return new PropertyId<T>(property);
     }
 
     /// <summary>Adds an optional property to this kind.</summary>
     public OptionalPropertyId<T> AddOptionalProperty<T>(string name) where T : notnull
     {
-        var schema = RequireSchema();
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, FactsPropertyFlags.Optional);
-        return new OptionalPropertyId<T>(schema, prop);
+        var property = RequireSchema()
+            .Declare<T>(name, FactsPropertyFlags.Optional);
+        return new OptionalPropertyId<T>(property);
     }
 
     /// <summary>Starts building a new untyped fact of this kind.</summary>
@@ -353,20 +331,17 @@ public readonly record struct FactKind<TFact> where TFact : notnull
     public PropertyId<TFact, T> AddProperty<T>(string name, PropertyFlags flags = PropertyFlags.None)
         where T : notnull
     {
-        var schema = RequireSchema();
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        var nativeFlags = (flags & PropertyFlags.Key) != 0 ? FactsPropertyFlags.Key : FactsPropertyFlags.None;
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, nativeFlags);
-        return new PropertyId<TFact, T>(schema, prop);
+        var property = RequireSchema()
+            .Declare<T>(name, flags.ToNative());
+        return new PropertyId<TFact, T>(property);
     }
 
     /// <summary>Adds an optional property to this kind.</summary>
     public OptionalPropertyId<TFact, T> AddOptionalProperty<T>(string name) where T : notnull
     {
-        var schema = RequireSchema();
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        var prop = schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, FactsPropertyFlags.Optional);
-        return new OptionalPropertyId<TFact, T>(schema, prop);
+        var property = RequireSchema()
+            .Declare<T>(name, FactsPropertyFlags.Optional);
+        return new OptionalPropertyId<TFact, T>(property);
     }
 
     /// <summary>Starts building a fact initialized from <paramref name="value" />.</summary>
@@ -402,15 +377,19 @@ public readonly record struct FactKind<TFact> where TFact : notnull
     }
 }
 
+/// <summary>A property id of a fact kind bound to a CLR type, for code that does not know the types.</summary>
+internal interface IFactPropertyId
+{
+    PropertySchema? Property { get; }
+}
+
 /// <summary>An untyped property identifier.</summary>
 public readonly record struct PropertyId
 {
-    internal readonly KindSchema? Owner;
     internal readonly PropertySchema? Property;
 
-    internal PropertyId(KindSchema owner, PropertySchema property)
+    internal PropertyId(PropertySchema? property)
     {
-        Owner = owner;
         Property = property;
     }
 
@@ -421,12 +400,10 @@ public readonly record struct PropertyId
 /// <summary>A required property identifier with value type <typeparamref name="T" />.</summary>
 public readonly record struct PropertyId<T> where T : notnull
 {
-    internal readonly KindSchema? Owner;
     internal readonly PropertySchema? Property;
 
-    internal PropertyId(KindSchema owner, PropertySchema property)
+    internal PropertyId(PropertySchema? property)
     {
-        Owner = owner;
         Property = property;
     }
 
@@ -434,30 +411,19 @@ public readonly record struct PropertyId<T> where T : notnull
     public string Name => Property?.Name ?? string.Empty;
 
     /// <summary>Converts to an untyped <see cref="PropertyId" />.</summary>
-    public static implicit operator PropertyId(PropertyId<T> property)
-    {
-        if (property.Owner is null || property.Property is null)
-        {
-            return default;
-        }
-        return new PropertyId(property.Owner, property.Property);
-    }
+    public static implicit operator PropertyId(PropertyId<T> property) =>
+        new(property.Property);
 
-    internal PropertySchema RequireFor(KindSchema kind) =>
-        KindSchema.ValidateProperty(owner: propertyOwner(this), property: Property, expected: kind);
-
-    private static KindSchema? propertyOwner(PropertyId<T> p) => p.Owner;
+    internal PropertySchema RequireFor(KindSchema kind) => PropertySchema.Require(Property, kind);
 }
 
 /// <summary>An optional property identifier with value type <typeparamref name="T" />.</summary>
 public readonly record struct OptionalPropertyId<T> where T : notnull
 {
-    internal readonly KindSchema? Owner;
     internal readonly PropertySchema? Property;
 
-    internal OptionalPropertyId(KindSchema owner, PropertySchema property)
+    internal OptionalPropertyId(PropertySchema? property)
     {
-        Owner = owner;
         Property = property;
     }
 
@@ -465,115 +431,68 @@ public readonly record struct OptionalPropertyId<T> where T : notnull
     public string Name => Property?.Name ?? string.Empty;
 
     /// <summary>Builds a filter matching facts where this property is missing.</summary>
-    public Filter IsMissing()
-    {
-        if (Owner is null || Property is null)
-        {
-            throw new ArgumentException("PropertyId is not initialized.");
-        }
-        return Filter.Missing(Owner, Property);
-    }
+    public Filter IsMissing() => Filter.Missing(Property);
 
     /// <summary>Converts to an untyped <see cref="PropertyId" />.</summary>
-    public static implicit operator PropertyId(OptionalPropertyId<T> property)
-    {
-        if (property.Owner is null || property.Property is null)
-        {
-            return default;
-        }
-        return new PropertyId(property.Owner, property.Property);
-    }
+    public static implicit operator PropertyId(OptionalPropertyId<T> property) =>
+        new(property.Property);
 
-    internal PropertySchema RequireFor(KindSchema kind) =>
-        KindSchema.ValidateProperty(owner: Owner, property: Property, expected: kind);
+    internal PropertySchema RequireFor(KindSchema kind) => PropertySchema.Require(Property, kind);
 }
 
 /// <summary>A required property identifier on <typeparamref name="TFact" /> with value type <typeparamref name="T" />.</summary>
-public readonly record struct PropertyId<TFact, T> where TFact : notnull where T : notnull
+public readonly record struct PropertyId<TFact, T> : IFactPropertyId where TFact : notnull where T : notnull
 {
-    internal readonly KindSchema? Owner;
     internal readonly PropertySchema? Property;
 
-    internal PropertyId(KindSchema owner, PropertySchema property)
+    internal PropertyId(PropertySchema? property)
     {
-        Owner = owner;
         Property = property;
     }
+
+    PropertySchema? IFactPropertyId.Property => Property;
 
     /// <summary>The declared name of the property.</summary>
     public string Name => Property?.Name ?? string.Empty;
 
     /// <summary>Converts to <see cref="PropertyId{T}" />.</summary>
-    public static implicit operator PropertyId<T>(PropertyId<TFact, T> property)
-    {
-        if (property.Owner is null || property.Property is null)
-        {
-            return default;
-        }
-        return new PropertyId<T>(property.Owner, property.Property);
-    }
+    public static implicit operator PropertyId<T>(PropertyId<TFact, T> property) =>
+        new(property.Property);
 
     /// <summary>Converts to an untyped <see cref="PropertyId" />.</summary>
-    public static implicit operator PropertyId(PropertyId<TFact, T> property)
-    {
-        if (property.Owner is null || property.Property is null)
-        {
-            return default;
-        }
-        return new PropertyId(property.Owner, property.Property);
-    }
+    public static implicit operator PropertyId(PropertyId<TFact, T> property) =>
+        new(property.Property);
 
-    internal PropertySchema RequireFor(KindSchema kind) =>
-        KindSchema.ValidateProperty(owner: Owner, property: Property, expected: kind);
+    internal PropertySchema RequireFor(KindSchema kind) => PropertySchema.Require(Property, kind);
 }
 
 /// <summary>An optional property identifier on <typeparamref name="TFact" /> with value type <typeparamref name="T" />.</summary>
-public readonly record struct OptionalPropertyId<TFact, T> where TFact : notnull where T : notnull
+public readonly record struct OptionalPropertyId<TFact, T> : IFactPropertyId where TFact : notnull where T : notnull
 {
-    internal readonly KindSchema? Owner;
     internal readonly PropertySchema? Property;
 
-    internal OptionalPropertyId(KindSchema owner, PropertySchema property)
+    internal OptionalPropertyId(PropertySchema? property)
     {
-        Owner = owner;
         Property = property;
     }
+
+    PropertySchema? IFactPropertyId.Property => Property;
 
     /// <summary>The declared name of the property.</summary>
     public string Name => Property?.Name ?? string.Empty;
 
     /// <summary>Builds a filter matching facts where this property is missing.</summary>
-    public Filter<TFact> IsMissing()
-    {
-        if (Owner is null || Property is null)
-        {
-            throw new ArgumentException("PropertyId is not initialized.");
-        }
-        return Filter<TFact>.Missing(Owner, Property);
-    }
+    public Filter<TFact> IsMissing() => new(Filter.Missing(Property));
 
     /// <summary>Converts to <see cref="OptionalPropertyId{T}" />.</summary>
-    public static implicit operator OptionalPropertyId<T>(OptionalPropertyId<TFact, T> property)
-    {
-        if (property.Owner is null || property.Property is null)
-        {
-            return default;
-        }
-        return new OptionalPropertyId<T>(property.Owner, property.Property);
-    }
+    public static implicit operator OptionalPropertyId<T>(OptionalPropertyId<TFact, T> property) =>
+        new(property.Property);
 
     /// <summary>Converts to an untyped <see cref="PropertyId" />.</summary>
-    public static implicit operator PropertyId(OptionalPropertyId<TFact, T> property)
-    {
-        if (property.Owner is null || property.Property is null)
-        {
-            return default;
-        }
-        return new PropertyId(property.Owner, property.Property);
-    }
+    public static implicit operator PropertyId(OptionalPropertyId<TFact, T> property) =>
+        new(property.Property);
 
-    internal PropertySchema RequireFor(KindSchema kind) =>
-        KindSchema.ValidateProperty(owner: Owner, property: Property, expected: kind);
+    internal PropertySchema RequireFor(KindSchema kind) => PropertySchema.Require(Property, kind);
 }
 
 /// <summary>A typed partition key declaration.</summary>
@@ -600,23 +519,21 @@ public readonly struct PartitionKey
     /// <summary>Adds a property to the partition key.</summary>
     public PropertyId<T> AddProperty<T>(string name) where T : notnull
     {
-        if (Schema is null)
-        {
-            throw new InvalidOperationException("PartitionKey is not initialized.");
-        }
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        var prop = Schema.AddProperty(name, typeof(T), PropertyCodec<T>.Required, FactsPropertyFlags.Key);
-        return new PropertyId<T>(Schema, prop);
+        var property = RequireSchema()
+            .Declare<T>(name, FactsPropertyFlags.Key);
+        return new PropertyId<T>(property);
     }
 
     /// <summary>Starts building a partition key value.</summary>
-    public PartitionKeyBuilder NewKey()
+    public PartitionKeyBuilder NewKey() => new(RequireSchema());
+
+    private KindSchema RequireSchema()
     {
         if (Schema is null)
         {
             throw new InvalidOperationException("PartitionKey is not initialized.");
         }
-        return new PartitionKeyBuilder(Schema);
+        return Schema;
     }
 }
 
@@ -635,41 +552,35 @@ public sealed class PartitionKeyBuilder
     /// <summary>Sets a partition key property.</summary>
     public PartitionKeyBuilder Set<T>(PropertyId<T> property, T value) where T : notnull
     {
-        ArgumentNullException.ThrowIfNull(value);
-        var prop = property.RequireFor(Schema);
-        Buffer.SetValue(prop.Index, value);
+        Buffer.Set(property.Property, value);
         return this;
     }
 
     /// <summary>Copies a partition key property from an accessor.</summary>
     public PartitionKeyBuilder Set<T>(PropertyId<T> property, Accessor<T> value) where T : notnull
     {
-        var prop = property.RequireFor(Schema);
-        Buffer.SetAccessor(prop.Index, value);
+        Buffer.SetFrom(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a text partition key property.</summary>
     public PartitionKeyBuilder Set(PropertyId<string> property, ReadOnlySpan<char> value)
     {
-        var prop = property.RequireFor(Schema);
-        Buffer.SetRaw(prop.Index, FactValue.FromText(value));
+        Buffer.SetText(property.Property, value);
         return this;
     }
 
     /// <summary>Sets a text partition key property from UTF-8 bytes.</summary>
     public PartitionKeyBuilder Set(PropertyId<string> property, ReadOnlySpan<byte> utf8)
     {
-        var prop = property.RequireFor(Schema);
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(utf8));
+        Buffer.SetBytes(property.Property, utf8);
         return this;
     }
 
     /// <summary>Sets a bytes partition key property.</summary>
     public PartitionKeyBuilder Set(PropertyId<byte[]> property, ReadOnlySpan<byte> value)
     {
-        var prop = property.RequireFor(Schema);
-        Buffer.SetRaw(prop.Index, FactValue.FromBytes(value));
+        Buffer.SetBytes(property.Property, value);
         return this;
     }
 }
@@ -721,12 +632,9 @@ internal sealed class SchemaModel
 
     internal void EnsureInputFolderOwned(InputFolder folder, string paramName)
     {
-        if (folder.Index < 0 || folder.Index >= _inputFolders.Count)
-        {
-            var message = $"Input folder '{folder.Name}' does not belong to this engine.";
-            throw new ArgumentException(message: message, paramName: paramName);
-        }
-        if (!ReferenceEquals(objA: _inputFolders[folder.Index], objB: folder))
+        var isOwned = folder.Index < _inputFolders.Count
+            && ReferenceEquals(objA: _inputFolders[folder.Index], objB: folder);
+        if (!isOwned)
         {
             var message = $"Input folder '{folder.Name}' does not belong to this engine.";
             throw new ArgumentException(message: message, paramName: paramName);
@@ -791,6 +699,25 @@ internal sealed class SchemaModel
     internal bool TryGetKindByType(Type type, out KindSchema kind) =>
         _kindsByType.TryGetValue(type, out kind!);
 
+    internal KindSchema RequireKindByType(Type? type)
+    {
+        if (type is null || !TryGetKindByType(type, out var kind))
+        {
+            var message = $"Type '{type?.FullName}' is not a declared fact kind on this engine.";
+            throw new ArgumentException(message);
+        }
+        return kind;
+    }
+
+    internal void EnsureKindOwned(KindSchema kind)
+    {
+        if (!ReferenceEquals(objA: kind.OwnerSchema, objB: this))
+        {
+            var message = $"Fact kind '{kind.Name}' does not belong to this engine.";
+            throw new ArgumentException(message);
+        }
+    }
+
     internal void FinalizeAndValidate()
     {
         foreach (var kind in _kinds)
@@ -842,7 +769,7 @@ internal sealed class KindSchema
             var message = $"Property '{name}' is already declared on '{Name}'.";
             throw new InvalidOperationException(message);
         }
-        var prop = new PropertySchema(_properties.Count, name, clrType, codec, flags);
+        var prop = new PropertySchema(this, _properties.Count, name, clrType, codec, flags);
         _properties.Add(prop);
         _propertiesByName.Add(name, prop);
         if ((flags & FactsPropertyFlags.Key) != 0)
@@ -866,25 +793,24 @@ internal sealed class KindSchema
         return AllProperties.Slice(start: (int) start, length: count);
     }
 
+    /// <summary>Adds a property declared by the host.</summary>
+    internal PropertySchema Declare<T>(string name, FactsPropertyFlags flags)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        return AddProperty(name, typeof(T), PropertyCodec<T>.Required, flags);
+    }
+
+    /// <summary>Adds the properties declared by generated code.</summary>
+    internal void AddProperties(ShapeBuilder declared)
+    {
+        foreach (var property in declared.Properties)
+        {
+            AddProperty(property.Name, property.ClrType, property.Codec, property.Flags);
+        }
+    }
+
     internal bool TryGetProperty(string name, out PropertySchema property) =>
         _propertiesByName.TryGetValue(name, out property!);
-
-    internal static PropertySchema ValidateProperty(
-        KindSchema? owner,
-        PropertySchema? property,
-        KindSchema expected)
-    {
-        if (owner is null || property is null)
-        {
-            throw new ArgumentException("PropertyId is not initialized.");
-        }
-        if (!ReferenceEquals(objA: owner, objB: expected))
-        {
-            var message = $"Property '{property.Name}' belongs to kind '{owner.Name}', not '{expected.Name}'.";
-            throw new ArgumentException(message);
-        }
-        return property;
-    }
 
     internal void FinalizeAndValidate()
     {
@@ -939,15 +865,30 @@ internal sealed class KindSchema
     internal bool HasByHandReader => _byHandCodec is not null;
 }
 
+internal static class PropertyFlagsConversion
+{
+    internal static FactsPropertyFlags ToNative(this PropertyFlags flags)
+    {
+        return flags switch
+        {
+            PropertyFlags.None => FactsPropertyFlags.None,
+            PropertyFlags.Key => FactsPropertyFlags.Key,
+            _ => throw new ArgumentOutOfRangeException(nameof(flags), flags, "Unknown property flags."),
+        };
+    }
+}
+
 internal sealed class PropertySchema
 {
     internal PropertySchema(
+        KindSchema kind,
         int index,
         string name,
         Type clrType,
         PropertyCodec codec,
         FactsPropertyFlags flags)
     {
+        Kind = kind;
         Index = index;
         Name = name;
         ClrType = clrType;
@@ -956,6 +897,7 @@ internal sealed class PropertySchema
         NativeId = (uint) index;
     }
 
+    internal KindSchema Kind { get; }
     internal int Index { get; }
     internal uint NativeId { get; set; }
     internal string Name { get; }
@@ -963,6 +905,27 @@ internal sealed class PropertySchema
     internal PropertyCodec Codec { get; }
     internal PropertyDescriptor Descriptor => Codec.Descriptor;
     internal FactsPropertyFlags Flags { get; }
+    /// <summary>Checks the property of a property id, which is <c>null</c> if the id is not initialized.</summary>
+    internal static PropertySchema Require(PropertySchema? property)
+    {
+        if (property is null)
+        {
+            throw new ArgumentException("PropertyId is not initialized.");
+        }
+        return property;
+    }
+
+    internal static PropertySchema Require(PropertySchema? property, KindSchema expected)
+    {
+        var required = Require(property);
+        if (!ReferenceEquals(objA: required.Kind, objB: expected))
+        {
+            var message = $"Property '{required.Name}' belongs to kind '{required.Kind.Name}', not '{expected.Name}'.";
+            throw new ArgumentException(message);
+        }
+        return required;
+    }
+
     internal bool IsKey => (Flags & FactsPropertyFlags.Key) != 0;
     internal bool IsOptional => (Flags & FactsPropertyFlags.Optional) != 0;
 }
