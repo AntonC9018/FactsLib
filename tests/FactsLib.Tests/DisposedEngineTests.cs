@@ -60,7 +60,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
         AssertEnded(() => row.GetHashCode());
         AssertEnded(() => row.ToString());
         AssertEnded(() => text.GetValue());
-        AssertEnded(() => text.Utf8.Length);
+        AssertEnded(() => text.GetRawUtf8().Length);
         AssertEnded(() => $"{text}");
         AssertEnded(() => Hash.Of(text));
         AssertEnded(() => payload.Span.Length);

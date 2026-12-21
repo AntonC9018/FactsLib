@@ -631,7 +631,11 @@ public static class TextAccessors
     extension(Accessor<string> text)
     {
         /// <summary>The UTF-8 bytes of this text inside the engine's memory.</summary>
-        public ReadOnlySpan<byte> Utf8 => text.GetSpan();
+        /// <remarks>
+        /// The span is not checked and does not keep that memory alive. Use it only while something else still
+        /// refers to the fact, and before its chunk ends or its engine is disposed.
+        /// </remarks>
+        public ReadOnlySpan<byte> GetRawUtf8() => text.GetSpan();
     }
 }
 
@@ -642,6 +646,10 @@ public static class BytesAccessors
     extension(Accessor<byte[]> bytes)
     {
         /// <summary>The raw bytes inside the engine's memory.</summary>
+        /// <remarks>
+        /// The span is not checked and does not keep that memory alive. Use it only while something else still
+        /// refers to the fact, and before its chunk ends or its engine is disposed.
+        /// </remarks>
         public ReadOnlySpan<byte> Span => bytes.GetSpan();
     }
 }

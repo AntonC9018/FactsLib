@@ -195,7 +195,7 @@ public sealed class FactsGeneratorTests
                     Accessor<string> path = a.GetAccessor(pdf);
                     if (a.GetAccessor(name) is { } text)
                     {
-                        Console.WriteLine($"{n} {c} {copied} {text} {path.Utf8.Length}");
+                        Console.WriteLine($"{n} {c} {copied} {text} {path.GetRawUtf8().Length}");
                     }
 
                     fact.Set(pdf, path)

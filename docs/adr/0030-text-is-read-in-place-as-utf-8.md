@@ -7,9 +7,9 @@ status: accepted
 In C#, a property is declared with its plain type, such as `AddProperty<string>` or
 `AddProperty<byte[]>`, and read in place through `Accessor<T>`. It is an ordinary struct that says
 where the value is in the engine's memory. Nothing is copied or converted until the host asks, with
-`GetValue()` or `ToString()`. `Utf8` gives the engine's own bytes of a text, and `Span` those of a
-`byte[]`. Generated members give numbers and other small values as themselves, and text, bytes,
-files and records as accessors.
+`GetValue()` or `ToString()`. `GetRawUtf8()` gives the engine's own bytes of a text, and `Span`
+those of a `byte[]`. Generated members give numbers and other small values as themselves, and text,
+bytes, files and records as accessors.
 
 ## Considered Options
 
@@ -26,8 +26,10 @@ files and records as accessors.
 
 - An `Accessor<T>` throws once its chunk has ended or its engine was disposed. Disposing the engine
   ends query results too, so that no memory of the engine outlives it. The host copies what it wants
-  to keep. A span taken before is not checked, so the host must not use it after that. This is the
-  only way to read freed memory from C#.
+  to keep.
+- A span is not checked, and does not keep its memory alive. The host must not use it after its
+  chunk ended, after its engine was disposed, or once nothing refers to the fact any more. This is
+  the only way to read freed memory from C#.
 - `GetValue` returns the declared type and `GetAccessor` reads it in place. Optional properties have
   their own id, `OptionalPropertyId<T>`, so optional text works like an optional number.
 - `Set` and `EqualTo` take strings and spans directly, so there is no implicit conversion from

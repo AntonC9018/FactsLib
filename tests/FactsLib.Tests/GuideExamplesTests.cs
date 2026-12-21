@@ -767,7 +767,8 @@ public sealed class GuideExamplesTests
                 dict[row.Text] = row.Id;
 
                 byte[] expectedUtf8 = Encoding.UTF8.GetBytes($"item-{row.Id}");
-                Assert.Equal(expectedUtf8, row.Text.Utf8.ToArray());
+                var rawUtf8 = row.Text.GetRawUtf8();
+                Assert.Equal(expectedUtf8, rawUtf8.ToArray());
                 Assert.Equal([(byte) (row.Id & 0xFF), 1, 2], row.Payload.Span.ToArray());
 
                 if (!checkedFormatting)
@@ -783,7 +784,8 @@ public sealed class GuideExamplesTests
                 int keptId = savedFromFirstPage.Id;
                 byte[] expectedKeptUtf8 = Encoding.UTF8.GetBytes($"item-{keptId}");
                 byte[] expectedKeptPayload = [(byte) (keptId & 0xFF), 1, 2];
-                Assert.Equal(expectedKeptUtf8, savedTextFromFirstPage.Utf8.ToArray());
+                var rawUtf8 = savedTextFromFirstPage.GetRawUtf8();
+                Assert.Equal(expectedKeptUtf8, rawUtf8.ToArray());
                 Assert.Equal($"item-{keptId}", savedTextFromFirstPage.GetValue());
                 Assert.Equal(expectedKeptPayload, savedPayloadFromFirstPage.Span.ToArray());
                 Assert.Equal(expectedKeptPayload, savedPayloadFromFirstPage.GetValue());
@@ -828,7 +830,8 @@ public sealed class GuideExamplesTests
         string savedTextAfterLoop = savedTextFromFirstPage.GetValue();
         byte[] savedPayloadAfterLoop = [(byte) (savedIdAfterLoop & 0xFF), 1, 2];
         Assert.Equal($"item-{savedIdAfterLoop}", savedTextAfterLoop);
-        Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), savedTextFromFirstPage.Utf8.ToArray());
+        var rawUtf8AfterLoop = savedTextFromFirstPage.GetRawUtf8();
+        Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), rawUtf8AfterLoop.ToArray());
         Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.Span.ToArray());
         Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.GetValue());
 

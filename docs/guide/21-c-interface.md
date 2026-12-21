@@ -132,7 +132,7 @@ Both are small structs that only say where the value is, like any other accessor
 ```csharp
 Accessor<string> path = job.Inputs.Pdf.Path;   // nothing is copied
 Console.WriteLine($"Reading {path}");          // formats without copying
-ReadOnlySpan<byte> utf8 = path.Utf8;           // the engine's own memory
+ReadOnlySpan<byte> utf8 = path.GetRawUtf8();   // the engine's own memory
 string text = path.GetValue();                 // makes a string
 ```
 
@@ -140,10 +140,13 @@ For `Accessor<byte[]>`, `.Span` gives the bytes in place and `GetValue()` makes 
 
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
   ended or the engine was disposed.
-- `Utf8` and `Span` are the one thing here that is not checked. Do not use them after that. The
-  compiler already refuses to keep them across an `await`, in a field or in a lambda.
-- For a query, use `Utf8` and `Span` inside the body of the `await foreach`. If you keep facts for
-  later, take them again each time, and keep the fact in use while you read them.
+- The spans of `GetRawUtf8()` and `Span` are the one thing here that is not checked. Do not use them
+  after that. The compiler already refuses to keep them across an `await`, in a field or in a
+  lambda.
+- For a query, use `GetRawUtf8()` and `Span` inside the body of the `await foreach`. If you keep
+  facts for later, take them again each time.
+- A span does not keep its memory alive, so something else must still refer to the fact while you
+  read it. Never return a span from a method that got the fact itself: return the accessor instead.
 
 No C# method gives a `CancellationToken` a default value, so forgetting to pass one on does not
 compile.
