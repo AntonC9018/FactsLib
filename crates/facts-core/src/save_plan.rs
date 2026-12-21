@@ -38,9 +38,9 @@ impl<'a> DesiredFacts<'a> {
         self.rescan_note.is_some()
     }
 
-    /// The rows whose keys identify the facts, in the order that [`plan_by_key`] expects.
-    pub(crate) fn rows(&self) -> Vec<BatchRow<'a>> {
-        self.facts.iter().map(|fact| fact.row).collect()
+    /// The keys of the facts, in the order that [`plan_by_key`] expects.
+    pub(crate) fn keys(&self) -> Vec<&[Fingerprint]> {
+        self.facts.iter().map(|fact| fact.key.as_slice()).collect()
     }
 
     fn set(&mut self, fact: DesiredFact<'a>) {

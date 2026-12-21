@@ -124,10 +124,11 @@ pub(crate) fn validate_key_rows(keys: &FactBatch) -> Result<(), ValueError> {
     Ok(())
 }
 
-pub(crate) fn validate_partition_key(
+/// Checks that `key` is a partition key of `schema`, and returns the fingerprints of its values.
+pub(crate) fn partition_key_of(
     schema: &Arc<Schema>,
     key: &FactBatch,
-) -> Result<(), ValueError> {
+) -> Result<Vec<Fingerprint>, ValueError> {
     if key.len() != 1 {
         return Err(ValueError::new(
             "partition key batch must contain exactly one row",
@@ -144,15 +145,16 @@ pub(crate) fn validate_partition_key(
         ));
     }
     let row = BatchRow { batch: key, row: 0 };
-    for (id, property) in properties_with_ids(schema.partition_properties()) {
-        if value_of(row, id)? == Value::Missing {
-            return Err(ValueError::new(format!(
-                "partition key is missing property '{}'",
-                property.name
-            )));
-        }
-    }
-    Ok(())
+    properties_with_ids(schema.partition_properties())
+        .map(|(id, property)| {
+            Fingerprint::of(value_of(row, id)?).ok_or_else(|| {
+                ValueError::new(format!(
+                    "partition key is missing property '{}'",
+                    property.name
+                ))
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn validate_filter(kind: &Kind, filter: &Filter) -> Result<(), ValueError> {

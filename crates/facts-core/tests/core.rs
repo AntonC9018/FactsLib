@@ -3,10 +3,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use facts_core::{
-    BatchRow, ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch,
-    FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId, NewVersion, Page,
-    PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema,
-    StoredFact, Timestamp, Value, VersionContent, VersionId,
+    ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch, FactId,
+    Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId, NewVersion, Page, PartitionId,
+    PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema, StoredFact, Timestamp,
+    Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -107,11 +107,18 @@ impl Database for TestDb {
         Ok(())
     }
 
-    fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError> {
+    fn find_partition(
+        &mut self,
+        key: &[Fingerprint],
+    ) -> Result<Option<PartitionId>, DatabaseError> {
         self.database.find_partition(key)
     }
 
-    fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError> {
+    fn insert_partition(
+        &mut self,
+        id: PartitionId,
+        key: &[Fingerprint],
+    ) -> Result<(), DatabaseError> {
         self.database.insert_partition(id, key)
     }
 
@@ -124,7 +131,7 @@ impl Database for TestDb {
         &mut self,
         partition: PartitionId,
         kind: KindId,
-        keys: &[BatchRow<'_>],
+        keys: &[&[Fingerprint]],
     ) -> Result<Vec<Option<StoredFact>>, DatabaseError> {
         let mut facts = self.database.facts_by_key(partition, kind, keys)?;
         if self.fault == Fault::FactsByKeyLen {

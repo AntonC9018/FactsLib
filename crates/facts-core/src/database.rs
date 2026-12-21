@@ -106,20 +106,27 @@ impl fmt::Display for DatabaseError {
 impl Error for DatabaseError {}
 
 /// Storage backend used by [`crate::Engine`].
+///
+/// A key has the fingerprint of each key property, in the order of the saved schema.
 pub trait Database {
     fn begin(&mut self) -> Result<(), DatabaseError>;
     fn commit(&mut self) -> Result<(), DatabaseError>;
     fn roll_back(&mut self) -> Result<(), DatabaseError>;
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError>;
     fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError>;
-    fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError>;
-    fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError>;
+    fn find_partition(&mut self, key: &[Fingerprint])
+    -> Result<Option<PartitionId>, DatabaseError>;
+    fn insert_partition(
+        &mut self,
+        id: PartitionId,
+        key: &[Fingerprint],
+    ) -> Result<(), DatabaseError>;
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError>;
     fn facts_by_key(
         &mut self,
         partition: PartitionId,
         kind: KindId,
-        keys: &[BatchRow<'_>],
+        keys: &[&[Fingerprint]],
     ) -> Result<Vec<Option<StoredFact>>, DatabaseError>;
     fn facts_of_kind(
         &mut self,

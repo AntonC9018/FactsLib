@@ -12,7 +12,7 @@ use crate::save_plan::{
     DesiredFacts, KindPlan, PlannedWrite, collect_desired, plan_by_key, plan_rescan,
 };
 use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, VersionId, is_same_schema};
-use crate::validation::{unknown_kind, validate_filter, validate_partition_key};
+use crate::validation::{partition_key_of, unknown_kind, validate_filter};
 use crate::value::Timestamp;
 
 /// Coordinates schema checks, partitions, reads, and transactional saves.
@@ -89,16 +89,14 @@ impl<D: Database> Engine<D> {
         mode: PartitionMode,
     ) -> Result<PartitionId, EngineError> {
         self.require_migrated()?;
-        validate_partition_key(&self.schema, key)?;
-        let saved_key = match &self.mapping {
-            Some(mapping) => Some(mapping.saved_partition_key(key)?),
-            None => None,
-        };
-        let key = saved_key.as_ref().unwrap_or(key);
+        let mut key = partition_key_of(&self.schema, key)?;
+        if let Some(mapping) = &self.mapping {
+            key = mapping.saved_partition_key(&key)?;
+        }
 
         // Only creating needs a write transaction.
         if mode != PartitionMode::Create {
-            if let Some(existing) = self.database.find_partition(key)? {
+            if let Some(existing) = self.database.find_partition(&key)? {
                 return Ok(existing);
             }
             if mode == PartitionMode::Open {
@@ -106,7 +104,7 @@ impl<D: Database> Engine<D> {
             }
         }
         in_transaction(&mut self.database, |database| {
-            if let Some(existing) = database.find_partition(key)? {
+            if let Some(existing) = database.find_partition(&key)? {
                 return if mode == PartitionMode::Create {
                     Err(EngineError::PartitionExists)
                 } else {
@@ -114,7 +112,7 @@ impl<D: Database> Engine<D> {
                 };
             }
             let id = PartitionId(database.take_ids(1)?);
-            database.insert_partition(id, key)?;
+            database.insert_partition(id, &key)?;
             Ok(id)
         })
     }
@@ -251,7 +249,7 @@ fn plan_kind<'a, D: Database>(
         let stored = database.facts_of_kind(partition, kind_id)?;
         plan_rescan(kind, &stored, desired)
     } else {
-        let stored = database.facts_by_key(partition, kind_id, &desired.rows())?;
+        let stored = database.facts_by_key(partition, kind_id, &desired.keys())?;
         plan_by_key(kind, &stored, desired)
     }
 }

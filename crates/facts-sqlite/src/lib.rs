@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use facts_core::{
-    BatchRow, Database, DatabaseError, FactBatch, FactId, Filter, Fingerprint, Kind, KindId,
-    NewVersion, Page, PartitionId, PropertyRole, RowKind, Schema, StoredContent, StoredFact, Value,
+    Database, DatabaseError, FactBatch, FactId, Filter, Fingerprint, Kind, KindId, NewVersion,
+    Page, PartitionId, PropertyRole, RowKind, Schema, StoredContent, StoredFact, Value,
     VersionContent, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
@@ -22,8 +22,8 @@ use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
 use crate::encoding::{
-    Field, VersionMeta, decode_key, encode_key, encode_key_of_row, fields_of_row, hash_version,
-    key_of_fields, push_field_params, read_field,
+    Field, VersionMeta, decode_key, encode_key, fields_of_row, hash_version, key_of_fields,
+    push_field_params, read_field,
 };
 use crate::error::{damaged, internal, map_sqlite_error};
 use crate::filter::compile_filter;
@@ -89,6 +89,10 @@ impl SqliteDatabase {
             .kind(id)
             .ok_or_else(|| internal(format!("unknown kind id: {}", id.0)))
     }
+
+    fn encode_partition_key(&self, key: &[Fingerprint]) -> Result<Vec<u8>, DatabaseError> {
+        encode_key(key, self.require_schema()?.partition_properties().len())
+    }
 }
 
 impl Database for SqliteDatabase {
@@ -124,8 +128,11 @@ impl Database for SqliteDatabase {
         Ok(())
     }
 
-    fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError> {
-        let key = encode_partition_key(self.require_schema()?, key)?;
+    fn find_partition(
+        &mut self,
+        key: &[Fingerprint],
+    ) -> Result<Option<PartitionId>, DatabaseError> {
+        let key = self.encode_partition_key(key)?;
         let ids = query(
             &self.conn,
             "SELECT partition_id FROM facts_partitions WHERE key_blob = ?1",
@@ -135,8 +142,12 @@ impl Database for SqliteDatabase {
         Ok(ids.first().copied().map(PartitionId))
     }
 
-    fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError> {
-        let key = encode_partition_key(self.require_schema()?, key)?;
+    fn insert_partition(
+        &mut self,
+        id: PartitionId,
+        key: &[Fingerprint],
+    ) -> Result<(), DatabaseError> {
+        let key = self.encode_partition_key(key)?;
         execute(
             &self.conn,
             "INSERT INTO facts_partitions (partition_id, key_blob) VALUES (?1, ?2)",
@@ -163,17 +174,18 @@ impl Database for SqliteDatabase {
         &mut self,
         partition: PartitionId,
         kind_id: KindId,
-        keys: &[BatchRow<'_>],
+        keys: &[&[Fingerprint]],
     ) -> Result<Vec<Option<StoredFact>>, DatabaseError> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
         let kind = self.require_kind(kind_id)?;
+        let key_length = kind.key_properties().count();
         let sql = format!("{} AND f.key_blob = ?2", select_facts(kind_id, kind)?);
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         keys.iter()
-            .map(|&row| {
-                let key = encode_key_of_row(kind.key_properties(), row)?;
+            .map(|key| {
+                let key = encode_key(key, key_length)?;
                 let mut found =
                     read_rows(&mut statement, params![partition.0, key], |mut columns| {
                         Ok(read_current_version(&mut columns, partition, kind)?.into_stored_fact())
@@ -205,6 +217,7 @@ impl Database for SqliteDatabase {
             return Ok(());
         }
         let kind = self.require_kind(kind_id)?;
+        let key_length = kind.key_properties().count();
         let facts_table = kind_facts_table(kind_id);
         let prepare = |sql: &str| self.conn.prepare(sql).map_err(map_sqlite_error);
         let mut insert_fact = prepare(&format!(
@@ -230,7 +243,7 @@ impl Database for SqliteDatabase {
             let fields = match version.content {
                 VersionContent::Values(row) => {
                     let fields = fields_of_row(kind, row)?;
-                    let key = encode_key(&key_of_fields(kind, &fields))?;
+                    let key = encode_key(&key_of_fields(kind, &fields)?, key_length)?;
                     insert_fact
                         .execute(params![meta.fact_id, meta.partition_id, key])
                         .map_err(map_sqlite_error)?;
@@ -375,11 +388,6 @@ fn version_params(
     Ok(sql_params)
 }
 
-fn encode_partition_key(schema: &Schema, key: &FactBatch) -> Result<Vec<u8>, DatabaseError> {
-    let row = BatchRow { batch: key, row: 0 };
-    encode_key_of_row(properties_with_ids(schema.partition_properties()), row)
-}
-
 /// A fact and the content of its current version.
 struct CurrentVersion<'a> {
     fact: FactId,
@@ -478,11 +486,7 @@ fn read_current_version<'a>(
             "integrity check failed for version {version_id}"
         )));
     }
-    if !meta.retracted
-        && !key_of_fields(kind, &fields)
-            .into_iter()
-            .eq(key.iter().copied().map(Some))
-    {
+    if !meta.retracted && key_of_fields(kind, &fields)? != key {
         return Err(damaged(format!(
             "key_blob of fact {fact_id} does not match the key in its current version"
         )));

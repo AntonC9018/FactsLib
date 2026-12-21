@@ -65,33 +65,32 @@ pub(crate) fn fields_of_row<'a>(
         .collect()
 }
 
-pub(crate) fn key_of_fields(kind: &Kind, fields: &[Field<'_>]) -> Vec<Option<Fingerprint>> {
+pub(crate) fn key_of_fields(
+    kind: &Kind,
+    fields: &[Field<'_>],
+) -> Result<Vec<Fingerprint>, DatabaseError> {
     kind.properties
         .iter()
         .zip(fields)
         .filter(|(property, _)| property.role == PropertyRole::Key)
-        .map(|(_, field)| field.fingerprint)
+        .map(|(property, field)| {
+            field
+                .fingerprint
+                .ok_or_else(|| internal(format!("key property '{}' is missing", property.name)))
+        })
         .collect()
 }
 
-/// Encodes the values that `row` has for `properties`.
-pub(crate) fn encode_key_of_row<'a>(
-    properties: impl Iterator<Item = (PropertyId, &'a Property)>,
-    row: BatchRow<'_>,
-) -> Result<Vec<u8>, DatabaseError> {
-    let key = properties
-        .map(|(id, property)| Ok(Fingerprint::of(value_in_row(row, id, property)?)))
-        .collect::<Result<Vec<_>, DatabaseError>>()?;
-    encode_key(&key)
-}
-
-/// Encodes each fingerprint as its length followed by its bytes.
-pub(crate) fn encode_key(key: &[Option<Fingerprint>]) -> Result<Vec<u8>, DatabaseError> {
+/// Encodes each of the `length` fingerprints as its length followed by its bytes.
+pub(crate) fn encode_key(key: &[Fingerprint], length: usize) -> Result<Vec<u8>, DatabaseError> {
+    if key.len() != length {
+        return Err(internal(format!(
+            "key has {} values instead of {length}",
+            key.len()
+        )));
+    }
     let mut blob = Vec::new();
     for fingerprint in key {
-        let fingerprint = fingerprint
-            .as_ref()
-            .ok_or_else(|| internal("a key property is missing"))?;
         let bytes = fingerprint.as_bytes();
         blob.push(u8::try_from(bytes.len()).map_err(internal)?);
         blob.extend_from_slice(bytes);

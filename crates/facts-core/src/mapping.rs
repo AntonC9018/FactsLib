@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use crate::batch::{BatchRow, FactBatch, RowKind};
+use crate::batch::{FactBatch, RowKind};
 use crate::changes::{Action, ChangeSet, Operation};
 use crate::database::{Filter, Page};
 use crate::error::EngineError;
 use crate::schema::{Kind, KindId, Property, PropertyId, Schema, properties_with_ids};
 use crate::validation::{fact_kind_of, rows_of};
+use crate::value::Fingerprint;
 
 /// How a saved schema relates to the declared one.
 #[derive(Debug)]
@@ -104,16 +105,21 @@ impl SchemaMapping {
         Ok(self.kind(declared)?.saved_kind)
     }
 
-    pub(crate) fn saved_partition_key(&self, key: &FactBatch) -> Result<FactBatch, EngineError> {
-        let mut saved = FactBatch::new(&self.saved_schema);
-        saved
-            .add_copy(
-                RowKind::PartitionKey,
-                BatchRow { batch: key, row: 0 },
-                to_saved(&self.partition_properties),
-            )
-            .map_err(EngineError::internal)?;
-        Ok(saved)
+    /// Puts the values of a declared partition key in the order of the saved schema.
+    pub(crate) fn saved_partition_key(
+        &self,
+        key: &[Fingerprint],
+    ) -> Result<Vec<Fingerprint>, EngineError> {
+        let mut pairs = self.partition_properties.clone();
+        pairs.sort_by_key(|pair| pair.saved.index());
+        pairs
+            .iter()
+            .map(|pair| {
+                key.get(pair.declared.index())
+                    .copied()
+                    .ok_or_else(|| EngineError::internal("partition key has too few values"))
+            })
+            .collect()
     }
 
     /// Translates changes on the declared schema.
