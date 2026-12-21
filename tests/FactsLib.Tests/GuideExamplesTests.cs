@@ -769,7 +769,8 @@ public sealed class GuideExamplesTests
                 byte[] expectedUtf8 = Encoding.UTF8.GetBytes($"item-{row.Id}");
                 var rawUtf8 = row.Text.GetRawUtf8();
                 Assert.Equal(expectedUtf8, rawUtf8.ToArray());
-                Assert.Equal([(byte) (row.Id & 0xFF), 1, 2], row.Payload.Span.ToArray());
+                var rawBytes = row.Payload.GetRawBytes();
+                Assert.Equal([(byte) (row.Id & 0xFF), 1, 2], rawBytes.ToArray());
 
                 if (!checkedFormatting)
                 {
@@ -787,7 +788,8 @@ public sealed class GuideExamplesTests
                 var rawUtf8 = savedTextFromFirstPage.GetRawUtf8();
                 Assert.Equal(expectedKeptUtf8, rawUtf8.ToArray());
                 Assert.Equal($"item-{keptId}", savedTextFromFirstPage.GetValue());
-                Assert.Equal(expectedKeptPayload, savedPayloadFromFirstPage.Span.ToArray());
+                var rawBytes = savedPayloadFromFirstPage.GetRawBytes();
+                Assert.Equal(expectedKeptPayload, rawBytes.ToArray());
                 Assert.Equal(expectedKeptPayload, savedPayloadFromFirstPage.GetValue());
                 firstPageReadableOnSecondPage = true;
             }
@@ -832,7 +834,8 @@ public sealed class GuideExamplesTests
         Assert.Equal($"item-{savedIdAfterLoop}", savedTextAfterLoop);
         var rawUtf8AfterLoop = savedTextFromFirstPage.GetRawUtf8();
         Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), rawUtf8AfterLoop.ToArray());
-        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.Span.ToArray());
+        var rawBytesAfterLoop = savedPayloadFromFirstPage.GetRawBytes();
+        Assert.Equal(savedPayloadAfterLoop, rawBytesAfterLoop.ToArray());
         Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.GetValue());
 
         // They also remain readable after closing the partition, but not after closing the engine.
@@ -841,7 +844,7 @@ public sealed class GuideExamplesTests
         await engine.DisposeAsync();
         Assert.Throws<ObjectDisposedException>(() => savedFromFirstPage.GetValue());
         Assert.Throws<ObjectDisposedException>(() => savedTextFromFirstPage.GetValue());
-        Assert.Throws<ObjectDisposedException>(() => savedPayloadFromFirstPage.Span.ToArray());
+        Assert.Throws<ObjectDisposedException>(() => savedPayloadFromFirstPage.GetRawBytes().Length);
     }
 
     [Fact]

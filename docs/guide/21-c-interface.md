@@ -136,15 +136,16 @@ ReadOnlySpan<byte> utf8 = path.GetRawUtf8();   // the engine's own memory
 string text = path.GetValue();                 // makes a string
 ```
 
-For `Accessor<byte[]>`, `.Span` gives the bytes in place and `GetValue()` makes a `byte[]`.
+For `Accessor<byte[]>`, `GetRawBytes()` gives the bytes in place and `GetValue()` makes a
+`byte[]`.
 
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
   ended or the engine was disposed.
-- The spans of `GetRawUtf8()` and `Span` are the one thing here that is not checked. Do not use them
-  after that. The compiler already refuses to keep them across an `await`, in a field or in a
-  lambda.
-- For a query, use `GetRawUtf8()` and `Span` inside the body of the `await foreach`. If you keep
-  facts for later, take them again each time.
+- The spans of `GetRawUtf8()` and `GetRawBytes()` are the one thing here that is not checked. Do not
+  use them after that. The compiler already refuses to keep them across an `await`, in a field or in
+  a lambda.
+- For a query, use these spans inside the body of the `await foreach`. If you keep facts for later,
+  take them again each time.
 - A span does not keep its memory alive, so something else must still refer to the fact while you
   read it. Never return a span from a method that got the fact itself: return the accessor instead.
 

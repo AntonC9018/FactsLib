@@ -650,7 +650,7 @@ public static class BytesAccessors
         /// The span is not checked and does not keep that memory alive. Use it only while something else still
         /// refers to the fact, and before its chunk ends or its engine is disposed.
         /// </remarks>
-        public ReadOnlySpan<byte> Span => bytes.GetSpan();
+        public ReadOnlySpan<byte> GetRawBytes() => bytes.GetSpan();
     }
 }
 

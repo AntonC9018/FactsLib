@@ -7,9 +7,9 @@ status: accepted
 In C#, a property is declared with its plain type, such as `AddProperty<string>` or
 `AddProperty<byte[]>`, and read in place through `Accessor<T>`. It is an ordinary struct that says
 where the value is in the engine's memory. Nothing is copied or converted until the host asks, with
-`GetValue()` or `ToString()`. `GetRawUtf8()` gives the engine's own bytes of a text, and `Span`
-those of a `byte[]`. Generated members give numbers and other small values as themselves, and text,
-bytes, files and records as accessors.
+`GetValue()` or `ToString()`. `GetRawUtf8()` gives the engine's own bytes of a text, and
+`GetRawBytes()` those of a `byte[]`. Generated members give numbers and other small values as
+themselves, and text, bytes, files and records as accessors.
 
 ## Considered Options
 

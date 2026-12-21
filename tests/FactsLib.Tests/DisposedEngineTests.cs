@@ -63,7 +63,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
         AssertEnded(() => text.GetRawUtf8().Length);
         AssertEnded(() => $"{text}");
         AssertEnded(() => Hash.Of(text));
-        AssertEnded(() => payload.Span.Length);
+        AssertEnded(() => payload.GetRawBytes().Length);
         AssertEnded(() => Fingerprint.Of(payload));
         AssertEnded(() => untyped.Kind);
         AssertEnded(() => untyped.Equals(untyped));
