@@ -1,11 +1,11 @@
 //! Turns filters into SQL.
 
-use facts_core::{
-    DatabaseError, Filter, Fingerprint, Keep, Kind, Property, PropertyId, PropertyType,
-};
+use facts_core::{DatabaseError, Filter, Fingerprint, Keep, Kind, PropertyId, PropertyType};
 use rusqlite::types::Value as SqlValue;
 
+use crate::encoding::compared_param;
 use crate::error::internal;
+use crate::schema_sql::compared_column;
 
 /// Returns a condition on the version `v`, and appends its parameters to `params`.
 pub(crate) fn compile_filter(
@@ -37,18 +37,15 @@ fn compile_equals(
     let property = kind
         .property(id)
         .ok_or_else(|| internal(format!("filter has unknown property id {}", id.0)))?;
-    let column = format!("v.p{}", id.0);
-    // The column that has the fingerprint or the value that it encodes, and the one that has the
-    // value if that is another.
-    let (compared, value) = match (property.property_type, property.keep) {
-        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => {
-            (format!("{column}_fp"), Some(column))
-        }
-        (PropertyType::File, _) => (format!("{column}_hash"), Some(format!("{column}_path"))),
-        _ => (column, None),
+    let compared = format!("v.{}", compared_column(id, property)?.0);
+    // The column that has the value if that is another.
+    let value = match (property.property_type, property.keep) {
+        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => Some(format!("v.p{}", id.0)),
+        (PropertyType::File, _) => Some(format!("v.p{}_path", id.0)),
+        _ => None,
     };
     if let Some(fingerprint) = fingerprint {
-        params.push(filter_param(property, fingerprint)?);
+        params.push(compared_param(property, fingerprint)?);
         return Ok(format!("{compared} = ?{}", params.len()));
     }
     // A row where only one of the two is NULL is damaged. Reading it reports that.
@@ -56,21 +53,4 @@ fn compile_equals(
         Some(value) => format!("({compared} IS NULL OR {value} IS NULL)"),
         None => format!("{compared} IS NULL"),
     })
-}
-
-fn filter_param(property: &Property, fingerprint: Fingerprint) -> Result<SqlValue, DatabaseError> {
-    let bytes = fingerprint.as_bytes();
-    match property.property_type {
-        PropertyType::Integer | PropertyType::Timestamp => bytes
-            .try_into()
-            .map(|bytes| SqlValue::Integer(i64::from_le_bytes(bytes)))
-            .map_err(internal),
-        PropertyType::Boolean => match bytes {
-            [value @ (0 | 1)] => Ok(SqlValue::Integer(i64::from(*value))),
-            _ => Err(internal("filter has an invalid boolean")),
-        },
-        PropertyType::Text | PropertyType::Bytes | PropertyType::File => {
-            Ok(SqlValue::Blob(bytes.to_vec()))
-        }
-    }
 }

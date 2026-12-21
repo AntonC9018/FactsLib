@@ -16,9 +16,10 @@ const SCHEMA_VERSION: i64 = 1;
 const DECLARATION_VERSION: i64 = 1;
 
 /// The name, type and position in the primary key (0 if not in it) of a column.
-type ColumnSpec<Name> = (Name, &'static str, i64);
+pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 6] = [
+/// The tables whose columns do not depend on the declarations.
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 5] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
@@ -57,18 +58,10 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 6] = [
             ("role", "INTEGER", 0),
         ],
     ),
-    (
-        "facts_partitions",
-        &[("partition_id", "INTEGER", 1), ("key_blob", "BLOB", 0)],
-    ),
 ];
 
-const FACTS_TABLE_COLUMNS: [ColumnSpec<&'static str>; 4] = [
-    ("fact_id", "INTEGER", 1),
-    ("partition_id", "INTEGER", 0),
-    ("key_blob", "BLOB", 0),
-    ("current_version_id", "INTEGER", 0),
-];
+const PARTITIONS_TABLE: &str = "facts_partitions";
+const PARTITIONS_KEY_INDEX: &str = "facts_idx_partitions_key";
 
 const VERSION_META_COLUMNS: [ColumnSpec<&'static str>; 7] = [
     ("version_id", "INTEGER", 1),
@@ -109,7 +102,7 @@ fn kind_versions_fact_index(kind: KindId) -> String {
 }
 
 /// The columns that store a property: what their names add to the name of the property, and their
-/// types.
+/// types. The last one has the fingerprint, or the value that it encodes.
 fn property_storage(
     property: &Property,
 ) -> Result<&'static [(&'static str, &'static str)], DatabaseError> {
@@ -149,6 +142,47 @@ pub(crate) fn property_columns(
         .map(move |(suffix, sql_type)| (format!("p{}{suffix}", id.0), *sql_type, 0)))
 }
 
+/// The column of a property that is compared with fingerprints.
+pub(crate) fn compared_column(
+    id: PropertyId,
+    property: &Property,
+) -> Result<ColumnSpec<String>, DatabaseError> {
+    property_columns(id, property)?
+        .last()
+        .ok_or_else(|| internal(format!("property '{}' has no column", property.name)))
+}
+
+/// The columns that store a key. They are named as in the versions table.
+pub(crate) fn key_columns<'a>(
+    key_properties: impl Iterator<Item = (PropertyId, &'a Property)>,
+) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
+    key_properties
+        .map(|(id, property)| compared_column(id, property))
+        .collect()
+}
+
+fn partition_columns(schema: &Schema) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
+    let mut columns = vec![("partition_id".to_owned(), "INTEGER", 1)];
+    columns.extend(key_columns(properties_with_ids(
+        schema.partition_properties(),
+    ))?);
+    Ok(columns)
+}
+
+fn fact_columns(kind: &Kind) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
+    let mut columns = vec![
+        ("fact_id".to_owned(), "INTEGER", 1),
+        ("partition_id".to_owned(), "INTEGER", 0),
+    ];
+    columns.extend(key_columns(kind.key_properties())?);
+    columns.push(("current_version_id".to_owned(), "INTEGER", 0));
+    Ok(columns)
+}
+
+fn names(columns: &[ColumnSpec<String>]) -> impl Iterator<Item = &str> {
+    columns.iter().map(|(name, _, _)| name.as_str())
+}
+
 /// The columns of all properties of `kind`, in the order of the properties.
 fn kind_columns(kind: &Kind) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
     let mut columns = Vec::new();
@@ -171,6 +205,7 @@ pub(crate) fn version_columns(kind: &Kind) -> Result<Vec<ColumnSpec<String>>, Da
 pub(crate) fn create_tables(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError> {
     create_meta_tables(conn)?;
     insert_declaration_rows(conn, schema)?;
+    create_partitions_table(conn, schema)?;
     for (id, kind) in schema.kinds_with_ids() {
         create_kind_tables(conn, id, kind)?;
     }
@@ -209,10 +244,6 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              role INTEGER NOT NULL,
              PRIMARY KEY (kind_position, position),
              UNIQUE (kind_position, name)
-         );
-         CREATE TABLE facts_partitions (
-             partition_id INTEGER PRIMARY KEY,
-             key_blob BLOB NOT NULL UNIQUE
          );",
     )
     .map_err(map_sqlite_error)?;
@@ -276,6 +307,33 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
     Ok(())
 }
 
+fn create_partitions_table(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError> {
+    let key = key_columns(properties_with_ids(schema.partition_properties()))?;
+    let table_sql = format!(
+        "CREATE TABLE {PARTITIONS_TABLE} (partition_id INTEGER PRIMARY KEY{})",
+        definitions(&key, " NOT NULL")
+    );
+    execute(conn, &table_sql, [])?;
+    // Without key properties there is only one partition, and no column to index.
+    if key.is_empty() {
+        return Ok(());
+    }
+    let index_sql = format!(
+        "CREATE UNIQUE INDEX {PARTITIONS_KEY_INDEX} ON {PARTITIONS_TABLE}({})",
+        names(&key).collect::<Vec<_>>().join(", ")
+    );
+    execute(conn, &index_sql, [])
+}
+
+/// Defines `columns` after others in a table. `constraint` follows the type of each.
+fn definitions(columns: &[ColumnSpec<String>], constraint: &str) -> String {
+    columns
+        .iter()
+        .map(|(name, sql_type, _)| format!(",\n{name} {sql_type}{constraint}"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
 fn kind_current_view_sql(kind_id: KindId) -> String {
     let facts_table = kind_facts_table(kind_id);
     let versions_table = kind_versions_table(kind_id);
@@ -300,21 +358,19 @@ fn create_kind_tables(
     let idx_current_ver = kind_facts_current_ver_index(kind_id);
     let idx_versions_fact = kind_versions_fact_index(kind_id);
 
-    let property_definitions = kind_columns(kind)?
-        .iter()
-        .map(|(name, sql_type, _)| format!(",\n{name} {sql_type}"))
-        .collect::<Vec<_>>()
-        .concat();
+    let property_definitions = definitions(&kind_columns(kind)?, "");
     let current_view_sql = kind_current_view_sql(kind_id);
+    let key = key_columns(kind.key_properties())?;
+    let key_definitions = definitions(&key, " NOT NULL");
+    let key_names = names(&key).collect::<Vec<_>>().join(", ");
 
     let sql = format!(
         "CREATE TABLE {facts_table} (
              fact_id INTEGER PRIMARY KEY,
-             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id),
-             key_blob BLOB NOT NULL,
+             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id){key_definitions},
              current_version_id INTEGER
          );
-         CREATE UNIQUE INDEX {idx_part_key} ON {facts_table}(partition_id, key_blob);
+         CREATE UNIQUE INDEX {idx_part_key} ON {facts_table}(partition_id, {key_names});
          CREATE INDEX {idx_current_ver} ON {facts_table}(current_version_id);
          CREATE TABLE {versions_table} (
              version_id INTEGER PRIMARY KEY,
@@ -352,12 +408,7 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     }
 
     for (table, columns) in META_TABLE_SPECS {
-        if !facts_objects
-            .iter()
-            .any(|(obj_type, name)| obj_type == "table" && name == table)
-        {
-            return Err(damaged(format!("missing metadata table '{table}'")));
-        }
+        require_object(&facts_objects, "table", table)?;
         verify_table_columns(conn, table, columns)?;
     }
 
@@ -407,6 +458,21 @@ pub(crate) fn read_next_id(conn: &Connection) -> Result<i64, DatabaseError> {
     }
 }
 
+fn require_object(
+    facts_objects: &[(String, String)],
+    obj_type: &str,
+    name: &str,
+) -> Result<(), DatabaseError> {
+    let exists = facts_objects
+        .iter()
+        .any(|(actual_type, actual_name)| actual_type == obj_type && actual_name == name);
+    if exists {
+        Ok(())
+    } else {
+        Err(damaged(format!("missing {obj_type} '{name}'")))
+    }
+}
+
 fn verify_structure(
     conn: &Connection,
     facts_objects: &[(String, String)],
@@ -416,6 +482,17 @@ fn verify_structure(
         .iter()
         .map(|(table, _)| ("table", (*table).to_owned()))
         .collect();
+
+    let partition_columns = partition_columns(schema)?;
+    require_object(facts_objects, "table", PARTITIONS_TABLE)?;
+    expected_objects.insert(("table", PARTITIONS_TABLE.to_owned()));
+    verify_table_columns(conn, PARTITIONS_TABLE, &partition_columns)?;
+    if !schema.partition_properties().is_empty() {
+        require_object(facts_objects, "index", PARTITIONS_KEY_INDEX)?;
+        expected_objects.insert(("index", PARTITIONS_KEY_INDEX.to_owned()));
+        let key: Vec<&str> = names(&partition_columns).skip(1).collect();
+        verify_index(conn, PARTITIONS_TABLE, PARTITIONS_KEY_INDEX, true, &key)?;
+    }
 
     for (kind_id, kind) in schema.kinds_with_ids() {
         let facts_table = kind_facts_table(kind_id);
@@ -433,12 +510,7 @@ fn verify_structure(
             ("index", &idx_current_ver),
             ("index", &idx_versions_fact),
         ] {
-            if !facts_objects
-                .iter()
-                .any(|(actual_type, actual_name)| actual_type == obj_type && actual_name == name)
-            {
-                return Err(damaged(format!("missing {obj_type} '{name}'")));
-            }
+            require_object(facts_objects, obj_type, name)?;
             expected_objects.insert((obj_type, name.clone()));
         }
 
@@ -452,18 +524,16 @@ fn verify_structure(
                 .iter()
                 .map(|(name, sql_type, _)| (name.clone(), *sql_type, 0)),
         );
-        verify_table_columns(conn, &facts_table, &FACTS_TABLE_COLUMNS)?;
+        verify_table_columns(conn, &facts_table, &fact_columns(kind)?)?;
         verify_table_columns(conn, &versions_table, &version_columns)?;
         verify_table_columns(conn, &current_view, &view_columns)?;
         verify_view_sql(conn, &current_view, &kind_current_view_sql(kind_id))?;
 
+        let key = key_columns(kind.key_properties())?;
+        let mut unique_columns = vec!["partition_id"];
+        unique_columns.extend(names(&key));
         for (table, index, unique, columns) in [
-            (
-                &facts_table,
-                &idx_part_key,
-                true,
-                &["partition_id", "key_blob"][..],
-            ),
+            (&facts_table, &idx_part_key, true, unique_columns.as_slice()),
             (
                 &facts_table,
                 &idx_current_ver,
@@ -569,6 +639,7 @@ fn verify_table_columns(
     Ok(())
 }
 
+/// Accepts the columns in any order, because an index keeps its order when columns are renamed.
 fn verify_index(
     conn: &Connection,
     table: &str,
@@ -608,7 +679,11 @@ fn verify_index(
         params![index_name],
         |mut columns| Ok(columns.text("index_info.name")?.to_owned()),
     )?;
-    if actual_names != expected_columns {
+    let mut sorted_names: Vec<&str> = actual_names.iter().map(String::as_str).collect();
+    sorted_names.sort_unstable();
+    let mut sorted_columns = expected_columns.to_vec();
+    sorted_columns.sort_unstable();
+    if sorted_names != sorted_columns {
         return Err(damaged(format!(
             "index '{index_name}' on table '{table}' has columns {actual_names:?}, expected {expected_columns:?}"
         )));

@@ -818,13 +818,19 @@ fn facts_stay_valid_when_only_columns_are_renamed_or_added() -> TestResult {
     engine.save(part, &changes, Timestamp(1), &cancel)?;
     drop(engine);
 
-    // From path, size, folder to folder, author, size, path. `author` is new.
+    // From path, size, folder to folder, author, size, path. `author` is new. The partition key
+    // changes from year, env to env, year.
     Connection::open(temp.path_str()?)?.execute_batch(
         "ALTER TABLE facts_k0_versions RENAME COLUMN p0 TO moved;
          ALTER TABLE facts_k0_versions RENAME COLUMN p2 TO p0;
          ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO p2;
          ALTER TABLE facts_k0_versions RENAME COLUMN moved TO p3;
          ALTER TABLE facts_k0_versions ADD COLUMN p1 INTEGER;
+         ALTER TABLE facts_k0_facts RENAME COLUMN p0 TO p3;
+         ALTER TABLE facts_k0_facts RENAME COLUMN p2 TO p0;
+         ALTER TABLE facts_partitions RENAME COLUMN p0 TO moved;
+         ALTER TABLE facts_partitions RENAME COLUMN p1 TO p0;
+         ALTER TABLE facts_partitions RENAME COLUMN moved TO p1;
          DELETE FROM facts_properties;
          DELETE FROM facts_partition_properties;",
     )?;
@@ -868,6 +874,41 @@ fn facts_stay_valid_when_only_columns_are_renamed_or_added() -> TestResult {
 }
 
 #[test]
+fn a_database_without_a_partition_key_has_one_partition() -> TestResult {
+    init_sqlite()?;
+    let temp = TempDbFile::new("no_partition_key");
+    let schema = doc_schema(&[], &["path", "size"])?;
+    let mut key = FactBatch::new(&schema);
+    key.add(RowKind::PartitionKey)?;
+    let open = |mode| -> Result<_, Box<dyn Error>> {
+        let db = SqliteDatabase::open(temp.path_str()?, "", mode, 500)?;
+        let mut engine = Engine::open(db, Arc::clone(&schema))?;
+        engine.migrate()?;
+        Ok(engine)
+    };
+
+    let mut engine = open(OpenMode::OpenOrCreate)?;
+    let part = engine.open_partition(&key, PartitionMode::Create)?;
+    assert!(matches!(
+        engine.open_partition(&key, PartitionMode::Create),
+        Err(EngineError::PartitionExists)
+    ));
+    drop(engine);
+    let mut engine = open(OpenMode::OpenExisting)?;
+    assert_eq!(engine.open_partition(&key, PartitionMode::Open)?, part);
+
+    Connection::open(temp.path_str()?)?.execute(
+        "INSERT INTO facts_partitions (partition_id) VALUES (99)",
+        [],
+    )?;
+    assert!(matches!(
+        engine.open_partition(&key, PartitionMode::Open),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+    Ok(())
+}
+
+#[test]
 fn tampering_triggers_damaged_error() -> TestResult {
     init_sqlite()?;
     let simple = open_simple_schema()?;
@@ -905,10 +946,9 @@ fn tampering_triggers_damaged_error() -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    // Tamper with key_blob (both save and current_page must reject).
+    // Tamper with the key (both save and current_page must reject).
     let (temp, part) = seed_simple_db("tamper_key", &simple)?;
-    Connection::open(temp.path_str()?)?
-        .execute("UPDATE facts_k0_facts SET key_blob = zeroblob(9)", [])?;
+    Connection::open(temp.path_str()?)?.execute("UPDATE facts_k0_facts SET p0 = 9", [])?;
     let mut engine = Engine::open(
         SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
         simple.schema.clone(),
@@ -1098,9 +1138,9 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     // Changed column type must fail with Damaged.
     let (temp, _) = seed_simple_db("bad_col_type", simple)?;
     Connection::open(temp.path_str()?)?.execute_batch(
-        "CREATE TABLE facts_partitions_tmp (partition_id INTEGER PRIMARY KEY, key_blob TEXT NOT NULL UNIQUE);
-         DROP TABLE facts_partitions;
-         ALTER TABLE facts_partitions_tmp RENAME TO facts_partitions;",
+        "DROP TABLE facts_partitions;
+         CREATE TABLE facts_partitions (partition_id INTEGER PRIMARY KEY, p0 TEXT NOT NULL);
+         CREATE UNIQUE INDEX facts_idx_partitions_key ON facts_partitions(p0);",
     )?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     assert!(matches!(
@@ -1205,7 +1245,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
     Connection::open(temp.path_str()?)?.execute_batch(
         "DROP INDEX facts_idx_k0_facts_part_key;
          CREATE UNIQUE INDEX facts_idx_k0_facts_part_key
-             ON facts_k0_facts(partition_id, key_blob) WHERE fact_id > 0;",
+             ON facts_k0_facts(partition_id, p0) WHERE fact_id > 0;",
     )?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     assert!(matches!(

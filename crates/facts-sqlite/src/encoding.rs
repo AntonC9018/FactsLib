@@ -55,23 +55,6 @@ fn value_in_row<'a>(
         .ok_or_else(|| internal(format!("row has no property '{}'", property.name)))
 }
 
-/// What reading and writing the facts of one kind needs.
-pub(crate) struct KindEncoding<'a> {
-    pub(crate) kind: &'a Kind,
-    pub(crate) key: KeyEncoding,
-    pub(crate) hasher: VersionHasher<'a>,
-}
-
-impl<'a> KindEncoding<'a> {
-    pub(crate) fn new(kind: &'a Kind) -> Self {
-        Self {
-            kind,
-            key: KeyEncoding::new(kind.key_properties().map(|(_, property)| property)),
-            hasher: VersionHasher::new(kind),
-        }
-    }
-}
-
 /// Returns a field for each property of `kind`.
 pub(crate) fn fields_of_row<'a>(
     kind: &Kind,
@@ -98,64 +81,86 @@ pub(crate) fn key_of_fields(
         .collect()
 }
 
-/// Joins the values of a key into a blob, ordered by property name. So a change of the declared
-/// order does not change what is stored.
-pub(crate) struct KeyEncoding {
-    /// The position of each value in the declared order.
-    positions: Vec<usize>,
+/// Returns a parameter for each column of a key.
+pub(crate) fn key_params<'a>(
+    key_properties: impl Iterator<Item = (PropertyId, &'a Property)>,
+    key: &[Fingerprint],
+) -> Result<Vec<SqlValue>, DatabaseError> {
+    let properties: Vec<_> = key_properties.map(|(_, property)| property).collect();
+    if key.len() != properties.len() {
+        return Err(internal(format!(
+            "key has {} values instead of {}",
+            key.len(),
+            properties.len()
+        )));
+    }
+    properties
+        .into_iter()
+        .zip(key)
+        .map(|(property, &fingerprint)| compared_param(property, fingerprint))
+        .collect()
 }
 
-impl KeyEncoding {
-    pub(crate) fn new<'a>(key_properties: impl Iterator<Item = &'a Property>) -> Self {
-        let positions = sorted_by_name(key_properties)
-            .into_iter()
-            .map(|(position, _)| position)
-            .collect();
-        Self { positions }
+/// Returns the parameter to compare with, or store in, the [`compared_column`] of `property`.
+///
+/// [`compared_column`]: crate::schema_sql::compared_column
+pub(crate) fn compared_param(
+    property: &Property,
+    fingerprint: Fingerprint,
+) -> Result<SqlValue, DatabaseError> {
+    let bytes = fingerprint.as_bytes();
+    match property.property_type {
+        PropertyType::Integer | PropertyType::Timestamp => bytes
+            .try_into()
+            .map(|bytes| SqlValue::Integer(i64::from_le_bytes(bytes)))
+            .map_err(internal),
+        PropertyType::Boolean => match bytes {
+            [value @ (0 | 1)] => Ok(SqlValue::Integer(i64::from(*value))),
+            _ => Err(internal(format!(
+                "the fingerprint of '{}' is not that of a boolean",
+                property.name
+            ))),
+        },
+        PropertyType::Text | PropertyType::Bytes | PropertyType::File => {
+            Ok(SqlValue::Blob(bytes.to_vec()))
+        }
     }
+}
 
-    /// Writes the length of each value before its bytes. `key` is in the declared order.
-    pub(crate) fn encode(&self, key: &[Fingerprint]) -> Result<Vec<u8>, DatabaseError> {
-        if key.len() != self.positions.len() {
-            return Err(internal(format!(
-                "key has {} values instead of {}",
-                key.len(),
-                self.positions.len()
-            )));
-        }
-        let mut blob = Vec::new();
-        for &position in &self.positions {
-            let fingerprint = key
-                .get(position)
-                .ok_or_else(|| internal("key position is out of range"))?;
-            let bytes = fingerprint.as_bytes();
-            blob.push(u8::try_from(bytes.len()).map_err(internal)?);
-            blob.extend_from_slice(bytes);
-        }
-        Ok(blob)
-    }
+/// Reads the columns of the key of a fact.
+pub(crate) fn read_key(
+    columns: &mut Columns<'_>,
+    kind: &Kind,
+) -> Result<Vec<Fingerprint>, DatabaseError> {
+    kind.key_properties()
+        .map(|(_, property)| {
+            let name = &property.name;
+            let fingerprint = match property.property_type {
+                PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean => {
+                    read_field(columns, property)?.fingerprint
+                }
+                PropertyType::Text | PropertyType::Bytes | PropertyType::File => {
+                    read_fingerprint(columns, name)?
+                }
+            };
+            fingerprint.ok_or_else(|| damaged(format!("key property '{name}' is NULL")))
+        })
+        .collect()
+}
 
-    /// Returns the values in the declared order.
-    pub(crate) fn decode(&self, blob: &[u8]) -> Result<Vec<Fingerprint>, DatabaseError> {
-        let mut key = Vec::with_capacity(self.positions.len());
-        let mut rest = blob;
-        for &position in &self.positions {
-            let (fingerprint, after) =
-                split_fingerprint(rest).ok_or_else(|| damaged("key_blob is not a valid key"))?;
-            key.push((position, fingerprint));
-            rest = after;
-        }
-        if !rest.is_empty() {
-            return Err(damaged(format!(
-                "key_blob has {} unexpected trailing bytes",
-                rest.len()
-            )));
-        }
-        key.sort_unstable_by_key(|&(position, _)| position);
-        Ok(key
-            .into_iter()
-            .map(|(_, fingerprint)| fingerprint)
-            .collect())
+fn read_fingerprint(
+    columns: &mut Columns<'_>,
+    name: &str,
+) -> Result<Option<Fingerprint>, DatabaseError> {
+    let Some(bytes) = columns.optional_blob(name)? else {
+        return Ok(None);
+    };
+    match Fingerprint::from_bytes(bytes) {
+        Some(fingerprint) => Ok(Some(fingerprint)),
+        None => Err(damaged(format!(
+            "fingerprint of property '{name}' has {} bytes",
+            bytes.len()
+        ))),
     }
 }
 
@@ -166,12 +171,6 @@ fn sorted_by_name<'a>(
     let mut sorted: Vec<_> = properties.enumerate().collect();
     sorted.sort_unstable_by_key(|&(_, property)| &property.name);
     sorted
-}
-
-fn split_fingerprint(blob: &[u8]) -> Option<(Fingerprint, &[u8])> {
-    let (&length, rest) = blob.split_first()?;
-    let (bytes, rest) = rest.split_at_checked(usize::from(length))?;
-    Some((Fingerprint::from_bytes(bytes)?, rest))
 }
 
 /// Appends a parameter for each column that stores `property`.
@@ -254,19 +253,9 @@ pub(crate) fn read_field<'a>(
         (PropertyType::Text | PropertyType::Bytes, Keep::Hash) => {
             columns.optional_hash(name)?.map(Value::Hash)
         }
-        (PropertyType::Text | PropertyType::Bytes, Keep::Fingerprint) => columns
-            .optional_blob(name)?
-            .map(|bytes| {
-                Fingerprint::from_bytes(bytes)
-                    .map(Value::Fingerprint)
-                    .ok_or_else(|| {
-                        damaged(format!(
-                            "fingerprint of property '{name}' has {} bytes",
-                            bytes.len()
-                        ))
-                    })
-            })
-            .transpose()?,
+        (PropertyType::Text | PropertyType::Bytes, Keep::Fingerprint) => {
+            read_fingerprint(columns, name)?.map(Value::Fingerprint)
+        }
         (PropertyType::File, Keep::Value) => read_file(columns, name)?,
         (
             PropertyType::Integer
