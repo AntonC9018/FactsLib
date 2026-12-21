@@ -94,15 +94,16 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
 
         string displayName = TypeClassification.GetShortTypeName(factType);
         ITypeSymbol underlying = TypeClassification.UnwrapNullableType(factType).Underlying;
+        void ReportUsage(DiagnosticDescriptor descriptor, string argument)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(descriptor, location, argument));
+        }
 
         if (TypeClassification.IsUntypedFact(underlying))
         {
             if (method.Name is "Rescan" or "RecordRange")
             {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    FactsDiagnostics.UntypedFactWithoutKind,
-                    location,
-                    method.Name));
+                ReportUsage(FactsDiagnostics.UntypedFactWithoutKind, method.Name);
             }
 
             return;
@@ -110,19 +111,13 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
 
         if (TypeClassification.IsAccessorType(underlying))
         {
-            context.ReportDiagnostic(Diagnostic.Create(
-                FactsDiagnostics.AccessorPassedAsFact,
-                location,
-                displayName));
+            ReportUsage(FactsDiagnostics.AccessorPassedAsFact, displayName);
             return;
         }
 
         if (TypeClassification.ImplementsIFactKey(underlying))
         {
-            context.ReportDiagnostic(Diagnostic.Create(
-                FactsDiagnostics.FactKeyPassedAsFact,
-                location,
-                displayName));
+            ReportUsage(FactsDiagnostics.FactKeyPassedAsFact, displayName);
             return;
         }
 
@@ -131,19 +126,13 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptor descriptor = method.Name == "Record"
                 ? FactsDiagnostics.CollectionPassedToRecord
                 : FactsDiagnostics.NotAFactKind;
-            context.ReportDiagnostic(Diagnostic.Create(
-                descriptor,
-                location,
-                displayName));
+            ReportUsage(descriptor, displayName);
             return;
         }
 
         if (TypeClassification.IsKnownNonFactType(underlying))
         {
-            context.ReportDiagnostic(Diagnostic.Create(
-                FactsDiagnostics.NotAFactKind,
-                location,
-                displayName));
+            ReportUsage(FactsDiagnostics.NotAFactKind, displayName);
         }
     }
 
