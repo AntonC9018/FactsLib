@@ -2,9 +2,10 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
-use crate::schema::{Keep, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema};
-use crate::validation::unknown_kind;
+use crate::schema::{Keep, KindId, Property, PropertyId, PropertyType, Schema};
+use crate::validation::{unknown_kind, value_of};
 use crate::value::{FileMeta, Fingerprint, Hash, Timestamp, Value, value_matches};
 
 /// An error returned when a fact batch, change set, filter, or partition key is invalid.
@@ -36,25 +37,6 @@ pub enum RowKind {
     PartitionKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PropertySpec {
-    name: String,
-    property_type: PropertyType,
-    keep: Keep,
-    role: PropertyRole,
-}
-
-impl PropertySpec {
-    fn from_property(property: &Property) -> Self {
-        Self {
-            name: property.name.clone(),
-            property_type: property.property_type,
-            keep: property.keep,
-            role: property.role,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Span {
     start: usize,
@@ -68,7 +50,7 @@ struct FileCell {
     meta: FileMeta,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Column {
     Integer(Vec<Option<i64>>),
     Timestamp(Vec<Option<Timestamp>>),
@@ -81,8 +63,8 @@ enum Column {
 }
 
 impl Column {
-    fn for_spec(spec: &PropertySpec) -> Self {
-        match (spec.property_type, spec.keep) {
+    fn for_property(property: &Property) -> Self {
+        match (property.property_type, property.keep) {
             (PropertyType::Timestamp, _) => Self::Timestamp(Vec::new()),
             (PropertyType::Boolean, _) => Self::Boolean(Vec::new()),
             (PropertyType::File, _) => Self::File(Vec::new()),
@@ -263,9 +245,8 @@ fn read_bytes<'a>(buf: &'a [u8], span: &Span) -> Option<&'a [u8]> {
     buf.get(span.start..end)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct KindTable {
-    specs: Vec<PropertySpec>,
     columns: Vec<Column>,
     text_buf: String,
     byte_buf: Vec<u8>,
@@ -274,11 +255,8 @@ struct KindTable {
 
 impl KindTable {
     fn from_properties(properties: &[Property]) -> Self {
-        let specs: Vec<PropertySpec> = properties.iter().map(PropertySpec::from_property).collect();
-        let columns = specs.iter().map(Column::for_spec).collect();
         Self {
-            specs,
-            columns,
+            columns: properties.iter().map(Column::for_property).collect(),
             text_buf: String::new(),
             byte_buf: Vec::new(),
             row_count: 0,
@@ -301,21 +279,10 @@ impl KindTable {
         property: PropertyId,
         value: Value<'_>,
     ) -> Result<(), ValueError> {
-        let index = property.index();
-        let spec = self
-            .specs
-            .get(index)
-            .ok_or_else(|| ValueError::new(format!("unknown property id: {}", property.0)))?;
-        if !value_matches(spec.property_type, spec.keep, value) {
-            return Err(ValueError::new(format!(
-                "value does not match property {} ({:?}, {:?})",
-                property.0, spec.property_type, spec.keep
-            )));
-        }
         let column = self
             .columns
-            .get_mut(index)
-            .ok_or_else(|| ValueError::new(format!("unknown property id: {}", property.0)))?;
+            .get_mut(property.index())
+            .ok_or_else(|| unknown_property(property))?;
         column.set(row, value, &mut self.text_buf, &mut self.byte_buf)
     }
 
@@ -332,16 +299,6 @@ impl KindTable {
         self.byte_buf.clear();
         self.row_count = 0;
     }
-
-    fn matches_properties(&self, properties: &[Property]) -> bool {
-        if self.specs.len() != properties.len() {
-            return false;
-        }
-        self.specs
-            .iter()
-            .zip(properties.iter())
-            .all(|(spec, prop)| *spec == PropertySpec::from_property(prop))
-    }
 }
 
 fn unknown_row_kind(kind: RowKind) -> ValueError {
@@ -349,6 +306,10 @@ fn unknown_row_kind(kind: RowKind) -> ValueError {
         RowKind::Kind(id) => unknown_kind(id),
         RowKind::PartitionKey => ValueError::new("the schema has no partition key"),
     }
+}
+
+fn unknown_property(id: PropertyId) -> ValueError {
+    ValueError::new(format!("unknown property id: {}", id.0))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -360,24 +321,25 @@ struct RowEntry {
 /// Facts or keys of any kinds. Inside, each kind has one array per property.
 #[derive(Debug)]
 pub struct FactBatch {
+    schema: Arc<Schema>,
     kinds: Vec<KindTable>,
     partition_key: KindTable,
     rows: Vec<RowEntry>,
 }
 
 impl FactBatch {
-    /// Copies the property types, so it does not depend on the schema afterwards.
+    /// Creates an empty batch for facts and partition keys of `schema`.
     #[must_use]
-    pub fn new(schema: &Schema) -> Self {
+    pub fn new(schema: &Arc<Schema>) -> Self {
         let kinds = schema
             .kinds()
             .iter()
             .map(|kind| KindTable::from_properties(&kind.properties))
             .collect();
-        let partition_key = KindTable::from_properties(schema.partition_properties());
         Self {
+            schema: Arc::clone(schema),
             kinds,
-            partition_key,
+            partition_key: KindTable::from_properties(schema.partition_properties()),
             rows: Vec::new(),
         }
     }
@@ -400,11 +362,21 @@ impl FactBatch {
             .last()
             .copied()
             .ok_or_else(|| ValueError::new("cannot set a property before adding a row"))?;
+        let expected = self
+            .properties(kind)
+            .and_then(|properties| properties.get(property.index()))
+            .ok_or_else(|| unknown_property(property))?;
+        if !value_matches(expected.property_type, expected.keep, value) {
+            return Err(ValueError::new(format!(
+                "value does not match property {} ({:?}, {:?})",
+                property.0, expected.property_type, expected.keep
+            )));
+        }
         let table = self.table_mut(kind).ok_or_else(|| unknown_row_kind(kind))?;
         table.set(table_row, property, value)
     }
 
-    /// Removes all rows while keeping the copied schema layout.
+    /// Removes all rows and keeps the schema.
     pub fn clear(&mut self) {
         for table in &mut self.kinds {
             table.clear();
@@ -438,37 +410,30 @@ impl FactBatch {
         self.table(kind)?.get(table_row, property)
     }
 
-    pub(crate) fn clone_internal(&self) -> Self {
-        Self {
-            kinds: self.kinds.clone(),
-            partition_key: self.partition_key.clone(),
-            rows: self.rows.clone(),
-        }
+    pub(crate) fn schema(&self) -> &Arc<Schema> {
+        &self.schema
     }
 
-    pub(crate) fn matches_schema(&self, schema: &Schema) -> bool {
-        if self.kinds.len() != schema.kinds().len() {
-            return false;
+    /// Appends a copy of `source` as a row of `kind`. `properties` holds the ids of each property in
+    /// the source and here.
+    pub(crate) fn add_copy(
+        &mut self,
+        kind: RowKind,
+        source: BatchRow<'_>,
+        properties: impl Iterator<Item = (PropertyId, PropertyId)>,
+    ) -> Result<(), ValueError> {
+        self.add(kind)?;
+        for (from, to) in properties {
+            self.set(to, value_of(source, from)?)?;
         }
-        if !self
-            .partition_key
-            .matches_properties(schema.partition_properties())
-        {
-            return false;
-        }
-        self.kinds
-            .iter()
-            .zip(schema.kinds().iter())
-            .all(|(table, kind)| table.matches_properties(&kind.properties))
+        Ok(())
     }
 
-    pub(crate) fn kind_matches_properties(&self, kind: KindId, properties: &[Property]) -> bool {
-        self.table(RowKind::Kind(kind))
-            .is_some_and(|table| table.matches_properties(properties))
-    }
-
-    pub(crate) fn partition_key_matches_properties(&self, properties: &[Property]) -> bool {
-        self.partition_key.matches_properties(properties)
+    fn properties(&self, kind: RowKind) -> Option<&[Property]> {
+        match kind {
+            RowKind::Kind(id) => self.schema.kind(id).map(|kind| kind.properties.as_slice()),
+            RowKind::PartitionKey => Some(self.schema.partition_properties()),
+        }
     }
 
     fn table(&self, kind: RowKind) -> Option<&KindTable> {

@@ -93,7 +93,7 @@ pub extern "C" fn facts_open(
             FactsOpenMode::FactsOpenExisting => OpenMode::OpenExisting,
         };
         let db = SqliteDatabase::open(path, password, open_mode, busy_timeout_ms)?;
-        let core_engine = Engine::open(db, schema.inner.clone())?;
+        let core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
         let migrate_flag = u32::from(core_engine.needs_migration());
 
         let handle = Arc::new(EngineHandle {

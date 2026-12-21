@@ -57,7 +57,7 @@ pub extern "C" fn facts_change_set_create(
                 .enter("Invalid or closed partition handle")?;
             let schema = {
                 let state = lock(&partition.engine.state)?;
-                state.engine()?.schema().clone()
+                Arc::clone(state.engine()?.schema())
             };
             let created = Box::new(FactsChangeSet {
                 partition: Arc::clone(&partition),

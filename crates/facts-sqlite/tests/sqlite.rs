@@ -2,8 +2,8 @@
 
 use std::error::Error;
 use std::path::PathBuf;
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Once};
 
 use facts_core::{
     ChangeCounts, ChangeSet, DatabaseError, Engine, EngineError, FactBatch, FileMeta, Filter,
@@ -90,7 +90,7 @@ fn file_meta(size: i64, modified_at: i64, content: &[u8]) -> FileMeta {
 }
 
 struct RichSchema {
-    schema: Schema,
+    schema: Arc<Schema>,
     part_env: PropertyId,
     kind: KindId,
     key_id: PropertyId,
@@ -142,7 +142,7 @@ fn build_rich_schema() -> Result<RichSchema, Box<dyn Error>> {
     let opt_text = add_prop(&mut schema, kind, "opt_text", Text, Keep::Value, Optional)?;
     let opt_file = add_prop(&mut schema, kind, "opt_file", File, Keep::Value, Optional)?;
     Ok(RichSchema {
-        schema,
+        schema: Arc::new(schema),
         part_env,
         kind,
         key_id,
@@ -224,7 +224,7 @@ fn add_artifact(
 }
 
 struct SimpleSchema {
-    schema: Schema,
+    schema: Arc<Schema>,
     p_key: PropertyId,
     kind: KindId,
     id_prop: PropertyId,
@@ -257,7 +257,7 @@ fn open_simple_schema() -> Result<SimpleSchema, Box<dyn Error>> {
         PropertyRole::Required,
     )?;
     Ok(SimpleSchema {
-        schema,
+        schema: Arc::new(schema),
         p_key,
         kind,
         id_prop,
@@ -301,7 +301,7 @@ fn migration_and_refusal_on_changed_schema() -> TestResult {
     }
 
     // Reopening with a changed schema refuses migration.
-    let mut schema_v2 = simple.schema;
+    let mut schema_v2 = Schema::clone(&simple.schema);
     add_prop(
         &mut schema_v2,
         simple.kind,
@@ -311,7 +311,7 @@ fn migration_and_refusal_on_changed_schema() -> TestResult {
         PropertyRole::Optional,
     )?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
-    let mut engine = Engine::open(db, schema_v2)?;
+    let mut engine = Engine::open(db, Arc::new(schema_v2))?;
     assert!(engine.needs_migration());
     assert!(matches!(
         engine.migrate(),
@@ -1182,7 +1182,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
 }
 
 struct ReorderedSchema {
-    schema: Schema,
+    schema: Arc<Schema>,
     p_env: PropertyId,
     p_year: PropertyId,
     k_doc: KindId,
@@ -1240,7 +1240,7 @@ fn build_one_reorder_schema(reordered: bool) -> Result<ReorderedSchema, Box<dyn 
         (k_note, n_id, k_doc, d_k1, d_k2, d_val)
     };
     Ok(ReorderedSchema {
-        schema,
+        schema: Arc::new(schema),
         p_env,
         p_year,
         k_doc,

@@ -468,7 +468,7 @@ impl Database for MockDb {
             });
         };
         Ok(Page {
-            facts: FactBatch::new(schema),
+            facts: FactBatch::new(&Arc::new(schema.clone())),
             next_after: None,
         })
     }
@@ -479,7 +479,10 @@ fn read_trace(trace: &Trace) -> Result<DbTrace, Box<dyn Error>> {
     Ok(guard.clone())
 }
 
-fn sample_schema() -> Result<(Schema, KindId, KindId, FolderId), Box<dyn Error>> {
+/// The schema, its kinds `doc` and `tag`, and its input folder.
+type SampleSchema = (Arc<Schema>, KindId, KindId, FolderId);
+
+fn sample_schema() -> Result<SampleSchema, Box<dyn Error>> {
     let mut schema = Schema::default();
     let _year = schema.add_partition_property(prop(
         "year",
@@ -555,10 +558,10 @@ fn sample_schema() -> Result<(Schema, KindId, KindId, FolderId), Box<dyn Error>>
         ),
     )?;
 
-    Ok((schema, doc, tag, folder))
+    Ok((Arc::new(schema), doc, tag, folder))
 }
 
-fn year_key(schema: &Schema, year: i64) -> Result<FactBatch, Box<dyn Error>> {
+fn year_key(schema: &Arc<Schema>, year: i64) -> Result<FactBatch, Box<dyn Error>> {
     let mut batch = FactBatch::new(schema);
     batch.add(RowKind::PartitionKey)?;
     batch.set(PropertyId(0), Value::Integer(year))?;
@@ -566,11 +569,11 @@ fn year_key(schema: &Schema, year: i64) -> Result<FactBatch, Box<dyn Error>> {
 }
 
 fn open_migrated_engine(
-    schema: &Schema,
+    schema: &Arc<Schema>,
     fault: Fault,
 ) -> Result<(Engine<MockDb>, PartitionId, Trace), Box<dyn Error>> {
     let (db, trace) = MockDb::with_fault(fault);
-    let mut engine = Engine::open(db, schema.clone())?;
+    let mut engine = Engine::open(db, Arc::clone(schema))?;
     engine.migrate()?;
     let pid = engine.open_partition(&year_key(schema, 2026)?, PartitionMode::Create)?;
     Ok((engine, pid, trace))
@@ -860,7 +863,7 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     let _ = keyless.add_kind("empty")?;
     let (db, _) = MockDb::new();
     assert!(matches!(
-        Engine::open(db, keyless),
+        Engine::open(db, Arc::new(keyless)),
         Err(EngineError::Declaration(_))
     ));
 
@@ -922,14 +925,14 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     assert_ne!(pid, pid2);
 
     let (mut db_diff, _) = MockDb::new();
-    db_diff.schema = Some(schema.clone());
-    let mut modified = schema;
+    db_diff.schema = Some(Schema::clone(&schema));
+    let mut modified = Schema::clone(&schema);
     let extra = modified.add_kind("extra")?;
     let _ = modified.add_property(
         extra,
         prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
     )?;
-    let mut engine_diff = Engine::open(db_diff, modified)?;
+    let mut engine_diff = Engine::open(db_diff, Arc::new(modified))?;
     assert!(engine_diff.needs_migration());
     assert!(matches!(
         engine_diff.migrate(),
@@ -978,6 +981,7 @@ fn changeset_validation_errors() -> TestResult {
         other_k,
         prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
     )?;
+    let other_schema = Arc::new(other_schema);
     let mut other_batch = FactBatch::new(&other_schema);
     other_batch.add(RowKind::Kind(other_k))?;
     other_batch.set(PropertyId(0), Value::Integer(1))?;
@@ -993,6 +997,66 @@ fn changeset_validation_errors() -> TestResult {
         engine.save(pid, &other_changes, Timestamp(1), &AtomicBool::new(false)),
         Err(EngineError::Value(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn an_equal_schema_need_not_be_the_same_object() -> TestResult {
+    let (engine_schema, _doc, tag, _folder) = sample_schema()?;
+    let (batch_schema, ..) = sample_schema()?;
+    let (changes_schema, ..) = sample_schema()?;
+    let (mut engine, pid, _) = open_migrated_engine(&engine_schema, Fault::None)?;
+
+    let mut facts = FactBatch::new(&batch_schema);
+    facts.add(RowKind::Kind(tag))?;
+    facts.set(PropertyId(0), Value::Text("rust"))?;
+    facts.set(PropertyId(1), Value::Boolean(true))?;
+    let mut changes = ChangeSet::new(&changes_schema);
+    changes.record(&facts, "")?;
+    let counts = engine.save(pid, &changes, Timestamp(1), &AtomicBool::new(false))?;
+    assert_eq!(counts.added, 1);
+
+    let key = year_key(&batch_schema, 2026)?;
+    assert_eq!(engine.open_partition(&key, PartitionMode::Open)?, pid);
+    Ok(())
+}
+
+#[test]
+fn a_partition_key_of_another_schema_is_refused() -> TestResult {
+    let (schema, ..) = sample_schema()?;
+    let (mut engine, _, _) = open_migrated_engine(&schema, Fault::None)?;
+    let mut other = Schema::clone(&schema);
+    other.add_input_folder("another")?;
+    let key = year_key(&Arc::new(other), 2026)?;
+    assert!(matches!(
+        engine.open_partition(&key, PartitionMode::Open),
+        Err(EngineError::Value(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_refused_batch_leaves_the_change_set_as_it_was() -> TestResult {
+    let (schema, _doc, tag, _folder) = sample_schema()?;
+    let (mut engine, pid, _) = open_migrated_engine(&schema, Fault::None)?;
+    let mut facts = FactBatch::new(&schema);
+    for name in ["a", "b"] {
+        facts.add(RowKind::Kind(tag))?;
+        facts.set(PropertyId(0), Value::Text(name))?;
+        facts.set(PropertyId(1), Value::Boolean(true))?;
+    }
+    let mut changes = ChangeSet::new(&schema);
+    changes.record(&facts, "both")?;
+    facts.add(RowKind::Kind(tag))?;
+    facts.set(PropertyId(0), Value::Text("c"))?;
+    assert!(
+        changes
+            .record(&facts, "the last one is incomplete")
+            .is_err()
+    );
+
+    let counts = engine.save(pid, &changes, Timestamp(1), &AtomicBool::new(false))?;
+    assert_eq!(counts.added, 2);
     Ok(())
 }
 
@@ -1295,7 +1359,7 @@ fn error_display_messages_are_non_empty() -> TestResult {
     };
     assert_ne!(decl_err.to_string(), "");
 
-    let mut batch = FactBatch::new(&schema);
+    let mut batch = FactBatch::new(&Arc::new(schema));
     let Some(val_err) = batch.set(PropertyId(0), Value::Missing).err() else {
         return Err("expected value error".into());
     };
@@ -1425,7 +1489,7 @@ impl Database for SharedMockDb {
                     what: "missing schema".to_owned(),
                 });
             };
-            let mut batch = FactBatch::new(schema);
+            let mut batch = FactBatch::new(&Arc::new(schema.clone()));
             let kind_schema = schema.kinds().get(usize::try_from(kind.0).unwrap_or(0));
             for ((p, k, _), fact) in &db.facts {
                 if *p != partition || *k != kind {
@@ -1472,7 +1536,7 @@ impl Database for SharedMockDb {
 }
 
 struct ReorderSchemaIds {
-    schema: Schema,
+    schema: Arc<Schema>,
     p_env: PropertyId,
     p_year: PropertyId,
     k_doc: KindId,
@@ -1564,7 +1628,7 @@ fn build_reorder_pair() -> Result<(ReorderSchemaIds, ReorderSchemaIds), Box<dyn 
 
     Ok((
         ReorderSchemaIds {
-            schema: orig,
+            schema: Arc::new(orig),
             p_env,
             p_year,
             k_doc,
@@ -1575,7 +1639,7 @@ fn build_reorder_pair() -> Result<(ReorderSchemaIds, ReorderSchemaIds), Box<dyn 
             n_id,
         },
         ReorderSchemaIds {
-            schema: reordered,
+            schema: Arc::new(reordered),
             p_env: rp_env,
             p_year: rp_year,
             k_doc: rk_doc,

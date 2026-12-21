@@ -20,7 +20,7 @@ use crate::types::{FactsHash, FactsTimestamp, integer_value, text_as_fingerprint
 
 /// Postfix filter expression owned by the caller and freed with `facts_filter_free`.
 pub struct FactsFilter {
-    schema: Schema,
+    schema: Arc<Schema>,
     kind: KindId,
     stack: Vec<Filter>,
 }
@@ -78,7 +78,7 @@ pub extern "C" fn facts_filter_create(
                 if core_engine.schema().kind(KindId(kind)).is_none() {
                     return Err(Failure::invalid_argument("`kind` is out of range"));
                 }
-                core_engine.schema().clone()
+                Arc::clone(core_engine.schema())
             };
             let created = Box::new(FactsFilter {
                 schema,
@@ -348,7 +348,8 @@ pub extern "C" fn facts_query_current(
                         "The database needs migration",
                     ));
                 }
-                if core_engine.schema().kind(kind_id).is_none() {
+                let schema = core_engine.schema();
+                if schema.kind(kind_id).is_none() {
                     return Err(Failure::invalid_argument("`kind` is out of range"));
                 }
                 if let Some(f) = filter {
@@ -357,7 +358,7 @@ pub extern "C" fn facts_query_current(
                             "Filter was created for a different kind",
                         ));
                     }
-                    if f.schema != *core_engine.schema() {
+                    if !Arc::ptr_eq(&f.schema, schema) && f.schema != *schema {
                         return Err(Failure::invalid_argument(
                             "Filter schema does not match engine schema",
                         ));
@@ -457,17 +458,9 @@ pub extern "C" fn facts_query_next(
                 return Ok(());
             }
 
-            let (page, kind_schema) = {
+            let (page, schema) = {
                 let mut engine_state = lock(&handle.partition.engine.state)?;
                 let core_engine = engine_state.engine_mut()?;
-                let kind_schema =
-                    core_engine
-                        .schema()
-                        .kind(handle.kind)
-                        .cloned()
-                        .ok_or_else(|| {
-                            Failure::internal("query kind missing from schema".to_owned())
-                        })?;
                 let page = core_engine.current_page(
                     handle.partition.partition_id,
                     handle.kind,
@@ -476,7 +469,7 @@ pub extern "C" fn facts_query_next(
                     max_rows,
                     flag,
                 )?;
-                (page, kind_schema)
+                (page, Arc::clone(core_engine.schema()))
             };
 
             if page.facts.is_empty() && page.next_after.is_none() {
@@ -491,9 +484,10 @@ pub extern "C" fn facts_query_next(
             }
             let wrapped = Box::new(FactsData::from_page(
                 page.facts,
-                kind_schema,
+                schema,
+                handle.kind,
                 handle.partition.folder_roots.clone(),
-            ));
+            )?);
             data_out.write(Box::into_raw(wrapped));
             Ok(())
         })

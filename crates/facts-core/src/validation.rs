@@ -1,9 +1,12 @@
 //! Checks of what the host passes in.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use crate::batch::{BatchRow, FactBatch, RowKind, ValueError};
 use crate::database::Filter;
 use crate::schema::{
-    Keep, Kind, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema,
+    Keep, Kind, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema, is_same_schema,
     properties_with_ids,
 };
 use crate::value::{Fingerprint, Value};
@@ -14,17 +17,23 @@ pub(crate) fn unknown_kind(kind: KindId) -> ValueError {
 
 /// Returns every row of `batch` in order.
 pub(crate) fn rows_of(batch: &FactBatch) -> impl Iterator<Item = BatchRow<'_>> {
-    (0..batch.len()).map(move |row| BatchRow { batch, row })
+    rows_in(batch, 0..batch.len())
+}
+
+/// Returns the rows of `batch` with the positions `rows`.
+pub(crate) fn rows_in(batch: &FactBatch, rows: Range<usize>) -> impl Iterator<Item = BatchRow<'_>> {
+    rows.map(move |row| BatchRow { batch, row })
 }
 
 /// Returns the fact kind of `row`, which must not be a partition key.
-pub(crate) fn fact_kind_of<'a>(
-    schema: &'a Schema,
-    row: BatchRow<'_>,
-) -> Result<(KindId, &'a Kind), ValueError> {
+pub(crate) fn fact_kind_of(row: BatchRow<'_>) -> Result<(KindId, &Kind), ValueError> {
     match row.batch.row_kind(row.row) {
         Some(RowKind::Kind(id)) => {
-            let kind = schema.kind(id).ok_or_else(|| unknown_kind(id))?;
+            let kind = row
+                .batch
+                .schema()
+                .kind(id)
+                .ok_or_else(|| unknown_kind(id))?;
             Ok((id, kind))
         }
         Some(RowKind::PartitionKey) => Err(ValueError::new(format!(
@@ -42,12 +51,11 @@ pub(crate) fn value_of(row: BatchRow<'_>, property: PropertyId) -> Result<Value<
 }
 
 pub(crate) fn validate_fact_rows(
-    schema: &Schema,
     facts: &FactBatch,
     expected_kind: Option<KindId>,
 ) -> Result<(), ValueError> {
     for row in rows_of(facts) {
-        let (kind_id, kind) = fact_kind_of(schema, row)?;
+        let (kind_id, kind) = fact_kind_of(row)?;
         if let Some(expected) = expected_kind
             && kind_id != expected
         {
@@ -57,7 +65,7 @@ pub(crate) fn validate_fact_rows(
             )));
         }
         for (id, property) in properties_with_ids(&kind.properties) {
-            validate_fact_value(schema, kind, row, property, value_of(row, id)?)?;
+            validate_fact_value(facts.schema(), kind, row, property, value_of(row, id)?)?;
         }
     }
     Ok(())
@@ -93,9 +101,9 @@ fn validate_fact_value(
     }
 }
 
-pub(crate) fn validate_key_rows(schema: &Schema, keys: &FactBatch) -> Result<(), ValueError> {
+pub(crate) fn validate_key_rows(keys: &FactBatch) -> Result<(), ValueError> {
     for row in rows_of(keys) {
-        let (_, kind) = fact_kind_of(schema, row)?;
+        let (_, kind) = fact_kind_of(row)?;
         for (id, property) in properties_with_ids(&kind.properties) {
             let is_missing = value_of(row, id)? == Value::Missing;
             let is_key = property.role == PropertyRole::Key;
@@ -116,7 +124,10 @@ pub(crate) fn validate_key_rows(schema: &Schema, keys: &FactBatch) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn validate_partition_key(schema: &Schema, key: &FactBatch) -> Result<(), ValueError> {
+pub(crate) fn validate_partition_key(
+    schema: &Arc<Schema>,
+    key: &FactBatch,
+) -> Result<(), ValueError> {
     if key.len() != 1 {
         return Err(ValueError::new(
             "partition key batch must contain exactly one row",
@@ -127,9 +138,9 @@ pub(crate) fn validate_partition_key(schema: &Schema, key: &FactBatch) -> Result
             "partition key row must have RowKind::PartitionKey",
         ));
     }
-    if !key.partition_key_matches_properties(schema.partition_properties()) {
+    if !is_same_schema(key.schema(), schema) {
         return Err(ValueError::new(
-            "partition key layout does not match schema",
+            "partition key schema does not match engine schema",
         ));
     }
     let row = BatchRow { batch: key, row: 0 };

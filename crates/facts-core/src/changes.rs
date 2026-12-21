@@ -1,8 +1,13 @@
 //! Validated change sets and resulting change counts.
 
-use crate::batch::{FactBatch, ValueError};
-use crate::schema::{KindId, Schema};
-use crate::validation::{unknown_kind, validate_fact_rows, validate_key_rows};
+use std::ops::Range;
+use std::sync::Arc;
+
+use crate::batch::{FactBatch, RowKind, ValueError};
+use crate::schema::{KindId, Schema, is_same_schema, properties_with_ids};
+use crate::validation::{
+    fact_kind_of, rows_of, unknown_kind, validate_fact_rows, validate_key_rows,
+};
 
 /// What to do with the rows of an [`Operation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,27 +19,29 @@ pub(crate) enum Action {
     Rescan(KindId),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Operation {
     pub(crate) action: Action,
-    pub(crate) rows: FactBatch,
+    /// Which rows of the change set belong to this operation.
+    pub(crate) rows: Range<usize>,
     pub(crate) note: String,
 }
 
-/// Operations that are saved together, applied in the order they were added. Copies the batches it
-/// is given.
+/// Operations that are saved together, applied in the order they were added. Copies the rows it is
+/// given.
 #[derive(Debug)]
 pub struct ChangeSet {
-    schema: Schema,
-    operations: Vec<Operation>,
+    /// The rows of all operations.
+    pub(crate) rows: FactBatch,
+    pub(crate) operations: Vec<Operation>,
 }
 
 impl ChangeSet {
     /// Creates an empty change set validated against `schema`.
     #[must_use]
-    pub fn new(schema: &Schema) -> Self {
+    pub fn new(schema: &Arc<Schema>) -> Self {
         Self {
-            schema: schema.clone(),
+            rows: FactBatch::new(schema),
             operations: Vec::new(),
         }
     }
@@ -42,17 +49,15 @@ impl ChangeSet {
     /// Adds a batch of facts to record with the given note.
     pub fn record(&mut self, facts: &FactBatch, note: &str) -> Result<(), ValueError> {
         self.require_same_schema(facts)?;
-        validate_fact_rows(&self.schema, facts, None)?;
-        self.push(Action::Record, facts, note);
-        Ok(())
+        validate_fact_rows(facts, None)?;
+        self.push(Action::Record, facts, note)
     }
 
     /// Adds a batch of keys to retract with the given note.
     pub fn retract(&mut self, keys: &FactBatch, note: &str) -> Result<(), ValueError> {
         self.require_same_schema(keys)?;
-        validate_key_rows(&self.schema, keys)?;
-        self.push(Action::Retract, keys, note);
-        Ok(())
+        validate_key_rows(keys)?;
+        self.push(Action::Retract, keys, note)
     }
 
     /// Replaces the full set of present facts for `kind`, retracting any omitted facts.
@@ -62,42 +67,42 @@ impl ChangeSet {
         facts: &FactBatch,
         note: &str,
     ) -> Result<(), ValueError> {
-        let kind_schema = self.schema.kind(kind).ok_or_else(|| unknown_kind(kind))?;
-        if !facts.kind_matches_properties(kind, &kind_schema.properties) {
-            return Err(schema_mismatch());
+        self.require_same_schema(facts)?;
+        if self.schema().kind(kind).is_none() {
+            return Err(unknown_kind(kind));
         }
-        validate_fact_rows(&self.schema, facts, Some(kind))?;
-        self.push(Action::Rescan(kind), facts, note);
-        Ok(())
+        validate_fact_rows(facts, Some(kind))?;
+        self.push(Action::Rescan(kind), facts, note)
     }
 
-    pub(crate) fn schema(&self) -> &Schema {
-        &self.schema
-    }
-
-    pub(crate) fn operations(&self) -> &[Operation] {
-        &self.operations
+    pub(crate) fn schema(&self) -> &Arc<Schema> {
+        self.rows.schema()
     }
 
     fn require_same_schema(&self, batch: &FactBatch) -> Result<(), ValueError> {
-        if batch.matches_schema(&self.schema) {
+        if is_same_schema(batch.schema(), self.schema()) {
             Ok(())
         } else {
-            Err(schema_mismatch())
+            Err(ValueError::new(
+                "batch schema does not match change set schema",
+            ))
         }
     }
 
-    fn push(&mut self, action: Action, rows: &FactBatch, note: &str) {
+    fn push(&mut self, action: Action, rows: &FactBatch, note: &str) -> Result<(), ValueError> {
+        let start = self.rows.len();
+        for row in rows_of(rows) {
+            let (kind_id, kind) = fact_kind_of(row)?;
+            let same_ids = properties_with_ids(&kind.properties).map(|(id, _)| (id, id));
+            self.rows.add_copy(RowKind::Kind(kind_id), row, same_ids)?;
+        }
         self.operations.push(Operation {
             action,
-            rows: rows.clone_internal(),
+            rows: start..self.rows.len(),
             note: note.to_owned(),
         });
+        Ok(())
     }
-}
-
-fn schema_mismatch() -> ValueError {
-    ValueError::new("batch schema does not match change set schema")
 }
 
 /// Summary counts returned by saving a [`ChangeSet`].

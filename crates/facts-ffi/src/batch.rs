@@ -1,6 +1,7 @@
 //! Batch builder functions for passing facts and keys into the engine.
 
 use std::mem::MaybeUninit;
+use std::sync::Arc;
 
 use facts_core::{
     FactBatch, Hash, KindId, PropertyId, PropertyType, RowKind, Schema, Timestamp, Value,
@@ -18,7 +19,7 @@ use crate::types::{
 /// Facts or partition keys built by the caller and freed with `facts_batch_free`.
 pub struct FactsBatch {
     pub(crate) inner: FactBatch,
-    schema: Schema,
+    schema: Arc<Schema>,
 }
 
 impl std::fmt::Debug for FactsBatch {
@@ -48,7 +49,7 @@ pub extern "C" fn facts_batch_create(
         guard::call_engine(&engine, || {
             let _guard = engine.gate.enter("Invalid or closed engine handle")?;
             let state = lock(&engine.state)?;
-            let schema = state.engine()?.schema().clone();
+            let schema = Arc::clone(state.engine()?.schema());
             let created = Box::new(FactsBatch {
                 inner: FactBatch::new(&schema),
                 schema,

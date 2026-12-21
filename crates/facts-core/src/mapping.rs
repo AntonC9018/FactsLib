@@ -1,12 +1,14 @@
 //! Translation between the declared schema and a saved one that has the same declarations in
 //! another order.
 
+use std::sync::Arc;
+
 use crate::batch::{BatchRow, FactBatch, RowKind};
-use crate::changes::{Action, Operation};
+use crate::changes::{Action, ChangeSet, Operation};
 use crate::database::{Filter, Page};
 use crate::error::EngineError;
 use crate::schema::{Kind, KindId, Property, PropertyId, Schema, properties_with_ids};
-use crate::validation::{fact_kind_of, rows_of, value_of};
+use crate::validation::{fact_kind_of, rows_of};
 
 /// How a saved schema relates to the declared one.
 #[derive(Debug)]
@@ -19,7 +21,7 @@ pub(crate) enum SchemaMatch {
 /// Where each declaration is in the saved schema.
 #[derive(Debug)]
 pub(crate) struct SchemaMapping {
-    saved_schema: Schema,
+    saved_schema: Arc<Schema>,
     partition_properties: Vec<PropertyPair>,
     /// In the order of the declared kinds.
     kinds: Vec<KindMapping>,
@@ -61,7 +63,7 @@ fn map_schema(declared: &Schema, saved: &Schema) -> Option<SchemaMapping> {
         return None;
     }
     Some(SchemaMapping {
-        saved_schema: saved.clone(),
+        saved_schema: Arc::new(saved.clone()),
         partition_properties: map_properties(
             declared.partition_properties(),
             saved.partition_properties(),
@@ -98,57 +100,48 @@ fn map_properties(declared: &[Property], saved: &[Property]) -> Option<Vec<Prope
 }
 
 impl SchemaMapping {
-    pub(crate) fn saved_schema(&self) -> &Schema {
-        &self.saved_schema
-    }
-
     pub(crate) fn saved_kind(&self, declared: KindId) -> Result<KindId, EngineError> {
         Ok(self.kind(declared)?.saved_kind)
     }
 
     pub(crate) fn saved_partition_key(&self, key: &FactBatch) -> Result<FactBatch, EngineError> {
         let mut saved = FactBatch::new(&self.saved_schema);
-        copy_row(
-            BatchRow { batch: key, row: 0 },
-            &mut saved,
-            RowKind::PartitionKey,
-            to_saved(&self.partition_properties),
-        )?;
+        saved
+            .add_copy(
+                RowKind::PartitionKey,
+                BatchRow { batch: key, row: 0 },
+                to_saved(&self.partition_properties),
+            )
+            .map_err(EngineError::internal)?;
         Ok(saved)
     }
 
-    /// Translates operations on the declared schema.
-    pub(crate) fn saved_operations(
-        &self,
-        declared_schema: &Schema,
-        operations: &[Operation],
-    ) -> Result<Vec<Operation>, EngineError> {
-        operations
-            .iter()
-            .map(|operation| {
-                let action = match operation.action {
-                    Action::Rescan(kind) => Action::Rescan(self.saved_kind(kind)?),
-                    Action::Record | Action::Retract => operation.action,
-                };
-                let mut rows = FactBatch::new(&self.saved_schema);
-                for row in rows_of(&operation.rows) {
-                    let (declared_kind, _) =
-                        fact_kind_of(declared_schema, row).map_err(EngineError::internal)?;
-                    let kind = self.kind(declared_kind)?;
-                    copy_row(
-                        row,
-                        &mut rows,
-                        RowKind::Kind(kind.saved_kind),
-                        to_saved(&kind.properties),
-                    )?;
-                }
-                Ok(Operation {
-                    action,
-                    rows,
-                    note: operation.note.clone(),
-                })
-            })
-            .collect()
+    /// Translates changes on the declared schema.
+    pub(crate) fn saved_changes(&self, changes: &ChangeSet) -> Result<ChangeSet, EngineError> {
+        let mut saved = ChangeSet::new(&self.saved_schema);
+        for row in rows_of(&changes.rows) {
+            let (declared_kind, _) = fact_kind_of(row).map_err(EngineError::internal)?;
+            let kind = self.kind(declared_kind)?;
+            saved
+                .rows
+                .add_copy(
+                    RowKind::Kind(kind.saved_kind),
+                    row,
+                    to_saved(&kind.properties),
+                )
+                .map_err(EngineError::internal)?;
+        }
+        for operation in &changes.operations {
+            let action = match operation.action {
+                Action::Rescan(kind) => Action::Rescan(self.saved_kind(kind)?),
+                Action::Record | Action::Retract => operation.action,
+            };
+            saved.operations.push(Operation {
+                action,
+                ..operation.clone()
+            });
+        }
+        Ok(saved)
     }
 
     pub(crate) fn saved_filter(
@@ -179,7 +172,7 @@ impl SchemaMapping {
     /// Translates a page of the saved kind to the declared `kind`.
     pub(crate) fn declared_page(
         &self,
-        declared_schema: &Schema,
+        declared_schema: &Arc<Schema>,
         kind: KindId,
         page: &Page,
     ) -> Result<Page, EngineError> {
@@ -195,7 +188,9 @@ impl SchemaMapping {
                 .properties
                 .iter()
                 .map(|pair| (pair.saved, pair.declared));
-            copy_row(row, &mut facts, RowKind::Kind(kind), to_declared)?;
+            facts
+                .add_copy(RowKind::Kind(kind), row, to_declared)
+                .map_err(EngineError::internal)?;
         }
         Ok(Page {
             facts,
@@ -212,20 +207,4 @@ impl SchemaMapping {
 
 fn to_saved(pairs: &[PropertyPair]) -> impl Iterator<Item = (PropertyId, PropertyId)> {
     pairs.iter().map(|pair| (pair.declared, pair.saved))
-}
-
-/// Appends a copy of `source` to `target`. `properties` holds the ids of each property in the
-/// source and the target.
-fn copy_row(
-    source: BatchRow<'_>,
-    target: &mut FactBatch,
-    target_kind: RowKind,
-    properties: impl Iterator<Item = (PropertyId, PropertyId)>,
-) -> Result<(), EngineError> {
-    target.add(target_kind).map_err(EngineError::internal)?;
-    for (from, to) in properties {
-        let value = value_of(source, from).map_err(EngineError::internal)?;
-        target.set(to, value).map_err(EngineError::internal)?;
-    }
-    Ok(())
 }

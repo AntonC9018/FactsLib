@@ -2,9 +2,11 @@
 
 use std::mem::MaybeUninit;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use facts_core::{FactBatch, Fingerprint, Keep, Kind, Property, PropertyId, PropertyType, Value};
+use facts_core::{
+    FactBatch, Fingerprint, Keep, KindId, Property, PropertyId, PropertyType, Schema, Value,
+};
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
@@ -18,7 +20,8 @@ use crate::types::{FactsFile, FactsHash, FactsTimestamp, bytes_to_facts_text};
 /// set 0, whose rows are the facts.
 pub struct FactsData {
     batch: FactBatch,
-    kind: Kind,
+    schema: Arc<Schema>,
+    kind: KindId,
     folder_roots: FolderRoots,
     /// For each property, what its getter hands out pointers to but `batch` does not hold.
     derived: Vec<Derived>,
@@ -67,18 +70,26 @@ struct Cell<'a> {
 }
 
 impl FactsData {
-    pub(crate) fn from_page(batch: FactBatch, kind: Kind, folder_roots: FolderRoots) -> Self {
-        let derived = kind
+    pub(crate) fn from_page(
+        batch: FactBatch,
+        schema: Arc<Schema>,
+        kind: KindId,
+        folder_roots: FolderRoots,
+    ) -> Result<Self, Failure> {
+        let derived = schema
+            .kind(kind)
+            .ok_or_else(|| Failure::internal("query kind missing from schema".to_owned()))?
             .properties
             .iter()
             .map(|property| Derived::new(property, batch.len()))
             .collect();
-        Self {
+        Ok(Self {
             batch,
+            schema,
             kind,
             folder_roots,
             derived,
-        }
+        })
     }
 
     fn require_row_set(&self, row_set: u32) -> Result<&FactBatch, Failure> {
@@ -99,8 +110,9 @@ impl FactsData {
         let batch = self.require_row_set(place.row_set)?;
         let id = PropertyId(place.property);
         let property = self
-            .kind
-            .property(id)
+            .schema
+            .kind(self.kind)
+            .and_then(|kind| kind.property(id))
             .ok_or_else(|| Failure::invalid_argument("`property` is out of range"))?;
         let row = usize::try_from(place.row).unwrap_or(usize::MAX);
         let value = batch

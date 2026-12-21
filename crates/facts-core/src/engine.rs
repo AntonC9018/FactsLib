@@ -1,5 +1,6 @@
 //! The engine and its transactions.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::batch::{FactBatch, ValueError};
@@ -10,7 +11,7 @@ use crate::mapping::{SchemaMapping, SchemaMatch, match_schemas};
 use crate::save_plan::{
     DesiredFacts, KindPlan, PlannedWrite, collect_desired, plan_by_key, plan_rescan,
 };
-use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, VersionId};
+use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, VersionId, is_same_schema};
 use crate::validation::{unknown_kind, validate_filter, validate_partition_key};
 use crate::value::Timestamp;
 
@@ -18,7 +19,7 @@ use crate::value::Timestamp;
 #[derive(Debug)]
 pub struct Engine<D> {
     database: D,
-    schema: Schema,
+    schema: Arc<Schema>,
     /// Set if the saved schema has the declarations in another order.
     mapping: Option<SchemaMapping>,
     needs_migration: bool,
@@ -26,7 +27,7 @@ pub struct Engine<D> {
 
 impl<D: Database> Engine<D> {
     /// Opens an engine over `database` for `schema`, checking whether migration is needed.
-    pub fn open(mut database: D, schema: Schema) -> Result<Self, EngineError> {
+    pub fn open(mut database: D, schema: Arc<Schema>) -> Result<Self, EngineError> {
         schema.validate_keys_present()?;
         let (mapping, needs_migration) = match database.read_schema()? {
             Some(saved) => match match_schemas(&schema, &saved) {
@@ -46,7 +47,7 @@ impl<D: Database> Engine<D> {
 
     /// Returns the schema this engine was opened with.
     #[must_use]
-    pub fn schema(&self) -> &Schema {
+    pub fn schema(&self) -> &Arc<Schema> {
         &self.schema
     }
 
@@ -165,20 +166,20 @@ impl<D: Database> Engine<D> {
     ) -> Result<ChangeCounts, EngineError> {
         self.require_migrated()?;
         check_cancelled(cancelled)?;
-        if changes.schema() != &self.schema {
+        if !is_same_schema(changes.schema(), &self.schema) {
             return Err(ValueError::new("change set schema does not match engine schema").into());
         }
 
         // From here on, everything is in terms of the saved schema.
         let translated;
-        let (schema, operations) = match &self.mapping {
+        let changes = match &self.mapping {
             Some(mapping) => {
-                translated = mapping.saved_operations(&self.schema, changes.operations())?;
-                (mapping.saved_schema(), translated.as_slice())
+                translated = mapping.saved_changes(changes)?;
+                &translated
             }
-            None => (&self.schema, changes.operations()),
+            None => changes,
         };
-        let desired = collect_desired(schema, operations)?;
+        let desired = collect_desired(changes)?;
         if desired.iter().all(DesiredFacts::is_empty) {
             return Ok(ChangeCounts::default());
         }
@@ -186,7 +187,7 @@ impl<D: Database> Engine<D> {
         in_transaction(&mut self.database, |database| {
             let mut counts = ChangeCounts::default();
             let mut writes = Vec::new();
-            for ((kind_id, kind), desired) in schema.kinds_with_ids().zip(&desired) {
+            for ((kind_id, kind), desired) in changes.schema().kinds_with_ids().zip(&desired) {
                 if desired.is_empty() {
                     continue;
                 }

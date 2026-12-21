@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 /// Identifies a fact kind within a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -252,6 +253,11 @@ impl Schema {
         }
         Ok(())
     }
+}
+
+/// Compares the contents only if `left` and `right` are not the same object.
+pub(crate) fn is_same_schema(left: &Arc<Schema>, right: &Arc<Schema>) -> bool {
+    Arc::ptr_eq(left, right) || left == right
 }
 
 /// Checks that `name` can be declared after the names in `existing`, and returns the id it gets.

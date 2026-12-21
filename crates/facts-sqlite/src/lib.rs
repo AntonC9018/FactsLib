@@ -8,6 +8,7 @@ mod error;
 mod filter;
 mod schema_sql;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -40,7 +41,7 @@ pub enum OpenMode {
 pub struct SqliteDatabase {
     conn: Connection,
     /// The saved schema, once it was read or created.
-    schema: Option<Schema>,
+    schema: Option<Arc<Schema>>,
 }
 
 impl SqliteDatabase {
@@ -77,7 +78,7 @@ impl SqliteDatabase {
         Ok(Self { conn, schema: None })
     }
 
-    fn require_schema(&self) -> Result<&Schema, DatabaseError> {
+    fn require_schema(&self) -> Result<&Arc<Schema>, DatabaseError> {
         self.schema
             .as_ref()
             .ok_or_else(|| internal("schema has not been loaded"))
@@ -113,13 +114,13 @@ impl Database for SqliteDatabase {
 
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError> {
         let schema = schema_sql::read_schema(&self.conn)?;
-        self.schema.clone_from(&schema);
+        self.schema = schema.clone().map(Arc::new);
         Ok(schema)
     }
 
     fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError> {
         schema_sql::create_tables(&self.conn, schema)?;
-        self.schema = Some(schema.clone());
+        self.schema = Some(Arc::new(schema.clone()));
         Ok(())
     }
 

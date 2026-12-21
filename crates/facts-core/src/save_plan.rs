@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use crate::batch::BatchRow;
-use crate::changes::{Action, ChangeCounts, Operation};
+use crate::changes::{Action, ChangeCounts, ChangeSet};
 use crate::database::{StoredContent, StoredFact, StoredValue, VersionContent};
 use crate::error::EngineError;
-use crate::schema::{FactId, Kind, KindId, Schema, properties_with_ids};
-use crate::validation::{fact_kind_of, rows_of, value_of};
+use crate::schema::{FactId, Kind, KindId, properties_with_ids};
+use crate::validation::{fact_kind_of, rows_in, value_of};
 use crate::value::{Fingerprint, Value};
 
 /// What one fact must be after the save.
@@ -54,26 +54,24 @@ impl<'a> DesiredFacts<'a> {
     }
 }
 
-/// Reduces `operations` to the last state they give each fact. The result has one entry per kind
-/// of `schema`, in its order.
-pub(crate) fn collect_desired<'a>(
-    schema: &Schema,
-    operations: &'a [Operation],
-) -> Result<Vec<DesiredFacts<'a>>, EngineError> {
-    let mut kinds: Vec<DesiredFacts<'a>> = schema
+/// Reduces `changes` to the last state they give each fact. The result has one entry per kind of
+/// their schema, in its order.
+pub(crate) fn collect_desired(changes: &ChangeSet) -> Result<Vec<DesiredFacts<'_>>, EngineError> {
+    let mut kinds: Vec<DesiredFacts<'_>> = changes
+        .schema()
         .kinds()
         .iter()
         .map(|_| DesiredFacts::default())
         .collect();
-    for operation in operations {
+    for operation in &changes.operations {
         if let Action::Rescan(kind) = operation.action {
             *desired_of_kind(&mut kinds, kind)? = DesiredFacts {
                 rescan_note: Some(&operation.note),
                 ..DesiredFacts::default()
             };
         }
-        for row in rows_of(&operation.rows) {
-            let (kind_id, kind) = fact_kind_of(schema, row).map_err(EngineError::internal)?;
+        for row in rows_in(&changes.rows, operation.rows.clone()) {
+            let (kind_id, kind) = fact_kind_of(row).map_err(EngineError::internal)?;
             desired_of_kind(&mut kinds, kind_id)?.set(DesiredFact {
                 key: key_of(kind, row)?,
                 row,
