@@ -187,15 +187,6 @@ fn read_fingerprint(
     }
 }
 
-/// Pairs each property with its position, and sorts them by name.
-fn sorted_by_name<'a>(
-    properties: impl Iterator<Item = &'a Property>,
-) -> Vec<(usize, &'a Property)> {
-    let mut sorted: Vec<_> = properties.enumerate().collect();
-    sorted.sort_unstable_by_key(|&(_, property)| &property.name);
-    sorted
-}
-
 /// Appends a parameter for each column that stores `property`.
 pub(crate) fn push_field_params(
     id: PropertyId,
@@ -349,61 +340,37 @@ pub(crate) struct VersionMeta<'a> {
     pub(crate) recorded_at: i64,
 }
 
-/// Hashes the versions of one kind. The values are ordered by property name and missing ones are
-/// left out. So the hashes stay valid if the declared order changes or a property is added.
-pub(crate) struct VersionHasher<'a> {
-    kind_name: &'a str,
-    properties: Vec<(usize, &'a Property)>,
-    key_properties: Vec<(usize, &'a Property)>,
-}
-
-impl<'a> VersionHasher<'a> {
-    pub(crate) fn new(kind: &'a Kind) -> Self {
-        Self {
-            kind_name: &kind.name,
-            properties: sorted_by_name(kind.properties.iter()),
-            key_properties: sorted_by_name(kind.key_properties().map(|(_, property)| property)),
+/// Hashes everything a version's row holds, so that a damaged row is noticed when it is read.
+///
+/// `key` has the fingerprints of the key properties and `fields` has all properties, both in the
+/// declared order. A value is labelled with its position, and missing ones are left out. So adding
+/// a property at the end changes no hash.
+pub(crate) fn hash_version(
+    meta: VersionMeta<'_>,
+    key: &[Fingerprint],
+    fields: &[Field<'_>],
+) -> Result<Hash, DatabaseError> {
+    let mut hasher = Hasher::new();
+    hasher.update(INTEGRITY_TAG);
+    hasher.update(&meta.version_id.to_le_bytes());
+    hasher.update(&meta.fact_id.to_le_bytes());
+    hasher.update(&meta.partition_id.to_le_bytes());
+    hasher.update(&[u8::from(meta.retracted)]);
+    hash_with_length(&mut hasher, meta.note.as_bytes())?;
+    hasher.update(&meta.recorded_at.to_le_bytes());
+    if meta.retracted {
+        for fingerprint in key {
+            hash_with_length(&mut hasher, fingerprint.as_bytes())?;
         }
-    }
-
-    /// `key` has the fingerprints of the key properties and `fields` has all properties, both in
-    /// the declared order.
-    pub(crate) fn hash(
-        &self,
-        meta: VersionMeta<'_>,
-        key: &[Fingerprint],
-        fields: &[Field<'_>],
-    ) -> Result<Hash, DatabaseError> {
-        let mut hasher = Hasher::new();
-        hasher.update(INTEGRITY_TAG);
-        hash_with_length(&mut hasher, self.kind_name.as_bytes())?;
-        hasher.update(&meta.version_id.to_le_bytes());
-        hasher.update(&meta.fact_id.to_le_bytes());
-        hasher.update(&meta.partition_id.to_le_bytes());
-        hasher.update(&[u8::from(meta.retracted)]);
-        hash_with_length(&mut hasher, meta.note.as_bytes())?;
-        hasher.update(&meta.recorded_at.to_le_bytes());
-        if meta.retracted {
-            for &(position, property) in &self.key_properties {
-                let fingerprint = key.get(position).ok_or_else(|| {
-                    internal(format!("no key value for property '{}'", property.name))
-                })?;
-                hash_with_length(&mut hasher, property.name.as_bytes())?;
-                hash_with_length(&mut hasher, fingerprint.as_bytes())?;
-            }
-        } else {
-            for &(position, property) in &self.properties {
-                let field = fields.get(position).ok_or_else(|| {
-                    internal(format!("no field for property '{}'", property.name))
-                })?;
-                if let Some(fingerprint) = field.fingerprint {
-                    hash_with_length(&mut hasher, property.name.as_bytes())?;
-                    hash_value(&mut hasher, field.value, fingerprint)?;
-                }
+    } else {
+        for (position, field) in (0..=u32::MAX).zip(fields) {
+            if let Some(fingerprint) = field.fingerprint {
+                hasher.update(&position.to_le_bytes());
+                hash_value(&mut hasher, field.value, fingerprint)?;
             }
         }
-        Ok(hasher.finish())
     }
+    Ok(hasher.finish())
 }
 
 fn hash_value(

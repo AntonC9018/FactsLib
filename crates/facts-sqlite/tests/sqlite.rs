@@ -787,9 +787,10 @@ fn doc_schema(partition_key: &[&str], doc: &[&str]) -> Result<Arc<Schema>, Box<d
     Ok(Arc::new(schema))
 }
 
-/// What a migration to another order will do must not need a change of any stored fact.
+/// What a migration will do for a property added at the end, or for another order of the partition
+/// key's properties, must not need a change of any stored fact.
 #[test]
-fn facts_stay_valid_when_only_columns_are_renamed_or_added() -> TestResult {
+fn facts_stay_valid_after_a_migration_that_does_not_move_their_values() -> TestResult {
     const DOC: KindId = KindId(0);
     init_sqlite()?;
     let cancel = AtomicBool::new(false);
@@ -818,23 +819,16 @@ fn facts_stay_valid_when_only_columns_are_renamed_or_added() -> TestResult {
     engine.save(part, &changes, Timestamp(1), &cancel)?;
     drop(engine);
 
-    // From path, size, folder to folder, author, size, path. `author` is new. The partition key
-    // changes from year, env to env, year.
+    // `author` is added at the end. The partition key changes from year, env to env, year.
     Connection::open(temp.path_str()?)?.execute_batch(
-        "ALTER TABLE facts_k0_versions RENAME COLUMN p0 TO moved;
-         ALTER TABLE facts_k0_versions RENAME COLUMN p2 TO p0;
-         ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO p2;
-         ALTER TABLE facts_k0_versions RENAME COLUMN moved TO p3;
-         ALTER TABLE facts_k0_versions ADD COLUMN p1 INTEGER;
-         ALTER TABLE facts_k0_facts RENAME COLUMN p0 TO p3;
-         ALTER TABLE facts_k0_facts RENAME COLUMN p2 TO p0;
+        "ALTER TABLE facts_k0_versions ADD COLUMN p3 INTEGER;
          ALTER TABLE facts_partitions RENAME COLUMN p0 TO moved;
          ALTER TABLE facts_partitions RENAME COLUMN p1 TO p0;
          ALTER TABLE facts_partitions RENAME COLUMN moved TO p1;
          DELETE FROM facts_properties;
          DELETE FROM facts_partition_properties;",
     )?;
-    let new = doc_schema(&["env", "year"], &["folder", "author", "size", "path"])?;
+    let new = doc_schema(&["env", "year"], &["path", "size", "folder", "author"])?;
     let template = TempDbFile::new("renamed_columns_template");
     let db = SqliteDatabase::open(template.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
     Engine::open(db, Arc::clone(&new))?.migrate()?;
@@ -857,16 +851,16 @@ fn facts_stay_valid_when_only_columns_are_renamed_or_added() -> TestResult {
     assert_eq!(
         values,
         [
+            Some(Value::Integer(1)),
+            Some(Value::Integer(2)),
             Some(Value::Integer(3)),
             Some(Value::Missing),
-            Some(Value::Integer(2)),
-            Some(Value::Integer(1)),
         ]
     );
 
     // The fact is found by its key.
     let mut changes = ChangeSet::new(&new);
-    let same = batch_of(&new, RowKind::Kind(DOC), &[(0, 3), (2, 2), (3, 1)])?;
+    let same = batch_of(&new, RowKind::Kind(DOC), &[(0, 1), (1, 2), (2, 3)])?;
     changes.record(&same, "same")?;
     let counts = engine.save(part, &changes, Timestamp(2), &cancel)?;
     assert_eq!(counts.unchanged, 1);
@@ -1298,7 +1292,7 @@ fn tampering_retracted_fact_key_is_detected() -> TestResult {
 }
 
 #[test]
-fn cross_kind_row_move_and_fact_id_collision_are_rejected() -> TestResult {
+fn moved_value_and_fact_id_collision_are_rejected() -> TestResult {
     init_sqlite()?;
     let mut schema = Schema::default();
     let k0 = schema.add_kind("alpha")?;
@@ -1306,14 +1300,27 @@ fn cross_kind_row_move_and_fact_id_collision_are_rejected() -> TestResult {
         k0,
         prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
     )?;
-    let k1 = schema.add_kind("beta")?;
-    let _b_id = schema.add_property(
-        k1,
-        prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+    let a_first = schema.add_property(
+        k0,
+        prop(
+            "first",
+            PropertyType::Integer,
+            Keep::Value,
+            PropertyRole::Optional,
+        ),
+    )?;
+    schema.add_property(
+        k0,
+        prop(
+            "second",
+            PropertyType::Integer,
+            Keep::Value,
+            PropertyRole::Optional,
+        ),
     )?;
     let schema = Arc::new(schema);
 
-    let temp = TempDbFile::new("cross_kind_and_collision");
+    let temp = TempDbFile::new("moved_value_and_collision");
     let cancel = AtomicBool::new(false);
     let pid = {
         let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
@@ -1325,22 +1332,20 @@ fn cross_kind_row_move_and_fact_id_collision_are_rejected() -> TestResult {
         let mut batch = FactBatch::new(&schema);
         batch.add(RowKind::Kind(k0))?;
         batch.set(a_id, Value::Integer(10))?;
+        batch.set(a_first, Value::Integer(5))?;
         let mut cs = ChangeSet::new(&schema);
         cs.record(&batch, "seed")?;
         engine.save(pid, &cs, Timestamp(1), &cancel)?;
         pid
     };
 
-    // Copy alpha's rows into beta; kind name is part of integrity hash, so beta must fail.
+    // Each value is valid, but in the wrong column.
     let conn = Connection::open(temp.path_str()?)?;
-    conn.execute_batch(
-        "INSERT INTO facts_k1_facts SELECT * FROM facts_k0_facts;
-         INSERT INTO facts_k1_versions SELECT * FROM facts_k0_versions;",
-    )?;
+    conn.execute("UPDATE facts_k0_versions SET p1 = NULL, p2 = p1", [])?;
     let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
     let mut engine = Engine::open(db, schema.clone())?;
     assert!(matches!(
-        engine.current_page(pid, k1, None, None, 10, &cancel),
+        engine.current_page(pid, k0, None, None, 10, &cancel),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
     drop(engine);
