@@ -304,10 +304,12 @@ impl From<EngineError> for Failure {
             // cut off at its end.
             EngineError::RollBackFailed { cause, roll_back } => {
                 let cause = Self::from(*cause);
-                Self {
-                    detail: format!("rolling back failed too ({roll_back}); {}", cause.detail),
-                    ..cause
+                let mut detail = format!("rolling back failed too ({roll_back})");
+                if !cause.detail.is_empty() {
+                    detail.push_str("; ");
+                    detail.push_str(&cause.detail);
                 }
+                Self { detail, ..cause }
             }
             EngineError::Internal(detail) => Self::internal(detail),
         }
@@ -347,5 +349,12 @@ mod tests {
             failure.detail,
             "rolling back failed too (database is busy); bad row"
         );
+
+        let failure = Failure::from(EngineError::RollBackFailed {
+            cause: Box::new(EngineError::Cancelled),
+            roll_back: DatabaseError::Busy,
+        });
+        assert_eq!(failure.code, FactsErrorCode::FactsErrorCancelled);
+        assert_eq!(failure.detail, "rolling back failed too (database is busy)");
     }
 }

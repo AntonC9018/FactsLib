@@ -140,8 +140,7 @@ impl Database for SqliteDatabase {
             &self.conn,
             "INSERT INTO facts_partitions (partition_id, key_blob) VALUES (?1, ?2)",
             params![id.0, key],
-        )?;
-        Ok(())
+        )
     }
 
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {

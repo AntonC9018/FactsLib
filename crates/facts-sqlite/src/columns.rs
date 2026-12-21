@@ -101,11 +101,12 @@ pub(crate) fn query<T>(
     read_rows(&mut statement, params, read)
 }
 
-/// Runs a statement and returns how many rows it changed.
 pub(crate) fn execute(
     conn: &Connection,
     sql: &str,
     params: impl Params,
-) -> Result<usize, DatabaseError> {
-    conn.execute(sql, params).map_err(map_sqlite_error)
+) -> Result<(), DatabaseError> {
+    conn.execute(sql, params)
+        .map(|_changed_rows| ())
+        .map_err(map_sqlite_error)
 }

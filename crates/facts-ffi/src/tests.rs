@@ -1521,7 +1521,6 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
     free_schema(schema_ptr);
 }
 
-#[inline(never)]
 fn full_path_address(data: &FactsData, property: u32, row: u32) -> usize {
     let mut folder = poisoned_uninit();
     let mut path = poisoned_uninit();
@@ -1557,6 +1556,7 @@ fn verify_threads_share_full_path(data: &FactsData, property: u32) {
     assert_eq!(addresses, [expected; 4]);
 }
 
+#[inline(never)]
 fn fetch_fingerprint_slice(data: &FactsData, property: u32, row: u32) -> FactsText {
     let mut text = poisoned_uninit();
     let mut present = poisoned_uninit();

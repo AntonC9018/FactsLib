@@ -458,6 +458,47 @@ fn all_property_types_roundtrip_and_version_semantics() -> TestResult {
         &long_bytes,
         &cancel,
     )?;
+    verify_half_missing_values_are_found(temp.path_str()?, &rs, part_id, &cancel)
+}
+
+/// A value whose fingerprint is left when the value is gone must not just fail to match.
+fn verify_half_missing_values_are_found(
+    path: &str,
+    rs: &RichSchema,
+    part: facts_core::PartitionId,
+    cancel: &AtomicBool,
+) -> TestResult {
+    for (property, column) in [(rs.opt_text, "p8"), (rs.opt_file, "p9_path")] {
+        Connection::open(path)?
+            .execute(&format!("UPDATE facts_k0_versions SET {column} = NULL"), [])?;
+        let db = SqliteDatabase::open(path, "", OpenMode::OpenExisting, 500)?;
+        let mut engine = Engine::open(db, rs.schema.clone())?;
+        let missing = Filter::And(
+            Box::new(Filter::Equals(rs.key_id, Some(fp(Value::Integer(1))?))),
+            Box::new(Filter::Equals(property, None)),
+        );
+        assert!(matches!(
+            engine.current_page(part, rs.kind, Some(&missing), None, 10, cancel),
+            Err(EngineError::Database(DatabaseError::Damaged { .. }))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_column_lost_while_open_is_an_error_of_sqlite() -> TestResult {
+    init_sqlite()?;
+    let simple = open_simple_schema()?;
+    let cancel = AtomicBool::new(false);
+    let (temp, part) = seed_simple_db("lost_column", &simple)?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let mut engine = Engine::open(db, simple.schema.clone())?;
+    Connection::open(temp.path_str()?)?
+        .execute_batch("ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO lost")?;
+    assert!(matches!(
+        engine.current_page(part, simple.kind, None, None, 10, &cancel),
+        Err(EngineError::Database(DatabaseError::Failed { code: 1, .. }))
+    ));
     Ok(())
 }
 

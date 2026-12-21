@@ -21,8 +21,13 @@ pub(crate) fn damaged(what: impl Into<String>) -> DatabaseError {
 )]
 pub(crate) fn map_sqlite_error(error: rusqlite::Error) -> DatabaseError {
     let message = error.to_string();
-    let Some(cause) = error.sqlite_error() else {
-        // rusqlite reports wrong use of its functions this way.
+    let cause = if let rusqlite::Error::SqlInputError { error, .. } = &error {
+        // An error in the SQL that SQLite can point at. `sqlite_error` leaves these out.
+        error
+    } else if let Some(cause) = error.sqlite_error() {
+        cause
+    } else {
+        // The others are wrong uses of rusqlite.
         return internal(message);
     };
     if matches!(

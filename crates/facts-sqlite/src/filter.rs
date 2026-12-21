@@ -37,18 +37,25 @@ fn compile_equals(
     let property = kind
         .property(id)
         .ok_or_else(|| internal(format!("filter has unknown property id {}", id.0)))?;
-    // The column that has the fingerprint, or the value that it encodes.
-    let suffix = match (property.property_type, property.keep) {
-        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => "_fp",
-        (PropertyType::File, _) => "_hash",
-        _ => "",
+    let column = format!("v.p{}", id.0);
+    // The column that has the fingerprint or the value that it encodes, and the one that has the
+    // value if that is another.
+    let (compared, value) = match (property.property_type, property.keep) {
+        (PropertyType::Text | PropertyType::Bytes, Keep::Value) => {
+            (format!("{column}_fp"), Some(column))
+        }
+        (PropertyType::File, _) => (format!("{column}_hash"), Some(format!("{column}_path"))),
+        _ => (column, None),
     };
-    let column = format!("v.p{}{suffix}", id.0);
-    let Some(fingerprint) = fingerprint else {
-        return Ok(format!("{column} IS NULL"));
-    };
-    params.push(filter_param(property, fingerprint)?);
-    Ok(format!("{column} = ?{}", params.len()))
+    if let Some(fingerprint) = fingerprint {
+        params.push(filter_param(property, fingerprint)?);
+        return Ok(format!("{compared} = ?{}", params.len()));
+    }
+    // A row where only one of the two is NULL is damaged. Reading it reports that.
+    Ok(match value {
+        Some(value) => format!("({compared} IS NULL OR {value} IS NULL)"),
+        None => format!("{compared} IS NULL"),
+    })
 }
 
 fn filter_param(property: &Property, fingerprint: Fingerprint) -> Result<SqlValue, DatabaseError> {

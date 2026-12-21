@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::schema::{Keep, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema};
+use crate::validation::unknown_kind;
 use crate::value::{FileMeta, Fingerprint, Hash, Timestamp, Value, value_matches};
 
 /// An error returned when a fact batch, change set, filter, or partition key is invalid.
@@ -343,9 +344,9 @@ impl KindTable {
     }
 }
 
-fn unknown_kind(kind: RowKind) -> ValueError {
+fn unknown_row_kind(kind: RowKind) -> ValueError {
     match kind {
-        RowKind::Kind(id) => ValueError::new(format!("unknown kind id: {}", id.0)),
+        RowKind::Kind(id) => unknown_kind(id),
         RowKind::PartitionKey => ValueError::new("the schema has no partition key"),
     }
 }
@@ -384,7 +385,7 @@ impl FactBatch {
     /// Starts a new row of `kind` with every property initially missing. Adds nothing if the
     /// schema has no such kind.
     pub fn add(&mut self, kind: RowKind) -> Result<(), ValueError> {
-        let table = self.table_mut(kind).ok_or_else(|| unknown_kind(kind))?;
+        let table = self.table_mut(kind).ok_or_else(|| unknown_row_kind(kind))?;
         let table_row = table
             .add_row()
             .ok_or_else(|| ValueError::new("too many rows in a batch"))?;
@@ -399,7 +400,7 @@ impl FactBatch {
             .last()
             .copied()
             .ok_or_else(|| ValueError::new("cannot set a property before adding a row"))?;
-        let table = self.table_mut(kind).ok_or_else(|| unknown_kind(kind))?;
+        let table = self.table_mut(kind).ok_or_else(|| unknown_row_kind(kind))?;
         table.set(table_row, property, value)
     }
 
