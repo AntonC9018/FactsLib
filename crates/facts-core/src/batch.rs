@@ -322,13 +322,6 @@ impl KindTable {
     }
 }
 
-fn unknown_row_kind(kind: RowKind) -> ValueError {
-    match kind {
-        RowKind::Kind(id) => unknown_kind(id),
-        RowKind::PartitionKey => ValueError::new("the schema has no partition key"),
-    }
-}
-
 fn unknown_property(id: PropertyId) -> ValueError {
     ValueError::new(format!("unknown property id: {}", id.0))
 }
@@ -368,7 +361,7 @@ impl FactBatch {
     /// Starts a new row of `kind` with every property initially missing. Adds nothing if the
     /// schema has no such kind.
     pub fn add(&mut self, kind: RowKind) -> Result<(), ValueError> {
-        let table = self.table_mut(kind).ok_or_else(|| unknown_row_kind(kind))?;
+        let table = self.table_mut(kind)?;
         let table_row = table
             .add_row()
             .ok_or_else(|| ValueError::new("too many rows in a batch"))?;
@@ -393,7 +386,7 @@ impl FactBatch {
                 property.0, expected.property_type, expected.keep
             )));
         }
-        let table = self.table_mut(kind).ok_or_else(|| unknown_row_kind(kind))?;
+        let table = self.table_mut(kind)?;
         table.set(table_row, property, value)
     }
 
@@ -440,7 +433,10 @@ impl FactBatch {
         let (kind_id, kind) = fact_kind_of(source)?;
         self.add(RowKind::Kind(kind_id))?;
         for (id, _) in properties_with_ids(&kind.properties) {
-            self.set(id, value_of(source, id)?)?;
+            let value = value_of(source, id)?;
+            if value != Value::Missing {
+                self.set(id, value)?;
+            }
         }
         Ok(())
     }
@@ -459,10 +455,13 @@ impl FactBatch {
         }
     }
 
-    fn table_mut(&mut self, kind: RowKind) -> Option<&mut KindTable> {
+    fn table_mut(&mut self, kind: RowKind) -> Result<&mut KindTable, ValueError> {
         match kind {
-            RowKind::Kind(id) => self.kinds.get_mut(id.index()),
-            RowKind::PartitionKey => Some(&mut self.partition_key),
+            RowKind::Kind(id) => self
+                .kinds
+                .get_mut(id.index())
+                .ok_or_else(|| unknown_kind(id)),
+            RowKind::PartitionKey => Ok(&mut self.partition_key),
         }
     }
 }

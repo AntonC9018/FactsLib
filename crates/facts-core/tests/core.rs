@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use facts_core::{
@@ -40,6 +40,7 @@ enum Fault {
     FactsByKeyMismatch,
     DuplicateFactsOfKind,
     CurrentPageCancelled,
+    TakeIdsOverflow,
 }
 
 /// A real database that notes what the engine does, and can fail or answer wrongly.
@@ -124,6 +125,9 @@ impl Database for TestDb {
 
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {
         self.with_trace(|trace| trace.take_id_calls = trace.take_id_calls.saturating_add(1))?;
+        if self.fault == Fault::TakeIdsOverflow {
+            return Ok(i64::MAX);
+        }
         self.database.take_ids(count)
     }
 
@@ -1243,14 +1247,249 @@ fn batch_rejects_negative_file_size() -> TestResult {
     batch.add(RowKind::Kind(doc))?;
     batch.set(PropertyId(0), Value::Text("d1"))?;
     batch.set(PropertyId(1), Value::Text("Title"))?;
-    let err = batch.set(
-        PropertyId(2),
-        Value::File {
-            folder: Some("scans"),
-            path: "bad.pdf",
-            meta: file_meta(-1, 0, b"x"),
-        },
+
+    let err = batch
+        .set(
+            PropertyId(3),
+            Value::File {
+                folder: Some("scans"),
+                path: "bad.pdf",
+                meta: file_meta(-1, 0, b"x"),
+            },
+        )
+        .expect_err("negative file size must be rejected");
+    assert!(err.to_string().contains("negative"), "{err}");
+    assert_eq!(batch.get(0, PropertyId(3)), Some(Value::Missing));
+
+    Ok(())
+}
+
+#[test]
+fn save_plan_combinations() -> TestResult {
+    let (schema, doc, tag, _folder) = sample_schema()?;
+    let (mut engine, pid, _) = open_migrated_engine(&schema, Fault::None)?;
+    let cancelled = AtomicBool::new(false);
+
+    // Duplicate keys in a single record batch: last wins, single version written.
+    let mut batch = FactBatch::new(&schema);
+    doc_row(&mut batch, doc, "d1", "First", None)?;
+    doc_row(&mut batch, doc, "d1", "Second", None)?;
+    doc_row(&mut batch, doc, "d2", "Keep", None)?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&batch, "dup")?;
+    let counts = engine.save(pid, &cs, Timestamp(1), &cancelled)?;
+    assert_eq!(
+        counts,
+        ChangeCounts {
+            added: 2,
+            changed: 0,
+            retracted: 0,
+            unchanged: 0,
+        }
     );
-    assert!(err.is_err());
+
+    // Retract followed by record with identical values in one ChangeSet -> unchanged.
+    let mut key_batch = FactBatch::new(&schema);
+    key_batch.add(RowKind::Kind(doc))?;
+    key_batch.set(PropertyId(0), Value::Text("d1"))?;
+    let mut same_batch = FactBatch::new(&schema);
+    doc_row(&mut same_batch, doc, "d1", "Second", None)?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.retract(&key_batch, "r")?;
+    cs.record(&same_batch, "rec")?;
+    let counts = engine.save(pid, &cs, Timestamp(2), &cancelled)?;
+    assert_eq!(
+        counts,
+        ChangeCounts {
+            added: 0,
+            changed: 0,
+            retracted: 0,
+            unchanged: 1,
+        }
+    );
+
+    // Rescan followed by retract of an included key, and recording a second kind together.
+    let mut rescan_batch = FactBatch::new(&schema);
+    doc_row(&mut rescan_batch, doc, "d1", "Second", None)?;
+    let mut tag_batch = FactBatch::new(&schema);
+    tag_batch.add(RowKind::Kind(tag))?;
+    tag_batch.set(PropertyId(0), Value::Text("urgent"))?;
+    tag_batch.set(PropertyId(1), Value::Boolean(true))?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.rescan(doc, &rescan_batch, "scan")?;
+    cs.retract(&key_batch, "drop d1")?;
+    cs.record(&tag_batch, "add tag")?;
+    let counts = engine.save(pid, &cs, Timestamp(3), &cancelled)?;
+    assert_eq!(
+        counts,
+        ChangeCounts {
+            added: 1,
+            changed: 0,
+            retracted: 2,
+            unchanged: 0,
+        }
+    );
+
+    // Empty rescan on tag retracts the existing tag.
+    let empty_tags = FactBatch::new(&schema);
+    let mut cs = ChangeSet::new(&schema);
+    cs.rescan(tag, &empty_tags, "clear")?;
+    let counts = engine.save(pid, &cs, Timestamp(4), &cancelled)?;
+    assert_eq!(
+        counts,
+        ChangeCounts {
+            added: 0,
+            changed: 0,
+            retracted: 1,
+            unchanged: 0,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn save_plan_optional_file_and_cancellation() -> TestResult {
+    let (schema, doc, _tag, _folder) = sample_schema()?;
+    let (mut engine, pid, _) = open_migrated_engine(&schema, Fault::None)?;
+    let cancelled = AtomicBool::new(false);
+
+    // Missing vs empty string on an optional property are distinct.
+    let mut opt_batch = FactBatch::new(&schema);
+    doc_row(&mut opt_batch, doc, "d3", "Opt", None)?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&opt_batch, "missing")?;
+    assert_eq!(engine.save(pid, &cs, Timestamp(5), &cancelled)?.added, 1);
+
+    let mut empty_str = FactBatch::new(&schema);
+    doc_row(&mut empty_str, doc, "d3", "Opt", None)?;
+    empty_str.set(PropertyId(2), Value::Text(""))?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&empty_str, "empty")?;
+    assert_eq!(engine.save(pid, &cs, Timestamp(6), &cancelled)?.changed, 1);
+    assert_eq!(
+        engine.save(pid, &cs, Timestamp(7), &cancelled)?.unchanged,
+        1
+    );
+
+    let mut back_missing = FactBatch::new(&schema);
+    doc_row(&mut back_missing, doc, "d3", "Opt", None)?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&back_missing, "missing again")?;
+    assert_eq!(engine.save(pid, &cs, Timestamp(8), &cancelled)?.changed, 1);
+
+    // Changing only file path with identical hash counts as changed.
+    let mut file_v1 = FactBatch::new(&schema);
+    doc_row(
+        &mut file_v1,
+        doc,
+        "d3",
+        "Opt",
+        Some(Value::File {
+            folder: Some("scans"),
+            path: "a.pdf",
+            meta: file_meta(5, 100, b"hello"),
+        }),
+    )?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&file_v1, "f1")?;
+    assert_eq!(engine.save(pid, &cs, Timestamp(9), &cancelled)?.changed, 1);
+
+    let mut file_v2 = FactBatch::new(&schema);
+    doc_row(
+        &mut file_v2,
+        doc,
+        "d3",
+        "Opt",
+        Some(Value::File {
+            folder: Some("scans"),
+            path: "b.pdf",
+            meta: file_meta(5, 100, b"hello"),
+        }),
+    )?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&file_v2, "f2")?;
+    assert_eq!(engine.save(pid, &cs, Timestamp(10), &cancelled)?.changed, 1);
+
+    // Cancellation during save rolls back cleanly.
+    let cancel_now = AtomicBool::new(true);
+    let err = engine.save(pid, &cs, Timestamp(11), &cancel_now);
+    assert!(matches!(err, Err(EngineError::Cancelled)));
+    cancel_now.store(false, Ordering::Release);
+    assert_eq!(
+        engine.save(pid, &cs, Timestamp(11), &cancel_now)?.unchanged,
+        1
+    );
+
+    Ok(())
+}
+
+#[test]
+fn take_ids_overflow_returns_internal_and_rolls_back() -> TestResult {
+    let (schema, doc, _tag, _folder) = sample_schema()?;
+    let file = Arc::new(TempDbFile::new("id_overflow"));
+    let cancelled = AtomicBool::new(false);
+
+    let (db, _) = TestDb::open(&file, Fault::None)?;
+    let mut engine = Engine::open(db, Arc::clone(&schema))?;
+    engine.migrate()?;
+    let pid = engine.open_partition(&year_key(&schema, 2026)?, PartitionMode::Create)?;
+    drop(engine);
+
+    let (db, trace) = TestDb::open(&file, Fault::TakeIdsOverflow)?;
+    let mut engine = Engine::open(db, Arc::clone(&schema))?;
+    let mut batch = FactBatch::new(&schema);
+    doc_row(&mut batch, doc, "d1", "Title", None)?;
+    let mut cs = ChangeSet::new(&schema);
+    cs.record(&batch, "overflow")?;
+    let err = engine.save(pid, &cs, Timestamp(1), &cancelled);
+    assert!(matches!(err, Err(EngineError::Internal(_))), "{err:?}");
+    assert_eq!(read_trace(&trace)?.roll_backs, 1);
+    Ok(())
+}
+
+#[test]
+fn schema_difference_catches_property_type_keep_and_role_changes() -> TestResult {
+    let build = |prop_type, keep, role| -> Result<Arc<Schema>, Box<dyn Error>> {
+        let mut s = Schema::default();
+        let k = s.add_kind("item")?;
+        s.add_property(
+            k,
+            prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
+        )?;
+        s.add_property(k, prop("v", prop_type, keep, role))?;
+        Ok(Arc::new(s))
+    };
+
+    let base = build(PropertyType::Text, Keep::Value, PropertyRole::Required)?;
+    let file = Arc::new(TempDbFile::new("schema_diff_prop"));
+    {
+        let (db, _) = TestDb::open(&file, Fault::None)?;
+        let mut engine = Engine::open(db, Arc::clone(&base))?;
+        engine.migrate()?;
+    }
+
+    for (label, changed) in [
+        (
+            "type",
+            build(PropertyType::Bytes, Keep::Value, PropertyRole::Required)?,
+        ),
+        (
+            "keep",
+            build(PropertyType::Text, Keep::Hash, PropertyRole::Required)?,
+        ),
+        (
+            "role",
+            build(PropertyType::Text, Keep::Value, PropertyRole::Optional)?,
+        ),
+    ] {
+        let (db, _) = TestDb::open(&file, Fault::None)?;
+        let mut engine = Engine::open(db, changed)?;
+        assert!(engine.needs_migration(), "{label}");
+        let err = engine.migrate().expect_err("migrate must refuse change");
+        assert!(
+            matches!(err, EngineError::MigrationRefused(_)),
+            "{label}: {err:?}"
+        );
+    }
     Ok(())
 }

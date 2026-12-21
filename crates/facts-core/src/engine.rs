@@ -155,6 +155,7 @@ impl<D: Database> Engine<D> {
                 if desired.is_empty() {
                     continue;
                 }
+                check_cancelled(cancelled)?;
                 let plan = plan_kind(database, partition, kind_id, kind, desired)?;
                 counts = counts
                     .checked_add(plan.counts)
@@ -163,7 +164,7 @@ impl<D: Database> Engine<D> {
                     writes.push((kind_id, plan.writes));
                 }
             }
-            write_versions(database, partition, writes, recorded_at)?;
+            write_versions(database, partition, writes, recorded_at, cancelled)?;
             check_cancelled(cancelled)?;
             Ok(counts)
         })
@@ -223,10 +224,12 @@ fn write_versions<D: Database>(
     partition: PartitionId,
     kinds: Vec<(KindId, Vec<PlannedWrite<'_>>)>,
     recorded_at: Timestamp,
+    cancelled: &AtomicBool,
 ) -> Result<(), EngineError> {
     if kinds.is_empty() {
         return Ok(());
     }
+    check_cancelled(cancelled)?;
     let count: usize = kinds.iter().map(|(_, writes)| writes.len()).sum();
     let count = u32::try_from(count)
         .map_err(|err| EngineError::internal(format!("too many versions in one save: {err}")))?;
@@ -237,6 +240,7 @@ fn write_versions<D: Database>(
     let mut ids = first_id..end;
 
     for (kind, writes) in kinds {
+        check_cancelled(cancelled)?;
         let versions = writes
             .into_iter()
             .map(|write| {
