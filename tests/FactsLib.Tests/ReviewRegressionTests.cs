@@ -234,14 +234,43 @@ public sealed class ReviewRegressionTests
     public void UnpairedUtf16Surrogates_AreRejected()
     {
         const string bad = "\uD800";
-        Assert.Throws<ArgumentException>(() => Hash.Of(bad));
-        Assert.Throws<ArgumentException>(() => Fingerprint.Of(bad));
+        Assert.Throws<InvalidTextException>(() => Hash.Of(bad));
+        Assert.Throws<InvalidTextException>(() => Fingerprint.Of(bad));
 
         var facts = new FactsBuilder();
         var kind = facts.AddKind("Item");
         var key = kind.AddProperty<string>("Key", PropertyFlags.Key);
         var fact = kind.NewFact();
-        Assert.Throws<ArgumentException>(() => fact.Set(key, bad));
+        Assert.Throws<InvalidTextException>(() => fact.Set(key, bad));
+    }
+
+    [Fact]
+    public async Task UnpairedSurrogate_IsRejectedWhenRecordingAFactAndReadingAnInputFile()
+    {
+        const string bad = "\uD800";
+        using var temp = new TempFolder();
+        var facts = new FactsBuilder();
+        var years = facts.PartitionKey<TestYear>();
+        var folder = facts.InputFolder("docs");
+        var kind = facts.Kind<ComputedCollisionFact>();
+
+        var dbPath = temp.PathOf("surrogate.db");
+        await using var engine = await facts.Open($"Data Source={dbPath}", Ct);
+        await engine.Migrate(Ct);
+        var openOpts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+            InputFolders =
+            {
+                [folder] = temp.PathOf("docs"),
+            },
+        };
+        await using var part = await engine.OpenPartition(years, new TestYear(2026), openOpts, Ct);
+
+        using var cs = part.NewChangeSet();
+        var fact = new ComputedCollisionFact(Id: 1, OptId: null, Text: bad);
+        Assert.Throws<InvalidTextException>(() => cs.Record(kind.NewFact(fact)));
+        await Assert.ThrowsAsync<InvalidTextException>(() => part.InputFile(folder, bad, Ct));
     }
 
     [Fact]
@@ -365,8 +394,6 @@ public sealed class ReviewRegressionTests
         var kind = facts.AddKind("Typed");
         var id = kind.AddProperty<int>("Id", PropertyFlags.Key);
         var small = kind.AddProperty<int>("Small");
-        var date = kind.AddProperty<DateOnly>("Date");
-        var guid = kind.AddProperty<Guid>("Guid");
 
         await using (var engine = await facts.Open($"Data Source={dbPath}", Ct))
         {
@@ -380,8 +407,6 @@ public sealed class ReviewRegressionTests
             var f = kind.NewFact();
             f.Set(id, 1);
             f.Set(small, 5);
-            f.Set(date, new DateOnly(year: 2026, month: 1, day: 1));
-            f.Set(guid, Guid.NewGuid());
             cs.Record(f);
             await cs.Save(Ct);
         }
@@ -404,6 +429,74 @@ public sealed class ReviewRegressionTests
         {
             await foreach (var _ in part2.QueryAllCurrent(kind, Ct))
             {
+            }
+        });
+    }
+
+    [Fact]
+    public async Task PropertyNarrowedToInt_ThrowsValueDoesNotFitException() =>
+        await AssertDoesNotFit<long, int>(999_999_999_999);
+
+    [Fact]
+    public async Task PropertyChangedToDateOnly_ThrowsValueDoesNotFitException() =>
+        await AssertDoesNotFit<long, DateOnly>(999_999_999_999);
+
+    [Fact]
+    public async Task PropertyChangedToEnum_ThrowsValueDoesNotFitException() =>
+        await AssertDoesNotFit<long, DayOfWeek>(999_999_999_999);
+
+    [Fact]
+    public async Task PropertyChangedToGuid_ThrowsValueDoesNotFitException() =>
+        await AssertDoesNotFit<byte[], Guid>([1, 2, 3]);
+
+    // Only another host of the engine can store such a timestamp.
+    [Fact]
+    public void TimestampOutOfRange_ThrowsValueDoesNotFitException() =>
+        Assert.Throws<ValueDoesNotFitException>(() => PropertyCodec.FromUnixTicks(long.MaxValue));
+
+    /// <summary>Stores a value, then reads it back with another C# type for the same property.</summary>
+    private static async Task AssertDoesNotFit<TStored, TRead>(TStored value)
+        where TStored : notnull
+        where TRead : notnull
+    {
+        using var temp = new TempFolder();
+        var dbPath = temp.PathOf("unfit.db");
+        var connection = $"Data Source={dbPath}";
+        var openOpts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+
+        var before = new FactsBuilder();
+        var beforeYears = before.PartitionKey<TestYear>();
+        var beforeKind = before.AddKind("Typed");
+        var beforeId = beforeKind.AddProperty<int>("Id", PropertyFlags.Key);
+        var stored = beforeKind.AddProperty<TStored>("Value");
+        await using (var engine = await before.Open(connection, Ct))
+        {
+            await engine.Migrate(Ct);
+            await using var part = await engine.OpenPartition(beforeYears, new TestYear(2026), openOpts, Ct);
+            using var cs = part.NewChangeSet();
+            var fact = beforeKind.NewFact();
+            fact.Set(beforeId, 1);
+            fact.Set(stored, value);
+            cs.Record(fact);
+            await cs.Save(Ct);
+        }
+
+        var after = new FactsBuilder();
+        var afterYears = after.PartitionKey<TestYear>();
+        var afterKind = after.AddKind("Typed");
+        afterKind.AddProperty<int>("Id", PropertyFlags.Key);
+        var read = afterKind.AddProperty<TRead>("Value");
+        await using var reopened = await after.Open(connection, Ct);
+        await reopened.Migrate(Ct);
+        await using var reopenedPart = await reopened.OpenPartition(afterYears, new TestYear(2026), openOpts, Ct);
+        await Assert.ThrowsAsync<ValueDoesNotFitException>(async () =>
+        {
+            await foreach (var row in reopenedPart.QueryAllCurrent(afterKind, Ct))
+            {
+                _ = row.GetValue(read);
             }
         });
     }

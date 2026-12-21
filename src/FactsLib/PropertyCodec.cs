@@ -103,7 +103,7 @@ internal abstract class PropertyCodec
         var maxUnixTicks = DateTimeOffset.MaxValue.Ticks - UnixEpochTicks;
         if (ticks < minUnixTicks || ticks > maxUnixTicks)
         {
-            throw new DamagedDataException("Timestamp value is out of range for DateTimeOffset.");
+            throw new ValueDoesNotFitException("Timestamp value is out of range for DateTimeOffset.");
         }
         return new DateTimeOffset(ticks + UnixEpochTicks, TimeSpan.Zero);
     }

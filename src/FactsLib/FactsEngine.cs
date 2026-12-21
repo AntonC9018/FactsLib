@@ -352,7 +352,7 @@ public sealed class Partition : IAsyncDisposable
                 {
                     modifiedAt = PropertyCodec.FromUnixTicks(file.ModifiedAt.Ticks);
                 }
-                catch (DamagedDataException ex)
+                catch (ValueDoesNotFitException ex)
                 {
                     var message = $"Input file modification time is out of range for DateTimeOffset: {ex.Message}";
                     throw new InputFileException(message: message, path: path);

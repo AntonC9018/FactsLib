@@ -36,7 +36,7 @@ internal sealed class Int32Codec : IntegerCodec<int>
         if (value < int.MinValue || value > int.MaxValue)
         {
             var message = $"Stored integer {value} is out of range for Int32.";
-            throw new DamagedDataException(message);
+            throw new ValueDoesNotFitException(message);
         }
         return (int) value;
     }
@@ -63,7 +63,7 @@ internal sealed class DateOnlyCodec : IntegerCodec<DateOnly>
         if (value < DateOnly.MinValue.DayNumber || value > DateOnly.MaxValue.DayNumber)
         {
             var message = $"Stored day number {value} is out of range for DateOnly.";
-            throw new DamagedDataException(message);
+            throw new ValueDoesNotFitException(message);
         }
         return DateOnly.FromDayNumber((int) value);
     }
@@ -105,7 +105,7 @@ internal sealed class EnumCodec<T> : IntegerCodec<T>
         catch (OverflowException)
         {
             var message = $"Stored value {value} is out of range for enum '{typeof(T).Name}'.";
-            throw new DamagedDataException(message);
+            throw new ValueDoesNotFitException(message);
         }
 
         static T Reinterpret<TUnderlying>(TUnderlying raw) => Unsafe.As<TUnderlying, T>(ref raw);
@@ -232,7 +232,7 @@ internal sealed class GuidCodec() : TextCodec<Guid>(FactsType.Bytes)
         if (bytes.Length != GuidSize)
         {
             var message = $"Stored Guid has {bytes.Length} bytes, expected {GuidSize}.";
-            throw new DamagedDataException(message);
+            throw new ValueDoesNotFitException(message);
         }
         return new Guid(bytes);
     }

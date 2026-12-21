@@ -58,6 +58,30 @@ public sealed class DamagedDataException : FactsException
     }
 }
 
+/// <summary>
+/// A stored value does not fit the C# type of its property, for example after the property changed from
+/// <c>long</c> to <c>int</c>. The data itself is not damaged.
+/// </summary>
+public sealed class ValueDoesNotFitException : FactsException
+{
+    internal ValueDoesNotFitException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// A text has an unpaired surrogate, so it is not valid Unicode and cannot be stored as UTF-8. Windows
+/// allows such file names.
+/// </summary>
+public sealed class InvalidTextException : FactsException
+{
+    internal InvalidTextException(string message)
+        : base(message)
+    {
+    }
+}
+
 /// <summary>An input file could not be read or its folder was not configured.</summary>
 public sealed class InputFileException : FactsException
 {
