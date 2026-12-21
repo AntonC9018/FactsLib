@@ -97,7 +97,7 @@ internal static class FactTypeAnalyzer
         }
 
         ImmutableArray<ObjectModel> orderedNested = nestedTypes.Values
-            .OrderBy(static n => n.MetadataKey, StringComparer.Ordinal)
+            .OrderBy(static n => n.GlobalTypeName, StringComparer.Ordinal)
             .ToImmutableArray();
 
         var model = new FactKindModel(
@@ -115,7 +115,6 @@ internal static class FactTypeAnalyzer
             return null;
         }
 
-        string metadataKey = TypeClassification.GetMetadataKey(underlying);
         string globalTypeName = TypeClassification.GetGlobalTypeName(underlying);
         string shortName = TypeClassification.SanitizeIdentifier(underlying.Name);
 
@@ -130,7 +129,6 @@ internal static class FactTypeAnalyzer
                 IsKey: true,
                 AccessPath: ImmutableArray<AccessStepModel>.Empty.AsEquatableArray());
             return new PartitionKeyModel(
-                MetadataKey: metadataKey,
                 ShortName: shortName,
                 GlobalTypeName: globalTypeName,
                 Leaves: ImmutableArray.Create(leaf).AsEquatableArray());
@@ -174,7 +172,6 @@ internal static class FactTypeAnalyzer
             .ToImmutableArray();
 
         return new PartitionKeyModel(
-            MetadataKey: metadataKey,
             ShortName: shortName,
             GlobalTypeName: globalTypeName,
             Leaves: keyLeaves.AsEquatableArray());
@@ -393,7 +390,7 @@ internal static class FactTypeAnalyzer
                     continue;
                 }
 
-                nestedTypes[nestedModel.MetadataKey] = nestedModel;
+                nestedTypes[nestedModel.GlobalTypeName] = nestedModel;
 
                 var keyLeaves = ImmutableArray.CreateBuilder<LeafPropertyModel>();
                 foreach (LeafPropertyModel nestedLeaf in nestedModel.Leaves)
@@ -517,14 +514,12 @@ internal static class FactTypeAnalyzer
             return new ObjectBuildResult(null, HasError: true);
         }
 
-        string metadataKey = TypeClassification.GetMetadataKey(type);
         string shortName = TypeClassification.SanitizeIdentifier(type.Name);
         string globalTypeName = TypeClassification.GetGlobalTypeName(type);
         string ns = TypeClassification.GetNamespace(type);
         bool isPublic = type.GetEffectiveAccessibility() == Accessibility.Public;
 
         var result = new ObjectModel(
-            MetadataKey: metadataKey,
             ShortName: shortName,
             GlobalTypeName: globalTypeName,
             Namespace: ns,

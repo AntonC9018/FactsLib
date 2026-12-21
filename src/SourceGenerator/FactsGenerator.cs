@@ -63,17 +63,17 @@ public sealed class FactsGenerator : IIncrementalGenerator
             ImmutableArray<FactKindModel> kinds = pair.Left
                 .Where(static k => k is not null)
                 .Select(static k => k!)
-                .GroupBy(static k => k.Object.MetadataKey, StringComparer.Ordinal)
+                .GroupBy(static k => k.Object.GlobalTypeName, StringComparer.Ordinal)
                 .Select(static g => g.First())
-                .OrderBy(static k => k.Object.MetadataKey, StringComparer.Ordinal)
+                .OrderBy(static k => k.Object.GlobalTypeName, StringComparer.Ordinal)
                 .ToImmutableArray();
 
             ImmutableArray<PartitionKeyModel> keys = pair.Right
                 .Where(static k => k is not null)
                 .Select(static k => k!)
-                .GroupBy(static k => k.MetadataKey, StringComparer.Ordinal)
+                .GroupBy(static k => k.GlobalTypeName, StringComparer.Ordinal)
                 .Select(static g => g.First())
-                .OrderBy(static k => k.MetadataKey, StringComparer.Ordinal)
+                .OrderBy(static k => k.GlobalTypeName, StringComparer.Ordinal)
                 .ToImmutableArray();
 
             if (kinds.Length == 0 && keys.Length == 0)
@@ -142,15 +142,15 @@ public sealed class FactsGenerator : IIncrementalGenerator
         {
             foreach (ObjectModel nested in kind.NestedTypes.AsImmutableArray())
             {
-                if (!nestedTypes.ContainsKey(nested.MetadataKey))
+                if (!nestedTypes.ContainsKey(nested.GlobalTypeName))
                 {
-                    nestedTypes[nested.MetadataKey] = nested;
+                    nestedTypes[nested.GlobalTypeName] = nested;
                 }
             }
         }
 
         List<ObjectModel> orderedNested = nestedTypes.Values
-            .OrderBy(static n => n.MetadataKey, StringComparer.Ordinal)
+            .OrderBy(static n => n.GlobalTypeName, StringComparer.Ordinal)
             .ToList();
 
         // Deduplicate KeyShape definitions.
@@ -193,7 +193,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 keyShapes[cacheKey] = entry;
             }
 
-            kindKeyShapeMap[kind.Object.MetadataKey] = entry;
+            kindKeyShapeMap[kind.Object.GlobalTypeName] = entry;
         }
 
         // Emit FactShape<T> file classes.
@@ -202,7 +202,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
         {
             FactKindModel kind = kinds[i];
             string shapeName = $"__FactsShape_{i}_{kind.Object.ShortName}";
-            factShapeNames[kind.Object.MetadataKey] = shapeName;
+            factShapeNames[kind.Object.GlobalTypeName] = shapeName;
             EmitFactShape(sb, shapeName, kind.Object);
         }
 
@@ -212,7 +212,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
         {
             ObjectModel nested = orderedNested[i];
             string shapeName = $"__FactsNested_{i}_{nested.ShortName}";
-            nestedShapeNames[nested.MetadataKey] = shapeName;
+            nestedShapeNames[nested.GlobalTypeName] = shapeName;
             EmitNestedShape(sb, shapeName, nested);
         }
 
@@ -222,7 +222,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
         {
             PartitionKeyModel pk = partitionKeys[i];
             string shapeName = $"__FactsPartitionKey_{i}_{pk.ShortName}";
-            partitionShapeNames[pk.MetadataKey] = shapeName;
+            partitionShapeNames[pk.GlobalTypeName] = shapeName;
             EmitPartitionKeyShape(sb, shapeName, pk);
         }
 
@@ -240,19 +240,19 @@ public sealed class FactsGenerator : IIncrementalGenerator
         sb.AppendLine("    {");
         foreach (FactKindModel kind in kinds)
         {
-            string shapeName = factShapeNames[kind.Object.MetadataKey];
+            string shapeName = factShapeNames[kind.Object.GlobalTypeName];
             sb.AppendLine($"        global::FactsLib.Generated.FactShape<{kind.Object.GlobalTypeName}>.Register(new {shapeName}());");
         }
 
         foreach (ObjectModel nested in orderedNested)
         {
-            string shapeName = nestedShapeNames[nested.MetadataKey];
+            string shapeName = nestedShapeNames[nested.GlobalTypeName];
             sb.AppendLine($"        global::FactsLib.Generated.NestedShape<{nested.GlobalTypeName}>.Register(new {shapeName}());");
         }
 
         foreach (PartitionKeyModel pk in partitionKeys)
         {
-            string shapeName = partitionShapeNames[pk.MetadataKey];
+            string shapeName = partitionShapeNames[pk.GlobalTypeName];
             sb.AppendLine($"        global::FactsLib.Generated.PartitionKeyShape<{pk.GlobalTypeName}>.Register(new {shapeName}());");
         }
 
@@ -278,7 +278,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
         var emittedAccessors = new HashSet<string>(StringComparer.Ordinal);
         void AddAccessorGroup(ObjectModel obj)
         {
-            if (!emittedAccessors.Add(obj.MetadataKey))
+            if (!emittedAccessors.Add(obj.GlobalTypeName))
             {
                 return;
             }
@@ -286,7 +286,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
             AddToGroup(
                 ns: obj.Namespace,
                 isPublic: obj.IsPublic,
-                ownerKey: obj.MetadataKey,
+                ownerKey: obj.GlobalTypeName,
                 (builder, indent) =>
                 {
                     EmitAccessorExtensions(builder, indent, obj);
@@ -295,11 +295,11 @@ public sealed class FactsGenerator : IIncrementalGenerator
 
         foreach (FactKindModel kind in kinds)
         {
-            KeyShapeEntry keyEntry = kindKeyShapeMap[kind.Object.MetadataKey];
+            KeyShapeEntry keyEntry = kindKeyShapeMap[kind.Object.GlobalTypeName];
             AddToGroup(
                 ns: kind.Object.Namespace,
                 isPublic: kind.Object.IsPublic,
-                ownerKey: kind.Object.MetadataKey,
+                ownerKey: kind.Object.GlobalTypeName,
                 (builder, indent) =>
                 {
                     EmitFactKeyExtensions(builder, indent, kind, keyEntry);

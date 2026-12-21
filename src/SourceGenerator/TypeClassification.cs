@@ -49,11 +49,6 @@ internal static class TypeClassification
         return type.ToDisplayString(ShortDisplayFormat);
     }
 
-    public static string GetMetadataKey(ITypeSymbol type)
-    {
-        return GetGlobalTypeName(type);
-    }
-
     public static UnwrappedType UnwrapNullableType(ITypeSymbol type)
     {
         if (type is INamedTypeSymbol

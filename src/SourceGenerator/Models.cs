@@ -29,7 +29,6 @@ internal sealed record CtorArgModel(
     int LeafStartIndex);
 
 internal sealed record ObjectModel(
-    string MetadataKey,
     string ShortName,
     string GlobalTypeName,
     string Namespace,
@@ -54,7 +53,6 @@ internal sealed record FactKindModel(
     EquatableArray<ObjectModel> NestedTypes);
 
 internal sealed record PartitionKeyModel(
-    string MetadataKey,
     string ShortName,
     string GlobalTypeName,
     EquatableArray<LeafPropertyModel> Leaves);
