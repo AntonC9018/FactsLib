@@ -30,7 +30,7 @@ impl std::fmt::Debug for FactsSchema {
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_schema_create(
-    schema: Option<&mut *mut FactsSchema>,
+    schema: Option<&mut MaybeUninit<*mut FactsSchema>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -38,7 +38,7 @@ pub extern "C" fn facts_schema_create(
         let created = Box::new(FactsSchema {
             inner: Schema::default(),
         });
-        *schema = Box::into_raw(created);
+        schema.write(Box::into_raw(created));
         Ok(())
     })
 }

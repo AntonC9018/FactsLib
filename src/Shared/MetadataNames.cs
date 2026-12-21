@@ -35,4 +35,5 @@ public static class MetadataNames
     public const string Span = "System.Span`1";
     public const string ReadOnlySpan = "System.ReadOnlySpan`1";
     public const string IEnumerableGeneric = "System.Collections.Generic.IEnumerable`1";
+    public const string SetsRequiredMembersAttribute = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
 }

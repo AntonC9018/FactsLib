@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::Read as _;
 use std::mem::MaybeUninit;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -105,47 +105,70 @@ pub extern "C" fn facts_input_file(
                 Ok(file) => file,
                 Err(_io) => return Err(Failure::input_file(full_path_str)),
             };
-            let metadata = match handle.metadata() {
-                Ok(meta) => meta,
-                Err(_io) => return Err(Failure::input_file(full_path_str)),
-            };
-            if !metadata.is_file() {
-                return Err(Failure::input_file(full_path_str));
-            }
-            let size = i64::try_from(metadata.len())
-                .ok()
-                .ok_or_else(|| Failure::input_file(full_path_str.clone()))?;
-            let modified = match metadata.modified() {
-                Ok(time) => time,
-                Err(_io) => return Err(Failure::input_file(full_path_str)),
-            };
-            let modified_at = system_time_to_ticks(modified)?;
-
-            let mut hasher = Hasher::new();
-            let mut buf = vec![0u8; HASH_CHUNK_SIZE];
-            loop {
-                check_cancelled(flag)?;
-                let read = match handle.read(&mut buf) {
-                    Ok(n) => n,
-                    Err(_io) => return Err(Failure::input_file(full_path_str)),
-                };
-                if read == 0 {
-                    break;
-                }
-                let chunk = buf
-                    .get(..read)
-                    .ok_or_else(|| Failure::internal("read length exceeded buffer".to_owned()))?;
-                hasher.update(chunk);
-            }
-
-            let hash = hasher.finish();
-            file_out.write(FactsFile {
-                size,
-                modified_at: modified_at.into(),
-                hash: hash.into(),
-            });
+            let facts_file = hash_input_file(&mut handle, &full_path_str, flag)?;
+            file_out.write(facts_file);
             Ok(())
         })
+    })
+}
+
+fn read_file_stamp(file: &File, full_path: &str) -> Result<(i64, facts_core::Timestamp), Failure> {
+    let metadata = file
+        .metadata()
+        .map_err(|_io| Failure::input_file(full_path.to_owned()))?;
+    if !metadata.is_file() {
+        return Err(Failure::input_file(full_path.to_owned()));
+    }
+    let size = i64::try_from(metadata.len())
+        .ok()
+        .ok_or_else(|| Failure::input_file(full_path.to_owned()))?;
+    let modified = metadata
+        .modified()
+        .map_err(|_io| Failure::input_file(full_path.to_owned()))?;
+    let modified_at =
+        system_time_to_ticks(modified).map_err(|_err| Failure::input_file(full_path.to_owned()))?;
+    Ok((size, modified_at))
+}
+
+fn hash_input_file(
+    handle: &mut File,
+    full_path: &str,
+    flag: &AtomicBool,
+) -> Result<FactsFile, Failure> {
+    let (size, modified_at) = read_file_stamp(handle, full_path)?;
+
+    let mut hasher = Hasher::new();
+    let mut buf = vec![0u8; HASH_CHUNK_SIZE];
+    let mut total_read: i64 = 0;
+    loop {
+        check_cancelled(flag)?;
+        let read = handle
+            .read(&mut buf)
+            .map_err(|_io| Failure::input_file(full_path.to_owned()))?;
+        if read == 0 {
+            break;
+        }
+        let read_i64 = i64::try_from(read)
+            .ok()
+            .ok_or_else(|| Failure::input_file(full_path.to_owned()))?;
+        total_read = total_read
+            .checked_add(read_i64)
+            .ok_or_else(|| Failure::input_file(full_path.to_owned()))?;
+        let chunk = buf
+            .get(..read)
+            .ok_or_else(|| Failure::internal("read length exceeded buffer".to_owned()))?;
+        hasher.update(chunk);
+    }
+
+    let (post_size, post_modified_at) = read_file_stamp(handle, full_path)?;
+    if post_size != size || total_read != size || post_modified_at != modified_at {
+        return Err(Failure::input_file(full_path.to_owned()));
+    }
+
+    Ok(FactsFile {
+        size,
+        modified_at: modified_at.into(),
+        hash: hasher.finish().into(),
     })
 }
 
@@ -157,12 +180,15 @@ pub extern "C" fn facts_input_file(
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
-pub extern "C" fn facts_hash(bytes: FactsText, hash: Option<&mut FactsHash>) -> FactsErrorCode {
+pub extern "C" fn facts_hash(
+    bytes: FactsText,
+    hash: Option<&mut MaybeUninit<FactsHash>>,
+) -> FactsErrorCode {
     guard::call_code(|| {
         let hash_out = hash.ok_or_else(|| Failure::invalid_argument("`hash` is NULL"))?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let data = unsafe { text_as_bytes(bytes, "`bytes.data` is NULL") }?;
-        *hash_out = Hash::of_bytes(data).into();
+        hash_out.write(Hash::of_bytes(data).into());
         Ok(())
     })
 }
@@ -282,21 +308,29 @@ pub(crate) fn validate_relative_path(path: &str) -> Result<(), Failure> {
             "`path` must not contain NUL bytes",
         ));
     }
-    let parsed = Path::new(path);
-    if parsed.is_absolute() {
-        return Err(Failure::invalid_argument("`path` must be relative"));
+    if path.contains('\\') {
+        return Err(Failure::invalid_argument(
+            "`path` must use '/' separators and not contain backslashes",
+        ));
     }
-    for component in parsed.components() {
-        match component {
-            Component::Normal(_) => {}
-            Component::ParentDir
-            | Component::RootDir
-            | Component::Prefix(_)
-            | Component::CurDir => {
-                return Err(Failure::invalid_argument(
-                    "`path` must be a normalized relative path without parent traversal",
-                ));
-            }
+    if path.starts_with('/') || path.ends_with('/') {
+        return Err(Failure::invalid_argument(
+            "`path` must be a normalized relative path without leading or trailing '/'",
+        ));
+    }
+    if let [first, second, ..] = path.as_bytes()
+        && first.is_ascii_alphabetic()
+        && *second == b':'
+    {
+        return Err(Failure::invalid_argument(
+            "`path` must not start with a drive-letter prefix",
+        ));
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(Failure::invalid_argument(
+                "`path` must be a normalized relative path without '.', '..', or empty segments",
+            ));
         }
     }
     Ok(())

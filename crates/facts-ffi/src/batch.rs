@@ -38,7 +38,7 @@ impl std::fmt::Debug for FactsBatch {
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_batch_create(
     engine: FactsEngine,
-    batch: Option<&mut *mut FactsBatch>,
+    batch: Option<&mut MaybeUninit<*mut FactsBatch>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -52,7 +52,7 @@ pub extern "C" fn facts_batch_create(
                 inner: FactBatch::new(&schema),
                 schema,
             });
-            *batch = Box::into_raw(created);
+            batch.write(Box::into_raw(created));
             Ok(())
         })
     })

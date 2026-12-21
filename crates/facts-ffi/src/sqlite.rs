@@ -90,7 +90,7 @@ pub extern "C" fn facts_use_bundled_sqlite(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sqlite3_facts_init(
     db: *mut c_void,
-    error_message: Option<&mut *mut c_char>,
+    error_message: Option<&mut MaybeUninit<*mut c_char>>,
     api: *const c_void,
 ) -> c_int {
     let api = api.cast_mut().cast::<sqlite3_api_routines>();
@@ -103,7 +103,7 @@ pub unsafe extern "C" fn sqlite3_facts_init(
         Err(failure) => {
             if let Some(error_message) = error_message {
                 // SAFETY: the caller promises the same.
-                *error_message = unsafe { copy_for_host(api, &failure.to_string()) };
+                error_message.write(unsafe { copy_for_host(api, &failure.to_string()) });
             }
             SQLITE_ERROR
         }

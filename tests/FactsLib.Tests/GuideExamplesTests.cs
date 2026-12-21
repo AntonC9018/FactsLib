@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using Microsoft.Data.Sqlite;
 
@@ -83,6 +84,41 @@ public sealed class HiddenDerivedFact : HiddenBaseFact
 }
 
 public sealed record CaseDistinctFact(string Id, string id);
+
+public abstract class NonRecordWithCopyCtorBase
+{
+    protected internal int ProtectedInternalIgnored { get; set; }
+}
+
+public sealed class NonRecordWithCopyCtor : NonRecordWithCopyCtorBase
+{
+    public NonRecordWithCopyCtor(string id, int value)
+    {
+        Id = id;
+        Value = value;
+    }
+
+    public NonRecordWithCopyCtor(NonRecordWithCopyCtor other)
+    {
+        Id = other.Id;
+        Value = other.Value;
+    }
+
+    public string Id { get; }
+    public int Value { get; }
+}
+
+public sealed class DuplicateCaseParamFact
+{
+    public DuplicateCaseParamFact(int count, int Count)
+    {
+        Count = count + Count;
+    }
+
+    public int Count { get; }
+}
+
+public sealed record NestedLayoutOuter(PageKey Key, string Label);
 
 public sealed class GuideExamplesTests
 {
@@ -712,6 +748,7 @@ public sealed class GuideExamplesTests
 
         Accessor<BulkItem> savedFromFirstPage = default;
         Accessor<string> savedTextFromFirstPage = default;
+        Accessor<byte[]> savedPayloadFromFirstPage = default;
         Accessor<string> firstItemZeroText = default;
         Accessor<string> secondItemZeroText = default;
         var dict = new Dictionary<Accessor<string>, int>();
@@ -726,6 +763,7 @@ public sealed class GuideExamplesTests
             {
                 savedFromFirstPage = row;
                 savedTextFromFirstPage = row.Text;
+                savedPayloadFromFirstPage = row.Payload;
                 dict[row.Text] = row.Id;
 
                 byte[] expectedUtf8 = Encoding.UTF8.GetBytes($"item-{row.Id}");
@@ -740,9 +778,15 @@ public sealed class GuideExamplesTests
             }
             else if (seen == 256)
             {
-                // Kept query accessors remain readable across the page boundary.
-                _ = savedFromFirstPage.Id;
-                Assert.Equal($"item-{savedFromFirstPage.Id}", savedTextFromFirstPage.GetValue());
+                // Kept query accessors remain readable across page boundaries even after forced GC.
+                ForceGc();
+                int keptId = savedFromFirstPage.Id;
+                byte[] expectedKeptUtf8 = Encoding.UTF8.GetBytes($"item-{keptId}");
+                byte[] expectedKeptPayload = [(byte) (keptId & 0xFF), 1, 2];
+                Assert.Equal(expectedKeptUtf8, savedTextFromFirstPage.Utf8.ToArray());
+                Assert.Equal($"item-{keptId}", savedTextFromFirstPage.GetValue());
+                Assert.Equal(expectedKeptPayload, savedPayloadFromFirstPage.Span.ToArray());
+                Assert.Equal(expectedKeptPayload, savedPayloadFromFirstPage.GetValue());
                 firstPageReadableOnSecondPage = true;
             }
 
@@ -778,17 +822,148 @@ public sealed class GuideExamplesTests
         Assert.Single(textDict);
         Assert.Equal(2, textDict[firstItemZeroText]);
 
-        // Kept accessors remain readable after the query loop finishes.
+        // Kept accessors remain readable after the query loop finishes and GC runs.
+        ForceGc();
         int savedIdAfterLoop = savedFromFirstPage.Id;
         string savedTextAfterLoop = savedTextFromFirstPage.GetValue();
+        byte[] savedPayloadAfterLoop = [(byte) (savedIdAfterLoop & 0xFF), 1, 2];
         Assert.Equal($"item-{savedIdAfterLoop}", savedTextAfterLoop);
+        Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), savedTextFromFirstPage.Utf8.ToArray());
+        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.Span.ToArray());
+        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.GetValue());
 
-        // Kept accessors remain readable even after closing the partition and engine.
+        // Kept accessors remain readable even after closing the partition, closing the engine, and forcing GC.
         await part.DisposeAsync();
         await engine.DisposeAsync();
+        ForceGc();
         Assert.Equal(savedIdAfterLoop, savedFromFirstPage.GetValue().Id);
         Assert.Equal(savedTextAfterLoop, savedTextFromFirstPage.GetValue());
         Assert.Equal(Encoding.UTF8.GetBytes(savedTextAfterLoop), savedTextFromFirstPage.Utf8.ToArray());
+        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.Span.ToArray());
+        Assert.Equal(savedPayloadAfterLoop, savedPayloadFromFirstPage.GetValue());
+    }
+
+    [Fact]
+    public async Task ForeignInputFolder_RejectedByOpenPartitionAndInputFile()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempFolder();
+        string scanDir = temp.CreateSubfolder("scans");
+        temp.WriteFile(scanDir, "doc.pdf", "pdf-bytes"u8);
+        string dbPath = temp.PathOf("folder-ownership.db");
+
+        var otherBuilder = new FactsBuilder();
+        InputFolder foreignDocs = otherBuilder.InputFolder("docs");
+
+        var facts = new FactsBuilder();
+        InputFolder ownDocs = facts.InputFolder("docs");
+        PartitionKey<Year> years = facts.PartitionKey<Year>();
+        facts.Kind<Pdf>();
+
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
+        await engine.Migrate(ct);
+
+        var foreignOpts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        foreignOpts.InputFolders[foreignDocs] = scanDir;
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            engine.OpenPartition(years, new Year(2026), foreignOpts, ct));
+
+        var ownOpts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        ownOpts.InputFolders[ownDocs] = scanDir;
+        await using Partition part = await engine.OpenPartition(years, new Year(2026), ownOpts, ct);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            part.InputFile(foreignDocs, "doc.pdf", ct));
+
+        FileContent valid = await part.InputFile(ownDocs, "doc.pdf", ct);
+        Assert.Equal(ownDocs, valid.Folder);
+    }
+
+    [Fact]
+    public async Task ChangeSet_ReentrantMutation_ThrowsAndLeavesStateConsistent()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempFolder();
+        string dbPath = temp.PathOf("reentrant.db");
+
+        var facts = new FactsBuilder();
+        PartitionKey<Year> years = facts.PartitionKey<Year>();
+        facts.Kind<BulkItem>();
+
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
+        await engine.Migrate(ct);
+
+        var opts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        await using Partition part = await engine.OpenPartition(years, new Year(2026), opts, ct);
+
+        using (ChangeSet cs = part.NewChangeSet())
+        {
+            cs.Record(new BulkItem(Id: 1, Text: "before", Payload: [1]));
+
+            IEnumerable<BulkItem> ReentrantThrowing()
+            {
+                yield return new BulkItem(Id: 2, Text: "outer", Payload: [2]);
+                cs.Record(new BulkItem(Id: 3, Text: "inner", Payload: [3]));
+            }
+
+            Assert.Throws<InvalidOperationException>(() => cs.RecordRange(ReentrantThrowing()));
+
+            // Catching the re-entrant failure inside the iterator leaves the outer batch intact.
+            bool caughtInner = false;
+            IEnumerable<BulkItem> ReentrantCatching()
+            {
+                yield return new BulkItem(Id: 4, Text: "kept-1", Payload: [4]);
+                try
+                {
+                    cs.Record(new BulkItem(Id: 5, Text: "rejected", Payload: [5]));
+                }
+                catch (InvalidOperationException)
+                {
+                    caughtInner = true;
+                }
+                yield return new BulkItem(Id: 6, Text: "kept-2", Payload: [6]);
+            }
+
+            cs.RecordRange(ReentrantCatching());
+            Assert.True(caughtInner);
+
+            ChangeCounts counts = await cs.Save(ct);
+            Assert.Equal(new ChangeCounts(Added: 3, Changed: 0, Retracted: 0, Unchanged: 0), counts);
+        }
+
+        var ids = new List<int>();
+        await foreach (Accessor<BulkItem> row in part.QueryAllCurrent<BulkItem>(ct))
+        {
+            ids.Add(row.Id);
+        }
+        ids.Sort();
+        Assert.Equal([1, 4, 6], ids);
+    }
+
+    [Fact]
+    public void TypeMemberLayout_MatchesFactTypeAnalyzerParity()
+    {
+        var nonRecordMembers = TypeMemberLayout.Collect(typeof(NonRecordWithCopyCtor));
+        Assert.False(nonRecordMembers.ContainsKey(nameof(NonRecordWithCopyCtor.ProtectedInternalIgnored)));
+        ConstructorInfo? selectedCtor = TypeMemberLayout.SelectConstructor(
+            typeof(NonRecordWithCopyCtor),
+            nonRecordMembers,
+            out ConstructorMemberBinding[] bindings);
+        Assert.NotNull(selectedCtor);
+        Assert.Equal(expected: 2, actual: bindings.Length);
+        Assert.Equal(expected: 2, actual: CompositeLayout.GetLeafCount(typeof(NonRecordWithCopyCtor)));
+
+        Assert.Equal(expected: 1, actual: CompositeLayout.GetLeafCount(typeof(DuplicateCaseParamFact)));
+        Assert.Equal(expected: 3, actual: CompositeLayout.GetLeafCount(typeof(NestedLayoutOuter)));
     }
 
     [Fact]
@@ -1181,6 +1356,13 @@ public sealed class GuideExamplesTests
         Assert.Contains(expected: new CaseDistinctFact(Id: "UPPER-2", id: "lower-2"), collection: caseRows);
         Assert.NotEqual(expected: firstCaseAccessor, actual: secondCaseAccessor);
         Assert.Equal(expected: firstCaseAccessor, actual: firstCaseAccessor);
+    }
+
+    private static void ForceGc()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
     }
 
     private static void AssertTextFormatting(Accessor<string> accessor, string expected)

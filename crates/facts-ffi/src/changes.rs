@@ -43,7 +43,7 @@ impl std::fmt::Debug for FactsChangeSet {
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_change_set_create(
     partition: FactsPartition,
-    changes: Option<&mut *mut FactsChangeSet>,
+    changes: Option<&mut MaybeUninit<*mut FactsChangeSet>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -64,7 +64,7 @@ pub extern "C" fn facts_change_set_create(
                 inner: ChangeSet::new(&schema),
                 saved: false,
             });
-            *changes_out = Box::into_raw(created);
+            changes_out.write(Box::into_raw(created));
             Ok(())
         })
     })

@@ -720,6 +720,20 @@ internal sealed class SchemaModel
         throw new EngineBugException(message);
     }
 
+    internal void EnsureInputFolderOwned(InputFolder folder, string paramName)
+    {
+        if (folder.Index < 0 || folder.Index >= _inputFolders.Count)
+        {
+            var message = $"Input folder '{folder.Name}' does not belong to this engine.";
+            throw new ArgumentException(message: message, paramName: paramName);
+        }
+        if (!ReferenceEquals(objA: _inputFolders[folder.Index], objB: folder))
+        {
+            var message = $"Input folder '{folder.Name}' does not belong to this engine.";
+            throw new ArgumentException(message: message, paramName: paramName);
+        }
+    }
+
     internal KindSchema SetPartitionKey(Type? clrType, object? shape)
     {
         ThrowIfFrozen();
@@ -1154,8 +1168,14 @@ internal sealed class ByHandFactCodec
             var usedMembers = new HashSet<string>(StringComparer.Ordinal);
             var ctorMembers = new List<MemberPlan>();
 
+            var plansByName = new Dictionary<string, MemberPlan>(StringComparer.Ordinal);
             foreach (var binding in ctorBindings)
             {
+                if (plansByName.TryGetValue(binding.Member.Name, out var existingPlan))
+                {
+                    ctorMembers.Add(existingPlan);
+                    continue;
+                }
                 usedMembers.Add(binding.Member.Name);
                 var paramOptional = !binding.Parameter.ParameterType.IsValueType
                     && nullability.Create(binding.Parameter).ReadState == NullabilityState.Nullable;
@@ -1169,6 +1189,7 @@ internal sealed class ByHandFactCodec
                     nullability,
                     ancestors,
                     depth);
+                plansByName.Add(binding.Member.Name, plan);
                 members.Add(plan);
                 ctorMembers.Add(plan);
             }

@@ -1,7 +1,7 @@
 //! Generational handles and internal handle tables.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use facts_core::{Engine, FactId, Filter, Hasher, KindId, PartitionId};
 use facts_sqlite::SqliteDatabase;
@@ -137,6 +137,10 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, Failure> {
     }
 }
 
+pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[derive(Debug)]
 struct GateState {
     closing: bool,
@@ -165,6 +169,10 @@ impl ActiveGate {
         Ok(lock(&self.state)?.closing)
     }
 
+    pub(crate) fn is_closing_recover(&self) -> bool {
+        lock_recover(&self.state).closing
+    }
+
     pub(crate) fn enter(&self, closed_message: &'static str) -> Result<ActiveGuard<'_>, Failure> {
         let mut state = lock(&self.state)?;
         if state.closing {
@@ -178,11 +186,30 @@ impl ActiveGate {
     }
 
     /// Marks the gate as closing and returns `true` if this call transitioned `false -> true`.
+    pub(crate) fn begin_close_recover(&self) -> bool {
+        let mut state = lock_recover(&self.state);
+        let transitioned = !state.closing;
+        state.closing = true;
+        transitioned
+    }
+
+    /// Marks the gate as closing and returns `true` if this call transitioned `false -> true`.
     pub(crate) fn begin_close(&self) -> Result<bool, Failure> {
         let mut state = lock(&self.state)?;
         let transitioned = !state.closing;
         state.closing = true;
         Ok(transitioned)
+    }
+
+    /// Waits until all active guards on this gate have been dropped, recovering poisoned locks.
+    pub(crate) fn wait_idle_recover(&self) {
+        let mut state = lock_recover(&self.state);
+        while state.active > 0 {
+            state = self
+                .idle
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// Waits until all active guards on this gate have been dropped.
@@ -210,10 +237,7 @@ pub(crate) struct ActiveGuard<'a> {
 
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
-        let mut state = match self.gate.state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut state = lock_recover(&self.gate.state);
         state.active = state.active.saturating_sub(1);
         if state.active == 0 {
             self.gate.idle.notify_all();

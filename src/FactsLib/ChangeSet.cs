@@ -26,6 +26,15 @@ public sealed class ChangeSet : IDisposable
         _schema = schema;
     }
 
+    /// <summary>Frees native handles if <see cref="Dispose" /> was not called.</summary>
+    ~ChangeSet()
+    {
+        // Finalizer runs only once unreachable, so no thread can mutate or save concurrently.
+        var batch = Interlocked.Exchange(location1: ref _batch, value: 0);
+        var handle = Interlocked.Exchange(location1: ref _handle, value: 0);
+        FreeHandles(batch: batch, handle: handle);
+    }
+
     /// <summary>Records a single fact.</summary>
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull
     {
@@ -457,6 +466,7 @@ public sealed class ChangeSet : IDisposable
             TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
         }
         FreeHandles(batch: batch, handle: handle);
+        GC.SuppressFinalize(this);
     }
 
     private void ReleaseSave()
@@ -482,6 +492,10 @@ public sealed class ChangeSet : IDisposable
             if (_inFlightSaves > 0)
             {
                 throw new InvalidOperationException("Cannot modify a ChangeSet while Save is in progress.");
+            }
+            if (_activeMutations > 0)
+            {
+                throw new InvalidOperationException("Cannot modify a ChangeSet while another operation is in progress on this change set.");
             }
             _activeMutations++;
         }

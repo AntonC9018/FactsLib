@@ -289,6 +289,19 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
     Ok(())
 }
 
+fn kind_current_view_sql(kind_pos: usize) -> String {
+    let facts_table = kind_facts_table(kind_pos);
+    let versions_table = kind_versions_table(kind_pos);
+    let current_view = kind_current_view(kind_pos);
+    format!(
+        "CREATE VIEW {current_view} AS \
+         SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.* \
+         FROM {facts_table} f \
+         JOIN {versions_table} v ON v.version_id = f.current_version_id \
+         WHERE v.retracted = 0"
+    )
+}
+
 fn create_kind_tables(
     conn: &Connection,
     kind_pos: usize,
@@ -296,7 +309,6 @@ fn create_kind_tables(
 ) -> Result<(), DatabaseError> {
     let facts_table = kind_facts_table(kind_pos);
     let versions_table = kind_versions_table(kind_pos);
-    let current_view = kind_current_view(kind_pos);
     let idx_part_key = kind_facts_part_key_index(kind_pos);
     let idx_current_ver = kind_facts_current_ver_index(kind_pos);
     let idx_versions_fact = kind_versions_fact_index(kind_pos);
@@ -310,6 +322,8 @@ fn create_kind_tables(
             })?;
         }
     }
+
+    let current_view_sql = kind_current_view_sql(kind_pos);
 
     let sql = format!(
         "CREATE TABLE {facts_table} (
@@ -330,11 +344,7 @@ fn create_kind_tables(
              integrity BLOB NOT NULL{prop_defs}
          );
          CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
-         CREATE VIEW {current_view} AS
-             SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
-             FROM {facts_table} f
-             JOIN {versions_table} v ON v.version_id = f.current_version_id
-             WHERE v.retracted = 0;"
+         {current_view_sql};"
     );
 
     conn.execute_batch(&sql).map_err(map_sqlite_error)
@@ -396,6 +406,18 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     load_partition_properties(conn, &mut schema)?;
     let kind_ids = load_kinds(conn, &mut schema)?;
     load_properties(conn, &mut schema, &kind_ids)?;
+    for kind in schema.kinds() {
+        if !kind
+            .properties
+            .iter()
+            .any(|property| property.role == PropertyRole::Key)
+        {
+            return Err(damaged(format!(
+                "kind '{}' has no key properties",
+                kind.name
+            )));
+        }
+    }
     verify_structure(conn, &facts_objects, schema.kinds())?;
 
     Ok(Some(schema))
@@ -476,6 +498,7 @@ fn verify_structure(
             .map(|(name, sql_type, pk)| (name.as_str(), *sql_type, *pk))
             .collect();
         verify_table_columns(conn, &current_view, &expected_view_refs)?;
+        verify_view_sql(conn, &current_view, &kind_current_view_sql(kind_pos))?;
 
         verify_index(
             conn,
@@ -511,22 +534,58 @@ fn verify_structure(
     Ok(())
 }
 
+fn verify_view_sql(
+    conn: &Connection,
+    view_name: &str,
+    expected_sql: &str,
+) -> Result<(), DatabaseError> {
+    let mut stmt = conn
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?1")
+        .map_err(map_sqlite_error)?;
+    let mut rows = stmt.query(params![view_name]).map_err(map_sqlite_error)?;
+    let Some(row) = rows.next().map_err(map_sqlite_error)? else {
+        return Err(damaged(format!("missing view '{view_name}'")));
+    };
+    let actual_sql = read_text(row, &mut 0, "sqlite_master.sql")?;
+    if normalize_sql(&actual_sql) != normalize_sql(expected_sql) {
+        return Err(damaged(format!(
+            "view '{view_name}' has unexpected SQL definition"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_sql(sql: &str) -> String {
+    sql.trim()
+        .trim_end_matches(';')
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn verify_table_columns(
     conn: &Connection,
     table: &str,
     expected: &[ColumnSpec<'_>],
 ) -> Result<(), DatabaseError> {
-    let sql = format!("PRAGMA table_info({table})");
+    let sql = format!("PRAGMA table_xinfo({table})");
     let mut stmt = conn.prepare(&sql).map_err(map_sqlite_error)?;
     let mut rows = stmt.query([]).map_err(map_sqlite_error)?;
     let mut actual: Vec<(String, String, i64)> = Vec::new();
     while let Some(row) = rows.next().map_err(map_sqlite_error)? {
         let mut name_col = 1;
-        let name = read_text(row, &mut name_col, "table_info.name")?;
+        let name = read_text(row, &mut name_col, "table_xinfo.name")?;
         let mut type_col = 2;
-        let col_type = read_text(row, &mut type_col, "table_info.type")?.to_ascii_uppercase();
+        let col_type = read_text(row, &mut type_col, "table_xinfo.type")?.to_ascii_uppercase();
         let mut pk_col = 5;
-        let pk = read_i64(row, &mut pk_col, "table_info.pk")?;
+        let pk = read_i64(row, &mut pk_col, "table_xinfo.pk")?;
+        let mut hidden_col = 6;
+        let hidden = read_i64(row, &mut hidden_col, "table_xinfo.hidden")?;
+        if hidden != 0 {
+            return Err(damaged(format!(
+                "unexpected hidden or generated column '{name}' on object '{table}'"
+            )));
+        }
         actual.push((name, col_type, pk));
     }
 
@@ -569,18 +628,20 @@ fn verify_index(
     let list_sql = format!("PRAGMA index_list({table})");
     let mut list_stmt = conn.prepare(&list_sql).map_err(map_sqlite_error)?;
     let mut list_rows = list_stmt.query([]).map_err(map_sqlite_error)?;
-    let mut found_unique: Option<bool> = None;
+    let mut found: Option<(bool, bool)> = None;
     while let Some(row) = list_rows.next().map_err(map_sqlite_error)? {
         let mut name_col = 1;
         let name = read_text(row, &mut name_col, "index_list.name")?;
         if name == index_name {
             let mut unique_col = 2;
             let unique_flag = read_i64(row, &mut unique_col, "index_list.unique")?;
-            found_unique = Some(unique_flag != 0);
+            let mut partial_col = 4;
+            let partial_flag = read_i64(row, &mut partial_col, "index_list.partial")?;
+            found = Some((unique_flag != 0, partial_flag != 0));
             break;
         }
     }
-    let Some(actual_unique) = found_unique else {
+    let Some((actual_unique, actual_partial)) = found else {
         return Err(damaged(format!(
             "missing index '{index_name}' on table '{table}'"
         )));
@@ -588,6 +649,11 @@ fn verify_index(
     if actual_unique != expected_unique {
         return Err(damaged(format!(
             "index '{index_name}' on table '{table}' has unique={actual_unique}, expected {expected_unique}"
+        )));
+    }
+    if actual_partial {
+        return Err(damaged(format!(
+            "index '{index_name}' on table '{table}' must not be a partial index"
         )));
     }
 
@@ -616,7 +682,7 @@ fn list_facts_objects(conn: &Connection) -> Result<Vec<(String, String)>, Databa
     let mut stmt = conn
         .prepare(
             "SELECT type, name FROM sqlite_master
-             WHERE name GLOB 'facts_*'
+             WHERE LOWER(name) LIKE 'facts\\_%' ESCAPE '\\'
              ORDER BY name ASC",
         )
         .map_err(map_sqlite_error)?;

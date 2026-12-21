@@ -34,6 +34,10 @@ internal static class TypeClassification
             SymbolDisplayMiscellaneousOptions.UseSpecialTypes
             | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
+    private static readonly SymbolDisplayFormat NamespaceFormat = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
+
     public static string GetGlobalTypeName(ITypeSymbol type)
     {
         ITypeSymbol nonNull = UnwrapNullableType(type).Underlying;
@@ -81,6 +85,11 @@ internal static class TypeClassification
 
     public static LeafKind GetLeafKind(ITypeSymbol underlyingType)
     {
+        if (underlyingType.IsRefLikeType)
+        {
+            return LeafKind.None;
+        }
+
         switch (underlyingType.SpecialType)
         {
             case SpecialType.System_Int32:
@@ -160,7 +169,7 @@ internal static class TypeClassification
             return false;
         }
 
-        if (named.IsStatic || named.IsAbstract)
+        if (named.IsStatic || named.IsAbstract || named.IsRefLikeType)
         {
             return false;
         }
@@ -397,13 +406,46 @@ internal static class TypeClassification
             or Accessibility.ProtectedOrInternal;
     }
 
+    public static bool IsAccessible(ITypeSymbol type)
+    {
+        if (type is IArrayTypeSymbol array)
+        {
+            if (IsAccessible(array.ElementType))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        if (type is INamedTypeSymbol named)
+        {
+            if (IsAccessible(named))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
     public static bool IsAccessible(INamedTypeSymbol type)
     {
         for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
         {
-            if (!IsAccessible(current.DeclaredAccessibility))
+            if (current.IsFileLocal || !IsAccessible(current.DeclaredAccessibility))
             {
                 return false;
+            }
+
+            foreach (ITypeSymbol arg in current.TypeArguments)
+            {
+                if (!IsAccessible(arg))
+                {
+                    return false;
+                }
             }
         }
 
@@ -483,7 +525,7 @@ internal static class TypeClassification
     {
         if (symbol.ContainingNamespace is { IsGlobalNamespace: false } ns)
         {
-            return ns.ToDisplayString();
+            return ns.ToDisplayString(NamespaceFormat);
         }
 
         return string.Empty;

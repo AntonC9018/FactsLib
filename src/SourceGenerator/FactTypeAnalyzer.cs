@@ -44,6 +44,16 @@ internal static class FactTypeAnalyzer
             isInvalid = true;
         }
 
+        if (type.IsRefLikeType)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                FactsDiagnostics.InvalidFactKind,
+                typeLocation,
+                type.Name,
+                "ref struct types are not supported"));
+            isInvalid = true;
+        }
+
         if (!TypeClassification.IsAccessible(type))
         {
             diagnostics.Add(Diagnostic.Create(
@@ -102,6 +112,11 @@ internal static class FactTypeAnalyzer
     public static PartitionKeyModel? AnalyzePartitionKey(ITypeSymbol type)
     {
         ITypeSymbol underlying = TypeClassification.UnwrapNullableType(type).Underlying;
+        if (underlying.IsRefLikeType || !TypeClassification.IsAccessible(underlying))
+        {
+            return null;
+        }
+
         string metadataKey = TypeClassification.GetMetadataKey(underlying);
         string globalTypeName = TypeClassification.GetGlobalTypeName(underlying);
         string shortName = TypeClassification.SanitizeIdentifier(underlying.Name);
@@ -175,16 +190,20 @@ internal static class FactTypeAnalyzer
             bool isOptional,
             bool isKey,
             bool isSettable,
+            bool isRequired,
             bool isFromCtor,
-            Location location)
+            Location location,
+            ISymbol symbol)
         {
             Name = name;
             Type = type;
             IsOptional = isOptional;
             IsKey = isKey;
             IsSettable = isSettable;
+            IsRequired = isRequired;
             IsFromCtor = isFromCtor;
             Location = location;
+            Symbol = symbol;
         }
 
         public string Name { get; }
@@ -192,8 +211,10 @@ internal static class FactTypeAnalyzer
         public bool IsOptional { get; }
         public bool IsKey { get; }
         public bool IsSettable { get; }
+        public bool IsRequired { get; }
         public bool IsFromCtor { get; }
         public Location Location { get; }
+        public ISymbol Symbol { get; }
     }
 
     private readonly record struct MemberFlags(bool IsInPlace, bool IsOptional, int LeafStartIndex);
@@ -206,14 +227,18 @@ internal static class FactTypeAnalyzer
             bool isOptional,
             bool isKey,
             bool isSettable,
-            Location location)
+            bool isRequired,
+            Location location,
+            ISymbol symbol)
         {
             Name = name;
             Type = type;
             IsOptional = isOptional;
             IsKey = isKey;
             IsSettable = isSettable;
+            IsRequired = isRequired;
             Location = location;
+            Symbol = symbol;
         }
 
         public string Name { get; }
@@ -221,7 +246,9 @@ internal static class FactTypeAnalyzer
         public bool IsOptional { get; }
         public bool IsKey { get; }
         public bool IsSettable { get; }
+        public bool IsRequired { get; }
         public Location Location { get; }
+        public ISymbol Symbol { get; }
     }
 
     private static ObjectBuildResult BuildObjectModel(
@@ -241,7 +268,8 @@ internal static class FactTypeAnalyzer
             out List<string> ctorArgNames,
             out bool useObjectInitializer);
 
-        if (useObjectInitializer && !HasAccessibleParameterlessConstructor(type))
+        IMethodSymbol? parameterlessCtor = null;
+        if (useObjectInitializer && !TryGetAccessibleParameterlessConstructor(type, out parameterlessCtor))
         {
             Location location = type.Locations.FirstOrDefault() ?? Location.None;
             diagnostics.Add(Diagnostic.Create(
@@ -251,6 +279,10 @@ internal static class FactTypeAnalyzer
             keyMembers = ImmutableArray<KeyMemberModel>.Empty;
             return new ObjectBuildResult(null, HasError: true);
         }
+
+        IMethodSymbol? effectiveCtor = useObjectInitializer ? parameterlessCtor : chosenCtor;
+        bool setsRequiredMembers = effectiveCtor is not null
+            && TypeClassification.HasAttribute(effectiveCtor, MetadataNames.SetsRequiredMembersAttribute);
 
         var memberModels = ImmutableArray.CreateBuilder<MemberModel>();
         var leafModels = ImmutableArray.CreateBuilder<LeafPropertyModel>();
@@ -290,7 +322,13 @@ internal static class FactTypeAnalyzer
             }
 
             LeafKind leafKind = TypeClassification.GetLeafKind(unwrapped.Underlying);
-            if (leafKind != LeafKind.None)
+            bool isAccessibleLeaf = false;
+            if (leafKind != LeafKind.None && !unwrapped.Underlying.IsRefLikeType)
+            {
+                isAccessibleLeaf = TypeClassification.IsAccessible(unwrapped.Underlying);
+            }
+
+            if (isAccessibleLeaf)
             {
                 bool isInPlace = leafKind == LeafKind.InPlace;
                 var step = new AccessStepModel(member.Name, isOptional);
@@ -470,6 +508,7 @@ internal static class FactTypeAnalyzer
             }
         }
 
+        var initializedSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         if (!useObjectInitializer && chosenCtor is not null)
         {
             foreach (string argName in ctorArgNames)
@@ -486,7 +525,13 @@ internal static class FactTypeAnalyzer
 
             foreach (CollectedMember member in collected)
             {
-                if (member.IsFromCtor || !member.IsSettable)
+                if (!member.IsSettable)
+                {
+                    continue;
+                }
+
+                bool keepInCtorOnly = setsRequiredMembers || !member.IsRequired;
+                if (member.IsFromCtor && keepInCtorOnly)
                 {
                     continue;
                 }
@@ -498,6 +543,7 @@ internal static class FactTypeAnalyzer
                         IsInPlace: info.IsInPlace,
                         IsOptional: info.IsOptional,
                         LeafStartIndex: info.LeafStartIndex));
+                    initializedSymbols.Add(member.Symbol);
                 }
             }
         }
@@ -517,7 +563,21 @@ internal static class FactTypeAnalyzer
                         IsInPlace: info.IsInPlace,
                         IsOptional: info.IsOptional,
                         LeafStartIndex: info.LeafStartIndex));
+                    initializedSymbols.Add(member.Symbol);
                 }
+            }
+        }
+
+        if (!hasError && !setsRequiredMembers)
+        {
+            if (HasMissingRequiredMember(type, initializedSymbols))
+            {
+                Location location = type.Locations.FirstOrDefault() ?? Location.None;
+                diagnostics.Add(Diagnostic.Create(
+                    FactsDiagnostics.NoAccessibleConstructor,
+                    location,
+                    type.Name));
+                hasError = true;
             }
         }
 
@@ -568,18 +628,73 @@ internal static class FactTypeAnalyzer
         return candidate;
     }
 
-    private static bool HasAccessibleParameterlessConstructor(INamedTypeSymbol type)
+    private static bool TryGetAccessibleParameterlessConstructor(
+        INamedTypeSymbol type,
+        out IMethodSymbol? ctor)
     {
         if (type.IsValueType)
         {
+            foreach (IMethodSymbol candidate in type.InstanceConstructors)
+            {
+                if (!candidate.IsImplicitlyDeclared && candidate.Parameters.Length == 0)
+                {
+                    if (TypeClassification.IsAccessible(candidate.DeclaredAccessibility))
+                    {
+                        ctor = candidate;
+                        return true;
+                    }
+
+                    ctor = null;
+                    return false;
+                }
+            }
+
+            ctor = null;
             return true;
         }
 
-        foreach (IMethodSymbol ctor in type.InstanceConstructors)
+        foreach (IMethodSymbol candidate in type.InstanceConstructors)
         {
-            if (ctor.Parameters.Length == 0 && TypeClassification.IsAccessible(ctor.DeclaredAccessibility))
+            if (candidate.Parameters.Length == 0 && TypeClassification.IsAccessible(candidate.DeclaredAccessibility))
             {
+                ctor = candidate;
                 return true;
+            }
+        }
+
+        ctor = null;
+        return false;
+    }
+
+    private static bool HasMissingRequiredMember(
+        INamedTypeSymbol type,
+        HashSet<ISymbol> initializedSymbols)
+    {
+        for (INamedTypeSymbol? current = type;
+            current is not null && current.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType);
+            current = current.BaseType)
+        {
+            foreach (ISymbol member in current.GetMembers())
+            {
+                if (member is IPropertySymbol { IsRequired: true, IsStatic: false } prop)
+                {
+                    if (prop.IsOverride && prop.OverriddenProperty is { IsRequired: true })
+                    {
+                        continue;
+                    }
+
+                    if (!initializedSymbols.Contains(prop))
+                    {
+                        return true;
+                    }
+                }
+                else if (member is IFieldSymbol { IsRequired: true, IsStatic: false } field)
+                {
+                    if (!initializedSymbols.Contains(field))
+                    {
+                        return true;
+                    }
+                }
             }
         }
 
@@ -594,6 +709,7 @@ internal static class FactTypeAnalyzer
     {
         List<MemberCandidate> properties = GetReadableCandidateProperties(type, includeFields: true);
 
+        var ctorKeyMembers = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         IMethodSymbol? bestCtor = null;
         int bestMatchCount = -1;
 
@@ -627,10 +743,16 @@ internal static class FactTypeAnalyzer
             bool allMatch = true;
             foreach (IParameterSymbol param in ctor.Parameters)
             {
-                if (FindMatchingMember(param, properties) is null)
+                MemberCandidate? matched = FindMatchingMember(param, properties);
+                if (matched is null)
                 {
                     allMatch = false;
-                    break;
+                    continue;
+                }
+
+                if (TypeClassification.HasAttribute(param, MetadataNames.FactKeyAttribute))
+                {
+                    ctorKeyMembers.Add(matched.Symbol);
                 }
             }
 
@@ -657,7 +779,9 @@ internal static class FactTypeAnalyzer
                     continue;
                 }
 
-                bool isKey = matched.IsKey || TypeClassification.HasAttribute(param, MetadataNames.FactKeyAttribute);
+                bool isKey = matched.IsKey
+                    || ctorKeyMembers.Contains(matched.Symbol)
+                    || TypeClassification.HasAttribute(param, MetadataNames.FactKeyAttribute);
                 bool isOptional = matched.IsOptional || param.NullableAnnotation == NullableAnnotation.Annotated;
                 Location location = param.Locations.FirstOrDefault() ?? matched.Location;
                 collected.Add(new CollectedMember(
@@ -666,8 +790,10 @@ internal static class FactTypeAnalyzer
                     isOptional: isOptional,
                     isKey: isKey,
                     isSettable: matched.IsSettable,
+                    isRequired: matched.IsRequired,
                     isFromCtor: true,
-                    location: location));
+                    location: location,
+                    symbol: matched.Symbol));
             }
 
             foreach (MemberCandidate candidate in properties)
@@ -678,14 +804,17 @@ internal static class FactTypeAnalyzer
                 }
 
                 seen.Add(candidate.Name);
+                bool isKey = candidate.IsKey || ctorKeyMembers.Contains(candidate.Symbol);
                 collected.Add(new CollectedMember(
                     name: candidate.Name,
                     type: candidate.Type,
                     isOptional: candidate.IsOptional,
-                    isKey: candidate.IsKey,
+                    isKey: isKey,
                     isSettable: candidate.IsSettable,
+                    isRequired: candidate.IsRequired,
                     isFromCtor: false,
-                    location: candidate.Location));
+                    location: candidate.Location,
+                    symbol: candidate.Symbol));
             }
         }
         else
@@ -699,14 +828,17 @@ internal static class FactTypeAnalyzer
                 }
 
                 seen.Add(candidate.Name);
+                bool isKey = candidate.IsKey || ctorKeyMembers.Contains(candidate.Symbol);
                 collected.Add(new CollectedMember(
                     name: candidate.Name,
                     type: candidate.Type,
                     isOptional: candidate.IsOptional,
-                    isKey: candidate.IsKey,
+                    isKey: isKey,
                     isSettable: candidate.IsSettable,
+                    isRequired: candidate.IsRequired,
                     isFromCtor: false,
-                    location: candidate.Location));
+                    location: candidate.Location,
+                    symbol: candidate.Symbol));
             }
         }
 
@@ -802,14 +934,33 @@ internal static class FactTypeAnalyzer
                         continue;
                     }
 
-                    if (prop.IsOverride && indexByName.ContainsKey(prop.Name))
-                    {
-                        continue;
-                    }
-
                     bool isSettable = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal };
                     bool isKey = TypeClassification.HasAttribute(prop, MetadataNames.FactKeyAttribute);
                     bool isOptional = prop.NullableAnnotation == NullableAnnotation.Annotated;
+
+                    if (prop.IsOverride)
+                    {
+                        if (indexByName.TryGetValue(prop.Name, out int existingIndex))
+                        {
+                            MemberCandidate existing = result[existingIndex];
+                            Location location = existing.Location;
+                            if (isKey && !existing.IsKey)
+                            {
+                                location = prop.Locations.FirstOrDefault() ?? existing.Location;
+                            }
+
+                            result[existingIndex] = new MemberCandidate(
+                                name: existing.Name,
+                                type: existing.Type,
+                                isOptional: isOptional,
+                                isKey: existing.IsKey || isKey,
+                                isSettable: existing.IsSettable || isSettable,
+                                isRequired: existing.IsRequired || prop.IsRequired,
+                                location: location,
+                                symbol: existing.Symbol);
+                            continue;
+                        }
+                    }
 
                     AddOrReplace(new MemberCandidate(
                         name: prop.Name,
@@ -817,7 +968,9 @@ internal static class FactTypeAnalyzer
                         isOptional: isOptional,
                         isKey: isKey,
                         isSettable: isSettable,
-                        location: prop.Locations.FirstOrDefault() ?? Location.None));
+                        isRequired: prop.IsRequired,
+                        location: prop.Locations.FirstOrDefault() ?? Location.None,
+                        symbol: prop));
                 }
                 else if (includeFields && member is IFieldSymbol field)
                 {
@@ -840,7 +993,9 @@ internal static class FactTypeAnalyzer
                         isOptional: isOptional,
                         isKey: isKey,
                         isSettable: !field.IsReadOnly,
-                        location: field.Locations.FirstOrDefault() ?? Location.None));
+                        isRequired: field.IsRequired,
+                        location: field.Locations.FirstOrDefault() ?? Location.None,
+                        symbol: field));
                 }
             }
         }

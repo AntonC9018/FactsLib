@@ -1697,3 +1697,22 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn batch_rejects_negative_file_size() -> TestResult {
+    let (schema, doc, _tag, _folder) = sample_schema()?;
+    let mut batch = FactBatch::new(&schema);
+    batch.add(RowKind::Kind(doc));
+    batch.set(PropertyId(0), Value::Text("d1"))?;
+    batch.set(PropertyId(1), Value::Text("Title"))?;
+    let err = batch.set(
+        PropertyId(2),
+        Value::File {
+            folder: Some("scans"),
+            path: "bad.pdf",
+            meta: file_meta(-1, 0, b"x"),
+        },
+    );
+    assert!(err.is_err());
+    Ok(())
+}

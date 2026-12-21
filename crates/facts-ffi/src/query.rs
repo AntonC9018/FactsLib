@@ -14,7 +14,7 @@ use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
     ActiveGate, FactsCancel, FactsEngine, FactsPartition, FactsQuery, QUERIES, QueryHandle,
-    QueryState, get_cancel_flag, get_engine, get_partition, get_query, lock,
+    QueryState, get_cancel_flag, get_engine, get_partition, get_query, lock, lock_recover,
 };
 use crate::types::{FactsHash, FactsTimestamp, text_as_bytes, text_as_str};
 
@@ -68,7 +68,7 @@ impl FactsFilter {
 pub extern "C" fn facts_filter_create(
     engine: FactsEngine,
     kind: u32,
-    filter: Option<&mut *mut FactsFilter>,
+    filter: Option<&mut MaybeUninit<*mut FactsFilter>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -92,7 +92,7 @@ pub extern "C" fn facts_filter_create(
                 kind: KindId(kind),
                 stack: Vec::new(),
             });
-            *filter_out = Box::into_raw(created);
+            filter_out.write(Box::into_raw(created));
             Ok(())
         })
     })
@@ -508,7 +508,7 @@ pub extern "C" fn facts_query_next(
     query: FactsQuery,
     max_rows: u32,
     cancel: FactsCancel,
-    data: Option<&mut *mut FactsData>,
+    data: Option<&mut MaybeUninit<*mut FactsData>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -536,7 +536,7 @@ pub extern "C" fn facts_query_next(
 
             let mut query_state = lock(&handle.state)?;
             if query_state.done {
-                *data_out = std::ptr::null_mut();
+                data_out.write(std::ptr::null_mut());
                 return Ok(());
             }
 
@@ -566,7 +566,7 @@ pub extern "C" fn facts_query_next(
 
             if page.facts.is_empty() && page.next_after.is_none() {
                 query_state.done = true;
-                *data_out = std::ptr::null_mut();
+                data_out.write(std::ptr::null_mut());
                 return Ok(());
             }
 
@@ -579,7 +579,7 @@ pub extern "C" fn facts_query_next(
                 kind_schema,
                 &handle.partition,
             ));
-            *data_out = Box::into_raw(wrapped);
+            data_out.write(Box::into_raw(wrapped));
             Ok(())
         })
     })
@@ -599,24 +599,26 @@ pub extern "C" fn facts_query_close(
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
-        let handle = lock(&QUERIES)?
+        // Bypass `guard::call_engine` and recover poisoned mutexes so closing a child of a
+        // poisoned engine still cleans up its handle.
+        let handle = lock_recover(&QUERIES)
             .get(query.id)
             .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
-        guard::call_engine(&handle.partition.engine, || {
-            if handle.partition.gate.is_closing()? || handle.partition.engine.gate.is_closing()? {
-                return Err(Failure::invalid_handle("Invalid or closed query handle"));
-            }
-            if !handle.gate.begin_close()? {
-                return Err(Failure::invalid_handle("Invalid or closed query handle"));
-            }
-            handle.gate.wait_idle()?;
-            let _ = lock(&QUERIES)?.remove(query.id);
-            {
-                let mut state = lock(&handle.partition.engine.state)?;
-                state.child_queries.retain(|&(id, _, _)| id != query.id);
-            }
-            Ok(())
-        })
+        if handle.partition.gate.is_closing_recover()
+            || handle.partition.engine.gate.is_closing_recover()
+        {
+            return Err(Failure::invalid_handle("Invalid or closed query handle"));
+        }
+        if !handle.gate.begin_close_recover() {
+            return Err(Failure::invalid_handle("Invalid or closed query handle"));
+        }
+        handle.gate.wait_idle_recover();
+        let _ = lock_recover(&QUERIES).remove(query.id);
+        {
+            let mut state = lock_recover(&handle.partition.engine.state);
+            state.child_queries.retain(|&(id, _, _)| id != query.id);
+        }
+        Ok(())
     })
 }
 

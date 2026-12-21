@@ -1280,7 +1280,10 @@ internal static class CompositeLayout
 
             foreach (var binding in ctorMembers)
             {
-                usedMembers.Add(binding.Member.Name);
+                if (!usedMembers.Add(binding.Member.Name))
+                {
+                    continue;
+                }
                 count += CountPropertyLeaves(binding.Member.Type, ancestors, depth);
             }
 
@@ -1368,6 +1371,7 @@ internal static class TypeMemberLayout
         }
         chain.Reverse();
 
+        var isRecord = IsRecordClass(type);
         var members = new Dictionary<string, AccessibleMember>(StringComparer.Ordinal);
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         foreach (var current in chain)
@@ -1379,11 +1383,11 @@ internal static class TypeMemberLayout
                     continue;
                 }
                 var getter = prop.GetGetMethod(nonPublic: true);
-                if (getter is null || !IsAccessible(getter))
+                if (getter is null || !IsPublicOrInternal(getter))
                 {
                     continue;
                 }
-                if (prop.Name == "EqualityContract" && prop.PropertyType == typeof(Type))
+                if (isRecord && prop.Name == "EqualityContract")
                 {
                     continue;
                 }
@@ -1392,7 +1396,7 @@ internal static class TypeMemberLayout
                     continue;
                 }
                 var setter = prop.GetSetMethod(nonPublic: true);
-                var isSettable = setter is not null && IsAccessible(setter);
+                var isSettable = setter is not null && IsPublicOrInternal(setter);
                 members[prop.Name] = new AccessibleMember(
                     prop.Name,
                     prop.PropertyType,
@@ -1403,7 +1407,7 @@ internal static class TypeMemberLayout
 
             foreach (var field in current.GetFields(flags))
             {
-                if (!IsAccessible(field) || field.IsSpecialName)
+                if (!IsPublicOrInternal(field) || field.IsSpecialName)
                 {
                     continue;
                 }
@@ -1432,9 +1436,10 @@ internal static class TypeMemberLayout
         Dictionary<string, AccessibleMember> members,
         out ConstructorMemberBinding[] bindings)
     {
+        var isRecord = IsRecordClass(type);
         var ctors = type
             .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-            .Where(static c => c.IsPublic || c.IsAssembly || c.IsFamilyOrAssembly)
+            .Where(IsConstructorAccessible)
             .OrderByDescending(static c => c.GetParameters().Length)
             .ToArray();
 
@@ -1447,9 +1452,12 @@ internal static class TypeMemberLayout
                 parameterless = ctor;
                 continue;
             }
-            if (parameters.Length == 1 && parameters[0].ParameterType == type)
+            if (isRecord && parameters.Length == 1)
             {
-                continue;
+                if (parameters[0].ParameterType == type)
+                {
+                    continue;
+                }
             }
             var candidateBindings = new ConstructorMemberBinding[parameters.Length];
             var allMatch = true;
@@ -1498,13 +1506,16 @@ internal static class TypeMemberLayout
                 matched = exact;
                 return true;
             }
-            return false;
         }
 
         AccessibleMember? caseInsensitiveMatch = null;
         foreach (var candidate in members.Values)
         {
             if (!string.Equals(candidate.Name, parameter.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (candidate.Type != paramType)
             {
                 continue;
             }
@@ -1515,7 +1526,7 @@ internal static class TypeMemberLayout
             caseInsensitiveMatch = candidate;
         }
 
-        if (caseInsensitiveMatch is { } unique && unique.Type == paramType)
+        if (caseInsensitiveMatch is { } unique)
         {
             matched = unique;
             return true;
@@ -1523,9 +1534,42 @@ internal static class TypeMemberLayout
         return false;
     }
 
-    private static bool IsAccessible(MethodBase method) =>
+    private static bool IsRecordClass(Type type)
+    {
+        if (type.IsValueType)
+        {
+            return false;
+        }
+        var eqContract = type.GetProperty(
+            name: "EqualityContract",
+            bindingAttr: BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+            binder: null,
+            returnType: typeof(Type),
+            types: Type.EmptyTypes,
+            modifiers: null);
+        if (eqContract is null)
+        {
+            return false;
+        }
+        var cloneMethod = type.GetMethod(
+            name: "<Clone>$",
+            bindingAttr: BindingFlags.Public | BindingFlags.Instance,
+            binder: null,
+            types: Type.EmptyTypes,
+            modifiers: null);
+        if (cloneMethod is not null)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsConstructorAccessible(MethodBase method) =>
         method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
 
-    private static bool IsAccessible(FieldInfo field) =>
-        field.IsPublic || field.IsAssembly || field.IsFamilyOrAssembly;
+    private static bool IsPublicOrInternal(MethodBase method) =>
+        method.IsPublic || method.IsAssembly;
+
+    private static bool IsPublicOrInternal(FieldInfo field) =>
+        field.IsPublic || field.IsAssembly;
 }

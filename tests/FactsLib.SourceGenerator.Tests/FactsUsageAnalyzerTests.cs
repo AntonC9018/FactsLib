@@ -421,4 +421,136 @@ public sealed class FactsUsageAnalyzerTests
         Assert.Equal(expected: 4, actual: errors.Length);
         Assert.All(errors, static d => Assert.Equal(expected: DiagnosticIds.NoAccessibleConstructor, actual: d.Id));
     }
+
+    [Fact]
+    public async Task FileLocalAndRefStructFactKinds_ReportFL0010AndEmitNoCode()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            file sealed record FileLocalFact([FactKey] int Id);
+
+            [FactKind]
+            public ref struct RefStructFact
+            {
+                [FactKey]
+                public int Id { get; init; }
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        Assert.Null(genRun.GeneratedSource);
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(expected: 2, actual: errors.Length);
+        Assert.All(errors, static d => Assert.Equal(expected: DiagnosticIds.InvalidFactKind, actual: d.Id));
+    }
+
+    [Fact]
+    public async Task InaccessibleFileLocalAndGenericArgMembers_ReportFL0008AndEmitNoCode()
+    {
+        const string source = """
+            using FactsLib;
+
+            file enum FileEnum
+            {
+                A = 1,
+            }
+
+            file readonly record struct FileNested(int Value);
+
+            public readonly record struct Wrapper<T>(T Value);
+
+            public sealed class Holder
+            {
+                private enum PrivateEnum
+                {
+                    A = 1,
+                }
+
+                private readonly record struct PrivateItem(int Value);
+
+                [FactKind]
+                public sealed class FactWithBadMembers
+                {
+                    [FactKey]
+                    public int Id { get; init; }
+
+                    internal FileEnum FileEnumProp { get; init; }
+                    internal FileNested FileNestedProp { get; init; }
+                    private PrivateEnum PrivateEnumProp { get; init; }
+                    internal PrivateEnum InternalPrivateEnumProp { get; init; }
+                    internal Wrapper<PrivateItem> PrivateArgProp { get; init; }
+                    internal Wrapper<FileNested> FileArgProp { get; init; }
+                }
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        Assert.Null(genRun.GeneratedSource);
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(expected: 5, actual: errors.Length);
+        Assert.All(errors, static d => Assert.Equal(expected: DiagnosticIds.UnsupportedPropertyType, actual: d.Id));
+    }
+
+    [Fact]
+    public async Task StructPrivateDefaultCtorAndMissingRequiredMembers_ReportFL0011AndEmitNoCode()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            public struct StructWithPrivateDefault
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                private StructWithPrivateDefault()
+                {
+                    Id = 0;
+                }
+            }
+
+            [FactKind]
+            public sealed class ObjectInitUnreadableRequired
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public required string Secret { private get; init; }
+            }
+
+            [FactKind]
+            public sealed class CtorWithoutSetsRequiredUnreadable
+            {
+                [FactKey]
+                public int Id { get; init; }
+
+                public required string Secret { private get; init; }
+
+                public CtorWithoutSetsRequiredUnreadable(int id)
+                {
+                    Id = id;
+                }
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        GeneratorRunOutput genRun = CompilationHelper.RunGenerator(source);
+        Assert.Empty(genRun.GeneratorDiagnostics);
+        Assert.Null(genRun.GeneratedSource);
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(ct, source);
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(expected: 3, actual: errors.Length);
+        Assert.All(errors, static d => Assert.Equal(expected: DiagnosticIds.NoAccessibleConstructor, actual: d.Id));
+    }
 }

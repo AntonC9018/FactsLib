@@ -1045,6 +1045,72 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     let err = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500);
     assert!(matches!(err, Err(DatabaseError::Damaged { .. })));
 
+    verify_round2_structure_damage(simple)
+}
+
+fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
+    // Keyless kind in metadata maps to Damaged.
+    let (temp, _) = seed_simple_db("keyless_kind", simple)?;
+    Connection::open(temp.path_str()?)?.execute(
+        "UPDATE facts_properties SET role = 1 WHERE kind_position = 0 AND position = 0",
+        [],
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Case-insensitive stray FACTS_* object fails with Damaged.
+    let (temp, _) = seed_simple_db("stray_upper_facts", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch("CREATE TABLE FACTS_STRAY (id INTEGER);")?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Hidden/virtual generated column is caught via PRAGMA table_xinfo.
+    let (temp, _) = seed_simple_db("generated_col", simple)?;
+    Connection::open(temp.path_str()?)?.execute(
+        "ALTER TABLE facts_meta ADD COLUMN bogus INTEGER GENERATED ALWAYS AS (1) VIRTUAL",
+        [],
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Tampered view SQL fails with Damaged even when view columns match.
+    let (temp, _) = seed_simple_db("tampered_view", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "DROP VIEW facts_k0_current;
+         CREATE VIEW facts_k0_current AS
+             SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
+             FROM facts_k0_facts f
+             JOIN facts_k0_versions v ON v.version_id = f.current_version_id
+             WHERE 1 = 0;",
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // Partial unique index fails with Damaged.
+    let (temp, _) = seed_simple_db("partial_idx", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "DROP INDEX facts_idx_k0_facts_part_key;
+         CREATE UNIQUE INDEX facts_idx_k0_facts_part_key
+             ON facts_k0_facts(partition_id, key_blob) WHERE fact_id > 0;",
+    )?;
+    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
     Ok(())
 }
 

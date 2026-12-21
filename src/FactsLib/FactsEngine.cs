@@ -123,13 +123,7 @@ public sealed class FactsEngine : IAsyncDisposable
         var folderPaths = new string?[Schema.InputFolders.Count];
         foreach (var (folder, path) in options.InputFolders)
         {
-            if (folder.Index < 0
-                || folder.Index >= Schema.InputFolders.Count
-                || !ReferenceEquals(objA: Schema.InputFolders[folder.Index], objB: folder))
-            {
-                var message = $"Input folder '{folder.Name}' does not belong to this engine.";
-                throw new ArgumentException(message: message, paramName: nameof(options));
-            }
+            Schema.EnsureInputFolderOwned(folder, nameof(options));
             folderPaths[folder.Index] = path;
         }
 
@@ -302,6 +296,7 @@ public sealed class Partition : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(folder);
         ArgumentNullException.ThrowIfNull(path);
         var handle = RequireHandle();
+        _engine.Schema.EnsureInputFolderOwned(folder, nameof(folder));
         ct.ThrowIfCancellationRequested();
 
         return await Task.Run(() => InputFileSync(handle, folder, path, ct), ct)

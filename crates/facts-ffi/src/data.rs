@@ -1,5 +1,6 @@
 //! Reading facts returned by queries.
 
+use std::mem::MaybeUninit;
 use std::path::Path;
 
 use facts_core::{FactBatch, Keep, Kind, Property, PropertyId, PropertyType, Value};
@@ -156,7 +157,7 @@ fn join_full_path(root: &str, relative: &str) -> String {
 pub extern "C" fn facts_row_count(
     data: Option<&FactsData>,
     table: u32,
-    count: Option<&mut u32>,
+    count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -166,7 +167,7 @@ pub extern "C" fn facts_row_count(
         }
         let len = u32::try_from(data.batch.len())
             .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))?;
-        *count = len;
+        count.write(len);
         Ok(())
     })
 }
@@ -188,8 +189,8 @@ pub extern "C" fn facts_get_integer(
     table: u32,
     property: u32,
     row: u32,
-    value: Option<&mut i64>,
-    present: Option<&mut u32>,
+    value: Option<&mut MaybeUninit<i64>>,
+    present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -205,14 +206,16 @@ pub extern "C" fn facts_get_integer(
             ));
         }
         match cell {
-            Value::Missing => *present = 0,
+            Value::Missing => {
+                present.write(0);
+            }
             Value::Integer(n) => {
-                *value = n;
-                *present = 1;
+                value.write(n);
+                present.write(1);
             }
             Value::Boolean(b) => {
-                *value = i64::from(b);
-                *present = 1;
+                value.write(i64::from(b));
+                present.write(1);
             }
             Value::Timestamp(_)
             | Value::Text(_)
@@ -246,8 +249,8 @@ pub extern "C" fn facts_get_timestamp(
     table: u32,
     property: u32,
     row: u32,
-    value: Option<&mut FactsTimestamp>,
-    present: Option<&mut u32>,
+    value: Option<&mut MaybeUninit<FactsTimestamp>>,
+    present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -258,10 +261,12 @@ pub extern "C" fn facts_get_timestamp(
             return Err(Failure::invalid_argument("Property is not a timestamp"));
         }
         match cell {
-            Value::Missing => *present = 0,
+            Value::Missing => {
+                present.write(0);
+            }
             Value::Timestamp(ts) => {
-                *value = ts.into();
-                *present = 1;
+                value.write(ts.into());
+                present.write(1);
             }
             Value::Integer(_)
             | Value::Boolean(_)
@@ -296,8 +301,8 @@ pub extern "C" fn facts_get_text(
     table: u32,
     property: u32,
     row: u32,
-    value: Option<&mut FactsText>,
-    present: Option<&mut u32>,
+    value: Option<&mut MaybeUninit<FactsText>>,
+    present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -312,14 +317,16 @@ pub extern "C" fn facts_get_text(
             ));
         }
         match cell {
-            Value::Missing => *present = 0,
+            Value::Missing => {
+                present.write(0);
+            }
             Value::Text(s) => {
-                *value = bytes_to_facts_text(s.as_bytes());
-                *present = 1;
+                value.write(bytes_to_facts_text(s.as_bytes()));
+                present.write(1);
             }
             Value::Bytes(b) => {
-                *value = bytes_to_facts_text(b);
-                *present = 1;
+                value.write(bytes_to_facts_text(b));
+                present.write(1);
             }
             Value::Integer(_)
             | Value::Timestamp(_)
@@ -353,8 +360,8 @@ pub extern "C" fn facts_get_hash(
     table: u32,
     property: u32,
     row: u32,
-    value: Option<&mut FactsHash>,
-    present: Option<&mut u32>,
+    value: Option<&mut MaybeUninit<FactsHash>>,
+    present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -365,10 +372,12 @@ pub extern "C" fn facts_get_hash(
             return Err(Failure::invalid_argument("Property is not a hash"));
         }
         match cell {
-            Value::Missing => *present = 0,
+            Value::Missing => {
+                present.write(0);
+            }
             Value::Hash(h) => {
-                *value = h.into();
-                *present = 1;
+                value.write(h.into());
+                present.write(1);
             }
             Value::Integer(_)
             | Value::Timestamp(_)
@@ -403,8 +412,8 @@ pub extern "C" fn facts_get_fingerprint(
     table: u32,
     property: u32,
     row: u32,
-    value: Option<&mut FactsText>,
-    present: Option<&mut u32>,
+    value: Option<&mut MaybeUninit<FactsText>>,
+    present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -415,7 +424,9 @@ pub extern "C" fn facts_get_fingerprint(
             return Err(Failure::invalid_argument("Property is not a fingerprint"));
         }
         match cell {
-            Value::Missing => *present = 0,
+            Value::Missing => {
+                present.write(0);
+            }
             Value::Fingerprint(_) => {
                 let (start, end) = data
                     .fingerprint_ranges
@@ -428,8 +439,8 @@ pub extern "C" fn facts_get_fingerprint(
                 let bytes = data.fingerprint_bytes.get(start..end).ok_or_else(|| {
                     Failure::internal("stored fingerprint range out of bounds".to_owned())
                 })?;
-                *value = bytes_to_facts_text(bytes);
-                *present = 1;
+                value.write(bytes_to_facts_text(bytes));
+                present.write(1);
             }
             Value::Integer(_)
             | Value::Timestamp(_)
@@ -467,11 +478,11 @@ pub extern "C" fn facts_get_file(
     table: u32,
     property: u32,
     row: u32,
-    folder: Option<&mut FactsText>,
-    path: Option<&mut FactsText>,
-    full_path: Option<&mut FactsText>,
-    file: Option<&mut FactsFile>,
-    present: Option<&mut u32>,
+    folder: Option<&mut MaybeUninit<FactsText>>,
+    path: Option<&mut MaybeUninit<FactsText>>,
+    full_path: Option<&mut MaybeUninit<FactsText>>,
+    file: Option<&mut MaybeUninit<FactsFile>>,
+    present: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
@@ -486,26 +497,28 @@ pub extern "C" fn facts_get_file(
             return Err(Failure::invalid_argument("Property is not a file"));
         }
         match cell {
-            Value::Missing => *present = 0,
+            Value::Missing => {
+                present.write(0);
+            }
             Value::File {
                 folder: file_folder,
                 path: file_path,
                 meta,
             } => {
-                *folder = match file_folder {
+                folder.write(match file_folder {
                     Some(name) => bytes_to_facts_text(name.as_bytes()),
                     None => bytes_to_facts_text(&[]),
-                };
-                *path = bytes_to_facts_text(file_path.as_bytes());
+                });
+                path.write(bytes_to_facts_text(file_path.as_bytes()));
                 let resolved = data
                     .full_paths
                     .get(prop_index)
                     .and_then(|col| col.get(row_index))
                     .and_then(Option::as_deref)
                     .unwrap_or("");
-                *full_path = bytes_to_facts_text(resolved.as_bytes());
-                *file = meta.into();
-                *present = 1;
+                full_path.write(bytes_to_facts_text(resolved.as_bytes()));
+                file.write(meta.into());
+                present.write(1);
             }
             Value::Integer(_)
             | Value::Timestamp(_)

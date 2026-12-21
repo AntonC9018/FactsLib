@@ -385,6 +385,15 @@ internal sealed class ModelPartition
         _owner.SetNextId(nextId);
     }
 
+    internal void SetInputFolders(Dictionary<string, string?> inputFolders)
+    {
+        _inputFolders.Clear();
+        foreach (var (name, path) in inputFolders)
+        {
+            _inputFolders[name] = path;
+        }
+    }
+
     internal long PeekNextId() => _owner.NextId;
 }
 
@@ -748,7 +757,8 @@ internal sealed class ReferenceModel
                 {
                     throw new PartitionNotFoundException("Partition not found.");
                 }
-                return existing!;
+                existing!.SetInputFolders(BuildInputFolders(inputFolders));
+                return existing;
             case PartitionMode.Create:
                 if (exists)
                 {
@@ -758,7 +768,8 @@ internal sealed class ReferenceModel
             case PartitionMode.OpenOrCreate:
                 if (exists)
                 {
-                    return existing!;
+                    existing!.SetInputFolders(BuildInputFolders(inputFolders));
+                    return existing;
                 }
                 return CreatePartition(key, inputFolders);
             default:
@@ -767,9 +778,7 @@ internal sealed class ReferenceModel
         }
     }
 
-    private ModelPartition CreatePartition(
-        ModelFactKey key,
-        IReadOnlyDictionary<string, string?>? inputFolders)
+    private Dictionary<string, string?> BuildInputFolders(IReadOnlyDictionary<string, string?>? inputFolders)
     {
         var folders = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var folder in Schema.InputFolders)
@@ -788,6 +797,14 @@ internal sealed class ReferenceModel
                 folders[name] = path;
             }
         }
+        return folders;
+    }
+
+    private ModelPartition CreatePartition(
+        ModelFactKey key,
+        IReadOnlyDictionary<string, string?>? inputFolders)
+    {
+        var folders = BuildInputFolders(inputFolders);
 
         var factsByKind = new Dictionary<string, Dictionary<ModelFactKey, ModelFact>>(
             Schema.Kinds.Count,

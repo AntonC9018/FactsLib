@@ -24,31 +24,31 @@ public sealed class CompilationCasesTests
         record struct Year(int Value);
         """;
 
-    public static TheoryData<string, string> NegativeCases
+    public static TheoryData<string, string, string[]> NegativeCases
     {
         get
         {
             return new()
             {
-                { "Required text set to null", "pages.AddProperty<string>(\"Name\"); p1.Set(required, null);" },
-                { "Text property given a number", "p1.Set(required, 5);" },
-                { "Optional int read as int", "int n = a.GetValue(count);" },
-                { "Optional property in a key", "key.Set(scanner, \"x\");" },
-                { "Optional property read as required", "string s = a.GetValue(name);" },
-                { "Save without a token", "changes.Save();" },
-                { "Non-optional text compared to null", "bool b = pdfAccessor.Path == null;" },
-                { "Untyped accessor from a text accessor", "Accessor x = pdfAccessor.Path;" },
-                { "Retract by a bare value", "changes.Retract(\"old.pdf\");" },
-                { "Partition key passed to Retract", "changes.Retract(batches.NewKey());" },
-                { "Mixed kinds in one RetractRange", "changes.RetractRange([Pdf.NewKey(\"a\"), Page.NewKey(new PageKey(\"a\", 1))]);" },
-                { "Wrong partition key type", "engine.OpenPartition(years, \"2026\", options, ct);" },
-                { "Fact key passed to OpenPartition", "engine.OpenPartition(Pdf.NewKey(\"a\"), options, ct);" },
-                { "Property of another kind", "pdfFact.Set(dpi, 1);" },
-                { "File compared by content", "year.QueryCurrent(kind, image.EqualTo(file), ct);" },
-                { "Constructing FileContent", "var f = new FileContent();" },
-                { "Required property checked for missing", "year.QueryCurrent(pages, dpi.IsMissing(), ct);" },
-                { "File accessor compared", "year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct);" },
-                { "List passed to Retract", "changes.Retract(new List<FactKey>());" },
+                { "Required text set to null", "pages.AddProperty<string>(\"Name\"); p1.Set(required, null);", ["CS0121"] },
+                { "Text property given a number", "p1.Set(required, 5);", ["CS1503"] },
+                { "Optional int read as int", "int n = a.GetValue(count);", ["CS0266", "CS8629"] },
+                { "Optional property in a key", "key.Set(scanner, \"x\");", ["CS1503"] },
+                { "Optional property read as required", "string s = a.GetValue(name);", ["CS8600"] },
+                { "Save without a token", "changes.Save();", ["CS7036"] },
+                { "Non-optional text compared to null", "bool b = pdfAccessor.Path == null;", ["CS8073"] },
+                { "Untyped accessor from a text accessor", "Accessor x = pdfAccessor.Path;", ["CS0029"] },
+                { "Retract by a bare value", "changes.Retract(\"old.pdf\");", ["CS0311"] },
+                { "Partition key passed to Retract", "changes.Retract(batches.NewKey());", ["CS0311"] },
+                { "Mixed kinds in one RetractRange", "changes.RetractRange([Pdf.NewKey(\"a\"), Page.NewKey(new PageKey(\"a\", 1))]);", ["CS0411"] },
+                { "Wrong partition key type", "engine.OpenPartition(years, \"2026\", options, ct);", ["CS0411"] },
+                { "Fact key passed to OpenPartition", "engine.OpenPartition(Pdf.NewKey(\"a\"), options, ct);", ["CS1503"] },
+                { "Property of another kind", "pdfFact.Set(dpi, 1);", ["CS1503"] },
+                { "File compared by content", "year.QueryCurrent(kind, image.EqualTo(file), ct);", ["CS0619"] },
+                { "Constructing FileContent", "var f = new FileContent();", ["CS1729"] },
+                { "Required property checked for missing", "year.QueryCurrent(pages, dpi.IsMissing(), ct);", ["CS1061"] },
+                { "File accessor compared", "year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct);", ["CS0619"] },
+                { "List passed to Retract", "changes.Retract(new List<FactKey>());", ["CS0311"] },
             };
         }
     }
@@ -73,7 +73,7 @@ public sealed class CompilationCasesTests
 
     [Theory]
     [MemberData(nameof(NegativeCases))]
-    public void MisuseCase_FailsToCompile(string description, string statement)
+    public void MisuseCase_FailsToCompile(string description, string statement, string[] expectedIds)
     {
         string badSource = BuildBadSource(statement);
         GeneratorRunOutput run = CompilationHelper.RunGenerator(treatWarningsAsErrors: true, TypesSource, badSource);
@@ -91,6 +91,12 @@ public sealed class CompilationCasesTests
         Assert.False(
             errors.IsEmpty,
             $"Expected at least one C# compiler error for case '{description}': {statement}\nAll diagnostics:\n{diagList}");
+        string[] actualIds = errors
+            .Select(static d => d.Id)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static id => id, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(expected: expectedIds, actual: actualIds);
     }
 
     private static string BuildBadSource(string statement)

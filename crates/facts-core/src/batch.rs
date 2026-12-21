@@ -150,6 +150,9 @@ impl Column {
             (Self::Fingerprint(cells), Value::Fingerprint(fp)) => write_cell(cells, row, Some(fp)),
             (Self::File(cells), Value::Missing) => write_cell(cells, row, None),
             (Self::File(cells), Value::File { folder, path, meta }) => {
+                if meta.size < 0 {
+                    return Err(ValueError::new("file size must not be negative"));
+                }
                 let folder_span = match folder {
                     Some(name) => Some(push_text(text_buf, name)?),
                     None => None,

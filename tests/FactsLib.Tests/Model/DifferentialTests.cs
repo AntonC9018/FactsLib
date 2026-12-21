@@ -678,17 +678,53 @@ public sealed class DifferentialTests
             System.Linq.Expressions.Expression<Func<LambdaAllTypesRow, bool>> expr,
             CancellationToken token)
         {
-            var expectedIds = expectedRows.Where(expr.Compile())
-                .Select(static r => r.Id)
-                .OrderBy(static id => id)
-                .ToArray();
-            var actualIds = new List<int>();
+            var expected = expectedRows.Where(expr.Compile())
+                .Select(static r => TestHarness.FormatRow(ToLambdaRowDictionary(r)))
+                .ToList();
+            var actual = new List<string>();
             await foreach (var row in p.QueryCurrent(expr, token))
             {
-                actualIds.Add(row.GetValue().Id);
+                var dict = ToLambdaRowDictionary(row.GetValue());
+                actual.Add(TestHarness.FormatRow(dict));
             }
-            actualIds.Sort();
-            Assert.Equal(expected: expectedIds, actual: actualIds.ToArray());
+            Assert.Equal(expected: expected.Count, actual: actual.Count);
+            TestHarness.AssertCanonicalSetEqual(expected: expected, actual: actual, label: $"Lambda query {expr}");
+        }
+
+        static Dictionary<string, object?> ToLambdaRowDictionary(LambdaAllTypesRow r)
+        {
+            return new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Id"] = r.Id,
+                ["KeyText"] = r.KeyText,
+                ["LongVal"] = r.LongVal,
+                ["BoolVal"] = r.BoolVal,
+                ["Category"] = r.Category,
+                ["Timestamp"] = r.Timestamp,
+                ["Date"] = r.Date,
+                ["Token"] = r.Token,
+                ["TextVal"] = r.TextVal,
+                ["BytesVal"] = r.BytesVal,
+                ["FileVal"] = r.FileVal,
+                ["TextHash"] = r.TextHash,
+                ["BytesHash"] = r.BytesHash,
+                ["TextFp"] = r.TextFp,
+                ["BytesFp"] = r.BytesFp,
+                ["OptInt"] = r.OptInt,
+                ["OptLong"] = r.OptLong,
+                ["OptBool"] = r.OptBool,
+                ["OptCategory"] = r.OptCategory,
+                ["OptTimestamp"] = r.OptTimestamp,
+                ["OptDate"] = r.OptDate,
+                ["OptToken"] = r.OptToken,
+                ["OptText"] = r.OptText,
+                ["OptBytes"] = r.OptBytes,
+                ["OptFile"] = r.OptFile,
+                ["OptTextHash"] = r.OptTextHash,
+                ["OptBytesHash"] = r.OptBytesHash,
+                ["OptTextFp"] = r.OptTextFp,
+                ["OptBytesFp"] = r.OptBytesFp,
+            };
         }
     }
 
@@ -1831,7 +1867,7 @@ public sealed class DifferentialTests
             return bytes;
         }
 
-        private static void AssertCanonicalSetEqual(
+        internal static void AssertCanonicalSetEqual(
             List<string> expected,
             List<string> actual,
             string label)
@@ -1846,7 +1882,7 @@ public sealed class DifferentialTests
             }
         }
 
-        private static string FormatRow(IReadOnlyDictionary<string, object?> row)
+        internal static string FormatRow(IReadOnlyDictionary<string, object?> row)
         {
             var sb = new StringBuilder();
             foreach (var name in row.Keys.OrderBy(static k => k, StringComparer.Ordinal))

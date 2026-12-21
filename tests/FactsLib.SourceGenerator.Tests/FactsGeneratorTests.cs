@@ -693,4 +693,427 @@ public sealed class FactsGeneratorTests
         Assert.Contains(expectedSubstring: "return new global::Sample.CaseSensitiveCtor(global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveCtor, int>(s, 0), global::FactsLib.Generated.Parts.GetValueAt<global::Sample.CaseSensitiveCtor, int>(s, 1));", actualString: generated);
         Assert.Contains(expectedSubstring: "NewKey(int id, int id_1)", actualString: generated);
     }
+
+    [Fact]
+    public void KeywordNamespace_EscapesNamespaceAndCompilesCleanly()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace MyApp.@event;
+
+            [FactKind]
+            public sealed record EventFact([FactKey] int Id, string Name);
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        Assert.Contains(
+            expectedSubstring: "namespace MyApp.@event",
+            actualString: run.GeneratedSource,
+            comparisonType: StringComparison.Ordinal);
+        Assert.Contains(
+            expectedSubstring: "global::MyApp.@event.EventFact",
+            actualString: run.GeneratedSource,
+            comparisonType: StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MultiAssemblyExtensionClasses_UseDistinctDeterministicNamesAndCompileTogether()
+    {
+        const string sourceA = """
+            using FactsLib;
+
+            namespace Shared.Facts;
+
+            [FactKind]
+            public sealed record FactA([FactKey] int Id, string Label);
+            """;
+
+        const string sourceB = """
+            using FactsLib;
+
+            namespace Shared.Facts;
+
+            [FactKind]
+            public sealed record FactB([FactKey] int Id, string Label);
+            """;
+
+        const string sourceC = """
+            using FactsLib;
+            using Shared.Facts;
+
+            public static class Consumer
+            {
+                public static void Use(Accessor<FactA> a, Accessor<FactB> b)
+                {
+                    FactKey<FactA, int> ka = FactA.NewKey(1);
+                    FactKey<FactB, int> kb = FactB.NewKey(2);
+                    Accessor<string> la = a.Label;
+                    Accessor<string> lb = b.Label;
+                    _ = (ka, kb, la, lb);
+                }
+            }
+            """;
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        CompiledAssembly assemblyA1 = CompileWithGenerator("FactsLibMultiAsmA", sourceA);
+        CompiledAssembly assemblyA2 = CompileWithGenerator("FactsLibMultiAsmA", sourceA);
+        CompiledAssembly assemblyB = CompileWithGenerator("FactsLibMultiAsmB", sourceB);
+
+        string classNameA = ExtractExtensionClassName(assemblyA1.Generated);
+        string classNameA2 = ExtractExtensionClassName(assemblyA2.Generated);
+        string classNameB = ExtractExtensionClassName(assemblyB.Generated);
+
+        Assert.Equal(expected: classNameA, actual: classNameA2);
+        Assert.NotEqual(expected: classNameA, actual: classNameB);
+        Assert.DoesNotContain(expectedSubstring: "FactsLibGeneratedExtensions_0", actualString: assemblyA1.Generated, comparisonType: StringComparison.Ordinal);
+        Assert.DoesNotContain(expectedSubstring: "FactsLibGeneratedExtensions_0", actualString: assemblyB.Generated, comparisonType: StringComparison.Ordinal);
+
+        using var streamA = new MemoryStream();
+        using var streamB = new MemoryStream();
+        var emitA = assemblyA1.Output.Emit(streamA, cancellationToken: ct);
+        var emitB = assemblyB.Output.Emit(streamB, cancellationToken: ct);
+        string emitAErrors = string.Join("\n", CompilationHelper.GetErrors(emitA.Diagnostics));
+        string emitBErrors = string.Join("\n", CompilationHelper.GetErrors(emitB.Diagnostics));
+        Assert.True(emitA.Success, emitAErrors);
+        Assert.True(emitB.Success, emitBErrors);
+
+        CSharpCompilation consumerBase = CompilationHelper.CreateCompilation(sourceC);
+        MetadataReference refA = MetadataReference.CreateFromImage(streamA.ToArray());
+        MetadataReference refB = MetadataReference.CreateFromImage(streamB.ToArray());
+        CSharpCompilation consumer = consumerBase.AddReferences(refA, refB);
+        ImmutableArray<Diagnostic> consumerErrors = CompilationHelper.GetErrors(consumer.GetDiagnostics(ct));
+        string consumerErrorText = string.Join("\n", consumerErrors);
+        Assert.True(
+            consumerErrors.IsEmpty,
+            $"Expected zero compilation errors in consumer assembly but got:\n{consumerErrorText}");
+    }
+
+    [Fact]
+    public void RequiredMembers_WithAndWithoutSetsRequiredMembers_CompileCleanly()
+    {
+        const string source = """
+            using System.Diagnostics.CodeAnalysis;
+            using FactsLib;
+
+            namespace Sample;
+
+            [FactKind]
+            public sealed class RequiredCtorWithoutAttr
+            {
+                [FactKey]
+                public required int Id { get; init; }
+                public required string Name { get; init; }
+
+                public RequiredCtorWithoutAttr(int id)
+                {
+                    Id = id;
+                }
+            }
+
+            [FactKind]
+            public sealed class RequiredCtorWithAttr
+            {
+                [FactKey]
+                public required int Id { get; init; }
+                public required string Name { get; init; }
+
+                [SetsRequiredMembers]
+                public RequiredCtorWithAttr(int id, string name)
+                {
+                    Id = id;
+                    Name = name;
+                }
+            }
+
+            [FactKind]
+            public sealed class RequiredDefaultWithAttrAndUnreadable
+            {
+                [FactKey]
+                public int Id { get; init; }
+                public required string Secret { private get; init; }
+
+                [SetsRequiredMembers]
+                public RequiredDefaultWithAttrAndUnreadable()
+                {
+                    Secret = "ok";
+                }
+            }
+
+            [FactKind]
+            public sealed record RecordWithRequiredOverride([FactKey] int Id, string Name)
+            {
+                public required string Name { get; init; } = Name;
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
+        Assert.Contains(
+            expectedSubstring: "Id = global::FactsLib.Generated.Parts.GetValueAt<global::Sample.RequiredCtorWithoutAttr, int>(s, 0),",
+            actualString: generated,
+            comparisonType: StringComparison.Ordinal);
+        Assert.Contains(
+            expectedSubstring: "Name = global::FactsLib.Generated.Parts.GetAccessorAt<global::Sample.RequiredCtorWithoutAttr, string>(s, 1).GetValue(),",
+            actualString: generated,
+            comparisonType: StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            expectedSubstring: "Id = global::FactsLib.Generated.Parts.GetValueAt<global::Sample.RequiredCtorWithAttr, int>(s, 0),",
+            actualString: generated,
+            comparisonType: StringComparison.Ordinal);
+        Assert.Contains(
+            expectedSubstring: "Name = global::FactsLib.Generated.Parts.GetAccessorAt<global::Sample.RecordWithRequiredOverride, string>(s, 1).GetValue(),",
+            actualString: generated,
+            comparisonType: StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MultiLevelOptionalPaths_CompileCleanly()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            public sealed class InnerClass
+            {
+                public required string Code { get; init; }
+                public int Count { get; init; }
+            }
+
+            public sealed class MidClass
+            {
+                public required InnerClass Inner { get; init; }
+            }
+
+            public readonly record struct InnerStruct(string Code, int Count);
+
+            public readonly record struct MidStruct(InnerStruct Inner);
+
+            public sealed class ClassWithOptionalStruct
+            {
+                public InnerStruct? Inner { get; init; }
+            }
+
+            public sealed class ClassWithDeepStruct
+            {
+                public required MidStruct Deep { get; init; }
+            }
+
+            public readonly record struct StructWithOptionalClass(ClassWithDeepStruct? Inner);
+
+            [FactKind]
+            public sealed class MultiLevelOptionalFact
+            {
+                [FactKey]
+                public int Id { get; init; }
+                public MidClass? OptClass { get; init; }
+                public MidStruct? OptStruct { get; init; }
+                public required ClassWithOptionalStruct ReqClassOptStruct { get; init; }
+                public StructWithOptionalClass? OptStructOptClass { get; init; }
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
+        Assert.Contains(expectedSubstring: "v.OptClass?.Inner.Code", actualString: generated, comparisonType: StringComparison.Ordinal);
+        Assert.Contains(expectedSubstring: "v.OptStruct?.Inner.Code", actualString: generated, comparisonType: StringComparison.Ordinal);
+        Assert.Contains(expectedSubstring: "v.ReqClassOptStruct.Inner?.Code", actualString: generated, comparisonType: StringComparison.Ordinal);
+        Assert.Contains(expectedSubstring: "v.OptStructOptClass?.Inner?.Deep.Inner.Code", actualString: generated, comparisonType: StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OverrideAndPrimaryCtorFactKeys_RecognizeKeysAndCompileCleanly()
+    {
+        const string source = """
+            using FactsLib;
+
+            namespace Sample;
+
+            public class BaseNoKey
+            {
+                public virtual int Id { get; init; }
+                public string Name { get; init; } = "";
+            }
+
+            [FactKind]
+            public sealed class DerivedOverrideKey : BaseNoKey
+            {
+                [FactKey]
+                public override int Id { get; init; }
+            }
+
+            public class BaseWithKey
+            {
+                [FactKey]
+                public virtual int Id { get; set; }
+                public string Name { get; init; } = "";
+            }
+
+            [FactKind]
+            public sealed class DerivedInheritsKey : BaseWithKey
+            {
+                public override int Id { get; set; }
+            }
+
+            [FactKind]
+            public sealed record RecordPrimaryKeyWithExtraCtor([FactKey] int Id, string Name)
+            {
+                public int Extra { get; init; }
+
+                public RecordPrimaryKeyWithExtraCtor(int id, string name, int extra)
+                    : this(id, name)
+                {
+                    Extra = extra;
+                }
+            }
+
+            [FactKind]
+            public sealed class ClassPrimaryKeyWithExtraCtor([FactKey] int id, string name)
+            {
+                public int Id { get; } = id;
+                public string Name { get; } = name;
+                public int Extra { get; }
+
+                public ClassPrimaryKeyWithExtraCtor(int id, string name, int extra)
+                    : this(id, name)
+                {
+                    Extra = extra;
+                }
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.NotNull(run.GeneratedSource);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(
+            run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
+        Assert.True(
+            errors.IsEmpty,
+            $"Expected zero compilation errors but got:\n{string.Join("\n", errors)}\n\nGenerated:\n{run.GeneratedSource}");
+
+        string generated = run.GeneratedSource.Replace("\r\n", "\n");
+        Assert.Contains(expectedSubstring: "FactShape<global::Sample.DerivedOverrideKey>", actualString: generated, comparisonType: StringComparison.Ordinal);
+        Assert.Contains(expectedSubstring: "FactShape<global::Sample.DerivedInheritsKey>", actualString: generated, comparisonType: StringComparison.Ordinal);
+        Assert.Contains(expectedSubstring: "FactShape<global::Sample.RecordPrimaryKeyWithExtraCtor>", actualString: generated, comparisonType: StringComparison.Ordinal);
+        Assert.Contains(expectedSubstring: "FactShape<global::Sample.ClassPrimaryKeyWithExtraCtor>", actualString: generated, comparisonType: StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InaccessibleAndRefLikePartitionKeys_EmitNoShape()
+    {
+        const string source = """
+            using FactsLib;
+
+            file enum FileEnum
+            {
+                A = 1,
+            }
+
+            file readonly record struct FileKey(int Value);
+
+            public readonly record struct Wrapper<T>(T Value);
+
+            public ref struct RefKey
+            {
+                public int Value { get; init; }
+            }
+
+            public sealed class Holder
+            {
+                private enum PrivateEnum
+                {
+                    A = 1,
+                }
+
+                private readonly record struct PrivateItem(int Value);
+
+                private sealed class PrivateContainer
+                {
+                    public enum NestedEnum
+                    {
+                        A = 1,
+                    }
+                }
+
+                public static void Use(FactsBuilder facts)
+                {
+                    facts.PartitionKey<PrivateEnum>();
+                    facts.PartitionKey<FileEnum>();
+                    facts.PartitionKey<PrivateContainer.NestedEnum>();
+                    facts.PartitionKey<FileKey>();
+                    facts.PartitionKey<Wrapper<PrivateItem>>();
+                    facts.PartitionKey<RefKey>();
+                }
+            }
+            """;
+
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        Assert.Null(run.GeneratedSource);
+    }
+
+    private readonly record struct CompiledAssembly(CSharpCompilation Output, string Generated);
+
+    private static CompiledAssembly CompileWithGenerator(string assemblyName, string source)
+    {
+        CSharpCompilation template = CompilationHelper.CreateCompilation(source);
+        CSharpCompilation input = CSharpCompilation.Create(
+            assemblyName: assemblyName,
+            syntaxTrees: template.SyntaxTrees,
+            references: template.References,
+            options: template.Options);
+        var generator = new FactsGenerator();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [generator.AsSourceGenerator()],
+            parseOptions: CompilationHelper.ParseOptions);
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation: input,
+            outputCompilation: out Compilation output,
+            diagnostics: out ImmutableArray<Diagnostic> diagnostics);
+        Assert.Empty(diagnostics);
+        SyntaxTree tree = Assert.Single(driver.GetRunResult().GeneratedTrees);
+        string text = tree
+            .GetText()
+            .ToString();
+        return new CompiledAssembly((CSharpCompilation) output, text);
+    }
+
+    private static string ExtractExtensionClassName(string generated)
+    {
+        const string marker = "public static class ";
+        int start = generated.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Expected extension class declaration in:\n{generated}");
+        int nameStart = start + marker.Length;
+        int nameEnd = generated.IndexOfAny(['\r', '\n', ' '], nameStart);
+        return generated.Substring(startIndex: nameStart, length: nameEnd - nameStart);
+    }
 }
