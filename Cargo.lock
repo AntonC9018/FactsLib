@@ -66,6 +66,8 @@ name = "facts-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "facts-sqlite",
+ "facts-test-support",
 ]
 
 [[package]]
@@ -75,6 +77,7 @@ dependencies = [
  "facts-core",
  "facts-sqlite",
  "facts-sqlite-init",
+ "facts-test-support",
  "rusqlite",
 ]
 
@@ -83,7 +86,7 @@ name = "facts-sqlite"
 version = "0.1.0"
 dependencies = [
  "facts-core",
- "facts-sqlite-init",
+ "facts-test-support",
  "rusqlite",
 ]
 
@@ -93,6 +96,14 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "rusqlite",
+]
+
+[[package]]
+name = "facts-test-support"
+version = "0.1.0"
+dependencies = [
+ "facts-core",
+ "facts-sqlite-init",
 ]
 
 [[package]]

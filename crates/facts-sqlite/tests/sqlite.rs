@@ -1,93 +1,19 @@
 //! End-to-end integration tests for `SqliteDatabase` with `Engine`.
 
 use std::error::Error;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use facts_core::{
-    ChangeCounts, ChangeSet, DatabaseError, Engine, EngineError, FactBatch, FileMeta, Filter,
-    Fingerprint, Hash, Keep, KindId, PartitionMode, Property, PropertyId, PropertyRole,
-    PropertyType, RowKind, Schema, Timestamp, Value,
+    ChangeCounts, ChangeSet, DatabaseError, Engine, EngineError, FactBatch, Filter, Fingerprint,
+    Hash, Keep, KindId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema,
+    Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, SqliteDatabase};
+use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
 use rusqlite::Connection;
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-static INIT_SQLITE: Once = Once::new();
-static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
-
-fn init_sqlite() -> TestResult {
-    let mut err: Option<String> = None;
-    INIT_SQLITE.call_once(|| {
-        if let Err(e) = facts_sqlite_init::use_bundled() {
-            err = Some(format!("{e:?}"));
-        }
-    });
-    match err {
-        Some(message) => Err(message.into()),
-        None => Ok(()),
-    }
-}
-
-struct TempDbFile {
-    path: PathBuf,
-}
-
-impl TempDbFile {
-    fn new(label: &str) -> Self {
-        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("factslib_sqlite_test_{label}_{pid}_{id}.db"));
-        let file = Self { path };
-        file.cleanup();
-        file
-    }
-
-    fn path_str(&self) -> Result<&str, Box<dyn Error>> {
-        self.path
-            .to_str()
-            .ok_or_else(|| "temp path is not valid UTF-8".into())
-    }
-
-    fn cleanup(&self) {
-        for suffix in ["", "-wal", "-shm"] {
-            let mut full = self.path.as_os_str().to_os_string();
-            full.push(suffix);
-            if std::fs::remove_file(full).is_err() {
-                // Best-effort cleanup for temp files that may not exist.
-            }
-        }
-    }
-}
-
-impl Drop for TempDbFile {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
-
-fn prop(name: &str, property_type: PropertyType, keep: Keep, role: PropertyRole) -> Property {
-    Property {
-        name: name.to_owned(),
-        property_type,
-        keep,
-        role,
-    }
-}
-
-fn fp(value: Value<'_>) -> Result<Fingerprint, Box<dyn Error>> {
-    Fingerprint::of(value).ok_or_else(|| "expected fingerprint".into())
-}
-
-fn file_meta(size: i64, modified_at: i64, content: &[u8]) -> FileMeta {
-    FileMeta {
-        size,
-        modified_at: Timestamp(modified_at),
-        hash: Hash::of_bytes(content),
-    }
-}
 
 struct RichSchema {
     schema: Arc<Schema>,
@@ -1108,7 +1034,10 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
 
     // Garbage non-SQLite file maps to Damaged.
     let temp = TempDbFile::new("garbage_file");
-    std::fs::write(&temp.path, b"this is definitely not a sqlite database")?;
+    std::fs::write(
+        temp.path_str()?,
+        b"this is definitely not a sqlite database",
+    )?;
     let err = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500);
     assert!(matches!(err, Err(DatabaseError::Damaged { .. })));
 
@@ -1178,146 +1107,5 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    Ok(())
-}
-
-struct ReorderedSchema {
-    schema: Arc<Schema>,
-    p_env: PropertyId,
-    p_year: PropertyId,
-    k_doc: KindId,
-    d_k1: PropertyId,
-    d_k2: PropertyId,
-    d_val: PropertyId,
-    k_note: KindId,
-    n_id: PropertyId,
-}
-
-fn build_sqlite_reorder_pair() -> Result<(ReorderedSchema, ReorderedSchema), Box<dyn Error>> {
-    Ok((
-        build_one_reorder_schema(false)?,
-        build_one_reorder_schema(true)?,
-    ))
-}
-
-fn build_one_reorder_schema(reordered: bool) -> Result<ReorderedSchema, Box<dyn Error>> {
-    use PropertyRole::{Key, Required};
-    use PropertyType::{Integer, Text};
-
-    let mut schema = Schema::default();
-    let folders = if reordered {
-        ["beta", "alpha"]
-    } else {
-        ["alpha", "beta"]
-    };
-    for name in folders {
-        schema.add_input_folder(name)?;
-    }
-    let (p_env, p_year) = if reordered {
-        let y = schema.add_partition_property(prop("year", Integer, Keep::Value, Key))?;
-        let e = schema.add_partition_property(prop("env", Text, Keep::Value, Key))?;
-        (e, y)
-    } else {
-        let e = schema.add_partition_property(prop("env", Text, Keep::Value, Key))?;
-        let y = schema.add_partition_property(prop("year", Integer, Keep::Value, Key))?;
-        (e, y)
-    };
-    let (k_note, n_id, k_doc, d_k1, d_k2, d_val) = if reordered {
-        let k_doc = schema.add_kind("doc")?;
-        let d_val = add_prop(&mut schema, k_doc, "val", Text, Keep::Value, Required)?;
-        let d_k2 = add_prop(&mut schema, k_doc, "k2", Integer, Keep::Value, Key)?;
-        let d_k1 = add_prop(&mut schema, k_doc, "k1", Text, Keep::Value, Key)?;
-        let k_note = schema.add_kind("note")?;
-        let n_id = add_prop(&mut schema, k_note, "id", Integer, Keep::Value, Key)?;
-        (k_note, n_id, k_doc, d_k1, d_k2, d_val)
-    } else {
-        let k_note = schema.add_kind("note")?;
-        let n_id = add_prop(&mut schema, k_note, "id", Integer, Keep::Value, Key)?;
-        let k_doc = schema.add_kind("doc")?;
-        let d_k1 = add_prop(&mut schema, k_doc, "k1", Text, Keep::Value, Key)?;
-        let d_val = add_prop(&mut schema, k_doc, "val", Text, Keep::Value, Required)?;
-        let d_k2 = add_prop(&mut schema, k_doc, "k2", Integer, Keep::Value, Key)?;
-        (k_note, n_id, k_doc, d_k1, d_k2, d_val)
-    };
-    Ok(ReorderedSchema {
-        schema: Arc::new(schema),
-        p_env,
-        p_year,
-        k_doc,
-        d_k1,
-        d_k2,
-        d_val,
-        k_note,
-        n_id,
-    })
-}
-
-#[test]
-fn reopen_sqlite_with_reordered_schema_needs_no_migration() -> TestResult {
-    init_sqlite()?;
-    let temp = TempDbFile::new("reordered_e2e");
-    let cancel = AtomicBool::new(false);
-    let (original, reordered) = build_sqlite_reorder_pair()?;
-
-    {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
-        let mut engine = Engine::open(db, original.schema.clone())?;
-        engine.migrate()?;
-        let mut pk = FactBatch::new(&original.schema);
-        pk.add(RowKind::PartitionKey)?;
-        pk.set(original.p_env, Value::Text("prod"))?;
-        pk.set(original.p_year, Value::Integer(2026))?;
-        let part = engine.open_partition(&pk, PartitionMode::Create)?;
-        let mut batch = FactBatch::new(&original.schema);
-        batch.add(RowKind::Kind(original.k_doc))?;
-        batch.set(original.d_k1, Value::Text("a"))?;
-        batch.set(original.d_val, Value::Text("first"))?;
-        batch.set(original.d_k2, Value::Integer(1))?;
-        batch.add(RowKind::Kind(original.k_note))?;
-        batch.set(original.n_id, Value::Integer(99))?;
-        let mut cs = ChangeSet::new(&original.schema);
-        cs.record(&batch, "seed")?;
-        engine.save(part, &cs, Timestamp(1), &cancel)?;
-    }
-
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
-    let mut engine = Engine::open(db, reordered.schema.clone())?;
-    assert!(!engine.needs_migration());
-    let mut rpk = FactBatch::new(&reordered.schema);
-    rpk.add(RowKind::PartitionKey)?;
-    rpk.set(reordered.p_year, Value::Integer(2026))?;
-    rpk.set(reordered.p_env, Value::Text("prod"))?;
-    let part = engine.open_partition(&rpk, PartitionMode::Open)?;
-
-    let filter = Filter::Equals(reordered.d_val, Some(fp(Value::Text("first"))?));
-    let page = engine.current_page(part, reordered.k_doc, Some(&filter), None, 10, &cancel)?;
-    assert_eq!(page.facts.len(), 1);
-    assert_eq!(page.facts.get(0, reordered.d_k1), Some(Value::Text("a")));
-    assert_eq!(page.facts.get(0, reordered.d_k2), Some(Value::Integer(1)));
-    assert_eq!(
-        page.facts.get(0, reordered.d_val),
-        Some(Value::Text("first"))
-    );
-
-    let notes = engine.current_page(part, reordered.k_note, None, None, 10, &cancel)?;
-    assert_eq!(notes.facts.len(), 1);
-    assert_eq!(notes.facts.get(0, reordered.n_id), Some(Value::Integer(99)));
-
-    // Update and rescan via reordered schema.
-    let mut upd = FactBatch::new(&reordered.schema);
-    upd.add(RowKind::Kind(reordered.k_doc))?;
-    upd.set(reordered.d_k1, Value::Text("a"))?;
-    upd.set(reordered.d_k2, Value::Integer(1))?;
-    upd.set(reordered.d_val, Value::Text("second"))?;
-    let mut cs = ChangeSet::new(&reordered.schema);
-    cs.rescan(reordered.k_doc, &upd, "rescan")?;
-    assert_eq!(engine.save(part, &cs, Timestamp(2), &cancel)?.changed, 1);
-
-    let after = engine.current_page(part, reordered.k_doc, None, None, 10, &cancel)?;
-    assert_eq!(after.facts.len(), 1);
-    assert_eq!(
-        after.facts.get(0, reordered.d_val),
-        Some(Value::Text("second"))
-    );
     Ok(())
 }

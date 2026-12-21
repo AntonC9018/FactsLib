@@ -1,38 +1,18 @@
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use facts_core::{
     BatchRow, ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch,
-    FactId, FileMeta, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId, NewVersion, Page,
-    PartitionId, PartitionMode, Property, PropertyId, PropertyRole, PropertyType, RowKind, Schema,
-    StoredContent, StoredFact, StoredValue, Timestamp, Value, VersionContent, VersionId,
+    FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId, NewVersion, Page,
+    PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema,
+    StoredFact, Timestamp, Value, VersionContent, VersionId,
 };
+use facts_sqlite::{OpenMode, SqliteDatabase};
+use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
 
 type Trace = Arc<Mutex<DbTrace>>;
 type TestResult = Result<(), Box<dyn Error>>;
-
-fn prop(name: &str, property_type: PropertyType, keep: Keep, role: PropertyRole) -> Property {
-    Property {
-        name: name.to_owned(),
-        property_type,
-        keep,
-        role,
-    }
-}
-
-fn fp(value: Value<'_>) -> Result<Fingerprint, Box<dyn Error>> {
-    Fingerprint::of(value).ok_or_else(|| "expected fingerprint".into())
-}
-
-fn file_meta(size: i64, modified_at: i64, content: &[u8]) -> FileMeta {
-    FileMeta {
-        size,
-        modified_at: Timestamp(modified_at),
-        hash: Hash::of_bytes(content),
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RecordedVersion {
@@ -43,18 +23,16 @@ struct RecordedVersion {
     retracted: bool,
 }
 
+/// What the engine asked the database to do.
 #[derive(Debug, Default, Clone)]
 struct DbTrace {
-    begins: usize,
-    commits: usize,
     roll_backs: usize,
     take_id_calls: usize,
-    versions: Vec<(PartitionId, KindId, RecordedVersion)>,
+    versions: Vec<RecordedVersion>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fault {
-    #[default]
     None,
     CreateTables,
     InsertVersions,
@@ -64,258 +42,82 @@ enum Fault {
     CurrentPageCancelled,
 }
 
-#[derive(Debug, Default)]
-struct MockDb {
-    schema: Option<Schema>,
-    next_id: i64,
-    in_tx: bool,
+/// A real database that notes what the engine does, and can fail or answer wrongly.
+struct TestDb {
+    database: SqliteDatabase,
     fault: Fault,
     trace: Trace,
-    partitions: Vec<(PartitionId, Vec<Fingerprint>)>,
-    facts: HashMap<(PartitionId, KindId, Vec<Fingerprint>), StoredFact>,
-    saved_next_id: i64,
-    saved_schema: Option<Schema>,
-    saved_partitions: Vec<(PartitionId, Vec<Fingerprint>)>,
-    saved_facts: HashMap<(PartitionId, KindId, Vec<Fingerprint>), StoredFact>,
-    saved_versions_len: usize,
+    /// Deletes the file after the database was closed.
+    _file: Arc<TempDbFile>,
 }
 
-impl MockDb {
-    fn new() -> (Self, Trace) {
-        let trace = Arc::new(Mutex::new(DbTrace::default()));
+impl TestDb {
+    fn open(file: &Arc<TempDbFile>, fault: Fault) -> Result<(Self, Trace), Box<dyn Error>> {
+        init_sqlite()?;
+        let trace = Trace::default();
         let db = Self {
-            next_id: 1,
+            database: SqliteDatabase::open(file.path_str()?, "", OpenMode::OpenOrCreate, 500)?,
+            fault,
             trace: Arc::clone(&trace),
-            ..Self::default()
+            _file: Arc::clone(file),
         };
-        (db, trace)
+        Ok((db, trace))
     }
 
-    fn with_fault(fault: Fault) -> (Self, Trace) {
-        let (mut db, trace) = Self::new();
-        db.fault = fault;
-        (db, trace)
+    fn create(fault: Fault) -> Result<(Self, Trace), Box<dyn Error>> {
+        Self::open(&Arc::new(TempDbFile::new("core")), fault)
     }
 
-    fn with_trace<R>(&self, f: impl FnOnce(&mut DbTrace) -> R) -> Result<R, DatabaseError> {
-        let mut guard = self.trace.lock().map_err(|err| DatabaseError::Damaged {
-            what: format!("trace lock poisoned: {err}"),
-        })?;
-        Ok(f(&mut guard))
-    }
-
-    fn key_for_row(
-        schema: &Schema,
-        kind: KindId,
-        row: BatchRow<'_>,
-    ) -> Result<Vec<Fingerprint>, DatabaseError> {
-        let kind_index = usize::try_from(kind.0)
-            .ok()
-            .ok_or_else(|| DatabaseError::Damaged {
-                what: "invalid kind id".to_owned(),
-            })?;
-        let Some(kind_schema) = schema.kinds().get(kind_index) else {
-            return Err(DatabaseError::Damaged {
-                what: "unknown kind".to_owned(),
-            });
-        };
-        let mut out = Vec::new();
-        for (index, property) in kind_schema.properties.iter().enumerate() {
-            if property.role != PropertyRole::Key {
-                continue;
-            }
-            let prop_id = u32::try_from(index).map(PropertyId).ok().ok_or_else(|| {
-                DatabaseError::Damaged {
-                    what: "property index overflow".to_owned(),
-                }
-            })?;
-            let Some(value) = row.batch.get(row.row, prop_id) else {
-                return Err(DatabaseError::Damaged {
-                    what: "missing key slot".to_owned(),
-                });
-            };
-            let Some(fingerprint) = Fingerprint::of(value) else {
-                return Err(DatabaseError::Damaged {
-                    what: "missing key value".to_owned(),
-                });
-            };
-            out.push(fingerprint);
-        }
-        Ok(out)
-    }
-
-    fn partition_key_for_batch(
-        schema: &Schema,
-        key: &FactBatch,
-    ) -> Result<Vec<Fingerprint>, DatabaseError> {
-        let mut out = Vec::new();
-        for index in 0..schema.partition_properties().len() {
-            let prop_id = u32::try_from(index).map(PropertyId).ok().ok_or_else(|| {
-                DatabaseError::Damaged {
-                    what: "property index overflow".to_owned(),
-                }
-            })?;
-            let Some(value) = key.get(0, prop_id) else {
-                return Err(DatabaseError::Damaged {
-                    what: "missing partition key slot".to_owned(),
-                });
-            };
-            let Some(fingerprint) = Fingerprint::of(value) else {
-                return Err(DatabaseError::Damaged {
-                    what: "missing partition key value".to_owned(),
-                });
-            };
-            out.push(fingerprint);
-        }
-        Ok(out)
-    }
-
-    fn clone_stored_fact(fact: &StoredFact) -> StoredFact {
-        StoredFact {
-            fact: fact.fact,
-            key: fact.key.clone(),
-            content: fact.content.clone(),
-        }
-    }
-
-    fn snapshot(&mut self) -> Result<(), DatabaseError> {
-        self.saved_next_id = self.next_id;
-        self.saved_schema.clone_from(&self.schema);
-        self.saved_partitions.clone_from(&self.partitions);
-        self.saved_facts = self
-            .facts
-            .iter()
-            .map(|(k, v)| (k.clone(), Self::clone_stored_fact(v)))
-            .collect();
-        self.saved_versions_len = self.with_trace(|trace| trace.versions.len())?;
+    fn with_trace(&self, change: impl FnOnce(&mut DbTrace)) -> Result<(), DatabaseError> {
+        let mut trace = self
+            .trace
+            .lock()
+            .map_err(|err| DatabaseError::Internal(err.to_string()))?;
+        change(&mut trace);
         Ok(())
     }
-
-    fn restore(&mut self) -> Result<(), DatabaseError> {
-        self.next_id = self.saved_next_id;
-        self.schema.clone_from(&self.saved_schema);
-        self.partitions.clone_from(&self.saved_partitions);
-        self.facts = self
-            .saved_facts
-            .iter()
-            .map(|(k, v)| (k.clone(), Self::clone_stored_fact(v)))
-            .collect();
-        let saved_len = self.saved_versions_len;
-        self.with_trace(|trace| trace.versions.truncate(saved_len))
-    }
 }
 
-fn encode_stored_values(
-    prop_count: usize,
-    row: BatchRow<'_>,
-) -> Result<Vec<Option<StoredValue>>, DatabaseError> {
-    let mut stored_values = Vec::with_capacity(prop_count);
-    for index in 0..prop_count {
-        let prop_id =
-            u32::try_from(index)
-                .map(PropertyId)
-                .ok()
-                .ok_or_else(|| DatabaseError::Damaged {
-                    what: "property index overflow".to_owned(),
-                })?;
-        let value = row.batch.get(row.row, prop_id).unwrap_or(Value::Missing);
-        let stored = match value {
-            Value::Missing => None,
-            Value::File { folder, path, meta } => Some(StoredValue::File {
-                folder: folder.map(str::to_owned),
-                path: path.to_owned(),
-                hash: meta.hash,
-            }),
-            Value::Integer(_)
-            | Value::Timestamp(_)
-            | Value::Boolean(_)
-            | Value::Text(_)
-            | Value::Bytes(_)
-            | Value::Hash(_)
-            | Value::Fingerprint(_) => Fingerprint::of(value).map(StoredValue::Fingerprint),
-        };
-        stored_values.push(stored);
-    }
-    Ok(stored_values)
-}
-
-impl Database for MockDb {
+impl Database for TestDb {
     fn begin(&mut self) -> Result<(), DatabaseError> {
-        assert!(!self.in_tx, "nested transaction");
-        self.in_tx = true;
-        self.with_trace(|trace| {
-            trace.begins = trace.begins.saturating_add(1);
-        })?;
-        self.snapshot()
+        self.database.begin()
     }
 
     fn commit(&mut self) -> Result<(), DatabaseError> {
-        assert!(self.in_tx, "commit outside transaction");
-        self.in_tx = false;
-        self.with_trace(|trace| {
-            trace.commits = trace.commits.saturating_add(1);
-        })
+        self.database.commit()
     }
 
     fn roll_back(&mut self) -> Result<(), DatabaseError> {
-        assert!(self.in_tx, "roll_back outside transaction");
-        self.in_tx = false;
-        self.with_trace(|trace| {
-            trace.roll_backs = trace.roll_backs.saturating_add(1);
-        })?;
-        self.restore()
+        self.with_trace(|trace| trace.roll_backs = trace.roll_backs.saturating_add(1))?;
+        self.database.roll_back()
     }
 
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError> {
-        Ok(self.schema.clone())
+        self.database.read_schema()
     }
 
     fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError> {
+        self.database.create_tables(schema)?;
         if self.fault == Fault::CreateTables {
             return Err(DatabaseError::Failed {
                 code: 1,
                 message: "create_tables failed".to_owned(),
             });
         }
-        self.schema = Some(schema.clone());
         Ok(())
     }
 
     fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError> {
-        let Some(schema) = self.schema.as_ref() else {
-            return Ok(None);
-        };
-        let encoded = Self::partition_key_for_batch(schema, key)?;
-        Ok(self
-            .partitions
-            .iter()
-            .find(|(_, existing)| existing == &encoded)
-            .map(|(id, _)| *id))
+        self.database.find_partition(key)
     }
 
     fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError> {
-        let Some(schema) = self.schema.as_ref() else {
-            return Err(DatabaseError::Damaged {
-                what: "missing schema".to_owned(),
-            });
-        };
-        let encoded = Self::partition_key_for_batch(schema, key)?;
-        self.partitions.push((id, encoded));
-        Ok(())
+        self.database.insert_partition(id, key)
     }
 
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {
-        self.with_trace(|trace| {
-            trace.take_id_calls = trace.take_id_calls.saturating_add(1);
-        })?;
-        let first = self.next_id;
-        self.next_id =
-            self.next_id
-                .checked_add(i64::from(count))
-                .ok_or_else(|| DatabaseError::Damaged {
-                    what: "id overflow".to_owned(),
-                })?;
-        Ok(first)
+        self.with_trace(|trace| trace.take_id_calls = trace.take_id_calls.saturating_add(1))?;
+        self.database.take_ids(count)
     }
 
     fn facts_by_key(
@@ -324,27 +126,16 @@ impl Database for MockDb {
         kind: KindId,
         keys: &[BatchRow<'_>],
     ) -> Result<Vec<Option<StoredFact>>, DatabaseError> {
+        let mut facts = self.database.facts_by_key(partition, kind, keys)?;
         if self.fault == Fault::FactsByKeyLen {
-            return Ok(Vec::new());
+            facts.clear();
         }
-        let Some(schema) = self.schema.as_ref() else {
-            return Err(DatabaseError::Damaged {
-                what: "missing schema".to_owned(),
-            });
-        };
-        let mut out = Vec::with_capacity(keys.len());
-        for &row in keys {
-            let key = Self::key_for_row(schema, kind, row)?;
-            let found = self.facts.get(&(partition, kind, key)).map(|fact| {
-                let mut cloned = Self::clone_stored_fact(fact);
-                if self.fault == Fault::FactsByKeyMismatch {
-                    cloned.key = Vec::new();
-                }
-                cloned
-            });
-            out.push(found);
+        if self.fault == Fault::FactsByKeyMismatch {
+            for fact in facts.iter_mut().flatten() {
+                fact.key.clear();
+            }
         }
-        Ok(out)
+        Ok(facts)
     }
 
     fn facts_of_kind(
@@ -352,18 +143,11 @@ impl Database for MockDb {
         partition: PartitionId,
         kind: KindId,
     ) -> Result<Vec<StoredFact>, DatabaseError> {
-        let mut out: Vec<StoredFact> = self
-            .facts
-            .iter()
-            .filter(|((p, k, _), _)| *p == partition && *k == kind)
-            .map(|(_, fact)| Self::clone_stored_fact(fact))
-            .collect();
-        if self.fault == Fault::DuplicateFactsOfKind
-            && let Some(first) = out.first().map(Self::clone_stored_fact)
-        {
-            out.push(first);
+        let mut facts = self.database.facts_of_kind(partition, kind)?;
+        if self.fault == Fault::DuplicateFactsOfKind {
+            facts.extend(self.database.facts_of_kind(partition, kind)?);
         }
-        Ok(out)
+        Ok(facts)
     }
 
     fn insert_versions(
@@ -372,105 +156,41 @@ impl Database for MockDb {
         kind: KindId,
         versions: &[NewVersion<'_>],
     ) -> Result<(), DatabaseError> {
+        self.database.insert_versions(partition, kind, versions)?;
+        self.with_trace(|trace| {
+            trace
+                .versions
+                .extend(versions.iter().map(|version| RecordedVersion {
+                    version: version.version,
+                    fact: version.fact,
+                    note: version.note.to_owned(),
+                    recorded_at: version.recorded_at,
+                    retracted: matches!(version.content, VersionContent::Retraction),
+                }));
+        })?;
         if self.fault == Fault::InsertVersions {
             return Err(DatabaseError::Failed {
                 code: 5,
                 message: "write failed".to_owned(),
             });
         }
-        let Some(schema) = self.schema.clone() else {
-            return Err(DatabaseError::Damaged {
-                what: "missing schema".to_owned(),
-            });
-        };
-        let kind_index = usize::try_from(kind.0)
-            .ok()
-            .ok_or_else(|| DatabaseError::Damaged {
-                what: "invalid kind id".to_owned(),
-            })?;
-        let Some(kind_schema) = schema.kinds().get(kind_index) else {
-            return Err(DatabaseError::Damaged {
-                what: "unknown kind".to_owned(),
-            });
-        };
-        for version in versions {
-            match version.content {
-                VersionContent::Values(row) => {
-                    let key = Self::key_for_row(&schema, kind, row)?;
-                    let stored_values = encode_stored_values(kind_schema.properties.len(), row)?;
-                    self.with_trace(|trace| {
-                        trace.versions.push((
-                            partition,
-                            kind,
-                            RecordedVersion {
-                                version: version.version,
-                                fact: version.fact,
-                                note: version.note.to_owned(),
-                                recorded_at: version.recorded_at,
-                                retracted: false,
-                            },
-                        ));
-                    })?;
-                    self.facts.insert(
-                        (partition, kind, key.clone()),
-                        StoredFact {
-                            fact: version.fact,
-                            key,
-                            content: StoredContent::Present(stored_values),
-                        },
-                    );
-                }
-                VersionContent::Retraction => {
-                    let Some(existing) = self
-                        .facts
-                        .values_mut()
-                        .find(|fact| fact.fact == version.fact)
-                    else {
-                        return Err(DatabaseError::Damaged {
-                            what: "retract unknown fact".to_owned(),
-                        });
-                    };
-                    existing.content = StoredContent::Retracted;
-                    self.with_trace(|trace| {
-                        trace.versions.push((
-                            partition,
-                            kind,
-                            RecordedVersion {
-                                version: version.version,
-                                fact: version.fact,
-                                note: version.note.to_owned(),
-                                recorded_at: version.recorded_at,
-                                retracted: true,
-                            },
-                        ));
-                    })?;
-                }
-            }
-        }
         Ok(())
     }
 
     fn current_page(
         &mut self,
-        _partition: PartitionId,
-        _kind: KindId,
-        _filter: Option<&Filter>,
-        _after: Option<FactId>,
-        _max_rows: u32,
-        _cancelled: &AtomicBool,
+        partition: PartitionId,
+        kind: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
     ) -> Result<Page, DatabaseError> {
         if self.fault == Fault::CurrentPageCancelled {
             return Err(DatabaseError::Cancelled);
         }
-        let Some(schema) = self.schema.as_ref() else {
-            return Err(DatabaseError::Damaged {
-                what: "missing schema".to_owned(),
-            });
-        };
-        Ok(Page {
-            facts: FactBatch::new(&Arc::new(schema.clone())),
-            next_after: None,
-        })
+        self.database
+            .current_page(partition, kind, filter, after, max_rows, cancelled)
     }
 }
 
@@ -571,8 +291,8 @@ fn year_key(schema: &Arc<Schema>, year: i64) -> Result<FactBatch, Box<dyn Error>
 fn open_migrated_engine(
     schema: &Arc<Schema>,
     fault: Fault,
-) -> Result<(Engine<MockDb>, PartitionId, Trace), Box<dyn Error>> {
-    let (db, trace) = MockDb::with_fault(fault);
+) -> Result<(Engine<TestDb>, PartitionId, Trace), Box<dyn Error>> {
+    let (db, trace) = TestDb::create(fault)?;
     let mut engine = Engine::open(db, Arc::clone(schema))?;
     engine.migrate()?;
     let pid = engine.open_partition(&year_key(schema, 2026)?, PartitionMode::Create)?;
@@ -861,14 +581,14 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
 fn engine_open_migrate_and_partitions() -> TestResult {
     let mut keyless = Schema::default();
     let _ = keyless.add_kind("empty")?;
-    let (db, _) = MockDb::new();
+    let (db, _) = TestDb::create(Fault::None)?;
     assert!(matches!(
         Engine::open(db, Arc::new(keyless)),
         Err(EngineError::Declaration(_))
     ));
 
     let (schema, doc, _tag, _folder) = sample_schema()?;
-    let (db, trace) = MockDb::with_fault(Fault::CreateTables);
+    let (db, trace) = TestDb::create(Fault::CreateTables)?;
     let mut engine = Engine::open(db, schema.clone())?;
     assert!(engine.needs_migration());
     let key = year_key(&schema, 2026)?;
@@ -883,7 +603,8 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     assert_eq!(read_trace(&trace)?.roll_backs, 1);
     assert!(engine.needs_migration());
 
-    let (db, _) = MockDb::new();
+    let file = Arc::new(TempDbFile::new("partitions"));
+    let (db, _) = TestDb::open(&file, Fault::None)?;
     let mut engine = Engine::open(db, schema.clone())?;
     engine.migrate()?;
     assert!(!engine.needs_migration());
@@ -924,15 +645,15 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     let pid2 = engine.open_partition(&year_key(&schema, 2027)?, PartitionMode::OpenOrCreate)?;
     assert_ne!(pid, pid2);
 
-    let (mut db_diff, _) = MockDb::new();
-    db_diff.schema = Some(Schema::clone(&schema));
     let mut modified = Schema::clone(&schema);
     let extra = modified.add_kind("extra")?;
     let _ = modified.add_property(
         extra,
         prop("id", PropertyType::Integer, Keep::Value, PropertyRole::Key),
     )?;
-    let mut engine_diff = Engine::open(db_diff, Arc::new(modified))?;
+    drop(engine);
+    let (db, _) = TestDb::open(&file, Fault::None)?;
+    let mut engine_diff = Engine::open(db, Arc::new(modified))?;
     assert!(engine_diff.needs_migration());
     assert!(matches!(
         engine_diff.migrate(),
@@ -1169,8 +890,8 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
     c1.record(&seed, "seed")?;
     let _ = engine.save(pid, &c1, Timestamp(10), &cancelled)?;
     let trace_after_seed = read_trace(&trace)?;
-    let d1_v = trace_after_seed.versions.first().map(|(_, _, v)| v);
-    let d2_v = trace_after_seed.versions.get(1).map(|(_, _, v)| v);
+    let d1_v = trace_after_seed.versions.first();
+    let d2_v = trace_after_seed.versions.get(1);
     assert!(d1_v.is_some_and(|v| v.fact.0 == v.version.0));
     assert!(d2_v.is_some_and(|v| v.fact.0 == v.version.0));
     let d2_fact_id = d2_v.map(|v| v.fact);
@@ -1227,7 +948,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
         }
     );
     let last = read_trace(&trace)?;
-    let last_version = last.versions.last().map(|(_, _, v)| v);
+    let last_version = last.versions.last();
     assert_eq!(last_version.map(|v| v.fact), d2_fact_id);
     assert_eq!(last_version.map(|v| v.note.as_str()), Some("back"));
     assert_eq!(last_version.map(|v| v.recorded_at), Some(Timestamp(40)));
@@ -1320,9 +1041,9 @@ fn save_rolls_back_on_error_and_broken_invariants() -> TestResult {
         engine.save(pid, &changes, Timestamp(1), &cancelled),
         Err(EngineError::Database(DatabaseError::Failed { code: 5, .. }))
     ));
-    let t = read_trace(&trace)?;
-    assert_eq!(t.roll_backs, 1);
-    assert_eq!(t.versions, []);
+    assert_eq!(read_trace(&trace)?.roll_backs, 1);
+    let page = engine.current_page(pid, doc, None, None, 10, &cancelled)?;
+    assert_eq!(page.facts.len(), 0);
 
     let (mut engine, pid, trace) = open_migrated_engine(&schema, Fault::FactsByKeyLen)?;
     assert!(matches!(
@@ -1396,143 +1117,6 @@ fn error_display_messages_are_non_empty() -> TestResult {
         assert_ne!(err.to_string(), "");
     }
     Ok(())
-}
-
-struct SharedMockDb(Arc<Mutex<MockDb>>);
-
-impl SharedMockDb {
-    fn with_db<R>(
-        &self,
-        f: impl FnOnce(&mut MockDb) -> Result<R, DatabaseError>,
-    ) -> Result<R, DatabaseError> {
-        let mut guard = self.0.lock().map_err(|err| DatabaseError::Damaged {
-            what: format!("mock db lock poisoned: {err}"),
-        })?;
-        f(&mut guard)
-    }
-}
-
-impl Database for SharedMockDb {
-    fn begin(&mut self) -> Result<(), DatabaseError> {
-        self.with_db(MockDb::begin)
-    }
-
-    fn commit(&mut self) -> Result<(), DatabaseError> {
-        self.with_db(MockDb::commit)
-    }
-
-    fn roll_back(&mut self) -> Result<(), DatabaseError> {
-        self.with_db(MockDb::roll_back)
-    }
-
-    fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError> {
-        self.with_db(MockDb::read_schema)
-    }
-
-    fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError> {
-        self.with_db(|db| db.create_tables(schema))
-    }
-
-    fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, DatabaseError> {
-        self.with_db(|db| db.find_partition(key))
-    }
-
-    fn insert_partition(&mut self, id: PartitionId, key: &FactBatch) -> Result<(), DatabaseError> {
-        self.with_db(|db| db.insert_partition(id, key))
-    }
-
-    fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {
-        self.with_db(|db| db.take_ids(count))
-    }
-
-    fn facts_by_key(
-        &mut self,
-        partition: PartitionId,
-        kind: KindId,
-        keys: &[BatchRow<'_>],
-    ) -> Result<Vec<Option<StoredFact>>, DatabaseError> {
-        self.with_db(|db| db.facts_by_key(partition, kind, keys))
-    }
-
-    fn facts_of_kind(
-        &mut self,
-        partition: PartitionId,
-        kind: KindId,
-    ) -> Result<Vec<StoredFact>, DatabaseError> {
-        self.with_db(|db| db.facts_of_kind(partition, kind))
-    }
-
-    fn insert_versions(
-        &mut self,
-        partition: PartitionId,
-        kind: KindId,
-        versions: &[NewVersion<'_>],
-    ) -> Result<(), DatabaseError> {
-        self.with_db(|db| db.insert_versions(partition, kind, versions))
-    }
-
-    fn current_page(
-        &mut self,
-        partition: PartitionId,
-        kind: KindId,
-        filter: Option<&Filter>,
-        _after: Option<FactId>,
-        _max_rows: u32,
-        _cancelled: &AtomicBool,
-    ) -> Result<Page, DatabaseError> {
-        if let Some(Filter::Equals(prop_id, _)) = filter {
-            assert_eq!(*prop_id, PropertyId(1), "filter must use saved property id");
-        }
-        self.with_db(|db| {
-            let Some(schema) = db.schema.as_ref() else {
-                return Err(DatabaseError::Damaged {
-                    what: "missing schema".to_owned(),
-                });
-            };
-            let mut batch = FactBatch::new(&Arc::new(schema.clone()));
-            let kind_schema = schema.kinds().get(usize::try_from(kind.0).unwrap_or(0));
-            for ((p, k, _), fact) in &db.facts {
-                if *p != partition || *k != kind {
-                    continue;
-                }
-                if let StoredContent::Present(values) = &fact.content
-                    && let Some(ks) = kind_schema
-                {
-                    batch
-                        .add(RowKind::Kind(kind))
-                        .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-                    for (idx, (prop, val)) in ks.properties.iter().zip(values.iter()).enumerate() {
-                        if let Some(StoredValue::Fingerprint(fp_val)) = val {
-                            let pid = u32::try_from(idx).map_or(PropertyId(0), PropertyId);
-                            let decoded = match prop.property_type {
-                                PropertyType::Integer => {
-                                    let b: [u8; 8] = fp_val.as_bytes().try_into().unwrap_or([0; 8]);
-                                    Value::Integer(i64::from_le_bytes(b))
-                                }
-                                PropertyType::Text => {
-                                    let s = std::str::from_utf8(fp_val.as_bytes()).unwrap_or("");
-                                    Value::Text(s)
-                                }
-                                PropertyType::Timestamp
-                                | PropertyType::Boolean
-                                | PropertyType::Bytes
-                                | PropertyType::File => Value::Missing,
-                            };
-                            batch
-                                .set(pid, decoded)
-                                .map_err(|err| DatabaseError::Damaged {
-                                    what: err.to_string(),
-                                })?;
-                        }
-                    }
-                }
-            }
-            Ok(Page {
-                facts: batch,
-                next_after: None,
-            })
-        })
-    }
 }
 
 struct ReorderSchemaIds {
@@ -1672,10 +1256,11 @@ fn doc_batch(
 fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> TestResult {
     let (orig, reordered) = build_reorder_pair()?;
     let cancelled = AtomicBool::new(false);
-    let shared = Arc::new(Mutex::new(MockDb::new().0));
+    let file = Arc::new(TempDbFile::new("reordered"));
 
     let pid = {
-        let mut engine1 = Engine::open(SharedMockDb(Arc::clone(&shared)), orig.schema.clone())?;
+        let (db, _) = TestDb::open(&file, Fault::None)?;
+        let mut engine1 = Engine::open(db, orig.schema.clone())?;
         engine1.migrate()?;
         let mut pk1 = FactBatch::new(&orig.schema);
         pk1.add(RowKind::PartitionKey)?;
@@ -1691,7 +1276,8 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
         pid1
     };
 
-    let mut engine2 = Engine::open(SharedMockDb(Arc::clone(&shared)), reordered.schema.clone())?;
+    let (db, _) = TestDb::open(&file, Fault::None)?;
+    let mut engine2 = Engine::open(db, reordered.schema.clone())?;
     assert!(!engine2.needs_migration());
     let mut rpk = FactBatch::new(&reordered.schema);
     rpk.add(RowKind::PartitionKey)?;
@@ -1709,6 +1295,10 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
         page.facts.get(0, reordered.d_title),
         Some(Value::Text("v1"))
     );
+
+    let notes = engine2.current_page(pid2, reordered.k_note, None, None, 10, &cancelled)?;
+    assert_eq!(notes.facts.len(), 1);
+    assert_eq!(notes.facts.get(0, reordered.n_id), Some(Value::Integer(7)));
 
     let mut rcs_same = ChangeSet::new(&reordered.schema);
     rcs_same.record(&doc_batch(&reordered, "a", 10, Some("v1"))?, "same")?;
@@ -1728,11 +1318,24 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
         1
     );
 
+    let mut rcs_rescan = ChangeSet::new(&reordered.schema);
+    rcs_rescan.rescan(
+        reordered.k_doc,
+        &doc_batch(&reordered, "a", 10, Some("rescanned"))?,
+        "rescan",
+    )?;
+    assert_eq!(
+        engine2
+            .save(pid2, &rcs_rescan, Timestamp(4), &cancelled)?
+            .changed,
+        1
+    );
+
     let mut rcs_ret = ChangeSet::new(&reordered.schema);
     rcs_ret.retract(&doc_batch(&reordered, "a", 10, None)?, "drop")?;
     assert_eq!(
         engine2
-            .save(pid2, &rcs_ret, Timestamp(4), &cancelled)?
+            .save(pid2, &rcs_ret, Timestamp(5), &cancelled)?
             .retracted,
         1
     );
@@ -1745,7 +1348,7 @@ fn order_independent_schema_reopen_translates_reads_writes_and_filters() -> Test
     )?;
     assert_eq!(
         engine2
-            .save(pid2, &rcs_scan, Timestamp(5), &cancelled)?
+            .save(pid2, &rcs_scan, Timestamp(6), &cancelled)?
             .added,
         1
     );

@@ -2,12 +2,15 @@ namespace FactsLib.Tests;
 
 internal sealed class TempFolder : IDisposable
 {
+    /// <summary>Where tests put their files. On Linux this is in memory, so that they do not wait for the disk.</summary>
+    public static string TempRoot { get; } = Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath();
+
     public string Root { get; }
 
     public TempFolder()
     {
         string folderName = $"factslib-guide-{Guid.NewGuid():N}";
-        Root = Path.Combine(Path.GetTempPath(), folderName);
+        Root = Path.Combine(TempRoot, folderName);
         Directory.CreateDirectory(Root);
     }
 

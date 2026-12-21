@@ -509,7 +509,7 @@ public sealed class DifferentialTests
 
         // Lambda filter overloads on the same data via a dedicated typed engine.
         var folderName = $"factslib-lambda-diff-{Guid.NewGuid():N}";
-        var lambdaDir = Path.Combine(path1: Path.GetTempPath(), path2: folderName);
+        var lambdaDir = Path.Combine(path1: TempFolder.TempRoot, path2: folderName);
         Directory.CreateDirectory(lambdaDir);
         try
         {
@@ -1391,9 +1391,8 @@ public sealed class DifferentialTests
 
         internal static async Task<TestHarness> Create(CancellationToken ct)
         {
-            var tempPath = Path.GetTempPath();
             var runDirName = $"factslib-diff-{Guid.NewGuid():N}";
-            var root = Path.Combine(path1: tempPath, path2: runDirName);
+            var root = Path.Combine(path1: TempFolder.TempRoot, path2: runDirName);
             Directory.CreateDirectory(root);
             var harness = new TestHarness(root);
             await harness.OpenEngine(ct);

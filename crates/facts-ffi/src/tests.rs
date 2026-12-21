@@ -104,7 +104,8 @@ fn remove_dir_quietly(dir: &Path) {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("facts-ffi-test-{}-{name}", std::process::id()));
+    let dir = facts_test_support::temp_root()
+        .join(format!("facts-ffi-test-{}-{name}", std::process::id()));
     remove_dir_quietly(&dir);
     let created = fs::create_dir_all(&dir);
     assert!(created.is_ok(), "failed to create temp dir: {created:?}");

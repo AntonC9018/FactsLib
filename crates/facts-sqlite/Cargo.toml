@@ -13,4 +13,4 @@ facts-core.workspace = true
 rusqlite.workspace = true
 
 [dev-dependencies]
-facts-sqlite-init.workspace = true
+facts-test-support.workspace = true

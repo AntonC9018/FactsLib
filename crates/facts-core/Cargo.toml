@@ -8,5 +8,9 @@ publish.workspace = true
 [dependencies]
 blake3.workspace = true
 
+[dev-dependencies]
+facts-sqlite.workspace = true
+facts-test-support.workspace = true
+
 [lints]
 workspace = true

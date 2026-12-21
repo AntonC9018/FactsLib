@@ -63,4 +63,5 @@ blake3 = "1.8.9"
 facts-core = { path = "crates/facts-core" }
 facts-sqlite = { path = "crates/facts-sqlite" }
 facts-sqlite-init = { path = "crates/facts-sqlite-init" }
+facts-test-support = { path = "crates/facts-test-support" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["loadable_extension", "modern_sqlite"] }
