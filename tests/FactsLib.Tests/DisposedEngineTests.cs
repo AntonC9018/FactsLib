@@ -104,14 +104,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     public async Task UnusedPagesAreFreedWhileTheEngineIsOpen()
     {
         var page = await ReadPageAndForgetIt();
-        // Leaves the stack of the finished method, which still refers to the page in a debug build.
-        await Task.Yield();
-
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        Assert.False(page.IsAlive);
+        await Garbage.WaitUntilCollected(page, Ct);
         Assert.False(_engine.NeedsMigration);
     }
 
