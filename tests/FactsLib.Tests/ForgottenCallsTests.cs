@@ -455,6 +455,118 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task DisposingAChangeSetBeforeItsSaveReachesTheEngineLetsParentsDisposeCleanly()
+    {
+        var changes = _partition.NewChangeSet();
+        changes.Record(NewItem(0));
+
+        Task<ChangeCounts> save;
+        using (new BusyThreadPool())
+        {
+            save = changes.Save(Ct);
+            AssertSaveNotAwaited(changes);
+
+            // Outer `await using` disposes partition and engine right after ChangeSet.Dispose throws.
+            var partitionDisposing = _partition.DisposeAsync();
+            Assert.True(partitionDisposing.IsCompletedSuccessfully);
+            var engineDisposing = _engine.DisposeAsync();
+            Assert.True(engineDisposing.IsCompletedSuccessfully);
+        }
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
+        Assert.Equal(expected: 0, actual: await CountSavedItems());
+    }
+
+    [Fact]
+    public async Task DisposingAChangeSetWhileItsSaveRunsLetsParentsDisposeWithoutReportingSaveAgain()
+    {
+        var changes = _partition.NewChangeSet();
+        RecordManyItems(changes);
+        var save = changes.Save(Ct);
+        await Task.Delay(millisecondsDelay: 20, Ct);
+
+        AssertSaveNotAwaited(changes);
+
+        // Without awaiting `save` first, partition and engine must see no running save.
+        var partitionDisposing = _partition.DisposeAsync();
+        Assert.True(partitionDisposing.IsCompletedSuccessfully);
+        var engineDisposing = _engine.DisposeAsync();
+        Assert.True(engineDisposing.IsCompletedSuccessfully);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
+        Assert.Equal(expected: 0, actual: await CountSavedItems());
+    }
+
+    [Fact]
+    public async Task ConcurrentChangeSetDisposeWaitsUntilSaveStops()
+    {
+        var changes = _partition.NewChangeSet();
+        RecordManyItems(changes);
+        var save = changes.Save(Ct);
+        await Task.Delay(millisecondsDelay: 20, Ct);
+
+        using var firstStarted = new ManualResetEventSlim();
+        var first = Task.Run(
+            () =>
+            {
+                firstStarted.Set();
+                AssertSaveNotAwaited(changes);
+            },
+            Ct);
+        firstStarted.Wait(Ct);
+        // Give the first Dispose a moment to set `_disposed` and enter Monitor.Wait.
+        await Task.Delay(millisecondsDelay: 2, Ct);
+
+        changes.Dispose();
+
+        // Once the concurrent second Dispose returns, Save must already have left the partition.
+        var partitionDisposing = _partition.DisposeAsync();
+        Assert.True(partitionDisposing.IsCompletedSuccessfully);
+        await first;
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
+        Assert.Equal(expected: 0, actual: await CountSavedItems());
+    }
+
+    [Fact]
+    public async Task DisposingAChangeSetRightAfterItsPartitionNeverReportsSaveAgain()
+    {
+        for (var round = 0; round < 50; round++)
+        {
+            await using var engine = await OpenEngine();
+            var partition = await OpenPartition(engine);
+            var changes = partition.NewChangeSet();
+            changes.Record(NewItem(0));
+
+            Task<ChangeCounts> save;
+            Task disposingPartition;
+            using (new BusyThreadPool())
+            {
+                save = changes.Save(Ct);
+                disposingPartition = partition.DisposeAsync()
+                    .AsTask();
+            }
+
+            // Immediately dispose the change set as soon as partition disposal finishes, without awaiting save.
+            var disposingChanges = Task.Run(
+                () =>
+                {
+                    while (!disposingPartition.IsCompleted)
+                    {
+                        Thread.SpinWait(1);
+                    }
+                    changes.Dispose();
+                },
+                Ct);
+
+            await AssertNotAwaited(
+                disposingPartition,
+                "`Save` was still running when the partition was disposed. Did you forget to await it?");
+            await disposingChanges;
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
+        }
+    }
+
     private sealed class StubOpenedHandle : Native.OpenedHandle
     {
         internal StubOpenedHandle() => SetHandle(1);
