@@ -17,12 +17,12 @@ use crate::handles::{
     lock, lock_recover,
 };
 use crate::schema::FactsSchema;
-use crate::types::{FactsOpenMode, FactsPartitionMode, text_as_str};
+use crate::types::{FactsOpenMode, FactsPartitionMode, read_enum, text_as_str};
 
 /// @brief Opens or creates a FactsLib database and returns an engine handle.
 /// @param path Database file path as UTF-8, or `:memory:`.
 /// @param password Must be empty: databases with a password are not supported yet.
-/// @param mode Whether to create a missing database file (a `FactsOpenMode` value).
+/// @param mode Whether to create a missing database file.
 /// @param busy_timeout_ms SQLite busy timeout in milliseconds.
 /// @param schema Declared schema for this engine. Copied during the call.
 /// @param[out] engine Receives the opened engine handle.
@@ -41,7 +41,7 @@ use crate::types::{FactsOpenMode, FactsPartitionMode, text_as_str};
 pub extern "C" fn facts_open(
     path: FactsText,
     password: FactsText,
-    mode: u32,
+    mode: MaybeUninit<FactsOpenMode>,
     busy_timeout_ms: u32,
     schema: Option<&FactsSchema>,
     engine: Option<&mut MaybeUninit<FactsEngine>>,
@@ -53,7 +53,8 @@ pub extern "C" fn facts_open(
         let engine_out = engine.ok_or_else(|| Failure::invalid_argument("`engine` is NULL"))?;
         let needs_migrate_out =
             needs_migrate.ok_or_else(|| Failure::invalid_argument("`needs_migrate` is NULL"))?;
-        let mode = FactsOpenMode::try_from(mode).map_err(Failure::invalid_argument)?;
+        // SAFETY: C callers pass a number.
+        let mode = unsafe { read_enum(&mode) }?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
@@ -372,7 +373,7 @@ pub extern "C" fn facts_cancel_close(
 /// @brief Opens or creates a partition matching `key`.
 /// @param engine Open engine handle.
 /// @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
-/// @param mode Whether the partition must exist, be new, or either (a `FactsPartitionMode` value).
+/// @param mode Whether the partition must exist, be new, or either.
 /// @param folders Input folder root paths in schema order. Empty entries mark unconfigured folders.
 /// @param folder_count Number of entries in `folders`. Must match the schema's input folder count.
 /// @param[out] partition Receives the opened partition handle.
@@ -396,7 +397,7 @@ pub extern "C" fn facts_cancel_close(
 pub unsafe extern "C" fn facts_partition_open(
     engine: FactsEngine,
     key: Option<&FactsBatch>,
-    mode: u32,
+    mode: MaybeUninit<FactsPartitionMode>,
     folders: *const FactsText,
     folder_count: u32,
     partition: Option<&mut MaybeUninit<FactsPartition>>,
@@ -406,7 +407,8 @@ pub unsafe extern "C" fn facts_partition_open(
         let key = key.ok_or_else(|| Failure::invalid_argument("`key` is NULL"))?;
         let partition_out =
             partition.ok_or_else(|| Failure::invalid_argument("`partition` is NULL"))?;
-        let mode = FactsPartitionMode::try_from(mode).map_err(Failure::invalid_argument)?;
+        // SAFETY: C callers pass a number.
+        let mode = unsafe { read_enum(&mode) }?;
         let folder_count_usize = usize::try_from(folder_count)
             .ok()
             .ok_or_else(|| Failure::invalid_argument("`folder_count` is out of range"))?;

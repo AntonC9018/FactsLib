@@ -169,38 +169,9 @@ fn hash_str(s: &str) -> FactsHash {
     assume_init(out)
 }
 
-fn type_code(ty: FactsType) -> u32 {
-    match ty {
-        FactsType::FactsInteger => 1,
-        FactsType::FactsTimestamp => 2,
-        FactsType::FactsBoolean => 3,
-        FactsType::FactsText => 4,
-        FactsType::FactsBytes => 5,
-        FactsType::FactsFile => 6,
-    }
-}
-
-fn keep_code(keep: FactsKeep) -> u32 {
-    match keep {
-        FactsKeep::FactsKeepValue => 0,
-        FactsKeep::FactsKeepFingerprint => 1,
-        FactsKeep::FactsKeepHash => 2,
-    }
-}
-
-fn open_mode_code(mode: FactsOpenMode) -> u32 {
-    match mode {
-        FactsOpenMode::FactsOpenOrCreate => 0,
-        FactsOpenMode::FactsOpenExisting => 1,
-    }
-}
-
-fn partition_mode_code(mode: FactsPartitionMode) -> u32 {
-    match mode {
-        FactsPartitionMode::FactsPartitionOpen => 0,
-        FactsPartitionMode::FactsPartitionCreate => 1,
-        FactsPartitionMode::FactsPartitionOpenOrCreate => 2,
-    }
+/// What C can pass for an enum, but Rust must not hold as one.
+fn unknown_enum<T>() -> MaybeUninit<T> {
+    poisoned_uninit()
 }
 
 fn add_prop(
@@ -217,8 +188,8 @@ fn add_prop(
         Some(schema),
         kind,
         txt(name),
-        type_code(ty),
-        keep_code(keep),
+        MaybeUninit::new(ty),
+        MaybeUninit::new(keep),
         flags,
         Some(&mut out),
         Some(&mut err),
@@ -325,7 +296,7 @@ fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsE
     let code = facts_open(
         txt(path),
         empty_txt(),
-        open_mode_code(mode),
+        MaybeUninit::new(mode),
         5_000,
         Some(schema),
         Some(&mut engine),
@@ -371,7 +342,7 @@ fn open_partition(
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            partition_mode_code(mode),
+            MaybeUninit::new(mode),
             folders.as_ptr(),
             count,
             Some(&mut partition),
@@ -536,8 +507,8 @@ fn schema_validation_and_free_null() {
                 Some(schema),
                 k,
                 txt("a"),
-                type_code(FactsType::FactsInteger),
-                keep_code(FactsKeep::FactsKeepValue),
+                MaybeUninit::new(FactsType::FactsInteger),
+                MaybeUninit::new(FactsKeep::FactsKeepValue),
                 unknown_flag,
                 Some(&mut prop),
                 Some(&mut err),
@@ -550,8 +521,8 @@ fn schema_validation_and_free_null() {
             Some(schema),
             k,
             txt("b"),
-            type_code(FactsType::FactsInteger),
-            keep_code(FactsKeep::FactsKeepValue),
+            MaybeUninit::new(FactsType::FactsInteger),
+            MaybeUninit::new(FactsKeep::FactsKeepValue),
             KEY | OPTIONAL,
             Some(&mut prop),
             Some(&mut err),
@@ -662,7 +633,7 @@ fn open_migrate_and_child_handle_invalidation() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            partition_mode_code(FactsPartitionMode::FactsPartitionCreate),
+            MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
             folders.as_ptr(),
             2,
             Some(&mut p_out),
@@ -1493,8 +1464,8 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             Some(schema),
             k,
             txt("bad_type"),
-            999,
-            keep_code(FactsKeep::FactsKeepValue),
+            unknown_enum(),
+            MaybeUninit::new(FactsKeep::FactsKeepValue),
             0,
             Some(&mut prop),
             Some(&mut err),
@@ -1506,8 +1477,8 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             Some(schema),
             k,
             txt("bad_keep"),
-            type_code(FactsType::FactsText),
-            999,
+            MaybeUninit::new(FactsType::FactsText),
+            unknown_enum(),
             0,
             Some(&mut prop),
             Some(&mut err),
@@ -1537,7 +1508,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
         facts_open(
             txt(":memory:"),
             empty_txt(),
-            999,
+            unknown_enum(),
             5_000,
             Some(schema),
             Some(&mut engine_out),
@@ -1559,7 +1530,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            999,
+            unknown_enum(),
             null(),
             0,
             Some(&mut p_out),
@@ -2074,7 +2045,7 @@ fn open_validates_password_and_schema_before_creating_file() {
     let pw_code = facts_open(
         txt(&pw_str),
         txt("secret"),
-        open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+        MaybeUninit::new(FactsOpenMode::FactsOpenOrCreate),
         500,
         Some(as_ref(schema_ptr)),
         Some(&mut engine),
@@ -2107,7 +2078,7 @@ fn open_validates_password_and_schema_before_creating_file() {
     let bad_code = facts_open(
         txt(&bad_str),
         empty_txt(),
-        open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+        MaybeUninit::new(FactsOpenMode::FactsOpenOrCreate),
         500,
         Some(as_ref(bad_schema_ptr)),
         Some(&mut engine),
@@ -2468,7 +2439,7 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
         facts_open(
             txt(":memory:"),
             empty_txt(),
-            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+            MaybeUninit::new(FactsOpenMode::FactsOpenOrCreate),
             500,
             Some(as_ref(schema_ptr)),
             Some(&mut engine),
@@ -2562,7 +2533,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
         facts_open(
             txt("bad\0path.db"),
             empty_txt(),
-            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+            MaybeUninit::new(FactsOpenMode::FactsOpenOrCreate),
             500,
             Some(as_ref(schema_ptr)),
             Some(&mut engine_out),
@@ -2589,7 +2560,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            partition_mode_code(FactsPartitionMode::FactsPartitionCreate),
+            MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
             bad_folders.as_ptr(),
             2,
             Some(&mut part_out),
@@ -2900,7 +2871,7 @@ fn input_file_edge_cases_and_password_non_leakage() {
         facts_open(
             txt(":memory:"),
             txt("super-secret-pass-999"),
-            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
+            MaybeUninit::new(FactsOpenMode::FactsOpenOrCreate),
             500,
             Some(as_ref(schema_ptr)),
             Some(&mut eng_out),

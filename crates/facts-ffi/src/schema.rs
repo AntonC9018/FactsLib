@@ -6,7 +6,9 @@ use facts_core::{KindId, Property, PropertyRole, Schema};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
-use crate::types::{FACTS_PARTITION_KEY, FactsKeep, FactsPropertyFlags, FactsType, text_as_str};
+use crate::types::{
+    FACTS_PARTITION_KEY, FactsKeep, FactsPropertyFlags, FactsType, read_enum, text_as_str,
+};
 
 /// Schema declarations owned by the caller and freed with `facts_schema_free`.
 pub struct FactsSchema {
@@ -114,8 +116,8 @@ pub extern "C" fn facts_schema_add_kind(
 /// @param schema Schema to update.
 /// @param kind Kind number, or `FACTS_PARTITION_KEY`.
 /// @param name Property name as UTF-8.
-/// @param type Logical value type (a `FactsType` value).
-/// @param keep Storage mode for the property (a `FactsKeep` value).
+/// @param type Logical value type.
+/// @param keep Storage mode for the property.
 /// @param flags Bitwise combination of `FactsPropertyFlags`.
 /// @param[out] property Receives the property number assigned in declaration order.
 /// @param[out] error Set on failure. Must not be NULL.
@@ -129,8 +131,8 @@ pub extern "C" fn facts_schema_add_property(
     schema: Option<&mut FactsSchema>,
     kind: u32,
     name: FactsText,
-    r#type: u32,
-    keep: u32,
+    r#type: MaybeUninit<FactsType>,
+    keep: MaybeUninit<FactsKeep>,
     flags: u32,
     property: Option<&mut MaybeUninit<u32>>,
     error: Option<&mut MaybeUninit<FactsError>>,
@@ -138,8 +140,10 @@ pub extern "C" fn facts_schema_add_property(
     guard::call(error, || {
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         let property = property.ok_or_else(|| Failure::invalid_argument("`property` is NULL"))?;
-        let property_type = FactsType::try_from(r#type).map_err(Failure::invalid_argument)?;
-        let keep = FactsKeep::try_from(keep).map_err(Failure::invalid_argument)?;
+        // SAFETY: C callers pass a number.
+        let property_type = unsafe { read_enum(&r#type) }?;
+        // SAFETY: C callers pass a number.
+        let keep = unsafe { read_enum(&keep) }?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let name =
             unsafe { text_as_str(name, "`name.data` is NULL", "`name` is not valid UTF-8") }?;
