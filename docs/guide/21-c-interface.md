@@ -95,8 +95,12 @@ buffer, cannot be detected.
 ## Opening from C#
 
 `Open` takes an ordinary `Microsoft.Data.Sqlite` connection string. C# passes the path, password,
-open mode and timeout on as separate values. A setting the engine cannot follow is an error: an
-in-memory database, a cache mode, foreign keys turned off, or recursive triggers.
+open mode and timeout on as separate values.
+
+The same string may also be used for other connections, so the engine ignores `Cache`,
+`Foreign Keys` and `Recursive Triggers`. It always uses its own cache and checks foreign keys, and
+it has no triggers. These are errors: `Mode=ReadOnly`, `Mode=Memory` (use `Data Source=:memory:`),
+and `Cache=Shared` with `:memory:`, since that database belongs to the engine alone.
 
 Databases with a password are not supported yet
 ([#93](https://github.com/AntonC9018/FactsLib/issues/93)). Until then, a password is an error. It

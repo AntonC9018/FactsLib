@@ -143,23 +143,12 @@ public sealed class FactsBuilder
                 message: "Unsupported SQLite open mode.",
                 paramName: nameof(connectionString)),
         };
-        if (csb.Cache != SqliteCacheMode.Default)
+        var isInMemory = csb.DataSource == ":memory:";
+        if (isInMemory && csb.Cache == SqliteCacheMode.Shared)
         {
-            throw new ArgumentException(
-                message: "Cache mode is not supported by FactsEngine.",
-                paramName: nameof(connectionString));
-        }
-        if (csb.ForeignKeys == false)
-        {
-            throw new ArgumentException(
-                message: "Foreign Keys=False is not supported by FactsEngine.",
-                paramName: nameof(connectionString));
-        }
-        if (csb.RecursiveTriggers)
-        {
-            throw new ArgumentException(
-                message: "Recursive Triggers=True is not supported by FactsEngine.",
-                paramName: nameof(connectionString));
+            var message = "Cache=Shared is not supported with Data Source=:memory:, "
+                + "because the engine's in-memory database is its own.";
+            throw new ArgumentException(message: message, paramName: nameof(connectionString));
         }
         var timeoutMs = (long) csb.DefaultTimeout * 1000L;
         if (csb.DefaultTimeout < 0 || timeoutMs > uint.MaxValue)
