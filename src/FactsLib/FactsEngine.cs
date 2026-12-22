@@ -9,40 +9,24 @@ namespace FactsLib;
 public sealed class FactsEngine : IAsyncDisposable
 {
     private readonly EngineHandle _handle;
-    private readonly Lock _gate = new();
-    private readonly ConditionalWeakTable<DataPage, object?> _livePages = new();
-    private volatile bool _disposed;
     private bool _needsMigration;
 
     internal FactsEngine(EngineHandle handle, SchemaModel schema, bool needsMigration)
     {
         _handle = handle;
+        Calls = new RunningCalls(owner: "engine", handle);
         Schema = schema;
         _needsMigration = needsMigration;
     }
 
     internal SchemaModel Schema { get; }
 
-    internal bool IsDisposed => _disposed;
-
-    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+    internal RunningCalls Calls { get; }
 
     internal EngineHandle RequireHandle()
     {
-        ThrowIfDisposed();
+        Calls.ThrowIfClosed();
         return _handle;
-    }
-
-    /// <summary>
-    /// Makes disposing the engine free <paramref name="page" />, without keeping the page alive until then.
-    /// </summary>
-    internal void AddPage(DataPage page)
-    {
-        lock (_gate)
-        {
-            ThrowIfDisposed();
-            _livePages.Add(page, value: null);
-        }
     }
 
     /// <summary>Whether the database schema must be migrated before use.</summary>
@@ -50,7 +34,7 @@ public sealed class FactsEngine : IAsyncDisposable
     {
         get
         {
-            ThrowIfDisposed();
+            Calls.ThrowIfClosed();
             return Volatile.Read(ref _needsMigration);
         }
     }
@@ -61,7 +45,8 @@ public sealed class FactsEngine : IAsyncDisposable
         var handle = RequireHandle();
         ct.ThrowIfCancellationRequested();
 
-        await Task.Run(
+        await Calls.Run(
+                nameof(Migrate),
                 () =>
                 {
                     NativeCall.ThrowIfError(NativeMethods.Migrate(handle, out var error), in error);
@@ -137,7 +122,8 @@ public sealed class FactsEngine : IAsyncDisposable
             folderPaths[folder.Index] = path;
         }
 
-        return await Task.Run(
+        return await Calls.Run(
+                nameof(OpenPartition),
                 () => OpenPartitionSync(engineHandle, keyBuffer, options.Mode, folderPaths, ct),
                 ct)
             .ConfigureAwait(false);
@@ -222,24 +208,11 @@ public sealed class FactsEngine : IAsyncDisposable
     /// Closes this engine and everything that came from it, including query results. Values copied with
     /// <c>GetValue()</c> keep working.
     /// </summary>
-    public ValueTask DisposeAsync()
-    {
-        lock (_gate)
-        {
-            if (_disposed)
-            {
-                return ValueTask.CompletedTask;
-            }
-            _disposed = true;
-        }
-        _handle.Dispose();
-        // No page is added once the engine is disposed.
-        foreach (var (page, _) in _livePages)
-        {
-            page.Dispose();
-        }
-        return ValueTask.CompletedTask;
-    }
+    /// <exception cref="InvalidOperationException">
+    /// A call on the engine, or on something that came from it, was not awaited. It was stopped, and the engine
+    /// is closed. A stopped save changed nothing.
+    /// </exception>
+    public ValueTask DisposeAsync() => Calls.Close();
 }
 
 /// <summary>Controls whether opening a partition requires it to exist, be new, or either.</summary>
@@ -277,23 +250,25 @@ public sealed class Partition : IAsyncDisposable
     {
         _handle = handle;
         _engine = engine;
+        Calls = new RunningCalls(owner: "partition", handle, engine.Calls);
     }
 
     internal FactsEngine Engine => _engine;
 
+    internal RunningCalls Calls { get; }
+
     internal PartitionHandle RequireHandle()
     {
-        ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
-        _engine.ThrowIfDisposed();
+        Calls.ThrowIfClosed();
         return _handle;
     }
 
     /// <summary>Creates a new in-memory change set for this partition.</summary>
     public ChangeSet NewChangeSet()
     {
-        var handle = RequireHandle();
+        using var running = Calls.Enter(nameof(NewChangeSet));
         NativeCall.ThrowIfError(
-            NativeMethods.ChangeSetCreate(handle, out var changes, out var error),
+            NativeMethods.ChangeSetCreate(_handle, out var changes, out var error),
             in error);
         try
         {
@@ -319,7 +294,7 @@ public sealed class Partition : IAsyncDisposable
         _engine.Schema.EnsureInputFolderOwned(folder, nameof(folder));
         ct.ThrowIfCancellationRequested();
 
-        return await Task.Run(() => InputFileSync(handle, folder, path, ct), ct)
+        return await Calls.Run(nameof(InputFile), () => InputFileSync(handle, folder, path, ct), ct)
             .ConfigureAwait(false);
     }
 
@@ -368,7 +343,7 @@ public sealed class Partition : IAsyncDisposable
         where TFact : notnull
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        return StreamTyped<TFact>(kind, filterNode: null, residual: null, ct);
+        return StreamTyped<TFact>(nameof(QueryAllCurrent), kind, filterNode: null, residual: null, ct);
     }
 
     // A filter is either a lambda or built from property ids; both are wanted.
@@ -379,7 +354,7 @@ public sealed class Partition : IAsyncDisposable
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
         var node = filter.RequireFor(kind);
-        return StreamTyped<TFact>(kind, node, residual: null, ct);
+        return StreamTyped<TFact>(nameof(QueryCurrent), kind, node, residual: null, ct);
     }
 
     /// <summary>Streams current facts of kind <typeparamref name="TFact" /> matching the predicate.</summary>
@@ -390,7 +365,7 @@ public sealed class Partition : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(filter);
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
         var compiled = LambdaFilterCompiler.Compile(kind, filter);
-        return StreamTyped(kind, compiled.Pushable, compiled.Residual, ct);
+        return StreamTyped(nameof(QueryCurrent), kind, compiled.Pushable, compiled.Residual, ct);
     }
 #pragma warning restore CR1001
 
@@ -398,7 +373,7 @@ public sealed class Partition : IAsyncDisposable
     public IAsyncEnumerable<Accessor> QueryAllCurrent(FactKind kind, CancellationToken ct)
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
-        return StreamUntyped(schema, filterNode: null, ct);
+        return StreamUntyped(nameof(QueryAllCurrent), schema, filterNode: null, ct);
     }
 
     /// <summary>Streams current facts of an untyped <paramref name="kind" /> matching <paramref name="filter" />.</summary>
@@ -406,16 +381,17 @@ public sealed class Partition : IAsyncDisposable
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
         var node = filter.RequireFor(schema);
-        return StreamUntyped(schema, node, ct);
+        return StreamUntyped(nameof(QueryCurrent), schema, node, ct);
     }
 
     private async IAsyncEnumerable<Accessor<TFact>> StreamTyped<TFact>(
+        string name,
         KindSchema kind,
         FilterNode? filterNode,
         Func<Accessor<TFact>, bool>? residual,
         [EnumeratorCancellation] CancellationToken ct) where TFact : notnull
     {
-        var pages = StreamPages(kind, filterNode, ct);
+        var pages = StreamPages(name, kind, filterNode, ct);
         await foreach (var page in pages.ConfigureAwait(false))
         {
             var rowCount = page.GetRowCount();
@@ -433,11 +409,12 @@ public sealed class Partition : IAsyncDisposable
     }
 
     private async IAsyncEnumerable<Accessor> StreamUntyped(
+        string name,
         KindSchema kind,
         FilterNode? filterNode,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        var pages = StreamPages(kind, filterNode, ct);
+        var pages = StreamPages(name, kind, filterNode, ct);
         await foreach (var page in pages.ConfigureAwait(false))
         {
             var rowCount = page.GetRowCount();
@@ -450,7 +427,9 @@ public sealed class Partition : IAsyncDisposable
         }
     }
 
+    // Each page is a call of its own, named after the method that the host called.
     private async IAsyncEnumerable<DataPage> StreamPages(
+        string name,
         KindSchema kind,
         FilterNode? filterNode,
         [EnumeratorCancellation] CancellationToken ct)
@@ -459,17 +438,21 @@ public sealed class Partition : IAsyncDisposable
         var engineHandle = _engine.RequireHandle();
         ct.ThrowIfCancellationRequested();
 
-        var nativeQuery = await Task.Run(
-                () => OpenQuery(engineHandle, partitionHandle, kind, filterNode),
-                ct)
-            .ConfigureAwait(false);
+        QueryHandle? nativeQuery = null;
         try
         {
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
 
-                var page = await Task.Run(() => FetchNextPage(nativeQuery, kind, ct), ct)
+                var page = await Calls.Run(
+                        name,
+                        () =>
+                        {
+                            nativeQuery ??= OpenQuery(engineHandle, partitionHandle, kind, filterNode);
+                            return FetchNextPage(nativeQuery, kind, ct);
+                        },
+                        ct)
                     .ConfigureAwait(false);
                 if (page is null)
                 {
@@ -480,8 +463,11 @@ public sealed class Partition : IAsyncDisposable
         }
         finally
         {
-            await Task.Run(nativeQuery.Dispose)
-                .ConfigureAwait(false);
+            if (nativeQuery is not null)
+            {
+                await Task.Run(nativeQuery.Dispose)
+                    .ConfigureAwait(false);
+            }
         }
     }
 
@@ -532,23 +518,13 @@ public sealed class Partition : IAsyncDisposable
             return null;
         }
 
-        var page = new DataPage(data, kind, _engine);
-        try
-        {
-            _engine.AddPage(page);
-            return page;
-        }
-        catch
-        {
-            page.Dispose();
-            throw;
-        }
+        return new DataPage(data, kind, _engine.Calls);
     }
 
-    /// <summary>Closes this partition and any queries opened from it.</summary>
-    public ValueTask DisposeAsync()
-    {
-        _handle.Dispose();
-        return ValueTask.CompletedTask;
-    }
+    /// <summary>Closes this partition and any queries opened from it. Their results stay readable.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// A call on the partition, or on something that came from it, was not awaited. It was stopped, and the
+    /// partition is closed. A stopped save changed nothing.
+    /// </exception>
+    public ValueTask DisposeAsync() => Calls.Close();
 }

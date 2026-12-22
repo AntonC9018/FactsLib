@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -11,15 +12,18 @@ public readonly record struct ChangeCounts(int Added, int Changed, int Retracted
 /// <summary>Collects input fact changes and saves them in one transaction.</summary>
 public sealed class ChangeSet : IDisposable
 {
-    private readonly Lock _gate = new();
+    // An object, since Lock has no Wait.
+    private readonly object _gate = new();
     private nint _handle;
     private nint _batch;
     // Saving needs the partition open, and it closes once nothing refers to it.
     private readonly Partition _partition;
     private readonly SchemaModel _schema;
-    private int _activeMutations;
-    private int _inFlightSaves;
-    private bool _disposeRequested;
+    /// <summary>The method that the host called, until it ends. There can be only one at a time.</summary>
+    private string? _running;
+    /// <summary>Stops the save while it is in the engine.</summary>
+    private NativeCancelScope? _saveInEngine;
+    private bool _disposed;
 
     internal ChangeSet(nint handle, nint batch, Partition partition)
     {
@@ -32,10 +36,8 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Frees native handles if <see cref="Dispose" /> was not called.</summary>
     ~ChangeSet()
     {
-        // Finalizer runs only once unreachable, so no thread can mutate or save concurrently.
-        var batch = Interlocked.Exchange(location1: ref _batch, value: 0);
-        var handle = Interlocked.Exchange(location1: ref _handle, value: 0);
-        FreeHandles(batch: batch, handle: handle);
+        // Nothing refers to the change set any more, so nothing uses the handles.
+        FreeHandles();
     }
 
     /// <summary>Records a single fact.</summary>
@@ -185,62 +187,83 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Saves all pending changes in one transaction.</summary>
     public async Task<ChangeCounts> Save(CancellationToken ct)
     {
-        nint handle;
+        using var operation = Begin(nameof(Save));
+        ct.ThrowIfCancellationRequested();
+        return await _partition.Calls.Run(nameof(Save), () => SaveInEngine(ct), ct)
+            .ConfigureAwait(false);
+    }
+
+    private ChangeCounts SaveInEngine(CancellationToken ct)
+    {
+        using var cancel = NativeCancelScope.CreateAlways(ct);
         lock (_gate)
         {
+            // Disposing does not wait for a save that did not get here yet.
             ThrowIfDisposedLocked();
-            if (_inFlightSaves > 0)
-            {
-                throw new InvalidOperationException("A save is already in progress on this change set.");
-            }
-            if (_activeMutations > 0)
-            {
-                throw new InvalidOperationException("Cannot call Save while another operation is in progress on this change set.");
-            }
-            ct.ThrowIfCancellationRequested();
-            _inFlightSaves++;
-            handle = _handle;
+            _saveInEngine = cancel;
         }
-
         try
         {
-            return await Task.Run(
-                    () =>
-                    {
-                        using var cancel = NativeCancelScope.Create(ct);
-                        var code = NativeMethods.ChangeSetSave(handle, cancel.Handle, out var counts, out var error);
-                        NativeCall.ThrowIfError(code, in error, ct);
-                        return new ChangeCounts(
-                            Added: checked((int) counts.Added),
-                            Changed: checked((int) counts.Changed),
-                            Retracted: checked((int) counts.Retracted),
-                            Unchanged: checked((int) counts.Unchanged));
-                    },
-                    ct)
-                .ConfigureAwait(false);
+            var code = NativeMethods.ChangeSetSave(_handle, cancel.Handle, out var counts, out var error);
+            if (code == FactsErrorCode.Cancelled && !ct.IsCancellationRequested)
+            {
+                throw NewDisposedException();
+            }
+            NativeCall.ThrowIfError(code, in error, ct);
+            return new ChangeCounts(
+                Added: checked((int) counts.Added),
+                Changed: checked((int) counts.Changed),
+                Retracted: checked((int) counts.Retracted),
+                Unchanged: checked((int) counts.Unchanged));
         }
         finally
         {
-            ReleaseSave();
+            lock (_gate)
+            {
+                _saveInEngine = null;
+                Monitor.PulseAll(_gate);
+            }
         }
     }
 
-    /// <summary>Frees the native change set and reusable batch buffers.</summary>
+    /// <summary>Frees the changes. It blocks only if a save was not awaited, until that save has stopped.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// A save was not awaited, or another method was still running. The change set is disposed anyway, and a
+    /// stopped save changed nothing.
+    /// </exception>
     public void Dispose()
     {
-        nint batch;
-        nint handle;
+        string? running;
         lock (_gate)
         {
-            if (_disposeRequested)
+            if (_disposed)
             {
                 return;
             }
-            _disposeRequested = true;
-            TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
+            _disposed = true;
+            running = _running;
+            _saveInEngine?.Cancel();
+            while (_saveInEngine is not null)
+            {
+                Monitor.Wait(_gate);
+            }
+            // A recording method can run the host's code, even code that called this. So do not wait for it, and
+            // let it free the handles when it ends.
+            if (running is null or nameof(Save))
+            {
+                FreeHandles();
+            }
         }
-        FreeHandles(batch: batch, handle: handle);
         GC.SuppressFinalize(this);
+        if (running == nameof(Save))
+        {
+            throw RunningCalls.NotAwaited([running], owner: "change set");
+        }
+        if (running is not null)
+        {
+            var message = $"`{running}` was still running when the change set was disposed.";
+            throw new InvalidOperationException(message);
+        }
     }
 
     private delegate void BatchWriter<TItems>(ChangeSet changes, TItems items)
@@ -253,29 +276,21 @@ public sealed class ChangeSet : IDisposable
         Rescan,
     }
 
-    private ref struct MutationScope
+    /// <summary>A method that the host called, until it is disposed.</summary>
+    private readonly struct RunningOperation(ChangeSet changes) : IDisposable
     {
-        private readonly ChangeSet _changes;
-
-        internal MutationScope(ChangeSet changes)
-        {
-            _changes = changes;
-        }
-
-        public void Dispose()
-        {
-            _changes.ExitMutation();
-        }
+        public void Dispose() => changes.End();
     }
 
     private void Change<TItems>(
         Operation operation,
         TItems items,
         string? note,
-        BatchWriter<TItems> write)
+        BatchWriter<TItems> write,
+        [CallerMemberName] string method = "")
         where TItems : allows ref struct
     {
-        using var mutation = BeginMutation();
+        using var running = Begin(method);
         NativeMethods.BatchClear(_batch);
         write(this, items);
         Commit(operation, note);
@@ -288,7 +303,7 @@ public sealed class ChangeSet : IDisposable
         BatchWriter<TItems> write)
         where TItems : allows ref struct
     {
-        using var mutation = BeginMutation();
+        using var running = Begin(nameof(Rescan));
         var kind = requireKind(this);
         NativeMethods.BatchClear(_batch);
         write(this, items);
@@ -297,84 +312,50 @@ public sealed class ChangeSet : IDisposable
 
     private void ThrowIfDisposedLocked()
     {
-        ObjectDisposedException.ThrowIf(_disposeRequested || _handle == 0, this);
-        _partition.Engine.ThrowIfDisposed();
-    }
-
-    private void ReleaseSave()
-    {
-        nint batch = 0;
-        nint handle = 0;
-        lock (_gate)
+        if (_disposed)
         {
-            _inFlightSaves--;
-            if (_disposeRequested)
-            {
-                TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
-            }
+            throw NewDisposedException();
         }
-        FreeHandles(batch: batch, handle: handle);
+        _partition.Calls.ThrowIfClosed();
     }
 
-    private MutationScope BeginMutation()
+    private static ObjectDisposedException NewDisposedException() =>
+        new(objectName: null, "The change set was disposed.");
+
+    private RunningOperation Begin(string name)
     {
         lock (_gate)
         {
             ThrowIfDisposedLocked();
-            if (_inFlightSaves > 0)
+            if (_running is not null)
             {
-                throw new InvalidOperationException("Cannot modify a ChangeSet while Save is in progress.");
+                var message = $"Cannot call {name} while {_running} is in progress on this change set.";
+                throw new InvalidOperationException(message);
             }
-            if (_activeMutations > 0)
-            {
-                throw new InvalidOperationException("Cannot modify a ChangeSet while another operation is in progress on this change set.");
-            }
-            _activeMutations++;
+            _running = name;
         }
-        return new MutationScope(this);
+        return new RunningOperation(this);
     }
 
-    private void ExitMutation()
+    private void End()
     {
-        nint batch = 0;
-        nint handle = 0;
         lock (_gate)
         {
-            _activeMutations--;
-            if (_disposeRequested)
+            _running = null;
+            if (_disposed)
             {
-                TakeHandlesIfIdleLocked(batch: out batch, handle: out handle);
+                FreeHandles();
             }
         }
-        FreeHandles(batch: batch, handle: handle);
     }
 
-    private void TakeHandlesIfIdleLocked(out nint batch, out nint handle)
+    private void FreeHandles()
     {
-        if (_activeMutations == 0 && _inFlightSaves == 0)
-        {
-            batch = _batch;
-            _batch = 0;
-            handle = _handle;
-            _handle = 0;
-        }
-        else
-        {
-            batch = 0;
-            handle = 0;
-        }
-    }
-
-    private static void FreeHandles(nint batch, nint handle)
-    {
-        if (batch != 0)
-        {
-            NativeMethods.BatchFree(batch);
-        }
-        if (handle != 0)
-        {
-            NativeMethods.ChangeSetFree(handle);
-        }
+        // Freeing 0 does nothing.
+        NativeMethods.BatchFree(_batch);
+        _batch = 0;
+        NativeMethods.ChangeSetFree(_handle);
+        _handle = 0;
     }
 
     private void AddObjects<TFact>(IEnumerable<TFact> facts) where TFact : notnull
@@ -458,6 +439,11 @@ public sealed class ChangeSet : IDisposable
 
     private unsafe void Commit(Operation operation, string? note, uint rescanKindId = 0)
     {
+        lock (_gate)
+        {
+            // The host's code that made the facts can have disposed the change set.
+            ThrowIfDisposedLocked();
+        }
         using var utf8 = new Utf8Text(note ?? string.Empty, stackalloc byte[Utf8Text.ScratchSize]);
         fixed (byte* ptr = utf8.Bytes)
         {
