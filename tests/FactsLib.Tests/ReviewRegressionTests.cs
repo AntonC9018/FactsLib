@@ -287,17 +287,16 @@ public sealed class ReviewRegressionTests
         Assert.Throws<ArgumentException>(() => new FactsBuilder().PartitionKey<FileContent>());
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            facts.Open($"Data Source={dbPath};Cache=Shared", Ct));
-        await Assert.ThrowsAsync<ArgumentException>(() =>
-            facts.Open($"Data Source={dbPath};Foreign Keys=False", Ct));
-        await Assert.ThrowsAsync<ArgumentException>(() =>
-            facts.Open($"Data Source={dbPath};Recursive Triggers=True", Ct));
+            facts.Open("Data Source=:memory:;Cache=Shared", Ct));
+        var memoryFacts = new FactsBuilder();
+        await using var memory = await memoryFacts.Open("Data Source=:memory:;Cache=Private", Ct);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             facts.Open($"Data Source={dbPath};Default Timeout=-5", Ct));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             facts.Open($"Data Source={dbPath};Default Timeout=5000000", Ct));
 
-        await using var engine = await facts.Open($"Data Source={dbPath}", Ct);
+        const string ignoredSettings = "Cache=Shared;Foreign Keys=False;Recursive Triggers=True";
+        await using var engine = await facts.Open($"Data Source={dbPath};{ignoredSettings}", Ct);
         await engine.Migrate(Ct);
 
         var badFolderOpts = new PartitionOptions
