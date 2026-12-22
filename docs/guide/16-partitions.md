@@ -4,14 +4,14 @@ A partition is a separate set of facts and jobs, such as the theses of one year:
 
 ```csharp
 record struct Year(int Value);
-facts.PartitionKey<Year>();
+PartitionKey<Year> years = facts.PartitionKey<Year>();
 
-await using var current = await engine.OpenPartition(new Year(2026), new PartitionOptions
+await using var current = await engine.OpenPartition(years, new Year(2026), new PartitionOptions
 {
     Mode = PartitionMode.OpenOrCreate,
     InputFolders = { [rules.Theses] = scans2026 },
 }, ct);
-await using var last = await engine.OpenPartition(new Year(2025), new PartitionOptions
+await using var last = await engine.OpenPartition(years, new Year(2025), new PartitionOptions
 {
     Mode = PartitionMode.Open,
     InputFolders = { [rules.Theses] = scans2025 },

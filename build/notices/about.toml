@@ -1,5 +1,30 @@
-# The second is only for compiler-builtins, a part of the standard library.
-accepted = ["MIT", "Apache-2.0 WITH LLVM-exception"]
+# Apache-2.0 WITH LLVM-exception is only for compiler-builtins, a part of the standard library.
+accepted = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+[blake3.clarify]
+license = "Apache-2.0"
+
+[[blake3.clarify.files]]
+path = "LICENSE_A2"
+license = "Apache-2.0"
+checksum = "00fcc7a934ddbc9ece2a7cc063ac788e284b703b1d705ccbba72d462aa97921e"
+
+[constant_time_eq.clarify]
+license = "Apache-2.0"
+
+[[constant_time_eq.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+# It has the MIT license in two files. Without this, the order of the files on the disk decides.
+[miniz_oxide.clarify]
+license = "MIT"
+
+[[miniz_oxide.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b"

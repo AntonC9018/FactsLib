@@ -10,16 +10,21 @@ generated from the Rust code. The others are still in a [draft](../api/facts.h).
 ## A call
 
 ```c
+void print_version(const char *format, FactsSqliteVersion version) {
+    uint32_t major = version.packed >> FACTS_SQLITE_VERSION_MAJOR_SHIFT;
+    uint32_t minor = version.packed >> FACTS_SQLITE_VERSION_MINOR_SHIFT;
+    printf(format, major, minor & FACTS_SQLITE_VERSION_PART_MASK);
+}
+
 FactsError error;
 FactsSqliteSource source;
 FactsSqliteVersion version;
 switch (facts_sqlite_info(&source, &version, &error)) {
 case FACTS_OK:
-    printf("SQLite %u.%u\n", version.packed >> 20, version.packed >> 10 & 0x3FF);
+    print_version("SQLite %u.%u\n", version);
     break;
 case FACTS_ERROR_SQLITE_TOO_OLD:
-    version = error.data.sqlite_too_old.found;
-    printf("SQLite %u.%u is too old\n", version.packed >> 20, version.packed >> 10 & 0x3FF);
+    print_version("SQLite %u.%u is too old\n", error.data.sqlite_too_old.found);
     break;
 default:
     printf("%.*s\n", (int)error.message.length, (const char *)error.message.data);
@@ -45,9 +50,13 @@ SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call
   does not compile.
 - Closing the engine closes everything opened from it. Closing a handle waits for calls that are
   still using it.
+- The getters of a `FactsData` fail once its engine is closed. It must still be freed, and pointers
+  returned earlier stay valid until then.
 - The layout of objects is hidden, so it can change without breaking hosts.
 - Recording results does not wait for the database. Cancelling never waits.
 - A host function that calls back into the engine gets an error instead of a deadlock.
+- Facts and keys passed into the engine go in a `FactsBatch`. Timestamps use `FactsTimestamp`, in
+  100 ns ticks since 1970 UTC.
 
 ## Errors
 
@@ -73,7 +82,10 @@ and the engine handle must be opened again. The database stays consistent.
 
 C# turns codes into exceptions: `ArgumentException`, `ObjectDisposedException`,
 `OperationCanceledException` and `InvalidOperationException` where they fit. Every other error has a
-class of its own below `FactsException`, such as `SqliteTooOldException`.
+class of its own below `FactsException`, such as `SqliteTooOldException`. C# itself throws
+`ValueDoesNotFitException` for a stored value that the property's type cannot hold, for example
+after a `long` property became `int`. The data is not damaged. It throws `InvalidTextException`
+for a text with an unpaired surrogate, which cannot be stored as UTF-8.
 
 Malformed input is an error: a null pointer with a length, invalid UTF-8, an unknown number. So is a
 result that does not fit the job: an unknown attempt, a second result, a kind the rule does not
@@ -82,9 +94,26 @@ buffer, cannot be detected.
 
 ## Opening from C#
 
-`Open` takes an ordinary `Microsoft.Data.Sqlite` connection string. C# passes the path, password,
-open mode and timeout on as separate values. A setting the engine cannot follow, such as an
-in-memory database, is an error. So is a password with a SQLite that cannot encrypt. The password
+```csharp
+await using var engine = await facts.Open(new DatabaseOptions
+{
+    Path = "theses.db",
+    Mode = DatabaseMode.OpenExisting,          // by default, a missing file is created
+    BusyTimeout = TimeSpan.FromSeconds(5),     // how long to wait for locks, 30 seconds by default
+}, ct);
+```
+
+`Vfs` names the SQLite VFS that reads and writes the file. An unknown name is an error.
+
+`Open` also takes an ordinary `Microsoft.Data.Sqlite` connection string, and turns it into the same
+options. The string may also be used for other connections, so the engine ignores `Cache`,
+`Pooling`, `Foreign Keys` and `Recursive Triggers`. It always uses its own connection and cache and
+checks foreign keys, and it has no triggers. These are errors: `Mode=ReadOnly`, `Mode=Memory` (use
+`Data Source=:memory:`), and `Cache=Shared` with `:memory:`, since that database belongs to the
+engine alone.
+
+Databases with a password are not supported yet
+([#93](https://github.com/AntonC9018/FactsLib/issues/93)). Until then, a password is an error. It
 never appears in errors or logs.
 
 ## Generated code
@@ -94,42 +123,48 @@ engine. It needs C# 14.
 
 - `[FactKind]` without a `[FactKey]` is a build error.
 - The generated code is `internal` when the fact is `internal`.
-- The generated code numbers the properties. The numbers are checked when the engine opens and never
-  saved, so reordering properties is harmless.
+- The generated code numbers the properties. The numbers are checked when the engine opens. After
+  changing the order of properties, call `Migrate`.
 - Other languages and tools can find a property by its name.
-- A helper makes accessors from plain objects, so that job code can be tested without the engine.
 
 ## Memory in C#
 
 - `job.Inputs` and the results of queries do not copy the data. Each is an `Accessor<T>`: a
   reference to the C# object that owns the engine's memory, and the position of the value. Reading
-  one value takes about 3 ns.
+  one value takes about 35 ns.
 - `GetValue()` builds the whole plain object, which holds ordinary strings and arrays.
-- The memory is freed once nothing refers to it, so an accessor can never read freed memory.
-- Ending a chunk makes its accessors throw.
+- The memory is freed once nothing refers to it, or when the engine is disposed. An accessor can
+  never read freed memory: a read that is still running finishes first.
+- Disposing the engine makes all its accessors throw, and ending a chunk those of the chunk. What
+  `GetValue()` returned keeps working.
 - Accessors compare by content, so they work as keys of a dictionary.
 - The lambda of a computed property is called through one native function. An exception in it
   becomes an error of the query.
 
 ### Text and bytes
 
-A `string` property reads as `Utf8Text`, and a `byte[]` property as `Bytes`. Both are small structs
-that only say where the value is, like an accessor:
+A `string` property reads as `Accessor<string>`, and a `byte[]` property as `Accessor<byte[]>`.
+Both are small structs that only say where the value is, like any other accessor:
 
 ```csharp
-Utf8Text path = job.Inputs.Pdf.Path;       // nothing is copied
-if (path == "ion.pdf")                     // compares without making a string
-    Console.WriteLine($"Reading {path}");
-ReadOnlySpan<byte> bytes = path.Span;      // the engine's own memory
-string text = path.ToString();             // makes a string
+Accessor<string> path = job.Inputs.Pdf.Path;   // nothing is copied
+Console.WriteLine($"Reading {path}");          // formats without copying
+ReadOnlySpan<byte> utf8 = path.GetRawUtf8();   // the engine's own memory
+string text = path.GetValue();                 // makes a string
 ```
 
+For `Accessor<byte[]>`, `GetRawBytes()` gives the bytes in place and `GetValue()` makes a
+`byte[]`.
+
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
-  ended.
-- `Span` is the one thing here that is not checked. Do not use it after the chunk ended. The
-  compiler already refuses to keep it across an `await`, in a field or in a lambda.
-- For a query, use `Span` inside the body of the `await foreach`. If you keep facts for later, take
-  it again each time, and keep the fact in use while you read it.
+  ended or the engine was disposed.
+- The spans of `GetRawUtf8()` and `GetRawBytes()` are the one thing here that is not checked. Do not
+  use them after that. The compiler already refuses to keep them across an `await`, in a field or in
+  a lambda.
+- For a query, use these spans inside the body of the `await foreach`. If you keep facts for later,
+  take them again each time.
+- A span does not keep its memory alive, so something else must still refer to the fact while you
+  read it. Never return a span from a method that got the fact itself: return the accessor instead.
 
 No C# method gives a `CancellationToken` a default value, so forgetting to pass one on does not
 compile.

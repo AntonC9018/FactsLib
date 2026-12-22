@@ -19,6 +19,14 @@ views directly (#30).
 
 - The engine compares its saved declarations with the code's on open, for every host. Other
   changes to fact kinds are refused in v1 (#31).
+- Tables and columns are numbered in the declared order, so after a change of order `Migrate`
+  renames them and copies no facts. Each key property has its own column in the tables of facts and
+  partitions.
+- Each version has an integrity hash of its own row, which notices damage but not tampering. It
+  labels a value with the property's position and leaves out missing ones, so adding a property at
+  the end changes no hash. If a property's position changes, `Migrate` hashes the kind's
+  versions again. It checks the old hash first and leaves a wrong one wrong, since a new one would
+  hide the damage. Names are not in the hash, so only the saved declarations depend on them.
 - `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
   host code that changes many declarations needs no manual bumps. The host's implementation
   version covers only the rule's code.
@@ -33,7 +41,8 @@ views directly (#30).
 - Every declaration version is kept, because an observation's columns are read by the declaration
   of its attempt. A set lookup takes a row per fact it found (ADR 0027).
 - Indexes that search by values start with the partition, since the same key in two partitions is
-  two facts. Indexes on ids do not.
+  two facts. Indexes on ids do not. An index on just the partition keeps its facts in the order of
+  their ids, so reading them page by page needs no sorting.
 - Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
   compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
   the engine hashes them. Both paths call the same Rust function.

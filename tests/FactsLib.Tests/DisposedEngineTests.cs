@@ -1,0 +1,229 @@
+using System.Runtime.CompilerServices;
+using FactsLib.Tests.Guide;
+
+namespace FactsLib.Tests;
+
+/// <summary>Disposing an engine ends everything that came from it.</summary>
+public sealed class DisposedEngineTests : IAsyncLifetime
+{
+    private readonly TempFolder _temp = new();
+    private InputFolder _scans = null!;
+    private FactsEngine _engine = null!;
+    private Partition _partition = null!;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        var facts = new FactsBuilder();
+        var years = facts.PartitionKey<Year>();
+        _scans = facts.InputFolder("scans");
+        facts.Kind<BulkItem>();
+        _engine = await facts.Open($"Data Source={_temp.PathOf("disposed.db")}", Ct);
+        await _engine.Migrate(Ct);
+
+        var options = new PartitionOptions
+        {
+            Mode = PartitionMode.Create,
+            InputFolders =
+            {
+                [_scans] = _temp.CreateSubfolder("scans"),
+            },
+        };
+        _partition = await _engine.OpenPartition(years, new Year(2026), options, Ct);
+        using var changes = _partition.NewChangeSet();
+        changes.RecordRange([NewItem(0), NewItem(1), NewItem(2)]);
+        await changes.Save(Ct);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _engine.DisposeAsync();
+        _temp.Dispose();
+    }
+
+    [Fact]
+    public async Task AccessorsThrow()
+    {
+        var row = await ReadFirst();
+        var text = row.Text;
+        var payload = row.Payload;
+        var untyped = await ReadFirstUntyped();
+        var copy = row.GetValue();
+
+        await _engine.DisposeAsync();
+
+        AssertEnded(() => row.GetValue());
+        AssertEnded(() => row.Id);
+        AssertEnded(() => row.Text);
+        AssertEnded(() => row.Equals(row));
+        AssertEnded(() => row.GetHashCode());
+        AssertEnded(() => row.ToString());
+        AssertEnded(() => text.GetValue());
+        AssertEnded(() => text.GetRawUtf8().Length);
+        AssertEnded(() => $"{text}");
+        AssertEnded(() => Hash.Of(text));
+        AssertEnded(() => payload.GetRawBytes().Length);
+        AssertEnded(() => Fingerprint.Of(payload));
+        AssertEnded(() => untyped.Kind);
+        AssertEnded(() => untyped.Equals(untyped));
+        AssertEnded(() => untyped.ToString());
+        Assert.Equal("item-0", copy.Text);
+        Assert.Equal([0, 1, 2], copy.Payload);
+    }
+
+    [Fact]
+    public async Task PartitionsQueriesAndChangeSetsThrow()
+    {
+        using var changes = _partition.NewChangeSet();
+        changes.Record(NewItem(3));
+        var query = _partition.QueryAllCurrent<BulkItem>(Ct);
+
+        await _engine.DisposeAsync();
+
+        Assert.Throws<ObjectDisposedException>(() => _partition.NewChangeSet());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => _partition.InputFile(_scans, "a.pdf", Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await query.FirstAsync(Ct));
+        Assert.Throws<ObjectDisposedException>(() => changes.Record(NewItem(4)));
+        Assert.Throws<ObjectDisposedException>(() => changes.Rescan([NewItem(4)]));
+        Assert.Throws<ObjectDisposedException>(() => changes.Retract(BulkItem.NewKey(0)));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => changes.Save(Ct));
+        await _partition.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ARunningQueryThrowsAtTheNextRow()
+    {
+        await using var rows = _partition.QueryAllCurrent<BulkItem>(Ct)
+            .GetAsyncEnumerator(Ct);
+        Assert.True(await rows.MoveNextAsync());
+
+        await _engine.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await rows.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task PagesInUseAreFreedWithoutTheGarbageCollector()
+    {
+        var row = await ReadFirst();
+        var page = row.RequireAlive().Page;
+        Assert.False(page.IsClosed);
+
+        await _engine.DisposeAsync();
+
+        Assert.True(page.IsClosed);
+    }
+
+    [Fact]
+    public async Task UnusedPagesAreFreedWhileTheEngineIsOpen()
+    {
+        var page = await ReadPageAndForgetIt();
+        // Leaves the stack of the finished method, which still refers to the page in a debug build.
+        await Task.Yield();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(page.IsAlive);
+        Assert.False(_engine.NeedsMigration);
+    }
+
+    [Fact]
+    public async Task ARunningReadKeepsThePageUntilItEnds()
+    {
+        var row = await ReadFirst();
+        var page = row.RequireAlive().Page;
+
+        AssertReadableWhileDisposing(row.Text, page);
+
+        Assert.True(page.IsClosed);
+    }
+
+    private void AssertReadableWhileDisposing(Accessor<string> text, DataPage page)
+    {
+        using var cell = text.GetCell();
+        var utf8 = cell.GetText()
+            .AsSpan();
+        var disposing = _engine.DisposeAsync();
+        Assert.True(disposing.IsCompletedSuccessfully);
+        Assert.False(page.IsClosed);
+        Assert.Equal("item-0"u8, utf8);
+    }
+
+    [Fact]
+    public async Task ReadsOnOtherThreadsFinishOrThrow()
+    {
+        var row = await ReadFirst();
+        var page = row.RequireAlive().Page;
+        using var started = new CountdownEvent(4);
+        var readers = new Task[started.InitialCount];
+        for (var i = 0; i < readers.Length; i++)
+        {
+            readers[i] = Task.Run(() => ReadUntilDisposed(row, started), Ct);
+        }
+        started.Wait(Ct);
+
+        await _engine.DisposeAsync();
+
+        await Task.WhenAll(readers)
+            .WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.True(page.IsClosed);
+    }
+
+    private static void ReadUntilDisposed(Accessor<BulkItem> row, CountdownEvent started)
+    {
+        AssertFirstItem(row);
+        started.Signal();
+        try
+        {
+            while (true)
+            {
+                AssertFirstItem(row);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private static void AssertFirstItem(Accessor<BulkItem> row)
+    {
+        var item = row.GetValue();
+        Assert.Equal(expected: "item-0", actual: item.Text);
+        Assert.Equal(expected: [0, 1, 2], actual: item.Payload);
+    }
+
+    private static BulkItem NewItem(int id)
+    {
+        byte[] payload = [(byte) id, 1, 2];
+        return new BulkItem(id, $"item-{id}", payload);
+    }
+
+    private ValueTask<Accessor<BulkItem>> ReadFirst()
+    {
+        var rows = _partition.QueryAllCurrent<BulkItem>(Ct);
+        return rows.FirstAsync(row => row.Id == 0, Ct);
+    }
+
+    private async Task<Accessor> ReadFirstUntyped()
+    {
+        var kind = new FactKind(_engine.Schema.RequireKindByType(typeof(BulkItem)));
+        return await _partition.QueryAllCurrent(kind, Ct)
+            .FirstAsync(Ct);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async Task<WeakReference> ReadPageAndForgetIt()
+    {
+        var row = await ReadFirst();
+        return new WeakReference(row.RequireAlive().Page);
+    }
+
+    private static void AssertEnded<T>(Func<T> read)
+    {
+        var error = Assert.Throws<ObjectDisposedException>(() => read());
+        Assert.StartsWith(expectedStartString: "The engine of this accessor was disposed.", actualString: error.Message);
+    }
+}

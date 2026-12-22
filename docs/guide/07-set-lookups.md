@@ -36,7 +36,7 @@ public static Task Attribute(Chunk<AttributeInputs, PageOwner[]> chunk, Cancella
         {
             var classification = byPage[page.Key];
             if (classification.Name is { } name)
-                student = name.ToString();
+                student = name.GetValue();
             if (student != null && classification.Type != DocType.Useless)
                 owners.Add(new PageOwner(page.Key.GetValue(), student));
         }

@@ -39,8 +39,8 @@ needs no re-recording.
   hash and a public one its bytes. Bindings show the choice in the type (C# `Hash<T>`).
 - Picks by other types, or by recording order, are not offered in v1: string bytes sort unlike human
   order, hashes have no order, and recording order can flip between rescans.
-- A timestamp is 64-bit ticks of 100 ns since 1970 in UTC, matching .NET ticks. A host that needs an
-  offset stores it as its own property.
+- A timestamp is 64-bit ticks of 100 ns since 1970 in UTC: the unit of .NET ticks, but not their
+  start, which is year 1. A host that needs an offset stores it as its own property.
 - There is no "rerun on any new version" dependency: outputs refer to facts by key, never by
   version id, so re-recording identical values changes nothing a consumer read. If a real case
   appears, add a dependency whose observed hash is the version id.

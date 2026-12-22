@@ -6,13 +6,13 @@ OCR misread a name. The user types in the right one:
 
 ```csharp
 var page = new PageKey("ion.pdf", 1);
-var changes = year.NewChangeSet();
+using var changes = year.NewChangeSet();
 changes.AddManualEntry(new Classification(page, DocType.Title, "Ion"), note: "typo");
 await changes.Save(ct);
 ```
 
 ```csharp
-changes.WithdrawManualEntry<Classification>(page);   // in a later change set
+changes.WithdrawManualEntry(Classification.NewKey(page));   // in a later change set
 ```
 
 A **manual entry** counts instead of whatever jobs output for that fact, until it is withdrawn.
@@ -33,7 +33,7 @@ graph LR
   for a junk page, until `WithdrawManualEntry` undoes it:
 
   ```csharp
-  changes.Retract<Classification>(page, note: "junk");
+  changes.Retract(Classification.NewKey(page), note: "junk");
   ```
 
 - Other jobs can anchor on a fact entered by hand.
@@ -56,7 +56,7 @@ entry. Entering the value again clears the report.
 Sometimes a result is poor although nothing failed:
 
 ```csharp
-changes.RequestRerun(rules.Classify, new PageKey("ion.pdf", 2), note: "bad OCR");
+changes.RequestRerun(rules.Classify, Page.NewKey(new PageKey("ion.pdf", 2)), note: "bad OCR");
 ```
 
 The job is stale until an attempt claimed after the request is accepted. Its old result counts until

@@ -21,10 +21,11 @@ class ThesisRules
     public Rule<ClassifyInputs, Classification> Classify { get; }
     public Rule<AttributeInputs, PageOwner[]> Attribute { get; }
     public InputFolder Theses { get; }
+    public PartitionKey<Year> Years { get; }
 
     public ThesisRules(FactsBuilder facts)
     {
-        facts.PartitionKey<Year>();
+        Years = facts.PartitionKey<Year>();
         Theses = facts.InputFolder("theses");
         facts.Kind<Pdf>();
         facts.Kind<Page>();

@@ -9,6 +9,92 @@ public abstract class FactsException : Exception
     }
 }
 
+/// <summary>The requested partition does not exist.</summary>
+public sealed class PartitionNotFoundException : FactsException
+{
+    internal PartitionNotFoundException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>A partition with that key already exists.</summary>
+public sealed class PartitionExistsException : FactsException
+{
+    internal PartitionExistsException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>The saved schema cannot be migrated automatically to the requested schema.</summary>
+public sealed class MigrationRefusedException : FactsException
+{
+    internal MigrationRefusedException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>A SQLite operation failed or the database was busy.</summary>
+public sealed class DatabaseException : FactsException
+{
+    internal DatabaseException(string message, int sqliteErrorCode)
+        : base(message)
+    {
+        SqliteErrorCode = sqliteErrorCode;
+    }
+
+    /// <summary>The SQLite result code, or 0 when none was reported.</summary>
+    public int SqliteErrorCode { get; }
+}
+
+/// <summary>Stored database contents failed integrity or format checks.</summary>
+public sealed class DamagedDataException : FactsException
+{
+    internal DamagedDataException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// A stored value does not fit the C# type of its property, for example after the property changed from
+/// <c>long</c> to <c>int</c>. The data itself is not damaged.
+/// </summary>
+public sealed class ValueDoesNotFitException : FactsException
+{
+    internal ValueDoesNotFitException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// A text has an unpaired surrogate, so it is not valid Unicode and cannot be stored as UTF-8. Windows
+/// allows such file names.
+/// </summary>
+public sealed class InvalidTextException : FactsException
+{
+    internal InvalidTextException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>An input file could not be read or its folder was not configured.</summary>
+public sealed class InputFileException : FactsException
+{
+    internal InputFileException(string message, string path)
+        : base(message)
+    {
+        Path = path;
+    }
+
+    /// <summary>The path or folder name that failed.</summary>
+    public string Path { get; }
+}
+
 /// <summary>
 /// The SQLite of this program is too old for the engine. The engine then refuses every SQLite until
 /// the process ends.

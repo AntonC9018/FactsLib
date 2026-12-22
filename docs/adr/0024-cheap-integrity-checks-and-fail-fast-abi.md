@@ -47,10 +47,10 @@ touching storage on failure.
 - Chunk recording is lock-isolated from SQLite, database calls serialize safely, `Cancel` is
   lock-free and `Close` invalidates the handle at once. Re-entrant calls from a host function
   (ADR 0023) or a custom storage callback (ADR 0008) fail with wrong state instead of deadlocking.
-- Data, rows, declarations and options are opaque objects behind pointers that the caller frees.
-  Besides handles, only a text, a hash, a file's stamp and plain counts are visible structs. They
-  are pointers rather than handles because a host reads them value by value. C# frees data only when
-  nothing refers to it.
+- Data, batches, declarations and options are opaque objects behind pointers that the caller frees.
+  Besides handles, only a text, a hash, a timestamp, a file's stamp and plain counts are visible
+  structs. They are pointers rather than handles because a host reads them value by value. C# frees
+  data only when nothing refers to it.
 - Testing: `cargo test` runs deterministic SQLite file and row corruption tests, storage-trait
   fault injection (failing on the Nth write to verify rollback), ABI, callback, panic and
   concurrency tests, and bounded `proptest` over call sequences and row edits. Coverage-guided

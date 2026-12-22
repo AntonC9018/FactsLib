@@ -10,5 +10,10 @@
 
   <ItemGroup>
     <ProjectReference Include="$(RepositoryRoot)src/FactsLib/FactsLib.csproj" />
+    <ProjectReference
+      Include="$(RepositoryRoot)src/SourceGenerator/FactsLib.SourceGenerator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      Condition="'$(UsesFactsLibProject)' == 'true'" />
   </ItemGroup>
 </Project>

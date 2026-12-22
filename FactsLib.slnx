@@ -1,12 +1,15 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/FactsLib/FactsLib.csproj" />
+    <Project Path="src/Shared/FactsLib.Shared.csproj" />
+    <Project Path="src/SourceGenerator/FactsLib.SourceGenerator.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Consumers/SqliteVersion/SqliteVersion.csproj" />
     <Project Path="tests/FactsLib.BundledSqlite.Tests/FactsLib.BundledSqlite.Tests.csproj" />
     <Project Path="tests/FactsLib.OldSqlite.Tests/FactsLib.OldSqlite.Tests.csproj" />
     <Project Path="tests/FactsLib.Package.Tests/FactsLib.Package.Tests.csproj" />
+    <Project Path="tests/FactsLib.SourceGenerator.Tests/FactsLib.SourceGenerator.Tests.csproj" />
     <Project Path="tests/FactsLib.Tests/FactsLib.Tests.csproj" />
   </Folder>
 </Solution>

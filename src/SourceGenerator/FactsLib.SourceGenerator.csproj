@@ -1,0 +1,23 @@
+<Project Sdk="Anton.SourceGeneration.Sdk/1.1.4">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+
+  <Target Name="GetGeneratorPackageFiles" DependsOnTargets="ResolveReferences" Returns="@(_GeneratorPackageFile)">
+    <ItemGroup>
+      <_GeneratorPackageFile Include="$(TargetPath)" />
+      <_GeneratorPackageFile
+        Include="@(ReferenceCopyLocalPaths)"
+        Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+      <_GeneratorPackageFile
+        Include="@(ReferencePath)"
+        Condition="'%(ReferencePath.NuGetPackageId)' == 'Anton.SourceGeneration' or '%(ReferencePath.NuGetPackageId)' == 'Anton.Utils.Shared'" />
+    </ItemGroup>
+  </Target>
+</Project>

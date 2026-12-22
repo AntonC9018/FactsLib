@@ -24,11 +24,11 @@ package.Lookup(i => i.TitlePage)
 Under a name alone, the id has the same type as for an ordinary property:
 
 ```csharp
-PropertyId<Classification, Slot?> slot =
+OptionalPropertyId<Classification, Slot> slot =
     kind.Computed("Slot", c => MapSlot(c.Type, c.Language), version: 1);
 
 package.Lookup(i => i.TitlePage)
-    .Where((i, c) => Facts.GetProperty(c, slot) == Slot.TitleRo);
+    .Where((i, c) => Facts.GetValue(c, slot) == Slot.TitleRo);
 ```
 
 Here `Classification` also has a `Language`. The value can be a property of the class, or exist only

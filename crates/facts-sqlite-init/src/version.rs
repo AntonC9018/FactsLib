@@ -1,23 +1,21 @@
-/// A version of SQLite, packed so that newer ones are greater and each part can be masked out. Bits
-/// 20 to 31 are the major version, 10 to 19 the minor one, and 0 to 9 the patch.
+/// A version of SQLite. Newer ones are greater.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SqliteVersion(u32);
+pub struct SqliteVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
 
 impl SqliteVersion {
-    /// Takes the number that SQLite reports: 3055000 is 3.55.0. Every number that fits a C `int`
-    /// also fits the packed form.
+    /// Takes the number that SQLite reports: 3055000 is 3.55.0.
     #[must_use]
     pub const fn from_number(number: i32) -> Self {
         let number = number.unsigned_abs();
-        let major = number / 1_000_000;
-        let minor = number / 1_000 % 1_000;
-        let patch = number % 1_000;
-        Self(major << 20 | minor << 10 | patch)
-    }
-
-    #[must_use]
-    pub const fn packed(self) -> u32 {
-        self.0
+        Self {
+            major: number / 1_000_000,
+            minor: number / 1_000 % 1_000,
+            patch: number % 1_000,
+        }
     }
 }
 
@@ -26,10 +24,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parts_do_not_overlap() {
+    fn a_number_is_split_into_parts() {
         let parts = |number| {
-            let packed = SqliteVersion::from_number(number).packed();
-            (packed >> 20, packed >> 10 & 0x3FF, packed & 0x3FF)
+            let version = SqliteVersion::from_number(number);
+            (version.major, version.minor, version.patch)
         };
         assert_eq!(parts(3_055_004), (3, 55, 4));
         assert_eq!(parts(3_999_999), (3, 999, 999));

@@ -20,8 +20,11 @@ class CheckPackageTests(unittest.TestCase):
         check(GOOD_PACKAGE)
 
     def test_wrong_packages_are_refused(self):
+        missing_analyzer = dict(GOOD_PACKAGE)
+        del missing_analyzer["analyzers/dotnet/cs/FactsLib.SourceGenerator.dll"]
         cases = {
             "lacks": {LINUX_ENGINE: b"GLIBC_2.28\0"},
+            "FactsLib.SourceGenerator.dll": missing_analyzer,
             "does not name": GOOD_PACKAGE | {LINUX_ENGINE: b""},
             r"glibc \(2, 34\)": GOOD_PACKAGE | {LINUX_ENGINE: b"GLIBC_2.2.5\0GLIBC_2.34\0"},
             "Visual C": GOOD_PACKAGE | {WINDOWS_ENGINE: b"VCRUNTIME140.dll\0"},
