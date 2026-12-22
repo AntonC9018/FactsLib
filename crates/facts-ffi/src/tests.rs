@@ -1471,19 +1471,21 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
     );
     let k = assume_init(kind);
     let mut prop = MaybeUninit::uninit();
-    assert_eq!(
-        facts_schema_add_property(
-            Some(schema),
-            k,
-            txt("bad_type"),
-            unknown_enum(),
-            MaybeUninit::new(FactsKeep::FactsKeepValue),
-            0,
-            Some(&mut prop),
-            Some(&mut err),
-        ),
-        FactsErrorCode::FactsErrorInvalidArgument
-    );
+    for bad_type in [MaybeUninit::zeroed(), unknown_enum()] {
+        assert_eq!(
+            facts_schema_add_property(
+                Some(schema),
+                k,
+                txt("bad_type"),
+                bad_type,
+                MaybeUninit::new(FactsKeep::FactsKeepValue),
+                0,
+                Some(&mut prop),
+                Some(&mut err),
+            ),
+            FactsErrorCode::FactsErrorInvalidArgument
+        );
+    }
     assert_eq!(
         facts_schema_add_property(
             Some(schema),
@@ -2075,6 +2077,19 @@ fn open_refuses_invalid_options_without_creating_the_file() {
     let schema = as_ref(schema_ptr);
 
     let options = open_options(&path_str);
+    let invalid_utf8 = [0xFFu8];
+    let bad_utf8 = FactsText {
+        data: invalid_utf8.as_ptr(),
+        length: invalid_utf8.len(),
+    };
+    let bad_mode_options = FactsOpenOptions {
+        mode: unknown_enum(),
+        ..options
+    };
+    // Formatting and copying options with an unknown enum number must not create a Rust enum.
+    let copied_bad_mode = bad_mode_options;
+    assert!(format!("{copied_bad_mode:?}").contains("FactsOpenOptions"));
+
     let refused = [
         (None, "`options` is NULL"),
         (
@@ -2084,12 +2099,23 @@ fn open_refuses_invalid_options_without_creating_the_file() {
             }),
             "`path` must not be empty",
         ),
+        (Some(copied_bad_mode), "Unknown `mode` value"),
         (
             Some(FactsOpenOptions {
-                mode: unknown_enum(),
+                vfs: FactsText {
+                    data: null(),
+                    length: 3,
+                },
                 ..options
             }),
-            "Unknown `mode` value",
+            "`vfs.data` is NULL",
+        ),
+        (
+            Some(FactsOpenOptions {
+                vfs: bad_utf8,
+                ..options
+            }),
+            "`vfs` is not valid UTF-8",
         ),
         (
             Some(FactsOpenOptions {
@@ -2097,6 +2123,13 @@ fn open_refuses_invalid_options_without_creating_the_file() {
                 ..options
             }),
             "`vfs` must not contain NUL bytes",
+        ),
+        (
+            Some(FactsOpenOptions {
+                password: bad_utf8,
+                ..options
+            }),
+            "`password` is not valid UTF-8",
         ),
         (
             Some(FactsOpenOptions {
@@ -2139,12 +2172,17 @@ fn open_needs_only_a_path_and_uses_the_given_vfs() {
     let mut err = MaybeUninit::uninit();
 
     let default_vfs = open_options(&path_str);
+    let empty_non_null_vfs = FactsOpenOptions {
+        vfs: txt(""),
+        busy_timeout_ms: i32::MAX.unsigned_abs(),
+        ..default_vfs
+    };
     // Keeps the database in memory.
     let memdb = FactsOpenOptions {
         vfs: txt("memdb"),
         ..default_vfs
     };
-    for (options, creates_file) in [(memdb, false), (default_vfs, true)] {
+    for (options, creates_file) in [(memdb, false), (empty_non_null_vfs, true)] {
         let Ok((engine, needs_migrate)) = try_open(Some(&options), as_ref(schema_ptr)) else {
             panic!("could not open the database");
         };
