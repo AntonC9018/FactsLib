@@ -313,7 +313,7 @@ internal readonly record struct CompiledLambdaFilter<TFact>(
 
 internal static class FilterCompiler
 {
-    internal static unsafe nint Compile(NativeEngine engine, KindSchema kind, FilterNode node)
+    internal static unsafe nint Compile(EngineHandle engine, KindSchema kind, FilterNode node)
     {
         NativeCall.ThrowIfError(
             NativeMethods.FilterCreate(engine, kind.NativeId, out var filter, out var error),

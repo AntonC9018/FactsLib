@@ -8,13 +8,13 @@ namespace FactsLib;
 /// <summary>An open FactsLib database engine.</summary>
 public sealed class FactsEngine : IAsyncDisposable
 {
-    private readonly NativeEngine _handle;
+    private readonly EngineHandle _handle;
     private readonly Lock _gate = new();
     private readonly ConditionalWeakTable<DataPage, object?> _livePages = new();
     private volatile bool _disposed;
     private bool _needsMigration;
 
-    internal FactsEngine(NativeEngine handle, SchemaModel schema, bool needsMigration)
+    internal FactsEngine(EngineHandle handle, SchemaModel schema, bool needsMigration)
     {
         _handle = handle;
         Schema = schema;
@@ -27,7 +27,7 @@ public sealed class FactsEngine : IAsyncDisposable
 
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
-    internal NativeEngine RequireHandle()
+    internal EngineHandle RequireHandle()
     {
         ThrowIfDisposed();
         return _handle;
@@ -120,7 +120,7 @@ public sealed class FactsEngine : IAsyncDisposable
     }
 
     private async Task<Partition> OpenPartitionCore(
-        NativeEngine engineHandle,
+        EngineHandle engineHandle,
         FactRowBuffer keyBuffer,
         PartitionOptions options,
         CancellationToken ct)
@@ -144,7 +144,7 @@ public sealed class FactsEngine : IAsyncDisposable
     }
 
     private unsafe Partition OpenPartitionSync(
-        NativeEngine engineHandle,
+        EngineHandle engineHandle,
         FactRowBuffer keyBuffer,
         PartitionMode mode,
         string?[] folderPaths,
@@ -232,7 +232,7 @@ public sealed class FactsEngine : IAsyncDisposable
             }
             _disposed = true;
         }
-        _ = NativeMethods.Close(_handle, out _);
+        _handle.Dispose();
         // No page is added once the engine is disposed.
         foreach (var (page, _) in _livePages)
         {
@@ -270,11 +270,10 @@ public sealed class Partition : IAsyncDisposable
 {
     private const uint QueryPageSize = 256;
 
-    private NativePartition _handle;
+    private readonly PartitionHandle _handle;
     private readonly FactsEngine _engine;
-    private bool _disposed;
 
-    internal Partition(NativePartition handle, FactsEngine engine)
+    internal Partition(PartitionHandle handle, FactsEngine engine)
     {
         _handle = handle;
         _engine = engine;
@@ -282,9 +281,9 @@ public sealed class Partition : IAsyncDisposable
 
     internal FactsEngine Engine => _engine;
 
-    internal NativePartition RequireHandle()
+    internal PartitionHandle RequireHandle()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
         _engine.ThrowIfDisposed();
         return _handle;
     }
@@ -302,7 +301,7 @@ public sealed class Partition : IAsyncDisposable
             NativeCall.ThrowIfError(
                 NativeMethods.BatchCreate(engineHandle, out var batch, out error),
                 in error);
-            return new ChangeSet(handle: changes, batch: batch, _engine);
+            return new ChangeSet(handle: changes, batch: batch, this);
         }
         catch
         {
@@ -325,7 +324,7 @@ public sealed class Partition : IAsyncDisposable
     }
 
     private static unsafe FileContent InputFileSync(
-        NativePartition handle,
+        PartitionHandle handle,
         InputFolder folder,
         string path,
         CancellationToken ct)
@@ -481,14 +480,14 @@ public sealed class Partition : IAsyncDisposable
         }
         finally
         {
-            await Task.Run(() => _ = NativeMethods.QueryClose(nativeQuery, out _))
+            await Task.Run(nativeQuery.Dispose)
                 .ConfigureAwait(false);
         }
     }
 
-    private static NativeQuery OpenQuery(
-        NativeEngine engineHandle,
-        NativePartition partitionHandle,
+    private static QueryHandle OpenQuery(
+        EngineHandle engineHandle,
+        PartitionHandle partitionHandle,
         KindSchema kind,
         FilterNode? filterNode)
     {
@@ -518,7 +517,7 @@ public sealed class Partition : IAsyncDisposable
     }
 
     /// <summary>Returns <c>null</c> after the last page.</summary>
-    private DataPage? FetchNextPage(NativeQuery query, KindSchema kind, CancellationToken ct)
+    private DataPage? FetchNextPage(QueryHandle query, KindSchema kind, CancellationToken ct)
     {
         using var cancel = NativeCancelScope.Create(ct);
         var code = NativeMethods.QueryNext(
@@ -549,13 +548,7 @@ public sealed class Partition : IAsyncDisposable
     /// <summary>Closes this partition and any queries opened from it.</summary>
     public ValueTask DisposeAsync()
     {
-        if (!_disposed)
-        {
-            _disposed = true;
-            var handle = _handle;
-            _handle = default;
-            _ = NativeMethods.PartitionClose(handle, out _);
-        }
+        _handle.Dispose();
         return ValueTask.CompletedTask;
     }
 }
