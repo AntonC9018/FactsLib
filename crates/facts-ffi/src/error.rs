@@ -43,6 +43,9 @@ pub enum FactsErrorCode {
     FactsErrorAlreadySaved = 0x0001_0005,
     /// The database schema differs and must be migrated before use.
     FactsErrorNeedsMigration = 0x0001_0006,
+    /// Calls were still running when what they use was closed. It is closed anyway. `detail` names
+    /// the calls, such as `facts_change_set_save`.
+    FactsErrorCallsRunning = 0x0001_0007,
     /// The process already uses another copy of SQLite.
     FactsErrorSqliteAlreadyChosen = 0x0002_0001,
     /// The requested partition does not exist.
@@ -204,6 +207,21 @@ impl Failure {
             FactsErrorCode::FactsErrorCancelled,
             "The operation was cancelled",
         )
+    }
+
+    /// `names` are the C functions that were running.
+    pub(crate) fn calls_running(message: &'static str, names: String) -> Self {
+        Self::with_detail(FactsErrorCode::FactsErrorCallsRunning, message, names)
+    }
+
+    /// For a call that stopped because something it used was closed, and not because the host
+    /// cancelled it.
+    pub(crate) fn into_closed_during_call(self) -> Self {
+        Self {
+            code: FactsErrorCode::FactsErrorInvalidHandle,
+            message: "Something that the call used was closed while it ran",
+            ..self
+        }
     }
 
     pub(crate) fn internal(detail: String) -> Self {

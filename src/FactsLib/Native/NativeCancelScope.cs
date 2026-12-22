@@ -1,5 +1,6 @@
 namespace FactsLib.Native;
 
+/// <summary>Lets a token of the host stop a call in the engine.</summary>
 internal readonly struct NativeCancelScope : IDisposable
 {
     private readonly CancellationTokenRegistration _registration;
@@ -11,13 +12,13 @@ internal readonly struct NativeCancelScope : IDisposable
         _registration = registration;
     }
 
-    internal static NativeCancelScope Create(CancellationToken ct)
-    {
-        if (!ct.CanBeCanceled)
-        {
-            return default;
-        }
+    /// <summary>Costs nothing if <paramref name="ct" /> cannot be cancelled.</summary>
+    internal static NativeCancelScope Create(CancellationToken ct) =>
+        ct.CanBeCanceled ? CreateAlways(ct) : default;
 
+    /// <summary>The call can also be stopped with <see cref="Cancel" />.</summary>
+    internal static NativeCancelScope CreateAlways(CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         var code = NativeMethods.CancelCreate(out var handle, out var error);
         if (code != FactsErrorCode.Ok)
@@ -42,6 +43,9 @@ internal readonly struct NativeCancelScope : IDisposable
             throw;
         }
     }
+
+    /// <summary>Does not wait for the call to stop.</summary>
+    internal void Cancel() => _ = NativeMethods.Cancel(Handle, out _);
 
     public void Dispose()
     {
@@ -87,6 +91,7 @@ internal static class NativeCall
             FactsErrorCode.InvalidValue => new ArgumentException("Invalid value passed to the engine."),
             FactsErrorCode.AlreadySaved => new InvalidOperationException("The change set was already saved."),
             FactsErrorCode.NeedsMigration => new InvalidOperationException("The database needs migration."),
+            FactsErrorCode.CallsRunning => new InvalidOperationException("Calls were still running."),
             FactsErrorCode.SqliteAlreadyChosen => new InvalidOperationException("SQLite was already chosen."),
             FactsErrorCode.PartitionNotFound => new PartitionNotFoundException("The partition was not found."),
             FactsErrorCode.PartitionExists => new PartitionExistsException("The partition already exists."),

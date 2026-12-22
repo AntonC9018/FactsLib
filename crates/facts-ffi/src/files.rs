@@ -12,8 +12,8 @@ use facts_core::{Hash, Hasher};
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    ActiveGate, FactsCancel, FactsHasher, FactsPartition, FolderLookup, HASHERS, HasherHandle,
-    get_cancel_flag, get_hasher, get_partition, lock,
+    CLOSED_HASHER, FactsCancel, FactsHasher, FactsPartition, FolderLookup, Gate, HASHERS,
+    HasherHandle, get_hasher, get_partition, lock,
 };
 use crate::types::{FactsFile, FactsHash, system_time_to_ticks, text_as_bytes, text_as_str};
 
@@ -66,16 +66,7 @@ pub extern "C" fn facts_input_file(
         validate_relative_path(rel_path)?;
 
         let partition = get_partition(partition)?;
-        guard::call_engine(&partition.engine, || {
-            let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
-            let _engine_guard = partition
-                .engine
-                .gate
-                .enter("Invalid or closed partition handle")?;
-            let cancel_flag = get_cancel_flag(cancel)?;
-            let default_cancel = AtomicBool::new(false);
-            let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
-
+        partition.run("facts_input_file", cancel, |stopped| {
             let root = match partition.folder_roots.find(folder) {
                 FolderLookup::Undeclared => {
                     return Err(Failure::invalid_argument("Input folder is not declared"));
@@ -89,7 +80,7 @@ pub extern "C" fn facts_input_file(
             let full_path = Path::new(root).join(rel_path);
             let full_path_str = full_path.to_string_lossy().into_owned();
 
-            check_cancelled(flag)?;
+            check_cancelled(stopped)?;
             let canonical_root = std::fs::canonicalize(root)
                 .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
             let canonical_full = std::fs::canonicalize(&full_path)
@@ -107,7 +98,7 @@ pub extern "C" fn facts_input_file(
                 Ok(file) => file,
                 Err(_io) => return Err(Failure::input_file(full_path_str)),
             };
-            let facts_file = hash_input_file(&mut handle, &full_path_str, flag)?;
+            let facts_file = hash_input_file(&mut handle, &full_path_str, stopped)?;
             file_out.write(facts_file);
             Ok(())
         })
@@ -135,7 +126,7 @@ fn read_file_stamp(file: &File, full_path: &str) -> Result<(i64, facts_core::Tim
 fn hash_input_file(
     handle: &mut File,
     full_path: &str,
-    flag: &AtomicBool,
+    stopped: &AtomicBool,
 ) -> Result<FactsFile, Failure> {
     let (size, modified_at) = read_file_stamp(handle, full_path)?;
 
@@ -143,7 +134,7 @@ fn hash_input_file(
     let mut buf = vec![0u8; HASH_CHUNK_SIZE];
     let mut total_read: i64 = 0;
     loop {
-        check_cancelled(flag)?;
+        check_cancelled(stopped)?;
         let read = match handle.read(&mut buf) {
             Ok(read) => read,
             Err(io) if io.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -212,7 +203,7 @@ pub extern "C" fn facts_hasher_create(
     guard::call(error, || {
         let hasher_out = hasher.ok_or_else(|| Failure::invalid_argument("`hasher` is NULL"))?;
         let handle = Arc::new(HasherHandle {
-            gate: ActiveGate::new(),
+            gate: Gate::new(),
             state: Mutex::new(Some(Hasher::new())),
         });
         let id = lock(&HASHERS)?.insert(handle)?;
@@ -239,14 +230,13 @@ pub extern "C" fn facts_hasher_update(
     guard::call(error, || {
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let data = unsafe { text_as_bytes(bytes, "`bytes.data` is NULL") }?;
-        let handle = get_hasher(hasher)?;
-        let _guard = handle.gate.enter("Invalid or closed hasher handle")?;
-        let mut state = lock(&handle.state)?;
-        let inner = state
-            .as_mut()
-            .ok_or_else(|| Failure::invalid_argument("Hasher is already finished"))?;
-        inner.update(data);
-        Ok(())
+        get_hasher(hasher)?.run("facts_hasher_update", |state| {
+            state
+                .as_mut()
+                .ok_or_else(|| Failure::invalid_argument("Hasher is already finished"))?
+                .update(data);
+            Ok(())
+        })
     })
 }
 
@@ -267,20 +257,21 @@ pub extern "C" fn facts_hasher_finish(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let hash_out = hash.ok_or_else(|| Failure::invalid_argument("`hash` is NULL"))?;
-        let handle = get_hasher(hasher)?;
-        let _guard = handle.gate.enter("Invalid or closed hasher handle")?;
-        let inner = lock(&handle.state)?
-            .take()
-            .ok_or_else(|| Failure::invalid_argument("Hasher is already finished"))?;
-        hash_out.write(inner.finish().into());
-        Ok(())
+        get_hasher(hasher)?.run("facts_hasher_finish", |state| {
+            let inner = state
+                .take()
+                .ok_or_else(|| Failure::invalid_argument("Hasher is already finished"))?;
+            hash_out.write(inner.finish().into());
+            Ok(())
+        })
     })
 }
 
-/// @brief Closes a streaming hasher handle.
+/// @brief Closes a streaming hasher handle, after waiting for calls that still use it.
 /// @param hasher Hasher handle to close.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The hasher is closed anyway.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `hasher` is invalid or already closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -291,15 +282,14 @@ pub extern "C" fn facts_hasher_close(
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
-        let handle = lock(&HASHERS)?
-            .get(hasher.id)
-            .ok_or_else(|| Failure::invalid_handle("Invalid or closed hasher handle"))?;
-        if !handle.gate.begin_close() {
-            return Err(Failure::invalid_handle("Invalid or closed hasher handle"));
-        }
-        handle.gate.wait_idle()?;
+        let handle = get_hasher(hasher)?;
+        let stopped = handle
+            .gate
+            .close()
+            .ok_or_else(|| Failure::invalid_handle(CLOSED_HASHER))?;
+        handle.gate.wait_until_idle();
         let _ = lock(&HASHERS)?.remove(hasher.id);
-        Ok(())
+        stopped.refuse("Calls were still running when their hasher was closed")
     })
 }
 
@@ -340,8 +330,8 @@ pub(crate) fn validate_relative_path(path: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn check_cancelled(flag: &AtomicBool) -> Result<(), Failure> {
-    if flag.load(Ordering::Acquire) {
+fn check_cancelled(stopped: &AtomicBool) -> Result<(), Failure> {
+    if stopped.load(Ordering::Acquire) {
         return Err(Failure::cancelled());
     }
     Ok(())

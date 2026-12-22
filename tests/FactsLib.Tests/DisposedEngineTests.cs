@@ -7,6 +7,7 @@ namespace FactsLib.Tests;
 public sealed class DisposedEngineTests : IAsyncLifetime
 {
     private readonly TempFolder _temp = new();
+    private PartitionKey<Year> _years;
     private InputFolder _scans = null!;
     private FactsEngine _engine = null!;
     private Partition _partition = null!;
@@ -15,11 +16,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        var facts = new FactsBuilder();
-        var years = facts.PartitionKey<Year>();
-        _scans = facts.InputFolder("scans");
-        facts.Kind<BulkItem>();
-        _engine = await facts.Open($"Data Source={_temp.PathOf("disposed.db")}", Ct);
+        _engine = await OpenEngine();
         await _engine.Migrate(Ct);
 
         var options = new PartitionOptions
@@ -30,7 +27,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
                 [_scans] = _temp.CreateSubfolder("scans"),
             },
         };
-        _partition = await _engine.OpenPartition(years, new Year(2026), options, Ct);
+        _partition = await _engine.OpenPartition(_years, new Year(2026), options, Ct);
         using var changes = _partition.NewChangeSet();
         changes.RecordRange([NewItem(0), NewItem(1), NewItem(2)]);
         await changes.Save(Ct);
@@ -104,72 +101,100 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task PagesInUseAreFreedWithoutTheGarbageCollector()
+    public async Task ARunningQueryThrowsAtTheNextRowWhenItsPartitionIsDisposed()
     {
-        var row = await ReadFirst();
-        var page = row.RequireAlive().Page;
-        Assert.False(page.IsClosed);
+        await using var typedRows = _partition.QueryAllCurrent<BulkItem>(Ct)
+            .GetAsyncEnumerator(Ct);
+        Assert.True(await typedRows.MoveNextAsync());
+        var typedFirst = typedRows.Current;
 
-        await _engine.DisposeAsync();
+        var kind = new FactKind(_engine.Schema.RequireKindByType(typeof(BulkItem)));
+        await using var untypedRows = _partition.QueryAllCurrent(kind, Ct)
+            .GetAsyncEnumerator(Ct);
+        Assert.True(await untypedRows.MoveNextAsync());
+        var untypedFirst = untypedRows.Current;
 
-        Assert.True(page.IsClosed);
+        await _partition.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await typedRows.MoveNextAsync());
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await untypedRows.MoveNextAsync());
+        // Already-yielded results stay readable until the engine is disposed.
+        Assert.Equal(expected: "item-0", actual: typedFirst.Text.GetValue());
+        Assert.Equal(expected: "BulkItem", actual: untypedFirst.Kind.Name);
     }
 
     [Fact]
     public async Task UnusedPagesAreFreedWhileTheEngineIsOpen()
     {
         var page = await ReadPageAndForgetIt();
-        // Leaves the stack of the finished method, which still refers to the page in a debug build.
-        await Task.Yield();
-
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        Assert.False(page.IsAlive);
+        await Garbage.WaitUntilCollected(page, Ct);
         Assert.False(_engine.NeedsMigration);
     }
 
     [Fact]
-    public async Task ARunningReadKeepsThePageUntilItEnds()
+    public async Task ARunningReadIsNotDisturbed()
     {
         var row = await ReadFirst();
-        var page = row.RequireAlive().Page;
-
-        AssertReadableWhileDisposing(row.Text, page);
-
-        Assert.True(page.IsClosed);
+        AssertReadableWhileDisposing(row.Text);
+        AssertEnded(() => row.Text);
     }
 
-    private void AssertReadableWhileDisposing(Accessor<string> text, DataPage page)
+    private void AssertReadableWhileDisposing(Accessor<string> text)
     {
         using var cell = text.GetCell();
         var utf8 = cell.GetText()
             .AsSpan();
         var disposing = _engine.DisposeAsync();
         Assert.True(disposing.IsCompletedSuccessfully);
-        Assert.False(page.IsClosed);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
         Assert.Equal("item-0"u8, utf8);
     }
 
+    /// <summary>Each round disposes an engine while threads read, and while the garbage collector frees pages.</summary>
     [Fact]
     public async Task ReadsOnOtherThreadsFinishOrThrow()
     {
-        var row = await ReadFirst();
-        var page = row.RequireAlive().Page;
-        using var started = new CountdownEvent(4);
-        var readers = new Task[started.InitialCount];
-        for (var i = 0; i < readers.Length; i++)
+        for (var round = 0; round < 50; round++)
         {
-            readers[i] = Task.Run(() => ReadUntilDisposed(row, started), Ct);
+            await using var engine = await OpenEngine();
+            var options = new PartitionOptions();
+            var partition = await engine.OpenPartition(_years, new Year(2026), options, Ct);
+            using var started = new CountdownEvent(4);
+            var readers = new Task[started.InitialCount];
+            for (var i = 0; i < readers.Length; i++)
+            {
+                // Each has a page of its own, which nothing else refers to.
+                var row = await ReadFirst(partition);
+                readers[i] = Task.Run(() => ReadUntilDisposed(row, started), Ct);
+            }
+            var collecting = Task.Run(() => CollectGarbageUntilDisposed(engine), Ct);
+            started.Wait(Ct);
+
+            await engine.DisposeAsync();
+
+            var all = Task.WhenAll([.. readers, collecting]);
+            await all.WaitAsync(TimeSpan.FromSeconds(30), Ct);
         }
-        started.Wait(Ct);
+    }
 
-        await _engine.DisposeAsync();
+    private Task<FactsEngine> OpenEngine()
+    {
+        var facts = new FactsBuilder();
+        _years = facts.PartitionKey<Year>();
+        _scans = facts.InputFolder("scans");
+        facts.Kind<BulkItem>();
+        var path = _temp.PathOf("disposed.db");
+        return facts.Open($"Data Source={path}", Ct);
+    }
 
-        await Task.WhenAll(readers)
-            .WaitAsync(TimeSpan.FromSeconds(30), Ct);
-        Assert.True(page.IsClosed);
+    private static void CollectGarbageUntilDisposed(FactsEngine engine)
+    {
+        while (!engine.Calls.IsClosed)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
     }
 
     private static void ReadUntilDisposed(Accessor<BulkItem> row, CountdownEvent started)
@@ -201,9 +226,11 @@ public sealed class DisposedEngineTests : IAsyncLifetime
         return new BulkItem(id, $"item-{id}", payload);
     }
 
-    private ValueTask<Accessor<BulkItem>> ReadFirst()
+    private ValueTask<Accessor<BulkItem>> ReadFirst() => ReadFirst(_partition);
+
+    private static ValueTask<Accessor<BulkItem>> ReadFirst(Partition partition)
     {
-        var rows = _partition.QueryAllCurrent<BulkItem>(Ct);
+        var rows = partition.QueryAllCurrent<BulkItem>(Ct);
         return rows.FirstAsync(row => row.Id == 0, Ct);
     }
 

@@ -1,7 +1,7 @@
 //! Filter builders and paginated current-facts queries.
 
 use std::mem::MaybeUninit;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use facts_core::{
@@ -13,8 +13,9 @@ use crate::data::FactsData;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    ActiveGate, FactsCancel, FactsEngine, FactsPartition, FactsQuery, QUERIES, QueryHandle,
-    QueryState, get_cancel_flag, get_engine, get_partition, get_query, lock, lock_recover,
+    CLOSED_QUERY, ChildQuery, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate,
+    NO_CANCEL, QUERIES, QueryHandle, QueryState, get_engine, get_partition, get_query, lock,
+    lock_recover,
 };
 use crate::types::{FactsHash, FactsTimestamp, integer_value, text_as_fingerprint, text_value};
 
@@ -83,10 +84,9 @@ pub extern "C" fn facts_filter_create(
     guard::call(error, || {
         let filter_out = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
         let engine = get_engine(engine)?;
-        guard::call_engine(&engine, || {
-            let _guard = engine.gate.enter("Invalid or closed engine handle")?;
+        engine.run("facts_filter_create", |stopped| {
             let schema = {
-                let state = lock(&engine.state)?;
+                let state = engine.lock_state(stopped)?;
                 let core_engine = state.engine()?;
                 if core_engine.schema().kind(KindId(kind)).is_none() {
                     return Err(Failure::invalid_argument("`kind` is out of range"));
@@ -367,16 +367,12 @@ pub extern "C" fn facts_query_current(
         let query_out = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
         let partition_handle_id = partition.id;
         let partition = get_partition(partition)?;
-        guard::call_engine(&partition.engine, || {
-            let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
-            let _engine_guard = partition
-                .engine
-                .gate
-                .enter("Invalid or closed partition handle")?;
+        partition.run("facts_query_current", NO_CANCEL, |stopped| {
             let kind_id = KindId(kind);
 
+            // Stays locked until the query is in both lists.
+            let mut state = partition.engine.lock_state(stopped)?;
             let cloned_filter = {
-                let state = lock(&partition.engine.state)?;
                 let core_engine = state.engine()?;
                 if core_engine.needs_migration() {
                     return Err(Failure::new(
@@ -410,30 +406,20 @@ pub extern "C" fn facts_query_current(
                 }
             };
 
-            let engine = Arc::clone(&partition.engine);
-            let handle = Arc::new(QueryHandle {
+            let id = lock(&QUERIES)?.insert(Arc::new(QueryHandle {
                 partition: Arc::clone(&partition),
                 kind: kind_id,
                 filter: cloned_filter,
-                gate: ActiveGate::new(),
+                gate: Gate::new(),
                 state: Mutex::new(QueryState {
                     next_after: None,
                     done: false,
                 }),
+            }))?;
+            state.queries.push(ChildQuery {
+                id,
+                partition: partition_handle_id,
             });
-            let handle_ref = Arc::clone(&handle);
-            let id = lock(&QUERIES)?.insert(handle)?;
-            {
-                let mut state = lock(&engine.state)?;
-                if !state.open {
-                    drop(state);
-                    let _ = lock(&QUERIES)?.remove(id);
-                    return Err(Failure::invalid_handle("Invalid or closed handle"));
-                }
-                state
-                    .child_queries
-                    .push((id, partition_handle_id, handle_ref));
-            }
             query_out.write(FactsQuery { id });
             Ok(())
         })
@@ -473,29 +459,18 @@ pub extern "C" fn facts_query_next(
             ));
         }
         let handle = get_query(query)?;
-        guard::call_engine(&handle.partition.engine, || {
-            let _query_guard = handle.gate.enter("Invalid or closed query handle")?;
-            let _partition_guard = handle
-                .partition
-                .gate
-                .enter("Invalid or closed query handle")?;
-            let _engine_guard = handle
-                .partition
-                .engine
-                .gate
-                .enter("Invalid or closed query handle")?;
-            let cancel_flag = get_cancel_flag(cancel)?;
-            let default_cancel = AtomicBool::new(false);
-            let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
-
+        handle.run("facts_query_next", cancel, |stopped| {
             let mut query_state = lock(&handle.state)?;
+            if stopped.load(Ordering::Acquire) {
+                return Err(Failure::cancelled());
+            }
             if query_state.done {
                 data_out.write(std::ptr::null_mut());
                 return Ok(());
             }
 
             let (page, schema) = {
-                let mut engine_state = lock(&handle.partition.engine.state)?;
+                let mut engine_state = handle.partition.engine.lock_state(stopped)?;
                 let core_engine = engine_state.engine_mut()?;
                 let page = core_engine.current_page(
                     handle.partition.partition_id,
@@ -503,7 +478,7 @@ pub extern "C" fn facts_query_next(
                     handle.filter.as_ref(),
                     query_state.next_after,
                     max_rows,
-                    flag,
+                    stopped,
                 )?;
                 (page, Arc::clone(core_engine.schema()))
             };
@@ -532,10 +507,11 @@ pub extern "C" fn facts_query_next(
     })
 }
 
-/// @brief Closes a query handle.
+/// @brief Closes a query handle. Calls that still use it are stopped, as by `facts_close`.
 /// @param query Query handle to close.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The query is closed anyway.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `query` is invalid, closed, or a parent was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -550,19 +526,20 @@ pub extern "C" fn facts_query_close(
         // poisoned engine still cleans up its handle.
         let handle = lock_recover(&QUERIES)
             .get(query.id)
-            .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
-        if handle.partition.gate.is_closing() || handle.partition.engine.gate.is_closing() {
-            return Err(Failure::invalid_handle("Invalid or closed query handle"));
+            .ok_or_else(|| Failure::invalid_handle(CLOSED_QUERY))?;
+        if handle.partition.is_closed() {
+            return Err(Failure::invalid_handle(CLOSED_QUERY));
         }
-        if !handle.gate.begin_close() {
-            return Err(Failure::invalid_handle("Invalid or closed query handle"));
-        }
-        handle.gate.wait_idle_recover();
+        let stopped = handle
+            .gate
+            .close()
+            .ok_or_else(|| Failure::invalid_handle(CLOSED_QUERY))?;
+        handle.gate.wait_until_idle();
+
+        lock_recover(&handle.partition.engine.state)
+            .queries
+            .retain(|child| child.id != query.id);
         let _ = lock_recover(&QUERIES).remove(query.id);
-        {
-            let mut state = lock_recover(&handle.partition.engine.state);
-            state.child_queries.retain(|&(id, _, _)| id != query.id);
-        }
-        Ok(())
+        stopped.refuse("Calls were still running when their query was closed")
     })
 }

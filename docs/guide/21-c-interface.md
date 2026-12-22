@@ -48,10 +48,14 @@ SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call
 
 - Each handle and each saved id is a struct of its own, so passing a run where a chunk is expected
   does not compile.
-- Closing the engine closes everything opened from it. Closing a handle waits for calls that are
-  still using it.
+- Closing the engine closes everything opened from it.
+- Closing a handle stops the calls that are still using it and waits until they have ended. It then
+  returns `FACTS_ERROR_CALLS_RUNNING`, whose `detail` names them, but the handle is closed all the
+  same. The stopped calls return `FACTS_ERROR_INVALID_HANDLE`, and a stopped save changes nothing.
+  A save that was already committing returns `FACTS_OK`.
 - The getters of a `FactsData` fail once its engine is closed. It must still be freed, and pointers
   returned earlier stay valid until then.
+- After closing, a `FactsBatch` can still be filled, but recording it into a change set is an error.
 - The layout of objects is hidden, so it can change without breaking hosts.
 - Recording results does not wait for the database. Cancelling never waits.
 - A host function that calls back into the engine gets an error instead of a deadlock.
@@ -116,6 +120,20 @@ Databases with a password are not supported yet
 ([#93](https://github.com/AntonC9018/FactsLib/issues/93)). Until then, a password is an error. It
 never appears in errors or logs.
 
+## Disposing in C#
+
+Await every call before you dispose what it was made on. Disposing an engine, a partition or a
+change set stops the calls on it that still run, and then throws an `InvalidOperationException`:
+
+> `Save` was still running when the engine was disposed. Did you forget to await it?
+
+- It is disposed anyway. A stopped save changes nothing, but one that was already committing
+  succeeds. The task of the save tells which it was.
+- A call that you cancelled also runs until it has stopped, so await it too.
+- If another exception is already leaving the `await using` block, this one replaces it.
+- A call that waits for another program's lock on the database stops only once it gets the lock, or
+  `BusyTimeout` has passed. Disposing waits for that.
+
 ## Generated code
 
 A source generator writes the properties of accessors and the code that passes facts to the
@@ -131,12 +149,14 @@ engine. It needs C# 14.
 
 - `job.Inputs` and the results of queries do not copy the data. Each is an `Accessor<T>`: a
   reference to the C# object that owns the engine's memory, and the position of the value. Reading
-  one value takes about 35 ns.
+  one value takes about 20 ns.
 - `GetValue()` builds the whole plain object, which holds ordinary strings and arrays.
-- The memory is freed once nothing refers to it, or when the engine is disposed. An accessor can
-  never read freed memory: a read that is still running finishes first.
 - Disposing the engine makes all its accessors throw, and ending a chunk those of the chunk. What
   `GetValue()` returned keeps working.
+- The memory of query results is freed once nothing refers to it, and not by disposing the engine.
+  So an accessor can never read freed memory, even while another thread disposes the engine.
+- Dispose engines and partitions. One that is never disposed is closed some time after nothing
+  refers to it, and until then its database file stays open.
 - Accessors compare by content, so they work as keys of a dictionary.
 - The lambda of a computed property is called through one native function. An exception in it
   becomes an error of the query.
