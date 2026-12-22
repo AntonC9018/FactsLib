@@ -1,15 +1,17 @@
 //! End-to-end integration tests for `SqliteDatabase` with `Engine`.
 
 use std::error::Error;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use facts_core::{
     ChangeCounts, ChangeSet, DatabaseError, Engine, EngineError, FactBatch, Filter, Fingerprint,
     Hash, Keep, KindId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema,
     Timestamp, Value,
 };
-use facts_sqlite::{OpenMode, SqliteDatabase};
+use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
 use rusqlite::Connection;
 
@@ -191,17 +193,70 @@ fn open_simple_schema() -> Result<SimpleSchema, Box<dyn Error>> {
     })
 }
 
+fn open_options(path: &str, mode: OpenMode) -> OpenOptions<'_> {
+    OpenOptions {
+        path,
+        password: "",
+        vfs: None,
+        mode,
+        busy_timeout: Duration::from_millis(500),
+    }
+}
+
+fn open_database(path: &str, mode: OpenMode) -> Result<SqliteDatabase, DatabaseError> {
+    SqliteDatabase::open(&open_options(path, mode))
+}
+
 #[test]
-fn open_errors_for_password_and_missing_existing_file() -> TestResult {
+fn open_refuses_options_it_cannot_use() -> TestResult {
     init_sqlite()?;
-
-    let pw_err = SqliteDatabase::open(":memory:", "secret", OpenMode::OpenOrCreate, 100);
-    assert!(matches!(pw_err, Err(DatabaseError::Failed { .. })));
-
     let temp = TempDbFile::new("missing");
-    let missing_err = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 100);
-    assert!(matches!(missing_err, Err(DatabaseError::Failed { .. })));
+    let path = temp.path_str()?;
+    let options = open_options(path, OpenMode::OpenOrCreate);
 
+    let refused = [
+        OpenOptions {
+            password: "secret",
+            ..options
+        },
+        OpenOptions {
+            mode: OpenMode::OpenExisting,
+            ..options
+        },
+        OpenOptions {
+            busy_timeout: Duration::from_millis(1 << 31),
+            ..options
+        },
+        OpenOptions {
+            vfs: Some("missing-vfs"),
+            ..options
+        },
+    ];
+    for options in refused {
+        let result = SqliteDatabase::open(&options);
+        assert!(matches!(result, Err(DatabaseError::Failed { .. })));
+        assert!(!Path::new(path).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn open_uses_the_given_vfs() -> TestResult {
+    init_sqlite()?;
+    let temp = TempDbFile::new("memdb");
+    let path = temp.path_str()?;
+    let options = OpenOptions {
+        vfs: Some("memdb"),
+        ..open_options(path, OpenMode::OpenOrCreate)
+    };
+
+    let mut engine = Engine::open(
+        SqliteDatabase::open(&options)?,
+        open_simple_schema()?.schema,
+    )?;
+    engine.migrate()?;
+
+    assert!(!Path::new(path).exists());
     Ok(())
 }
 
@@ -212,7 +267,7 @@ fn migration_and_refusal_on_changed_schema() -> TestResult {
 
     let simple = open_simple_schema()?;
     {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+        let db = open_database(temp.path_str()?, OpenMode::OpenOrCreate)?;
         let mut engine = Engine::open(db, simple.schema.clone())?;
         assert!(engine.needs_migration());
         engine.migrate()?;
@@ -221,7 +276,7 @@ fn migration_and_refusal_on_changed_schema() -> TestResult {
 
     // Reopening with the same schema needs no migration.
     {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+        let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
         let engine = Engine::open(db, simple.schema.clone())?;
         assert!(!engine.needs_migration());
     }
@@ -236,7 +291,7 @@ fn migration_and_refusal_on_changed_schema() -> TestResult {
         Keep::Value,
         PropertyRole::Optional,
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, Arc::new(schema_v2))?;
     assert!(engine.needs_migration());
     assert!(matches!(
@@ -257,7 +312,7 @@ fn partition_modes_and_isolation() -> TestResult {
         id_prop,
         val_prop,
     } = open_simple_schema()?;
-    let db = SqliteDatabase::open(":memory:", "", OpenMode::OpenOrCreate, 500)?;
+    let db = open_database(":memory:", OpenMode::OpenOrCreate)?;
     let mut engine = Engine::open(db, schema.clone())?;
     engine.migrate()?;
 
@@ -397,7 +452,7 @@ fn verify_half_missing_values_are_found(
     for (property, column) in [(rs.opt_text, "p8"), (rs.opt_file, "p9_path")] {
         Connection::open(path)?
             .execute(&format!("UPDATE facts_k0_versions SET {column} = NULL"), [])?;
-        let db = SqliteDatabase::open(path, "", OpenMode::OpenExisting, 500)?;
+        let db = open_database(path, OpenMode::OpenExisting)?;
         let mut engine = Engine::open(db, rs.schema.clone())?;
         let missing = Filter::And(
             Box::new(Filter::Equals(rs.key_id, Some(fp(Value::Integer(1))?))),
@@ -417,7 +472,7 @@ fn a_column_lost_while_open_is_an_error_of_sqlite() -> TestResult {
     let simple = open_simple_schema()?;
     let cancel = AtomicBool::new(false);
     let (temp, part) = seed_simple_db("lost_column", &simple)?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, simple.schema.clone())?;
     Connection::open(temp.path_str()?)?
         .execute_batch("ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO lost")?;
@@ -435,7 +490,7 @@ fn run_version_lifecycle(
     row2: ArtifactRow<'_>,
     cancel: &AtomicBool,
 ) -> Result<facts_core::PartitionId, Box<dyn Error>> {
-    let db = SqliteDatabase::open(path, "", OpenMode::OpenOrCreate, 500)?;
+    let db = open_database(path, OpenMode::OpenOrCreate)?;
     let mut engine = Engine::open(db, rs.schema.clone())?;
     engine.migrate()?;
     let pk = partition_key(rs, "prod")?;
@@ -537,7 +592,7 @@ fn verify_reopened_rows_and_filters(
     long_bytes: &[u8],
     cancel: &AtomicBool,
 ) -> TestResult {
-    let db = SqliteDatabase::open(path, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(path, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, rs.schema.clone())?;
     assert!(!engine.needs_migration());
     let pk = partition_key(rs, "prod")?;
@@ -728,7 +783,7 @@ fn pagination_exact_multiple_and_cancellation() -> TestResult {
         id_prop,
         val_prop,
     } = open_simple_schema()?;
-    let db = SqliteDatabase::open(":memory:", "", OpenMode::OpenOrCreate, 500)?;
+    let db = open_database(":memory:", OpenMode::OpenOrCreate)?;
     let mut engine = Engine::open(db, schema.clone())?;
     engine.migrate()?;
 
@@ -777,7 +832,7 @@ fn seed_simple_db(
 ) -> Result<(TempDbFile, facts_core::PartitionId), Box<dyn Error>> {
     let cancel = AtomicBool::new(false);
     let temp = TempDbFile::new(label);
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenOrCreate)?;
     let mut engine = Engine::open(db, simple.schema.clone())?;
     engine.migrate()?;
     let mut pk = FactBatch::new(&simple.schema);
@@ -829,7 +884,7 @@ fn facts_stay_valid_after_a_migration_that_does_not_move_their_values() -> TestR
     let cancel = AtomicBool::new(false);
     let temp = TempDbFile::new("renamed_columns");
     let open = |schema: &Arc<Schema>, mode| -> Result<_, Box<dyn Error>> {
-        let db = SqliteDatabase::open(temp.path_str()?, "", mode, 500)?;
+        let db = open_database(temp.path_str()?, mode)?;
         Ok(Engine::open(db, Arc::clone(schema))?)
     };
     let batch_of = |schema: &Arc<Schema>, kind, values: &[(u32, i64)]| {
@@ -863,7 +918,7 @@ fn facts_stay_valid_after_a_migration_that_does_not_move_their_values() -> TestR
     )?;
     let new = doc_schema(&["env", "year"], &["path", "size", "folder", "author"])?;
     let template = TempDbFile::new("renamed_columns_template");
-    let db = SqliteDatabase::open(template.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+    let db = open_database(template.path_str()?, OpenMode::OpenOrCreate)?;
     Engine::open(db, Arc::clone(&new))?.migrate()?;
     let conn = Connection::open(temp.path_str()?)?;
     conn.execute("ATTACH ?1 AS template", [template.path_str()?])?;
@@ -908,7 +963,7 @@ fn a_database_without_a_partition_key_has_one_partition() -> TestResult {
     let mut key = FactBatch::new(&schema);
     key.add(RowKind::PartitionKey)?;
     let open = |mode| -> Result<_, Box<dyn Error>> {
-        let db = SqliteDatabase::open(temp.path_str()?, "", mode, 500)?;
+        let db = open_database(temp.path_str()?, mode)?;
         let mut engine = Engine::open(db, Arc::clone(&schema))?;
         engine.migrate()?;
         Ok(engine)
@@ -946,7 +1001,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_versions SET p1 = 'hacked'", [])?;
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     assert!(matches!(
@@ -959,7 +1014,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_versions SET integrity = zeroblob(32)", [])?;
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     let mut batch = FactBatch::new(&simple.schema);
@@ -977,7 +1032,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     let (temp, part) = seed_simple_db("tamper_key", &simple)?;
     Connection::open(temp.path_str()?)?.execute("UPDATE facts_k0_facts SET p0 = 9", [])?;
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     assert!(matches!(
@@ -997,7 +1052,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
         "UPDATE facts_meta SET int_value = 99 WHERE key = 'format_version'",
         [],
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1007,7 +1062,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     let temp = TempDbFile::new("stray_meta");
     Connection::open(temp.path_str()?)?
         .execute_batch("CREATE TABLE facts_kinds (position INTEGER PRIMARY KEY);")?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1018,7 +1073,7 @@ fn tampering_triggers_damaged_error() -> TestResult {
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_facts SET current_version_id = 999999", [])?;
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     assert!(matches!(
@@ -1037,7 +1092,7 @@ fn a_value_in_a_retracted_version_is_damage() -> TestResult {
     let cancel = AtomicBool::new(false);
     let (temp, part) = seed_simple_db("retracted_value", &simple)?;
     let open_engine = || -> Result<_, Box<dyn Error>> {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+        let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
         Ok(Engine::open(db, simple.schema.clone())?)
     };
 
@@ -1068,7 +1123,7 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_facts SET current_version_id = NULL", [])?;
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     assert!(matches!(
@@ -1081,7 +1136,7 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_versions SET retracted = 2", [])?;
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     assert!(matches!(
@@ -1121,7 +1176,7 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
         )?;
     }
     let mut engine = Engine::open(
-        SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?,
+        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
     )?;
     assert!(matches!(
@@ -1134,7 +1189,7 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
 fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     let (temp, _) = seed_simple_db("missing_idx", simple)?;
     Connection::open(temp.path_str()?)?.execute("DROP INDEX facts_idx_k0_facts_part_key", [])?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1146,7 +1201,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
         "ALTER TABLE facts_k0_versions RENAME COLUMN p1 TO p1_gone",
         [],
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1156,7 +1211,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     let (temp, _) = seed_simple_db("extra_col", simple)?;
     Connection::open(temp.path_str()?)?
         .execute("ALTER TABLE facts_meta ADD COLUMN bogus TEXT", [])?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1169,7 +1224,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
          CREATE TABLE facts_partitions (partition_id INTEGER PRIMARY KEY, p0_fp TEXT NOT NULL);
          CREATE UNIQUE INDEX facts_idx_partitions_key ON facts_partitions(p0_fp);",
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     match Engine::open(db, simple.schema.clone()) {
         Err(EngineError::Database(DatabaseError::Damaged { what })) => {
             assert!(what.contains("has type 'TEXT', expected 'BLOB'"), "{what}");
@@ -1182,7 +1237,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
     // Stray facts_* object must fail with Damaged, while non-facts_ user table is allowed.
     let (temp, _) = seed_simple_db("stray_facts_obj", simple)?;
     Connection::open(temp.path_str()?)?.execute_batch("CREATE TABLE facts_stray (id INTEGER);")?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1193,7 +1248,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
         "CREATE TABLE user_notes (id INTEGER PRIMARY KEY, body TEXT);
          CREATE INDEX user_idx_p0 ON facts_k0_versions(p0);",
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let engine = Engine::open(db, simple.schema.clone())?;
     assert!(!engine.needs_migration());
 
@@ -1203,7 +1258,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
         "UPDATE facts_meta SET int_value = 'not-an-int' WHERE key = 'next_id'",
         [],
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1215,7 +1270,7 @@ fn verify_structure_and_file_damage(simple: &SimpleSchema) -> TestResult {
         temp.path_str()?,
         b"this is definitely not a sqlite database",
     )?;
-    let err = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500);
+    let err = open_database(temp.path_str()?, OpenMode::OpenExisting);
     assert!(matches!(err, Err(DatabaseError::Damaged { .. })));
 
     verify_round2_structure_damage(simple)
@@ -1228,7 +1283,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
         "UPDATE facts_properties SET role = 1 WHERE kind_position = 0 AND position = 0",
         [],
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1237,7 +1292,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
     // Case-insensitive stray FACTS_* object fails with Damaged.
     let (temp, _) = seed_simple_db("stray_upper_facts", simple)?;
     Connection::open(temp.path_str()?)?.execute_batch("CREATE TABLE FACTS_STRAY (id INTEGER);")?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1249,7 +1304,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
         "ALTER TABLE facts_meta ADD COLUMN bogus INTEGER GENERATED ALWAYS AS (1) VIRTUAL",
         [],
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1265,7 +1320,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
              JOIN facts_k0_versions v ON v.version_id = f.current_version_id
              WHERE 1 = 0;",
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1278,7 +1333,7 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
          CREATE UNIQUE INDEX facts_idx_k0_facts_part_key
              ON facts_k0_facts(partition_id, p0) WHERE fact_id > 0;",
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
         Engine::open(db, simple.schema.clone()),
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1295,7 +1350,7 @@ fn tampering_retracted_fact_key_is_detected() -> TestResult {
     let cancel = AtomicBool::new(false);
 
     {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+        let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
         let mut engine = Engine::open(db, simple.schema.clone())?;
         let mut key_batch = FactBatch::new(&simple.schema);
         key_batch.add(RowKind::Kind(simple.kind))?;
@@ -1309,7 +1364,7 @@ fn tampering_retracted_fact_key_is_detected() -> TestResult {
     Connection::open(temp.path_str()?)?
         .execute("UPDATE facts_k0_facts SET p0 = 999 WHERE p0 = 42", [])?;
 
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, simple.schema.clone())?;
     let mut rec = FactBatch::new(&simple.schema);
     rec.add(RowKind::Kind(simple.kind))?;
@@ -1356,7 +1411,7 @@ fn moved_value_and_fact_id_collision_are_rejected() -> TestResult {
     let temp = TempDbFile::new("moved_value_and_collision");
     let cancel = AtomicBool::new(false);
     let pid = {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+        let db = open_database(temp.path_str()?, OpenMode::OpenOrCreate)?;
         let mut engine = Engine::open(db, schema.clone())?;
         engine.migrate()?;
         let mut pk = FactBatch::new(&schema);
@@ -1375,7 +1430,7 @@ fn moved_value_and_fact_id_collision_are_rejected() -> TestResult {
     // Each value is valid, but in the wrong column.
     let conn = Connection::open(temp.path_str()?)?;
     conn.execute("UPDATE facts_k0_versions SET p1 = NULL, p2 = p1", [])?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, schema.clone())?;
     assert!(matches!(
         engine.current_page(pid, k0, None, None, 10, &cancel),
@@ -1395,7 +1450,7 @@ fn moved_value_and_fact_id_collision_are_rejected() -> TestResult {
          VALUES (?1, ?2, 999, NULL)",
         rusqlite::params![next_id, pid.0],
     )?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, schema.clone())?;
     let mut batch = FactBatch::new(&schema);
     batch.add(RowKind::Kind(k0))?;
@@ -1459,7 +1514,7 @@ fn file_missing_filter_catches_null_size_and_mtime_and_duplicate_keys() -> TestR
     let temp = TempDbFile::new("file_half_null");
     let cancel = AtomicBool::new(false);
     let pid = {
-        let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenOrCreate, 500)?;
+        let db = open_database(temp.path_str()?, OpenMode::OpenOrCreate)?;
         let mut engine = Engine::open(db, schema.clone())?;
         engine.migrate()?;
         let mut pk = FactBatch::new(&schema);
@@ -1485,7 +1540,7 @@ fn file_missing_filter_catches_null_size_and_mtime_and_duplicate_keys() -> TestR
     // Corrupt only p1_size to NULL: IsMissing filter must surface Damaged.
     let conn = Connection::open(temp.path_str()?)?;
     conn.execute("UPDATE facts_k0_versions SET p1_size = NULL", [])?;
-    let db = SqliteDatabase::open(temp.path_str()?, "", OpenMode::OpenExisting, 500)?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     let mut engine = Engine::open(db, schema.clone())?;
     let missing_filter = Filter::Equals(file, None);
     assert!(matches!(

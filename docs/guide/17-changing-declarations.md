@@ -3,7 +3,7 @@
 The engine saves the declarations and compares them with the code's when it opens:
 
 ```csharp
-await using var engine = await facts.Open(connectionString, ct);
+await using var engine = await facts.Open(new DatabaseOptions { Path = "theses.db" }, ct);
 if (engine.NeedsMigration)
     await engine.Migrate(ct);
 ```

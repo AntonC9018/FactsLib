@@ -38,6 +38,24 @@ pub enum OpenMode {
     OpenExisting,
 }
 
+/// How to open a SQLite database.
+#[expect(
+    missing_debug_implementations,
+    reason = "printing it would show the password"
+)]
+#[derive(Clone, Copy)]
+pub struct OpenOptions<'a> {
+    /// The path of the file, or `:memory:`.
+    pub path: &'a str,
+    /// Must be empty: databases with a password are not supported yet.
+    pub password: &'a str,
+    /// The name of the SQLite VFS, or `None` for SQLite's default.
+    pub vfs: Option<&'a str>,
+    pub mode: OpenMode,
+    /// How long to wait for locks, in whole milliseconds. SQLite allows at most `i32::MAX`.
+    pub busy_timeout: Duration,
+}
+
 /// SQLite implementation of [`facts_core::Database`].
 #[derive(Debug)]
 pub struct SqliteDatabase {
@@ -49,32 +67,32 @@ pub struct SqliteDatabase {
 }
 
 impl SqliteDatabase {
-    /// Opens a SQLite database at `path` with the given `mode` and busy timeout.
-    pub fn open(
-        path: &str,
-        password: &str,
-        mode: OpenMode,
-        busy_timeout_ms: u32,
-    ) -> Result<Self, DatabaseError> {
-        if !password.is_empty() {
-            return Err(DatabaseError::Failed {
-                code: 0,
-                message: "databases with a password are not supported yet".to_owned(),
-            });
+    /// Opens a SQLite database.
+    pub fn open(options: &OpenOptions<'_>) -> Result<Self, DatabaseError> {
+        if !options.password.is_empty() {
+            return Err(refused("databases with a password are not supported yet"));
+        }
+        // rusqlite panics for a longer one.
+        if options.busy_timeout.as_millis() > i32::MAX.unsigned_abs().into() {
+            return Err(refused("the busy timeout is too long"));
         }
 
-        let flags = match mode {
+        let flags = match options.mode {
             OpenMode::OpenOrCreate => {
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
             }
             OpenMode::OpenExisting => OpenFlags::SQLITE_OPEN_READ_WRITE,
         };
-        let conn = Connection::open_with_flags(path, flags).map_err(map_sqlite_error)?;
-        conn.busy_timeout(Duration::from_millis(u64::from(busy_timeout_ms)))
+        let conn = match options.vfs {
+            Some(vfs) => Connection::open_with_flags_and_vfs(options.path, flags, vfs),
+            None => Connection::open_with_flags(options.path, flags),
+        }
+        .map_err(map_sqlite_error)?;
+        conn.busy_timeout(options.busy_timeout)
             .map_err(map_sqlite_error)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(map_sqlite_error)?;
-        if path != ":memory:" {
+        if options.path != ":memory:" {
             conn.execute_batch("PRAGMA journal_mode = WAL;")
                 .map_err(map_sqlite_error)?;
         }
@@ -96,6 +114,14 @@ impl SqliteDatabase {
         self.require_schema()?
             .kind(id)
             .ok_or_else(|| internal(format!("unknown kind id: {}", id.0)))
+    }
+}
+
+/// An error for options that cannot be used, found before SQLite was called.
+fn refused(message: &str) -> DatabaseError {
+    DatabaseError::Failed {
+        code: 0,
+        message: message.to_owned(),
     }
 }
 

@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use facts_core::{
     ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch, FactId,
@@ -8,7 +9,7 @@ use facts_core::{
     PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema, StoredFact, Timestamp,
     Value, VersionContent, VersionId,
 };
-use facts_sqlite::{OpenMode, SqliteDatabase};
+use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
 
 type Trace = Arc<Mutex<DbTrace>>;
@@ -57,7 +58,13 @@ impl TestDb {
         init_sqlite()?;
         let trace = Trace::default();
         let db = Self {
-            database: SqliteDatabase::open(file.path_str()?, "", OpenMode::OpenOrCreate, 500)?,
+            database: SqliteDatabase::open(&OpenOptions {
+                path: file.path_str()?,
+                password: "",
+                vfs: None,
+                mode: OpenMode::OpenOrCreate,
+                busy_timeout: Duration::from_millis(500),
+            })?,
             fault,
             trace: Arc::clone(&trace),
             _file: Arc::clone(file),

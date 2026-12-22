@@ -117,22 +117,58 @@ public sealed class FactsBuilder
         return _schema.AddInputFolder(name);
     }
 
-    /// <summary>Opens or creates the database described by <paramref name="connectionString" />.</summary>
+    /// <summary>
+    /// Opens or creates the database described by a connection string of <c>Microsoft.Data.Sqlite</c>. Settings
+    /// that only matter to other connections are ignored.
+    /// </summary>
     public async Task<FactsEngine> Open(string connectionString, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionString);
-        ct.ThrowIfCancellationRequested();
+        var options = ParseConnectionString(connectionString);
+        return await Open(options, ct)
+            .ConfigureAwait(false);
+    }
 
+    /// <summary>Opens or creates the database described by <paramref name="options" />.</summary>
+    public async Task<FactsEngine> Open(DatabaseOptions options, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(options.Path))
+        {
+            throw new ArgumentException(message: "The path of the database is missing.", paramName: nameof(options));
+        }
+        var openMode = options.NativeMode;
+        var busyTimeoutMs = options.BusyTimeoutMs;
+
+        _opened = true;
+        _schema.Freeze();
+        _schema.FinalizeAndValidate();
+
+        return await Task.Run(
+                () => OpenCore(
+                    path: options.Path,
+                    password: options.Password ?? string.Empty,
+                    vfs: options.Vfs ?? string.Empty,
+                    openMode: openMode,
+                    busyTimeoutMs: busyTimeoutMs,
+                    schema: _schema,
+                    ct: ct),
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    private static DatabaseOptions ParseConnectionString(string connectionString)
+    {
         var csb = new SqliteConnectionStringBuilder(connectionString);
         if (string.IsNullOrEmpty(csb.DataSource))
         {
             throw new ArgumentException(message: "Connection string must specify a Data Source.", paramName: nameof(connectionString));
         }
 
-        var openMode = csb.Mode switch
+        var mode = csb.Mode switch
         {
-            SqliteOpenMode.ReadWriteCreate => FactsOpenMode.OpenOrCreate,
-            SqliteOpenMode.ReadWrite => FactsOpenMode.OpenExisting,
+            SqliteOpenMode.ReadWriteCreate => DatabaseMode.OpenOrCreate,
+            SqliteOpenMode.ReadWrite => DatabaseMode.OpenExisting,
             SqliteOpenMode.ReadOnly => throw new ArgumentException(
                 message: "Mode=ReadOnly is not supported by FactsEngine.",
                 paramName: nameof(connectionString)),
@@ -150,31 +186,14 @@ public sealed class FactsBuilder
                 + "because the engine's in-memory database is its own.";
             throw new ArgumentException(message: message, paramName: nameof(connectionString));
         }
-        var timeoutMs = (long) csb.DefaultTimeout * 1000L;
-        if (csb.DefaultTimeout < 0 || timeoutMs > uint.MaxValue)
+        return new DatabaseOptions
         {
-            throw new ArgumentOutOfRangeException(
-                paramName: nameof(connectionString),
-                message: "Default Timeout is out of range for FactsEngine.");
-        }
-        var password = csb.Password ?? string.Empty;
-        var busyTimeoutMs = (uint) timeoutMs;
-
-        _opened = true;
-        _schema.Freeze();
-        _schema.FinalizeAndValidate();
-
-        var dataSource = csb.DataSource;
-        return await Task.Run(
-                () => OpenCore(
-                    dataSource: dataSource,
-                    password: password,
-                    openMode: openMode,
-                    busyTimeoutMs: busyTimeoutMs,
-                    schema: _schema,
-                    ct: ct),
-                ct)
-            .ConfigureAwait(false);
+            Path = csb.DataSource,
+            Mode = mode,
+            BusyTimeout = TimeSpan.FromSeconds(csb.DefaultTimeout),
+            Vfs = csb.Vfs,
+            Password = csb.Password,
+        };
     }
 
     private void EnsureNotOpened()
@@ -186,8 +205,9 @@ public sealed class FactsBuilder
     }
 
     private static unsafe FactsEngine OpenCore(
-        string dataSource,
+        string path,
         string password,
+        string vfs,
         FactsOpenMode openMode,
         uint busyTimeoutMs,
         SchemaModel schema,
@@ -234,26 +254,27 @@ public sealed class FactsBuilder
                 AddNativeProperties(nativeSchema, kindId, kind);
             }
 
-            var pathBytes = NativeCall.ToUtf8Bytes(dataSource);
+            var pathBytes = NativeCall.ToUtf8Bytes(path);
             var passwordBytes = NativeCall.ToUtf8Bytes(password);
-            fixed (byte* pathPtr = pathBytes)
+            var vfsBytes = NativeCall.ToUtf8Bytes(vfs);
+            fixed (byte* pathPtr = pathBytes, passwordPtr = passwordBytes, vfsPtr = vfsBytes)
             {
-                fixed (byte* passwordPtr = passwordBytes)
+                var options = new NativeOpenOptions
                 {
-                    var pathText = NativeText.FromBytes(pathPtr, pathBytes.Length);
-                    var passwordText = NativeText.FromBytes(passwordPtr, passwordBytes.Length);
-                    var openCode = NativeMethods.Open(
-                        path: pathText,
-                        password: passwordText,
-                        mode: openMode,
-                        busyTimeoutMs: busyTimeoutMs,
-                        schema: nativeSchema,
-                        engine: out var engineHandle,
-                        needsMigrate: out var needsMigrate,
-                        error: out error);
-                    NativeCall.ThrowIfError(openCode, in error);
-                    return new FactsEngine(engineHandle, schema, needsMigrate != 0);
-                }
+                    Path = NativeText.FromBytes(pathPtr, pathBytes.Length),
+                    Password = NativeText.FromBytes(passwordPtr, passwordBytes.Length),
+                    Vfs = NativeText.FromBytes(vfsPtr, vfsBytes.Length),
+                    Mode = openMode,
+                    BusyTimeoutMs = busyTimeoutMs,
+                };
+                var openCode = NativeMethods.Open(
+                    in options,
+                    schema: nativeSchema,
+                    engine: out var engineHandle,
+                    needsMigrate: out var needsMigrate,
+                    error: out error);
+                NativeCall.ThrowIfError(openCode, in error);
+                return new FactsEngine(engineHandle, schema, needsMigrate != 0);
             }
         }
         finally

@@ -404,6 +404,32 @@ typedef struct {
 } FactsChanges;
 
 /**
+ * The database that `facts_open` opens, and how. Only `path` must be set: the others can be zero.
+ */
+typedef struct {
+  /**
+   * Path of the database file as UTF-8, or `:memory:`.
+   */
+  FactsText path;
+  /**
+   * Must be empty: databases with a password are not supported yet.
+   */
+  FactsText password;
+  /**
+   * Name of the SQLite VFS as UTF-8. Empty for SQLite's default.
+   */
+  FactsText vfs;
+  /**
+   * Whether to create a missing database file.
+   */
+  FactsOpenMode mode;
+  /**
+   * How many milliseconds to wait for locks, at most `INT32_MAX`. 0 does not wait.
+   */
+  uint32_t busy_timeout_ms;
+} FactsOpenOptions;
+
+/**
  * Handle to a streaming hasher. `id == 0` is never valid.
  */
 typedef struct {
@@ -827,16 +853,13 @@ void facts_data_free(FactsData *data);
 
 /**
  * @brief Opens or creates a FactsLib database and returns an engine handle.
- * @param path Database file path as UTF-8, or `:memory:`.
- * @param password Must be empty: databases with a password are not supported yet.
- * @param mode Whether to create a missing database file.
- * @param busy_timeout_ms SQLite busy timeout in milliseconds.
+ * @param options The database and how to open it. Read during the call only.
  * @param schema Declared schema for this engine. Copied during the call.
  * @param[out] engine Receives the opened engine handle.
  * @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, path, UTF-8, or unknown `mode`.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` has an invalid value.
  * @retval FACTS_ERROR_INVALID_DECLARATION The schema is invalid.
  * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
  * @retval FACTS_ERROR_DATABASE Opening SQLite failed. Sets `data.database`.
@@ -845,10 +868,7 @@ void facts_data_free(FactsData *data);
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
-FactsErrorCode facts_open(FactsText path,
-                          FactsText password,
-                          FactsOpenMode mode,
-                          uint32_t busy_timeout_ms,
+FactsErrorCode facts_open(const FactsOpenOptions *options,
                           const FactsSchema *schema,
                           FactsEngine *engine,
                           uint32_t *needs_migrate,

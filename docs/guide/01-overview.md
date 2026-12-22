@@ -37,7 +37,7 @@ The engine never runs your jobs or interprets your data.
 var facts = new FactsBuilder();
 var rules = new ThesisRules(facts);            // chapters 2 and 3
 
-await using var engine = await facts.Open("Data Source=theses.db", ct);
+await using var engine = await facts.Open(new DatabaseOptions { Path = "theses.db" }, ct);
 if (engine.NeedsMigration)
     await engine.Migrate(ct);                  // creates the tables
 

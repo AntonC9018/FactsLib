@@ -295,7 +295,7 @@ public sealed class ReviewRegressionTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             facts.Open($"Data Source={dbPath};Default Timeout=5000000", Ct));
 
-        const string ignoredSettings = "Cache=Shared;Foreign Keys=False;Recursive Triggers=True";
+        const string ignoredSettings = "Cache=Shared;Pooling=False;Foreign Keys=False;Recursive Triggers=True";
         await using var engine = await facts.Open($"Data Source={dbPath};{ignoredSettings}", Ct);
         await engine.Migrate(Ct);
 

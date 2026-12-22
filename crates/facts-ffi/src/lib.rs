@@ -41,8 +41,9 @@ pub use data::{
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_row_count,
 };
 pub use engine::{
-    facts_cancel, facts_cancel_close, facts_cancel_create, facts_close, facts_kind_id,
-    facts_migrate, facts_open, facts_partition_close, facts_partition_open, facts_property_id,
+    FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create, facts_close,
+    facts_kind_id, facts_migrate, facts_open, facts_partition_close, facts_partition_open,
+    facts_property_id,
 };
 pub use error::{
     FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
