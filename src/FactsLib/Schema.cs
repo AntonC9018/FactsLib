@@ -186,11 +186,18 @@ public sealed class FactsBuilder
                 + "because the engine's in-memory database is its own.";
             throw new ArgumentException(message: message, paramName: nameof(connectionString));
         }
+        var busyTimeout = TimeSpan.FromSeconds(csb.DefaultTimeout);
+        if (busyTimeout < TimeSpan.Zero || busyTimeout > DatabaseOptions.MaxBusyTimeout)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(connectionString),
+                message: "Default Timeout must be between 0 and 2147483 seconds.");
+        }
         return new DatabaseOptions
         {
             Path = csb.DataSource,
             Mode = mode,
-            BusyTimeout = TimeSpan.FromSeconds(csb.DefaultTimeout),
+            BusyTimeout = busyTimeout,
             Vfs = csb.Vfs,
             Password = csb.Password,
         };

@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace FactsLib.Tests;
 
 public sealed class DatabaseOptionsTests : IDisposable
@@ -57,7 +59,15 @@ public sealed class DatabaseOptionsTests : IDisposable
         });
         await AssertRefused<ArgumentException>(options with
         {
+            Path = "bad\0path.db",
+        });
+        await AssertRefused<ArgumentException>(options with
+        {
             Vfs = "mem\0db",
+        });
+        await AssertRefused<InvalidTextException>(options with
+        {
+            Vfs = "\uD800",
         });
         await AssertRefused<ArgumentOutOfRangeException>(options with
         {
@@ -69,6 +79,10 @@ public sealed class DatabaseOptionsTests : IDisposable
         });
         await AssertRefused<ArgumentOutOfRangeException>(options with
         {
+            BusyTimeout = Timeout.InfiniteTimeSpan,
+        });
+        await AssertRefused<ArgumentOutOfRangeException>(options with
+        {
             BusyTimeout = longest + TimeSpan.FromTicks(1),
         });
         await AssertRefused<DatabaseException>(options with
@@ -76,11 +90,31 @@ public sealed class DatabaseOptionsTests : IDisposable
             Mode = DatabaseMode.OpenExisting,
         });
 
-        var error = await AssertRefused<ArgumentException>(options with
+        var withPassword = options with
         {
             Password = "secret",
-        });
+        };
+        Assert.DoesNotContain(expectedSubstring: "secret", actualString: withPassword.ToString());
+        var error = await AssertRefused<ArgumentException>(withPassword);
         Assert.DoesNotContain(expectedSubstring: "secret", actualString: error.ToString());
+    }
+
+    [Theory]
+    [InlineData(0, 0u)]
+    [InlineData(1, 1u)]
+    [InlineData(TimeSpan.TicksPerMillisecond - 1, 1u)]
+    [InlineData(TimeSpan.TicksPerMillisecond, 1u)]
+    [InlineData(TimeSpan.TicksPerMillisecond + 1, 2u)]
+    [InlineData((int.MaxValue * TimeSpan.TicksPerMillisecond) - 1, (uint) int.MaxValue)]
+    [InlineData(int.MaxValue * TimeSpan.TicksPerMillisecond, (uint) int.MaxValue)]
+    public void BusyTimeoutRoundsUpToWholeMilliseconds(long ticks, uint expectedMs)
+    {
+        var options = new DatabaseOptions
+        {
+            Path = DatabasePath,
+            BusyTimeout = TimeSpan.FromTicks(ticks),
+        };
+        Assert.Equal(expected: expectedMs, actual: options.BusyTimeoutMs);
     }
 
     [Theory]
@@ -100,22 +134,57 @@ public sealed class DatabaseOptionsTests : IDisposable
     }
 
     [Fact]
-    public async Task TheVfsIsUsed()
+    public async Task EmptyVfsUsesDefault()
     {
-        // The VFS `memdb` keeps the database in memory.
         var options = new DatabaseOptions
         {
             Path = DatabasePath,
-            Vfs = "memdb",
+            Vfs = string.Empty,
         };
-        await using var fromOptions = await NewFacts()
+        await using var engine = await NewFacts()
             .Open(options, Ct);
-        await fromOptions.Migrate(Ct);
-        await using var fromString = await NewFacts()
-            .Open($"Data Source={DatabasePath};Vfs=memdb", Ct);
-        await fromString.Migrate(Ct);
+        await engine.Migrate(Ct);
+        Assert.True(File.Exists(DatabasePath));
+    }
 
-        Assert.False(File.Exists(DatabasePath));
+    [Fact]
+    public async Task TheVfsIsUsedFromTheHostsSqlite()
+    {
+        // With `memdb`, a name starting with `/` is shared across connections of the same SQLite.
+        var optionsPath = _temp.PathOf("options-memdb.db");
+        var stringPath = _temp.PathOf("string-memdb.db");
+        var sharedOptionsName = $"/factslib-vfs-options-{Guid.NewGuid():N}";
+        var sharedStringName = $"/factslib-vfs-string-{Guid.NewGuid():N}";
+
+        await using var fromOptions = await NewFacts()
+            .Open(new DatabaseOptions
+            {
+                Path = sharedOptionsName,
+                Vfs = "memdb",
+            }, Ct);
+        Assert.True(fromOptions.NeedsMigration);
+        await fromOptions.Migrate(Ct);
+        Assert.Equal(expected: 1L, actual: CountFactsMetaInHostMemdb(sharedOptionsName));
+
+        await using var fromString = await NewFacts()
+            .Open($"Data Source={sharedStringName};Vfs=memdb", Ct);
+        Assert.True(fromString.NeedsMigration);
+        await fromString.Migrate(Ct);
+        Assert.Equal(expected: 1L, actual: CountFactsMetaInHostMemdb(sharedStringName));
+
+        await using var noFileFromOptions = await NewFacts()
+            .Open(new DatabaseOptions
+            {
+                Path = optionsPath,
+                Vfs = "memdb",
+            }, Ct);
+        await noFileFromOptions.Migrate(Ct);
+        await using var noFileFromString = await NewFacts()
+            .Open($"Data Source={stringPath};Vfs=memdb", Ct);
+        await noFileFromString.Migrate(Ct);
+
+        Assert.False(File.Exists(optionsPath));
+        Assert.False(File.Exists(stringPath));
     }
 
     [Fact]
@@ -126,8 +195,25 @@ public sealed class DatabaseOptionsTests : IDisposable
             Path = DatabasePath,
             Vfs = "missing-vfs",
         };
-        var error = await AssertRefused<DatabaseException>(options);
-        Assert.Contains(expectedSubstring: "missing-vfs", actualString: error.Message);
+        var fromOptions = await AssertRefused<DatabaseException>(options);
+        Assert.NotEqual(expected: 0, actual: fromOptions.SqliteErrorCode);
+        Assert.Contains(expectedSubstring: "missing-vfs", actualString: fromOptions.Message);
+
+        var facts = NewFacts();
+        var fromString = await Assert.ThrowsAsync<DatabaseException>(() =>
+            facts.Open($"Data Source={DatabasePath};Vfs=missing-vfs", Ct));
+        Assert.NotEqual(expected: 0, actual: fromString.SqliteErrorCode);
+        Assert.Contains(expectedSubstring: "missing-vfs", actualString: fromString.Message);
+        Assert.False(File.Exists(DatabasePath));
+    }
+
+    private static long CountFactsMetaInHostMemdb(string sharedName)
+    {
+        using var connection = new SqliteConnection($"Data Source={sharedName};Vfs=memdb;Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'facts_meta';";
+        return (long) command.ExecuteScalar()!;
     }
 
     private async Task<TException> AssertRefused<TException>(DatabaseOptions options) where TException : Exception

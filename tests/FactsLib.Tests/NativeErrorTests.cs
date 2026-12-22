@@ -63,6 +63,9 @@ public sealed partial class NativeErrorTests
             StringComparison.Ordinal);
         // The Rust code checks the same number.
         Assert.Equal(expected: 512, actual: Unsafe.SizeOf<NativeError>());
+        Assert.Equal(
+            expected: (3 * Unsafe.SizeOf<NativeText>()) + (2 * sizeof(uint)),
+            actual: Unsafe.SizeOf<NativeOpenOptions>());
     }
 
     [Fact]
