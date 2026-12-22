@@ -21,6 +21,8 @@ public sealed class ChangeSet : IDisposable
     private readonly SchemaModel _schema;
     /// <summary>The method that the host called, until it ends. There can be only one at a time.</summary>
     private string? _running;
+    /// <summary>The last save, as the partition and the engine count it.</summary>
+    private RunningCall? _saveCall;
     /// <summary>Stops the save while it is in the engine.</summary>
     private NativeCancelScope? _saveInEngine;
     private bool _disposed;
@@ -187,9 +189,11 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Saves all pending changes in one transaction.</summary>
     public async Task<ChangeCounts> Save(CancellationToken ct)
     {
-        using var operation = Begin(nameof(Save));
+        // Ends after the operation. Otherwise disposing the partition and then this could report the save twice.
+        using var call = _partition.Calls.Enter(nameof(Save));
+        using var operation = Begin(nameof(Save), call);
         ct.ThrowIfCancellationRequested();
-        return await _partition.Calls.Run(nameof(Save), () => SaveInEngine(ct), ct)
+        return await Task.Run(() => SaveInEngine(ct), ct)
             .ConfigureAwait(false);
     }
 
@@ -198,7 +202,7 @@ public sealed class ChangeSet : IDisposable
         using var cancel = NativeCancelScope.CreateAlways(ct);
         lock (_gate)
         {
-            // Disposing does not wait for a save that did not get here yet.
+            // Disposing the change set does not wait for a save that did not get here yet.
             ThrowIfDisposedLocked();
             _saveInEngine = cancel;
         }
@@ -236,16 +240,19 @@ public sealed class ChangeSet : IDisposable
         string? running;
         lock (_gate)
         {
-            if (_disposed)
-            {
-                return;
-            }
+            var isFirst = !_disposed;
             _disposed = true;
             running = _running;
             _saveInEngine?.Cancel();
             while (_saveInEngine is not null)
             {
                 Monitor.Wait(_gate);
+            }
+            // The save has stopped or will never start, so the partition and the engine need not report it too.
+            _saveCall?.Dispose();
+            if (!isFirst)
+            {
+                return;
             }
             // A recording method can run the host's code, even code that called this. So do not wait for it, and
             // let it free the handles when it ends.
@@ -322,7 +329,7 @@ public sealed class ChangeSet : IDisposable
     private static ObjectDisposedException NewDisposedException() =>
         new(objectName: null, "The change set was disposed.");
 
-    private RunningOperation Begin(string name)
+    private RunningOperation Begin(string name, RunningCall? saveCall = null)
     {
         lock (_gate)
         {
@@ -333,6 +340,7 @@ public sealed class ChangeSet : IDisposable
                 throw new InvalidOperationException(message);
             }
             _running = name;
+            _saveCall = saveCall ?? _saveCall;
         }
         return new RunningOperation(this);
     }

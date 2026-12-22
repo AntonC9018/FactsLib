@@ -15,7 +15,7 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _countByName = [];
     private readonly TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private TaskCompletionSource? _closing;
+    private readonly TaskCompletionSource _handleClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _closed;
 
     /// <summary>Whether the owner was disposed, but not whether what it came from was.</summary>
@@ -40,7 +40,7 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
         return await Task.Run(
                 () =>
                 {
-                    // Otherwise a save that waited for a thread could still finish before the handle is closed.
+                    // Otherwise a call that waited for a thread could still run before the handle is closed.
                     ThrowIfClosed();
                     return call();
                 },
@@ -64,25 +64,24 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
     /// <summary>Counts a call until the result is disposed, which must happen before the host learns that it ended.</summary>
     internal RunningCall Enter(string name)
     {
+        // Checks every level first, so that no parent counts a call that is refused anyway.
         ThrowIfClosed();
-        var parentCall = parent?.Enter(name) ?? default;
-        try
+        Count(name);
+        return new RunningCall(this, name);
+    }
+
+    private void Count(string name)
+    {
+        parent?.Count(name);
+        lock (_gate)
         {
-            lock (_gate)
+            if (!_closed)
             {
-                if (!_closed)
-                {
-                    CollectionsMarshal.GetValueRefOrAddDefault(_countByName, name, out _)++;
-                    return new RunningCall(this, name);
-                }
+                CollectionsMarshal.GetValueRefOrAddDefault(_countByName, name, out _)++;
+                return;
             }
         }
-        catch
-        {
-            parentCall.Dispose();
-            throw;
-        }
-        parentCall.Dispose();
+        parent?.Exit(name);
         throw NewDisposedException();
     }
 
@@ -99,7 +98,7 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
             }
             idle = _closed && _countByName.Count == 0;
         }
-        // Leave every level before waking any waiter, so neither parent nor child sees a finished call.
+        // Leave every level before waking any waiter, so that no level reports a call that ended.
         parent?.Exit(name);
         if (idle)
         {
@@ -108,48 +107,35 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
     }
 
     /// <summary>
-    /// Closes the handle once, and returns after every call ended. Throws if there were any.
+    /// Closes the handle, and returns after every call ended. Throws if there were any, but only to the first
+    /// caller. Later ones just wait.
     /// </summary>
-    internal ValueTask Close()
+    internal async ValueTask Close()
     {
-        string[] running;
-        TaskCompletionSource closing;
+        string[]? running = null;
         lock (_gate)
         {
-            if (_closed)
+            if (!_closed)
             {
-                if (_closing is { Task.IsCompleted: false } inProgress)
-                {
-                    return new ValueTask(inProgress.Task);
-                }
-                return ValueTask.CompletedTask;
+                _closed = true;
+                running = [.. _countByName.Keys];
             }
-            _closed = true;
-            running = [.. _countByName.Keys];
-            closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _closing = closing;
         }
-        if (running.Length == 0)
+        if (running is null)
         {
-            try
-            {
-                handle.Dispose();
-            }
-            finally
-            {
-                closing.TrySetResult();
-            }
-            return ValueTask.CompletedTask;
+            await _handleClosed.Task
+                .ConfigureAwait(false);
+            return;
         }
 
-        return CloseWithRunning(running, closing);
-    }
-
-    private async ValueTask CloseWithRunning(string[] running, TaskCompletionSource closing)
-    {
         try
         {
-            // Runs on a dedicated thread so a pool full of calls waiting to be stopped cannot deadlock.
+            if (running.Length == 0)
+            {
+                handle.Dispose();
+                return;
+            }
+            // Needs a thread of its own, since the calls to stop can keep the whole thread pool busy.
             await Task.Factory.StartNew(
                     handle.Dispose,
                     CancellationToken.None,
@@ -161,7 +147,7 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
         }
         finally
         {
-            closing.TrySetResult();
+            _handleClosed.SetResult();
         }
         throw NotAwaited(running, owner);
     }
@@ -183,8 +169,17 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
     }
 }
 
-/// <summary>A call counted by <see cref="RunningCalls" />.</summary>
-internal readonly struct RunningCall(RunningCalls? calls, string name) : IDisposable
+/// <summary>A call counted by <see cref="RunningCalls" />, until it is disposed for the first time.</summary>
+internal sealed class RunningCall(RunningCalls calls, string name) : IDisposable
 {
-    public void Dispose() => calls?.Exit(name);
+    private int _ended;
+
+    public void Dispose()
+    {
+        var endedBefore = Interlocked.Exchange(location1: ref _ended, value: 1);
+        if (endedBefore == 0)
+        {
+            calls.Exit(name);
+        }
+    }
 }

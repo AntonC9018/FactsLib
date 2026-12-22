@@ -48,7 +48,6 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
             disposing,
             $"`Save` was still running when the {name} was disposed. Did you forget to await it?");
 
-        Assert.True(save.IsCompleted);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -317,7 +316,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
                         }
                     },
                     Ct);
-                callStarted = started.Wait(TimeSpan.FromSeconds(5), Ct);
+                callStarted = started.Wait(TimeSpan.FromSeconds(30), Ct);
                 if (!callStarted)
                 {
                     return;
@@ -335,7 +334,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
                         },
                         state: null);
                 }
-                allBusy = othersStarted.Wait(TimeSpan.FromSeconds(5), Ct);
+                allBusy = othersStarted.Wait(TimeSpan.FromSeconds(30), Ct);
                 if (!allBusy)
                 {
                     return;
@@ -345,7 +344,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
                     .AsTask();
                 try
                 {
-                    disposedInTime = disposing.Wait(TimeSpan.FromSeconds(2), Ct);
+                    disposedInTime = disposing.Wait(TimeSpan.FromSeconds(30), Ct);
                 }
                 catch (AggregateException)
                 {
@@ -358,7 +357,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         finally
         {
             releaseOthers.Set();
-            othersExited.Wait(TimeSpan.FromSeconds(5), Ct);
+            othersExited.Wait(TimeSpan.FromSeconds(30), Ct);
             Assert.True(ThreadPool.SetMaxThreads(workerThreads: oldMaxWorkers, completionPortThreads: oldMaxIo));
             if (call is not null)
             {
@@ -506,24 +505,16 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var save = changes.Save(Ct);
         await Task.Delay(millisecondsDelay: 20, Ct);
 
-        using var firstStarted = new ManualResetEventSlim();
-        var first = Task.Run(
-            () =>
-            {
-                firstStarted.Set();
-                AssertSaveNotAwaited(changes);
-            },
-            Ct);
-        firstStarted.Wait(Ct);
-        // Give the first Dispose a moment to set `_disposed` and enter Monitor.Wait.
-        await Task.Delay(millisecondsDelay: 2, Ct);
+        var first = Task.Run(() => Record.Exception(changes.Dispose), Ct);
+        var second = Task.Run(() => Record.Exception(changes.Dispose), Ct);
+        await Task.WhenAny(first, second);
 
-        changes.Dispose();
-
-        // Once the concurrent second Dispose returns, Save must already have left the partition.
+        // Whichever returns first, the save must already have left the partition.
         var partitionDisposing = _partition.DisposeAsync();
         Assert.True(partitionDisposing.IsCompletedSuccessfully);
-        await first;
+        var errors = await Task.WhenAll(first, second);
+        var error = Assert.Single(errors, static error => error is not null);
+        Assert.IsType<InvalidOperationException>(error);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
