@@ -23,7 +23,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
                         return null;
                     }
 
-                    FactKindAnalysisResult result = FactTypeAnalyzer.AnalyzeFactKind(
+                    FactKindAnalysisResult result = FactTypeReader.AnalyzeFactKind(
                         type,
                         ctx.SemanticModel.Compilation);
                     return result.Model;
@@ -53,7 +53,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
                         return null;
                     }
 
-                    PartitionKeyModel? partitionKey = FactTypeAnalyzer.AnalyzePartitionKey(
+                    PartitionKeyModel? partitionKey = FactTypeReader.AnalyzePartitionKey(
                         method.TypeArguments[0],
                         ctx.SemanticModel.Compilation);
                     return partitionKey;
@@ -329,7 +329,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 accessibility = "public";
             }
 
-            string className = BuildExtensionClassName(group.Key.OwnerKey);
+            string className = AccessorExtension.BuildClassName(group.Key.OwnerKey);
             string indent = "        ";
             if (string.IsNullOrEmpty(ns))
             {
@@ -675,42 +675,6 @@ public sealed class FactsGenerator : IIncrementalGenerator
         }
 
         sb.AppendLine($"{indent}}}");
-    }
-
-    internal static string BuildExtensionClassName(string ownerKey)
-    {
-        const string globalPrefix = "global::";
-        const int maxSanitizedLength = 80;
-
-        string stripped = ownerKey;
-        if (stripped.StartsWith(globalPrefix, StringComparison.Ordinal))
-        {
-            stripped = stripped.Substring(globalPrefix.Length);
-        }
-
-        string sanitized = TypeClassification.SanitizeIdentifier(stripped);
-        if (sanitized.Length > maxSanitizedLength)
-        {
-            sanitized = sanitized.Substring(startIndex: 0, length: maxSanitizedLength);
-        }
-
-        string hash = ComputeFnv1a64Hex(ownerKey);
-        return $"FactsLibGeneratedExtensions_{sanitized}_{hash}";
-    }
-
-    private static string ComputeFnv1a64Hex(string value)
-    {
-        const ulong offsetBasis = 14695981039346656037UL;
-        const ulong prime = 1099511628211UL;
-
-        ulong hash = offsetBasis;
-        foreach (char c in value)
-        {
-            hash ^= c;
-            hash *= prime;
-        }
-
-        return hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static string BuildKeyAccessExpression(

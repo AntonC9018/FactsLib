@@ -18,6 +18,12 @@ to update `facts.h`, which is generated.
 `nix develop --command build/check.sh --full` runs every check. Use it once, when a change is
 finished. CI runs it on every push to a pull request.
 
+## Folders
+
+`crates/` has the Rust engine, and `dotnet/` everything .NET. In `dotnet/Library`, put code in the
+folder of its feature, such as `Queries`, and its tests in the same folder of `FactsLib.Tests`.
+Code that both the generator and the analyzer need goes in `dotnet/CodeGeneration/Shared`.
+
 ## Interfaces
 
 Show the owner the public Rust, C and C# interface of a module, and wait for approval before writing

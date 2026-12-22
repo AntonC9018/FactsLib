@@ -1,8 +1,9 @@
 using System.Collections.Immutable;
+using FactsLib.CodeGeneration.Testing;
 using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
 
-namespace FactsLib.SourceGenerator.Tests;
+namespace FactsLib.Analyzers.Tests;
 
 public sealed class FactsUsageAnalyzerTests
 {

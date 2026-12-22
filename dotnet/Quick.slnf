@@ -3,6 +3,8 @@
     "path": "FactsLib.slnx",
     "projects": [
       "Library/FactsLib/FactsLib.csproj",
+      "CodeGeneration/Analyzers/FactsLib.Analyzers.csproj",
+      "CodeGeneration/Analyzers.Tests/FactsLib.Analyzers.Tests.csproj",
       "CodeGeneration/Shared/FactsLib.Shared.csproj",
       "CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj",
       "Package/Consumers/SqliteVersion/SqliteVersion.csproj",

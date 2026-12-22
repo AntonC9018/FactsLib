@@ -5,6 +5,8 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <ProjectReference Include="$(DotNetFolder)Library/FactsLib/FactsLib.csproj" />
     <ProjectReference Include="$(DotNetFolder)CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj" />
+    <ProjectReference Include="$(DotNetFolder)CodeGeneration/Analyzers/FactsLib.Analyzers.csproj" />
     <ProjectReference Include="$(DotNetFolder)CodeGeneration/Shared/FactsLib.Shared.csproj" />
+    <Compile Include="../TestSupport/*.cs" LinkBase="TestSupport" />
   </ItemGroup>
 </Project>

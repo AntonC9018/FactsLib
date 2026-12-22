@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using FactsLib.CodeGeneration.Testing;
 using Microsoft.CodeAnalysis;
 
 namespace FactsLib.SourceGenerator.Tests;

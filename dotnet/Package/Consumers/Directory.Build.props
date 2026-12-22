@@ -15,5 +15,10 @@
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
       Condition="'$(UsesFactsLibProject)' == 'true'" />
+    <ProjectReference
+      Include="$(DotNetFolder)CodeGeneration/Analyzers/FactsLib.Analyzers.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      Condition="'$(UsesFactsLibProject)' == 'true'" />
   </ItemGroup>
 </Project>

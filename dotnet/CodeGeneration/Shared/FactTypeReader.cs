@@ -1,19 +1,18 @@
 using System.Collections.Immutable;
-using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
 using SourceGeneration.Helpers;
 
-namespace FactsLib.SourceGenerator;
+namespace FactsLib.Shared;
 
-internal readonly record struct FactKindAnalysisResult(
+public readonly record struct FactKindAnalysisResult(
     FactKindModel? Model,
     ImmutableArray<Diagnostic> Diagnostics);
 
-internal readonly record struct ObjectBuildResult(
+public readonly record struct ObjectBuildResult(
     ObjectModel? Model,
     bool HasError);
 
-internal static class FactTypeAnalyzer
+public static class FactTypeReader
 {
     private const int MaxNestingDepth = 32;
 
@@ -576,7 +575,7 @@ internal static class FactTypeAnalyzer
                 IsInReference: false);
         }
 
-        string className = FactsGenerator.BuildExtensionClassName(globalTypeName);
+        string className = AccessorExtension.BuildClassName(globalTypeName);
         string ns = TypeClassification.GetNamespace(type);
         string metadataName = ns.Length == 0 ? className : $"{ns}.{className}";
         bool isInReference = compilation

@@ -1,9 +1,11 @@
 using System.Collections.Immutable;
+using FactsLib.Analyzers;
+using FactsLib.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 
-namespace FactsLib.SourceGenerator.Tests;
+namespace FactsLib.CodeGeneration.Testing;
 
 internal readonly record struct GeneratorRunOutput(
     CSharpCompilation OutputCompilation,

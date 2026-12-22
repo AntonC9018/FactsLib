@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace FactsLib.SourceGenerator;
+namespace FactsLib.Analyzers;
 
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
@@ -44,7 +44,7 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        FactKindAnalysisResult result = FactTypeAnalyzer.AnalyzeFactKind(type, context.Compilation);
+        FactKindAnalysisResult result = FactTypeReader.AnalyzeFactKind(type, context.Compilation);
         foreach (Diagnostic diagnostic in result.Diagnostics)
         {
             context.ReportDiagnostic(diagnostic);

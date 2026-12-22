@@ -1,9 +1,8 @@
-using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
 
-namespace FactsLib.SourceGenerator;
+namespace FactsLib.Shared;
 
-internal static class FactsDiagnostics
+public static class FactsDiagnostics
 {
     public static readonly DiagnosticDescriptor CollectionPassedToRecord = Create(
         id: DiagnosticIds.CollectionPassedToRecord,

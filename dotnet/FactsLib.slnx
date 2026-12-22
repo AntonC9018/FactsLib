@@ -6,6 +6,8 @@
     <Project Path="Library/FactsLib.Tests/FactsLib.Tests.csproj" />
   </Folder>
   <Folder Name="/CodeGeneration/">
+    <Project Path="CodeGeneration/Analyzers/FactsLib.Analyzers.csproj" />
+    <Project Path="CodeGeneration/Analyzers.Tests/FactsLib.Analyzers.Tests.csproj" />
     <Project Path="CodeGeneration/Shared/FactsLib.Shared.csproj" />
     <Project Path="CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj" />
     <Project Path="CodeGeneration/SourceGenerator.Tests/FactsLib.SourceGenerator.Tests.csproj" />

@@ -1,0 +1,30 @@
+<Project>
+  <!-- The compiler loads this project, so it needs the libraries of the project too. -->
+  <PropertyGroup>
+    <GetTargetPathDependsOn>$(GetTargetPathDependsOn);AddDependenciesToTargetPath</GetTargetPathDependsOn>
+  </PropertyGroup>
+
+  <Target Name="FindCompilerExtensionDependencies" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_CompilerExtensionDependency
+        Include="@(ReferenceCopyLocalPaths)"
+        Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+      <_CompilerExtensionDependency
+        Include="@(ReferencePath)"
+        Condition="'%(ReferencePath.NuGetPackageId)' == 'Anton.SourceGeneration' or '%(ReferencePath.NuGetPackageId)' == 'Anton.Utils.Shared'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- For the projects of this repository that reference this one as an analyzer. -->
+  <Target Name="AddDependenciesToTargetPath" DependsOnTargets="FindCompilerExtensionDependencies">
+    <ItemGroup>
+      <TargetPathWithTargetPlatformMoniker Include="@(_CompilerExtensionDependency)" IncludeRuntimeDependency="false" />
+    </ItemGroup>
+  </Target>
+
+  <!-- For the package of FactsLib. -->
+  <Target
+    Name="GetGeneratorPackageFiles"
+    DependsOnTargets="FindCompilerExtensionDependencies"
+    Returns="$(TargetPath);@(_CompilerExtensionDependency)" />
+</Project>

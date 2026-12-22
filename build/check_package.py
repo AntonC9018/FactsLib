@@ -12,6 +12,7 @@ REQUIRED_FILES = {
     "lib/net10.0/FactsLib.dll",
     "lib/net10.0/FactsLib.xml",
     "analyzers/dotnet/cs/FactsLib.SourceGenerator.dll",
+    "analyzers/dotnet/cs/FactsLib.Analyzers.dll",
     "analyzers/dotnet/cs/FactsLib.Shared.dll",
     "analyzers/dotnet/cs/Anton.SourceGeneration.dll",
     "analyzers/dotnet/cs/Anton.Utils.Shared.dll",

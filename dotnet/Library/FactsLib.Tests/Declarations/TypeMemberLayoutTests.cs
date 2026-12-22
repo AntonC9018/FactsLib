@@ -40,7 +40,7 @@ public sealed record NestedLayoutOuter(PageKey Key, string Label);
 public sealed class TypeMemberLayoutTests
 {
     [Fact]
-    public void TypeMemberLayout_MatchesFactTypeAnalyzerParity()
+    public void TypeMemberLayout_MatchesFactTypeReaderParity()
     {
         var nonRecordMembers = TypeMemberLayout.Collect(typeof(NonRecordWithCopyCtor));
         Assert.False(nonRecordMembers.ContainsKey(nameof(NonRecordWithCopyCtor.ProtectedInternalIgnored)));

@@ -1,24 +1,23 @@
 using System.Text;
-using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using SourceGeneration.Extensions;
 
-namespace FactsLib.SourceGenerator;
+namespace FactsLib.Shared;
 
-internal enum LeafKind
+public enum LeafKind
 {
     None,
     Value,
     InPlace,
 }
 
-internal readonly record struct UnwrappedType(
+public readonly record struct UnwrappedType(
     ITypeSymbol Underlying,
     bool IsOptional,
     bool IsValueType);
 
-internal static class TypeClassification
+public static class TypeClassification
 {
     private static readonly SymbolDisplayFormat GlobalNonNullableFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
