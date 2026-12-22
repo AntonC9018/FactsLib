@@ -19,6 +19,11 @@
     <InternalsVisibleTo Include="FactsLib.OldSqlite.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="$(DotNetFolder)CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj" PackAsAnalyzer="true" />
+    <ProjectReference Include="$(DotNetFolder)CodeGeneration/Analyzers/FactsLib.Analyzers.csproj" PackAsAnalyzer="true" />
+  </ItemGroup>
+
   <Import Project="Engine.targets" />
-  <Import Project="Generator.targets" />
+  <Import Project="PackAnalyzers.targets" Sdk="Anton.SourceGeneration.Sdk" Version="1.2.0" />
 </Project>
