@@ -15,7 +15,7 @@ internal readonly ref struct PropertyCell : IDisposable
     internal PropertyCell(DataPage page, uint row, uint property, bool isFilePath)
     {
         _page = page;
-        _data = page.BeginRead();
+        _data = page.GetData();
         _row = row;
         _property = property;
         _isFilePath = isFilePath;
@@ -23,7 +23,7 @@ internal readonly ref struct PropertyCell : IDisposable
 
     internal SchemaModel Schema => _page.KindSchema.OwnerSchema;
 
-    public void Dispose() => _page.EndRead();
+    public void Dispose() => GC.KeepAlive(_page);
 
     internal bool TryGetInteger(out long value)
     {

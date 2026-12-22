@@ -18,7 +18,7 @@ public sealed class ForgottenHandlesTests : IDisposable
     public async Task AForgottenEngineIsClosed()
     {
         var forgotten = await OpenAndForgetEngine();
-        await WaitUntilCollected(forgotten);
+        await Garbage.WaitUntilCollected(forgotten.Reference, Ct);
 
         var code = NativeMethods.Close(forgotten.Id, out _);
         Assert.Equal(expected: FactsErrorCode.InvalidHandle, actual: code);
@@ -29,7 +29,7 @@ public sealed class ForgottenHandlesTests : IDisposable
     {
         await using var engine = await OpenEngine();
         var forgotten = await OpenAndForgetPartition(engine);
-        await WaitUntilCollected(forgotten);
+        await Garbage.WaitUntilCollected(forgotten.Reference, Ct);
 
         var code = NativeMethods.PartitionClose(forgotten.Id, out _);
         Assert.Equal(expected: FactsErrorCode.InvalidHandle, actual: code);
@@ -41,7 +41,7 @@ public sealed class ForgottenHandlesTests : IDisposable
     {
         await using var engine = await OpenEngine();
         using var changes = await OpenAndForgetPartitionOfChangeSet(engine);
-        await CollectGarbage();
+        await Garbage.Collect(Ct);
 
         changes.Record(new BulkItem(Id: 1, Text: "one", Payload: [1]));
         var counts = await changes.Save(Ct);
@@ -54,7 +54,7 @@ public sealed class ForgottenHandlesTests : IDisposable
         await using var engine = await OpenEngine();
         await using var rows = await OpenAndForgetPartitionOfQuery(engine);
         Assert.True(await rows.MoveNextAsync());
-        await CollectGarbage();
+        await Garbage.Collect(Ct);
 
         // The next page is read from the engine.
         var count = 1;
@@ -117,25 +117,6 @@ public sealed class ForgottenHandlesTests : IDisposable
         await changes.Save(Ct);
         return partition.QueryAllCurrent<BulkItem>(Ct)
             .GetAsyncEnumerator(Ct);
-    }
-
-    /// <summary>Threads that worked on the handle can refer to it for a moment longer.</summary>
-    private static async Task WaitUntilCollected(ForgottenHandle handle)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-        while (handle.Reference.IsAlive)
-        {
-            Assert.True(DateTime.UtcNow < deadline, "Something still refers to the handle.");
-            await CollectGarbage();
-        }
-    }
-
-    private static async Task CollectGarbage()
-    {
-        // Leaves the stack of the finished method, which still refers to its locals in a debug build.
-        await Task.Delay(millisecondsDelay: 10, Ct);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
     }
 
     private sealed class ForgottenHandle(OpenedHandle handle)

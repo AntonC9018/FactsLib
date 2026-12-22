@@ -2,7 +2,6 @@
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use facts_core::{ChangeSet, FactBatch, KindId, ValueError};
@@ -11,7 +10,7 @@ use crate::batch::FactsBatch;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    FactsCancel, FactsPartition, PartitionHandle, get_cancel_flag, get_partition, lock,
+    CLOSED_PARTITION, FactsCancel, FactsPartition, NO_CANCEL, PartitionHandle, get_partition,
 };
 use crate::types::{FactsChanges, system_time_to_ticks, text_as_str};
 
@@ -49,14 +48,9 @@ pub extern "C" fn facts_change_set_create(
     guard::call(error, || {
         let changes_out = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let partition = get_partition(partition)?;
-        guard::call_engine(&partition.engine, || {
-            let _partition_guard = partition.gate.enter("Invalid or closed partition handle")?;
-            let _engine_guard = partition
-                .engine
-                .gate
-                .enter("Invalid or closed partition handle")?;
+        partition.run("facts_change_set_create", NO_CANCEL, |stopped| {
             let schema = {
-                let state = lock(&partition.engine.state)?;
+                let state = partition.engine.lock_state(stopped)?;
                 Arc::clone(state.engine()?.schema())
             };
             let created = Box::new(FactsChangeSet {
@@ -81,6 +75,11 @@ fn add_change(
         let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let batch = batch.ok_or_else(|| Failure::invalid_argument(batch_is_null))?;
         let engine = Arc::clone(&changes.partition.engine);
+        // Not a call on the engine: closing it does not wait for this. Check before `call_engine`
+        // so a poisoned-then-closed engine reports `INVALID_HANDLE`.
+        if changes.partition.is_closed() {
+            return Err(Failure::invalid_handle(CLOSED_PARTITION));
+        }
         guard::call_engine(&engine, || {
             if changes.saved {
                 return Err(Failure::already_saved());
@@ -102,6 +101,7 @@ fn add_change(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
 /// @retval FACTS_ERROR_INVALID_VALUE `facts` is invalid for the schema.
+/// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -129,6 +129,7 @@ pub extern "C" fn facts_change_set_record(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
 /// @retval FACTS_ERROR_INVALID_VALUE `keys` is invalid for the schema.
+/// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -157,6 +158,7 @@ pub extern "C" fn facts_change_set_retract(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
 /// @retval FACTS_ERROR_INVALID_VALUE `kind` or `facts` is invalid for the schema.
+/// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -203,32 +205,18 @@ pub extern "C" fn facts_change_set_save(
     guard::call(error, || {
         let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let counts_out = counts.ok_or_else(|| Failure::invalid_argument("`counts` is NULL"))?;
-        if changes.saved {
-            return Err(Failure::already_saved());
-        }
-        let engine_handle = Arc::clone(&changes.partition.engine);
-        guard::call_engine(&engine_handle, || {
-            let _partition_guard = changes
-                .partition
-                .gate
-                .enter("Invalid or closed partition handle")?;
-            let _engine_guard = engine_handle
-                .gate
-                .enter("Invalid or closed engine handle")?;
-            let cancel_flag = get_cancel_flag(cancel)?;
-            let default_cancel = AtomicBool::new(false);
-            let flag = cancel_flag.as_deref().unwrap_or(&default_cancel);
+        let partition = Arc::clone(&changes.partition);
+        partition.run("facts_change_set_save", cancel, |stopped| {
+            if changes.saved {
+                return Err(Failure::already_saved());
+            }
             let recorded_at = system_time_to_ticks(SystemTime::now())?;
-
-            let saved_counts = {
-                let mut state = lock(&engine_handle.state)?;
-                state.engine_mut()?.save(
-                    changes.partition.partition_id,
-                    &changes.inner,
-                    recorded_at,
-                    flag,
-                )?
-            };
+            let saved_counts = partition.engine.lock_state(stopped)?.engine_mut()?.save(
+                partition.partition_id,
+                &changes.inner,
+                recorded_at,
+                stopped,
+            )?;
             changes.saved = true;
             counts_out.write(FactsChanges {
                 added: saved_counts.added,

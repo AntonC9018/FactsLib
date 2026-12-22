@@ -98,11 +98,16 @@ impl FactsData {
         })
     }
 
-    /// Every getter finds its rows here, so none of them works after the engine was closed.
-    fn require_row_set(&self, row_set: u32) -> Result<&FactBatch, Failure> {
-        if self.engine.gate.is_closing() {
+    fn require_open(&self) -> Result<(), Failure> {
+        if self.engine.gate.is_closed() {
             return Err(Failure::invalid_handle("The engine of `data` was closed"));
         }
+        Ok(())
+    }
+
+    /// Every getter finds its rows here, so none of them works after the engine was closed.
+    fn require_row_set(&self, row_set: u32) -> Result<&FactBatch, Failure> {
+        self.require_open()?;
         if row_set == 0 {
             Ok(&self.batch)
         } else {
@@ -185,6 +190,7 @@ fn get<T>(
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
         let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
+        data.require_open()?;
         guard::call_engine(&data.engine, || {
             let cell = data.cell(place, reads, wrong_type)?;
             if let Some(cell) = &cell {
@@ -218,6 +224,7 @@ pub extern "C" fn facts_row_count(
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
         let count = count.ok_or_else(|| Failure::invalid_argument("`count` is NULL"))?;
+        data.require_open()?;
         guard::call_engine(&data.engine, || {
             let rows = u32::try_from(data.require_row_set(row_set)?.len())
                 .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))?;
@@ -501,6 +508,7 @@ pub extern "C" fn facts_get_file(
             full_path.ok_or_else(|| Failure::invalid_argument("`full_path` is NULL"))?;
         let file_out = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
+        data.require_open()?;
         guard::call_engine(&data.engine, || {
             let reads = |property: &Property| property.property_type == PropertyType::File;
             let cell = data.cell(place, reads, "Property is not a file")?;

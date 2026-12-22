@@ -19,9 +19,8 @@ use crate::value::Timestamp;
 #[derive(Debug)]
 pub struct Engine<D> {
     database: D,
-    /// An `Arc` for now, so that a running call, or an object freed after closing, never reads freed
-    /// memory. Do not build new designs around it being an `Arc`: #92 may make the engine the only
-    /// owner.
+    /// Shared, so that the batches, pages and change sets of a closed engine never read freed memory
+    /// (ADR 0031). Clone it once for each of them, never for each value.
     schema: Arc<Schema>,
     needs_migration: bool,
 }

@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.Unicode;
 using FactsLib.Generated;
 using FactsLib.Native;
-using Microsoft.Win32.SafeHandles;
 
 namespace FactsLib;
 
@@ -85,61 +84,39 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
 }
 
 /// <summary>
-/// A page of query results in native memory. The memory is freed when nothing refers to the page, or when the
-/// engine is disposed, but never during a read.
+/// A page of query results in native memory. The memory is freed once nothing refers to the page. Disposing the
+/// engine only makes reading it an error, so a read needs no lock, and can never find the memory freed.
 /// </summary>
-internal sealed class DataPage : SafeHandleZeroOrMinusOneIsInvalid
+internal sealed class DataPage(nint data, KindSchema kindSchema, RunningCalls engineCalls)
 {
-    private readonly FactsEngine _engine;
+    /// <summary>Frees the native data.</summary>
+    ~DataPage() => NativeMethods.DataFree(data);
 
-    internal DataPage(nint data, KindSchema kindSchema, FactsEngine engine)
-        : base(ownsHandle: true)
-    {
-        SetHandle(data);
-        KindSchema = kindSchema;
-        _engine = engine;
-    }
-
-    internal KindSchema KindSchema { get; }
+    internal KindSchema KindSchema { get; } = kindSchema;
 
     internal void CheckAlive()
     {
-        if (_engine.IsDisposed)
+        if (engineCalls.IsClosed)
         {
             throw new ObjectDisposedException("Accessor", "The engine of this accessor was disposed.");
         }
     }
 
-    /// <summary>Returns the native data, which stays valid until <see cref="EndRead" /> is called.</summary>
-    internal nint BeginRead()
+    /// <summary>
+    /// Returns the native data. The caller must call <see cref="GC.KeepAlive" /> with this page after reading.
+    /// </summary>
+    internal nint GetData()
     {
         CheckAlive();
-        var added = false;
-        DangerousAddRef(ref added);
-        return handle;
+        return data;
     }
-
-    internal void EndRead() => DangerousRelease();
 
     internal uint GetRowCount()
     {
-        var data = BeginRead();
-        try
-        {
-            var code = NativeMethods.RowCount(data, rowSet: 0, count: out var count);
-            NativeCall.ThrowIfErrorCode(code);
-            return count;
-        }
-        finally
-        {
-            EndRead();
-        }
-    }
-
-    protected override bool ReleaseHandle()
-    {
-        NativeMethods.DataFree(handle);
-        return true;
+        var code = NativeMethods.RowCount(GetData(), rowSet: 0, count: out var count);
+        GC.KeepAlive(this);
+        NativeCall.ThrowIfErrorCode(code);
+        return count;
     }
 }
 
@@ -655,7 +632,7 @@ public static class TextAccessors
         /// <summary>The UTF-8 bytes of this text inside the engine's memory.</summary>
         /// <remarks>
         /// The span is not checked and does not keep that memory alive. Use it only while something else still
-        /// refers to the fact, and before its chunk ends or its engine is disposed.
+        /// refers to the fact, and before its chunk ends. Disposing the engine does not free the memory.
         /// </remarks>
         public ReadOnlySpan<byte> GetRawUtf8() => text.GetSpan();
     }
@@ -670,7 +647,7 @@ public static class BytesAccessors
         /// <summary>The raw bytes inside the engine's memory.</summary>
         /// <remarks>
         /// The span is not checked and does not keep that memory alive. Use it only while something else still
-        /// refers to the fact, and before its chunk ends or its engine is disposed.
+        /// refers to the fact, and before its chunk ends. Disposing the engine does not free the memory.
         /// </remarks>
         public ReadOnlySpan<byte> GetRawBytes() => bytes.GetSpan();
     }

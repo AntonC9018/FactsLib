@@ -74,6 +74,11 @@ enum FactsErrorCode
    */
   FACTS_ERROR_NEEDS_MIGRATION = 0x00010006,
   /**
+   * Calls were still running when what they use was closed. It is closed anyway. `detail` names
+   * the calls, such as `facts_change_set_save`.
+   */
+  FACTS_ERROR_CALLS_RUNNING = 0x00010007,
+  /**
    * The process already uses another copy of SQLite.
    */
   FACTS_ERROR_SQLITE_ALREADY_CHOSEN = 0x00020001,
@@ -613,6 +618,7 @@ FactsErrorCode facts_change_set_create(FactsPartition partition,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
  * @retval FACTS_ERROR_INVALID_VALUE `facts` is invalid for the schema.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
  * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
@@ -631,6 +637,7 @@ FactsErrorCode facts_change_set_record(FactsChangeSet *changes,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
  * @retval FACTS_ERROR_INVALID_VALUE `keys` is invalid for the schema.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
  * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
@@ -650,6 +657,7 @@ FactsErrorCode facts_change_set_retract(FactsChangeSet *changes,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
  * @retval FACTS_ERROR_INVALID_VALUE `kind` or `facts` is invalid for the schema.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
  * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
@@ -877,17 +885,29 @@ FactsErrorCode facts_open(const FactsOpenOptions *options,
 /**
  * @brief Closes an engine and everything that came from it.
  *
- * Its partitions and queries become invalid. Using its `FactsData` or saving its change sets then
- * fails with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them.
+ * Its partitions and queries become invalid. Using its `FactsData` or its change sets then fails
+ * with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them. Its batches can still be
+ * filled.
+ *
+ * Calls that are still running on other threads are a mistake of the host. They are stopped and fail
+ * with `FACTS_ERROR_INVALID_HANDLE`, a stopped save is rolled back, and this waits for all of them. A
+ * call that waits for a lock on the database stops only when it gets the lock or
+ * `busy_timeout_ms` has passed.
+ *
+ * A call can also be too far to be stopped, such as a save that is already committing. It then
+ * succeeds. So only what the call itself returned tells whether it was done.
  *
  * @param engine Engine handle to close.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The engine is closed anyway.
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or already closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_close(FactsEngine engine, FactsError *error);
+FACTS_MUST_USE
+FactsErrorCode facts_close(FactsEngine engine,
+                           FactsError *error);
 
 /**
  * @brief Migrates the database to match the schema the engine was opened with.
@@ -1006,10 +1026,12 @@ FactsErrorCode facts_partition_open(FactsEngine engine,
                                     FactsError *error);
 
 /**
- * @brief Closes a partition handle.
+ * @brief Closes a partition handle and its queries. Calls that still use them are stopped, as by
+ * `facts_close`.
  * @param partition Partition handle to close.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The partition is closed anyway.
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, closed, or its engine was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1093,10 +1115,11 @@ FactsErrorCode facts_hasher_finish(FactsHasher hasher,
                                    FactsError *error);
 
 /**
- * @brief Closes a streaming hasher handle.
+ * @brief Closes a streaming hasher handle, after waiting for calls that still use it.
  * @param hasher Hasher handle to close.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The hasher is closed anyway.
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `hasher` is invalid or already closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1292,10 +1315,11 @@ FactsErrorCode facts_query_next(FactsQuery query,
                                 FactsError *error);
 
 /**
- * @brief Closes a query handle.
+ * @brief Closes a query handle. Calls that still use it are stopped, as by `facts_close`.
  * @param query Query handle to close.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The query is closed anyway.
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `query` is invalid, closed, or a parent was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
