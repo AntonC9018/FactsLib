@@ -8,6 +8,8 @@ namespace FactsLib.Native;
 /// </summary>
 internal abstract class OpenedHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
+    private int _closedInEngine;
+
     protected OpenedHandle()
         : base(ownsHandle: true)
     {
@@ -27,18 +29,36 @@ internal abstract class OpenedHandle : SafeHandleZeroOrMinusOneIsInvalid
     /// </summary>
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !IsClosed && !IsInvalid)
+        if (disposing && !IsInvalid)
         {
-            CloseInEngine(handle);
-            SetHandleAsInvalid();
+            if (ClaimClose())
+            {
+                try
+                {
+                    CloseInEngine(handle);
+                }
+                finally
+                {
+                    SetHandleAsInvalid();
+                }
+            }
         }
         base.Dispose(disposing);
     }
 
     protected override bool ReleaseHandle()
     {
-        CloseInEngine(handle);
+        if (ClaimClose())
+        {
+            CloseInEngine(handle);
+        }
         return true;
+    }
+
+    private bool ClaimClose()
+    {
+        var previous = Interlocked.Exchange(location1: ref _closedInEngine, value: 1);
+        return previous == 0;
     }
 }
 

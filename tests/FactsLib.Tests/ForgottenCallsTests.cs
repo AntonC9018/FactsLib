@@ -245,6 +245,225 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
     }
 
+    [Fact]
+    public async Task ConcurrentDisposeWaitsUntilClosingFinishes()
+    {
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var call = _partition.Calls.Run(
+            name: "LongCall",
+            () =>
+            {
+                started.Set();
+                release.Wait(Ct);
+            },
+            Ct);
+        Task first;
+        Task second;
+        try
+        {
+            started.Wait(Ct);
+
+            first = _engine.DisposeAsync()
+                .AsTask();
+            second = _engine.DisposeAsync()
+                .AsTask();
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await AssertNotAwaited(
+            first,
+            "`LongCall` was still running when the engine was disposed. Did you forget to await it?");
+        await second;
+        await call;
+    }
+
+    [Fact]
+    public async Task DisposingDoesNotDeadlockWhenEveryThreadPoolWorkerIsBusy()
+    {
+        var handle = _engine.RequireHandle();
+        using var started = new ManualResetEventSlim();
+        using var releaseOthers = new ManualResetEventSlim();
+
+        ThreadPool.GetMinThreads(workerThreads: out var workers, completionPortThreads: out _);
+        ThreadPool.GetMaxThreads(workerThreads: out var oldMaxWorkers, completionPortThreads: out var oldMaxIo);
+        Assert.True(ThreadPool.SetMaxThreads(workerThreads: workers, completionPortThreads: oldMaxIo));
+        var reserved = Thread.CurrentThread.IsThreadPoolThread ? 2 : 1;
+        var others = Math.Max(0, workers - reserved);
+        using var othersExited = new CountdownEvent(others);
+        Task? call = null;
+        Task? disposing = null;
+        var callStarted = false;
+        var allBusy = false;
+        var disposedInTime = false;
+        try
+        {
+            // Drive from a dedicated thread so synchronous Wait does not need a ThreadPool thread to time out.
+            var driver = new Thread(() =>
+            {
+                call = _partition.Calls.Run(
+                    name: "BlockedCall",
+                    () =>
+                    {
+                        started.Set();
+                        while (!handle.IsClosed)
+                        {
+                            Thread.Sleep(1);
+                        }
+                    },
+                    Ct);
+                callStarted = started.Wait(TimeSpan.FromSeconds(5), Ct);
+                if (!callStarted)
+                {
+                    return;
+                }
+
+                using var othersStarted = new CountdownEvent(others);
+                for (var i = 0; i < others; i++)
+                {
+                    ThreadPool.UnsafeQueueUserWorkItem(
+                        _ =>
+                        {
+                            othersStarted.Signal();
+                            releaseOthers.Wait();
+                            othersExited.Signal();
+                        },
+                        state: null);
+                }
+                allBusy = othersStarted.Wait(TimeSpan.FromSeconds(5), Ct);
+                if (!allBusy)
+                {
+                    return;
+                }
+
+                disposing = _engine.DisposeAsync()
+                    .AsTask();
+                try
+                {
+                    disposedInTime = disposing.Wait(TimeSpan.FromSeconds(2), Ct);
+                }
+                catch (AggregateException)
+                {
+                    disposedInTime = true;
+                }
+            });
+            driver.Start();
+            driver.Join();
+        }
+        finally
+        {
+            releaseOthers.Set();
+            othersExited.Wait(TimeSpan.FromSeconds(5), Ct);
+            Assert.True(ThreadPool.SetMaxThreads(workerThreads: oldMaxWorkers, completionPortThreads: oldMaxIo));
+            if (call is not null)
+            {
+                await call;
+            }
+        }
+
+        Assert.True(callStarted);
+        Assert.True(allBusy);
+        Assert.True(disposedInTime, "DisposeAsync deadlocked when every ThreadPool worker was busy.");
+        await AssertNotAwaited(
+            disposing!,
+            "`BlockedCall` was still running when the engine was disposed. Did you forget to await it?");
+    }
+
+    [Fact]
+    public async Task DisposingAPartitionRightAfterItsEngineNeverReportsTheSameCallAgain()
+    {
+        for (var round = 0; round < 1000; round++)
+        {
+            using var engineHandle = new StubOpenedHandle();
+            using var partitionHandle = new StubOpenedHandle();
+            var engineCalls = new RunningCalls(owner: "engine", engineHandle);
+            var partitionCalls = new RunningCalls(owner: "partition", partitionHandle, engineCalls);
+            var call = partitionCalls.Enter("LongCall");
+
+            var disposingEngine = engineCalls.Close()
+                .AsTask();
+            while (!engineHandle.IsClosed)
+            {
+                Thread.Yield();
+            }
+
+            // Immediately close the partition as soon as the engine finishes closing, without an extra async hop.
+            var closingPartition = Task.Run(
+                () =>
+                {
+                    while (!disposingEngine.IsCompleted)
+                    {
+                        Thread.SpinWait(1);
+                    }
+                    return partitionCalls.Close()
+                        .AsTask();
+                },
+                Ct);
+            call.Dispose();
+
+            await AssertNotAwaited(
+                disposingEngine,
+                "`LongCall` was still running when the engine was disposed. Did you forget to await it?");
+            await closingPartition;
+        }
+    }
+
+    [Fact]
+    public async Task CallingAMethodOnADisposedPartitionDoesNotFailEngineDispose()
+    {
+        for (var round = 0; round < 500; round++)
+        {
+            using var engineHandle = new StubOpenedHandle();
+            using var partitionHandle = new StubOpenedHandle();
+            var engineCalls = new RunningCalls(owner: "engine", engineHandle);
+            var partitionCalls = new RunningCalls(owner: "partition", partitionHandle, engineCalls);
+            await partitionCalls.Close();
+
+            using var started = new ManualResetEventSlim();
+            var stop = false;
+            var caller = Task.Run(
+                () =>
+                {
+                    started.Set();
+                    while (!Volatile.Read(ref stop))
+                    {
+                        try
+                        {
+                            using var ignored = partitionCalls.Enter("NewChangeSet");
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    }
+                },
+                Ct);
+            started.Wait(Ct);
+            try
+            {
+                await engineCalls.Close();
+            }
+            finally
+            {
+                Volatile.Write(location: ref stop, value: true);
+                await caller;
+            }
+        }
+    }
+
+    private sealed class StubOpenedHandle : Native.OpenedHandle
+    {
+        internal StubOpenedHandle() => SetHandle(1);
+
+        protected override void CloseInEngine(nint id)
+        {
+        }
+    }
+
     private Task Dispose(Owner owner)
     {
         IAsyncDisposable disposed = owner == Owner.Engine ? _engine : _partition;
