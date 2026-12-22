@@ -12,8 +12,11 @@ it now, as with `always_hash`, so that signatures do not change later.
 
 ## Commands
 
-`nix develop --command build/check.sh` runs every check. It also says how to update `facts.h`, which
-is generated.
+`nix develop --command build/check.sh` runs the quick checks. Use it while working. It also says how
+to update `facts.h`, which is generated.
+
+`nix develop --command build/check.sh --full` runs every check. Use it once, when a change is
+finished. CI runs it on every push to a pull request.
 
 ## Interfaces
 
