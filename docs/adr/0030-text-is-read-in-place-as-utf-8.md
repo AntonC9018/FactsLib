@@ -24,12 +24,11 @@ themselves, and text, bytes, files and records as accessors.
 
 ## Consequences
 
-- An `Accessor<T>` throws once its chunk has ended or its engine was disposed. Disposing the engine
-  ends query results too, so that no memory of the engine outlives it. The host copies what it wants
-  to keep.
+- An `Accessor<T>` throws once its chunk has ended or [its engine was disposed][31]. The host copies
+  what it wants to keep.
 - A span is not checked, and does not keep its memory alive. The host must not use it after its
-  chunk ended, after its engine was disposed, or once nothing refers to the fact any more. This is
-  the only way to read freed memory from C#.
+  chunk ended, or once nothing refers to the fact any more. This is the only way to read freed
+  memory from C#.
 - `GetValue` returns the declared type and `GetAccessor` reads it in place. Optional properties have
   their own id, `OptionalPropertyId<T>`, so optional text works like an optional number.
 - `Set` and `EqualTo` take strings and spans directly, so there is no implicit conversion from
@@ -38,6 +37,8 @@ themselves, and text, bytes, files and records as accessors.
   translates equality and missing checks and copies nothing; other conditions run in C# on the
   materialized fact.
 - Fact classes keep `string` and `byte[]`, since the object from `GetValue()` outlives the chunk.
+
+[31]: 0031-closing-fails-loudly.md
 
 Behaviour: [The C interface](../guide/21-c-interface.md),
 [Declaring by hand](../guide/20-declaring-by-hand.md).

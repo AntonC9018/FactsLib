@@ -22,8 +22,8 @@ await foreach (var attempt in year.QueryAttempts(
   there is one. Filters compare properties with constants, joined with `&&` and `||`. Use
   `QueryAllCurrent` when there is no filter. A filter can have at most 900 conditions,
   and a longer one throws an `ArgumentException`.
-- Results come page by page and stay readable until the engine is disposed. Copy what you want to
-  keep longer with `GetValue()`. The inputs of a chunk already stop working when the chunk ends, so
+- Results come page by page and stay readable until the engine is disposed. After that, reading
+  them throws. Copy what you want to keep longer with `GetValue()`. The inputs of a chunk already stop working when the chunk ends, so
   that a forgotten task cannot go on.
 - There are also `QueryRuns` and `QueryRunAttempts` for the runs of a partition and the attempts of
   a run, and a query for one attempt by its id.
