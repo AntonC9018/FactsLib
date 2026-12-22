@@ -205,10 +205,14 @@ pub extern "C" fn facts_close(
             )
         };
         for query in queries {
-            let _ = lock_recover(&QUERIES).remove(query.id);
+            if let Some(query) = lock_recover(&QUERIES).remove(query.id) {
+                drop(query.gate.close());
+            }
         }
         for partition in partitions {
-            let _ = lock_recover(&PARTITIONS).remove(partition);
+            if let Some(partition) = lock_recover(&PARTITIONS).remove(partition) {
+                drop(partition.gate.close());
+            }
         }
         let _ = lock_recover(&ENGINES).remove(engine.id);
         drop(core_engine);
@@ -539,7 +543,9 @@ pub extern "C" fn facts_partition_close(
                 .collect()
         };
         for query in queries {
-            let _ = lock_recover(&QUERIES).remove(query.id);
+            if let Some(query) = lock_recover(&QUERIES).remove(query.id) {
+                drop(query.gate.close());
+            }
         }
         let _ = lock_recover(&PARTITIONS).remove(partition.id);
         stopped.refuse("Calls were still running when their partition was closed")

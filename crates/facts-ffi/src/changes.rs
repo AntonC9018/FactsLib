@@ -75,11 +75,12 @@ fn add_change(
         let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let batch = batch.ok_or_else(|| Failure::invalid_argument(batch_is_null))?;
         let engine = Arc::clone(&changes.partition.engine);
+        // Not a call on the engine: closing it does not wait for this. Check before `call_engine`
+        // so a poisoned-then-closed engine reports `INVALID_HANDLE`.
+        if changes.partition.is_closed() {
+            return Err(Failure::invalid_handle(CLOSED_PARTITION));
+        }
         guard::call_engine(&engine, || {
-            // Not a call on the engine: closing it does not wait for this.
-            if changes.partition.is_closed() {
-                return Err(Failure::invalid_handle(CLOSED_PARTITION));
-            }
             if changes.saved {
                 return Err(Failure::already_saved());
             }

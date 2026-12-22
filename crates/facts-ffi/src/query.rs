@@ -1,6 +1,7 @@
 //! Filter builders and paginated current-facts queries.
 
 use std::mem::MaybeUninit;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use facts_core::{
@@ -460,6 +461,9 @@ pub extern "C" fn facts_query_next(
         let handle = get_query(query)?;
         handle.run("facts_query_next", cancel, |stopped| {
             let mut query_state = lock(&handle.state)?;
+            if stopped.load(Ordering::Acquire) {
+                return Err(Failure::cancelled());
+            }
             if query_state.done {
                 data_out.write(std::ptr::null_mut());
                 return Ok(());

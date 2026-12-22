@@ -376,3 +376,227 @@ fn after_closing_a_batch_can_be_filled_but_not_recorded() {
     free_change_set(of_closed_engine);
     database.delete();
 }
+
+#[test]
+fn query_next_when_done_still_honors_cancellation_and_close() {
+    let database = Database::create("query-done-stopped");
+    let mut err = MaybeUninit::uninit();
+    let mut query_out = MaybeUninit::uninit();
+    assert_eq!(
+        facts_query_current(
+            database.partition,
+            database.ids.kind,
+            None,
+            Some(&mut query_out),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsOk
+    );
+    let query = assume_init(query_out);
+
+    // Exhaust the empty query so `query_state.done` becomes true.
+    let mut data_out = MaybeUninit::uninit();
+    assert_eq!(
+        facts_query_next(query, 10, NO_CANCEL, Some(&mut data_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert!(assume_init(data_out).is_null());
+
+    // A cancelled token must still fail with FACTS_ERROR_CANCELLED.
+    let mut cancel_out = MaybeUninit::uninit();
+    assert_eq!(
+        facts_cancel_create(Some(&mut cancel_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let cancel = assume_init(cancel_out);
+    assert_eq!(
+        facts_cancel(cancel, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(
+        facts_query_next(query, 10, cancel, Some(&mut data_out), Some(&mut err)),
+        FactsErrorCode::FactsErrorCancelled
+    );
+    assert_eq!(
+        facts_cancel_close(cancel, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+
+    // A query_next waiting on `handle.state` when the query is closed must fail with INVALID_HANDLE,
+    // even if `query_state.done` is true when it wakes up.
+    let handle = get_query(query).expect("the query is open");
+    let (closed, next_code) = thread::scope(|scope| {
+        let state = lock(&handle.state).expect("the query is not poisoned");
+        let reading = scope.spawn(|| {
+            let mut out = MaybeUninit::uninit();
+            outcome(|error| facts_query_next(query, 10, NO_CANCEL, Some(&mut out), error)).0
+        });
+        wait_until(|| handle.gate.is_running("facts_query_next"));
+        let closing = scope.spawn(|| outcome(|error| facts_query_close(query, error)));
+        wait_until(|| handle.gate.is_closed());
+        drop(state);
+        (
+            closing.join().expect("closing does not panic"),
+            reading.join().expect("reading does not panic"),
+        )
+    });
+    assert_eq!(closed, calls_running("facts_query_next"));
+    assert_eq!(next_code, FactsErrorCode::FactsErrorInvalidHandle);
+
+    assert_eq!(close(database.engine).0, FactsErrorCode::FactsOk);
+    database.delete();
+}
+
+#[test]
+fn a_hasher_call_waiting_for_the_hasher_fails_after_closing() {
+    let mut hasher_out = MaybeUninit::uninit();
+    let mut err = MaybeUninit::uninit();
+    assert_eq!(
+        facts_hasher_create(Some(&mut hasher_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let hasher = assume_init(hasher_out);
+    let handle = get_hasher(hasher).expect("the hasher is open");
+
+    let (closed, update_code) = thread::scope(|scope| {
+        let state = lock(&handle.state).expect("the hasher is not poisoned");
+        let updating =
+            scope.spawn(|| outcome(|error| facts_hasher_update(hasher, txt("hello"), error)).0);
+        wait_until(|| handle.gate.is_running("facts_hasher_update"));
+        let closing = scope.spawn(|| outcome(|error| facts_hasher_close(hasher, error)));
+        wait_until(|| handle.gate.is_closed());
+        drop(state);
+        (
+            closing.join().expect("closing does not panic"),
+            updating.join().expect("updating does not panic"),
+        )
+    });
+
+    assert_eq!(closed, calls_running("facts_hasher_update"));
+    assert_eq!(update_code, FactsErrorCode::FactsErrorInvalidHandle);
+}
+
+#[test]
+fn closing_a_poisoned_engine_makes_its_data_and_change_sets_report_invalid_handle() {
+    let database = Database::create("close-poisoned-children");
+    let mut err = MaybeUninit::uninit();
+    let saved_cs = prepare_unsaved_change_set(database.engine, database.partition, &database.ids);
+    let mut counts = MaybeUninit::uninit();
+    assert_eq!(
+        facts_change_set_save(
+            Some(as_mut(saved_cs)),
+            NO_CANCEL,
+            Some(&mut counts),
+            Some(&mut err)
+        ),
+        FactsErrorCode::FactsOk
+    );
+    free_change_set(saved_cs);
+
+    let data = first_page(database.partition, database.ids.kind);
+    assert!(!data.is_null());
+    let unsaved_cs = prepare_unsaved_change_set(database.engine, database.partition, &database.ids);
+    let mut batch_out = MaybeUninit::uninit();
+    assert_eq!(
+        facts_batch_create(database.engine, Some(&mut batch_out), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    let batch = assume_init(batch_out);
+
+    let handle = database.handle();
+    let panicked = crate::guard::catch(|| {
+        crate::guard::call_engine(&handle, || -> Result<(), Failure> {
+            panic!("boom");
+        })
+    });
+    assert!(panicked.is_err());
+
+    assert_eq!(close(database.engine).0, FactsErrorCode::FactsOk);
+
+    let mut row_count = MaybeUninit::uninit();
+    assert_eq!(
+        facts_row_count(Some(as_ref(data)), 0, Some(&mut row_count)),
+        FactsErrorCode::FactsErrorInvalidHandle
+    );
+    let mut val = MaybeUninit::uninit();
+    let mut present = MaybeUninit::uninit();
+    assert_eq!(
+        facts_get_integer(
+            Some(as_ref(data)),
+            0,
+            database.ids.p_int,
+            0,
+            Some(&mut val),
+            Some(&mut present),
+        ),
+        FactsErrorCode::FactsErrorInvalidHandle
+    );
+    assert_eq!(
+        facts_change_set_record(
+            Some(as_mut(unsaved_cs)),
+            Some(as_ref(batch)),
+            empty_txt(),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsErrorInvalidHandle
+    );
+    assert_eq!(
+        facts_change_set_save(
+            Some(as_mut(unsaved_cs)),
+            NO_CANCEL,
+            Some(&mut counts),
+            Some(&mut err),
+        ),
+        FactsErrorCode::FactsErrorInvalidHandle
+    );
+
+    free_batch(batch);
+    free_change_set(unsaved_cs);
+    free_data(data);
+    database.delete();
+}
+
+#[test]
+fn closing_a_parent_closes_its_child_gates() {
+    let database = Database::create("close-parent-child-gates");
+    let mut err = MaybeUninit::uninit();
+    let open_query = |partition| {
+        let mut query_err = MaybeUninit::uninit();
+        let mut query_out = MaybeUninit::uninit();
+        assert_eq!(
+            facts_query_current(
+                partition,
+                database.ids.kind,
+                None,
+                Some(&mut query_out),
+                Some(&mut query_err),
+            ),
+            FactsErrorCode::FactsOk
+        );
+        assume_init(query_out)
+    };
+
+    let first_query = open_query(database.partition);
+    let first_query_handle = get_query(first_query).expect("the query is open");
+    assert_eq!(
+        facts_partition_close(database.partition, Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert!(first_query_handle.gate.is_closed());
+
+    let second_partition = open_partition(
+        database.engine,
+        "second",
+        &[empty_txt(), empty_txt()],
+        FactsPartitionMode::FactsPartitionCreate,
+    );
+    let second_query = open_query(second_partition);
+    let second_partition_handle = get_partition(second_partition).expect("the partition is open");
+    let second_query_handle = get_query(second_query).expect("the query is open");
+
+    assert_eq!(close(database.engine).0, FactsErrorCode::FactsOk);
+    assert!(second_partition_handle.gate.is_closed());
+    assert!(second_query_handle.gate.is_closed());
+
+    database.delete();
+}

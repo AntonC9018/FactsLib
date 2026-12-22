@@ -195,14 +195,26 @@ impl Gate {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// Lets `call` in until the pass is dropped. Returns `None` if the gate is closed.
-    pub(crate) fn enter(&self, call: &Arc<Call>) -> Option<Pass<'_>> {
+    fn try_enter(&self, call: &Arc<Call>) -> bool {
         let mut running = lock_recover(&self.running);
         if self.is_closed() {
-            return None;
+            return false;
         }
         running.push(Arc::clone(call));
-        Some(Pass {
+        true
+    }
+
+    fn leave(&self, call: &Arc<Call>) -> bool {
+        let mut running = lock_recover(&self.running);
+        if let Some(index) = running.iter().position(|entry| Arc::ptr_eq(entry, call)) {
+            running.swap_remove(index);
+        }
+        running.is_empty()
+    }
+
+    /// Lets `call` in until the pass is dropped. Returns `None` if the gate is closed.
+    pub(crate) fn enter(&self, call: &Arc<Call>) -> Option<Pass<'_>> {
+        self.try_enter(call).then(|| Pass {
             gate: self,
             call: Arc::clone(call),
         })
@@ -261,15 +273,40 @@ pub(crate) struct Pass<'a> {
 
 impl Drop for Pass<'_> {
     fn drop(&mut self) {
-        let mut running = lock_recover(&self.gate.running);
-        if let Some(index) = running
-            .iter()
-            .position(|call| Arc::ptr_eq(call, &self.call))
-        {
-            running.swap_remove(index);
-        }
-        if running.is_empty() {
+        if self.gate.leave(&self.call) {
             self.gate.idle.notify_all();
+        }
+    }
+}
+
+/// Lets a call through several nested [`Gate`]s, leaving all of them before waking any waiter.
+struct Passes<'a> {
+    call: Arc<Call>,
+    gates: Vec<&'a Gate>,
+}
+
+impl<'a> Passes<'a> {
+    fn enter(gates: &[&'a Gate], call: &Arc<Call>) -> Option<Self> {
+        let mut entered = Self {
+            call: Arc::clone(call),
+            gates: Vec::with_capacity(gates.len()),
+        };
+        for &gate in gates {
+            if !gate.try_enter(call) {
+                return None;
+            }
+            entered.gates.push(gate);
+        }
+        Some(entered)
+    }
+}
+
+impl Drop for Passes<'_> {
+    fn drop(&mut self) {
+        // Leave outer-to-inner first, then wake waiters once every gate has dropped the call.
+        self.gates.retain(|gate| gate.leave(&self.call));
+        for &gate in &self.gates {
+            gate.idle.notify_all();
         }
     }
 }
@@ -284,12 +321,10 @@ fn run_call<T>(
     cancel: FactsCancel,
     body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
+    // Enter gates before `call_engine` so a poisoned-then-closed engine reports `INVALID_HANDLE`.
+    let _passes =
+        Passes::enter(gates, call).ok_or_else(|| Failure::invalid_handle(closed_message))?;
     guard::call_engine(engine, || {
-        let _passes = gates
-            .iter()
-            .map(|gate| gate.enter(call))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| Failure::invalid_handle(closed_message))?;
         let cancel = get_cancel(cancel)?;
         let _cancel_pass = cancel.as_ref().and_then(|cancel| cancel.attach(call));
         body(&call.stopped).map_err(|failure| {
@@ -400,10 +435,13 @@ impl PartitionHandle {
         cancel: FactsCancel,
         body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        // Outer-to-inner: a closed engine never touches the partition gate, and `Vec<Pass>` drops
+        // parent before child so closing the partition never returns while the call is still in
+        // the engine gate.
         run_call(
             &Call::new(name),
             &self.engine,
-            &[&self.gate, &self.engine.gate],
+            &[&self.engine.gate, &self.gate],
             CLOSED_PARTITION,
             cancel,
             body,
@@ -460,10 +498,11 @@ impl QueryHandle {
         body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let engine = &self.partition.engine;
+        // Outer-to-inner so closing a child gate waits until the call has left all parent gates.
         run_call(
             &Call::new(name),
             engine,
-            &[&self.gate, &self.partition.gate, &engine.gate],
+            &[&engine.gate, &self.partition.gate, &self.gate],
             CLOSED_QUERY,
             cancel,
             body,
@@ -484,11 +523,16 @@ impl HasherHandle {
         name: &'static str,
         body: impl FnOnce(&mut Option<Hasher>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        let call = Call::new(name);
         let _pass = self
             .gate
-            .enter(&Call::new(name))
+            .enter(&call)
             .ok_or_else(|| Failure::invalid_handle(CLOSED_HASHER))?;
-        body(&mut *lock(&self.state)?)
+        let mut state = lock(&self.state)?;
+        if call.stopped.load(Ordering::Acquire) {
+            return Err(Failure::cancelled().into_closed_during_call());
+        }
+        body(&mut state)
     }
 }
 
@@ -571,4 +615,67 @@ fn get_cancel(handle: FactsCancel) -> Result<Option<Arc<CancelHandle>>, Failure>
         .get(handle.id)
         .map(Some)
         .ok_or_else(|| Failure::invalid_handle("Invalid or closed cancel handle"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn child_gate_does_not_become_idle_while_call_is_still_in_parent_gate() {
+        let engine = Arc::new(EngineHandle {
+            poisoned: AtomicBool::new(false),
+            gate: Gate::new(),
+            state: Mutex::new(EngineState {
+                engine: None,
+                partitions: Vec::new(),
+                queries: Vec::new(),
+            }),
+        });
+        let partition = PartitionHandle {
+            engine: Arc::clone(&engine),
+            partition_id: PartitionId(1),
+            folder_roots: FolderRoots(Vec::new()),
+            gate: Gate::new(),
+        };
+
+        let partition = &partition;
+        thread::scope(|scope| {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let running = scope.spawn(move || {
+                partition.run("long_call", NO_CANCEL, |stopped| {
+                    assert!(entered_tx.send(()).is_ok());
+                    while !stopped.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err::<(), _>(Failure::cancelled())
+                })
+            });
+            assert!(entered_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+
+            // Simulate brief contention on the parent gate (e.g., another partition's call).
+            let hold_engine_gate = lock_recover(&engine.gate.running);
+            let stopped = partition.gate.close().expect("partition gate was open");
+            assert!(stopped.refuse("running").is_err());
+
+            // While the call cannot yet leave `engine.gate`, `partition.gate` must not become idle.
+            let (idle_tx, idle_rx) = mpsc::channel();
+            let waiting = scope.spawn(move || {
+                partition.gate.wait_until_idle();
+                assert!(idle_tx.send(()).is_ok());
+            });
+            let became_idle_early = idle_rx.recv_timeout(Duration::from_millis(30)).is_ok();
+            drop(hold_engine_gate);
+            assert!(waiting.join().is_ok());
+            assert!(running.join().is_ok());
+            assert!(
+                !became_idle_early,
+                "partition.gate became idle while the call was still inside engine.gate"
+            );
+        });
+    }
 }
