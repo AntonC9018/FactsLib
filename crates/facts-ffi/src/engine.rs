@@ -169,6 +169,9 @@ pub extern "C" fn facts_open(
 /// call that waits for a lock on the database stops only when it gets the lock or
 /// `busy_timeout_ms` has passed.
 ///
+/// A call can also be too far to be stopped, such as a save that is already committing. It then
+/// succeeds. So only what the call itself returned tells whether it was done.
+///
 /// @param engine Engine handle to close.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.

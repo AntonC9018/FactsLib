@@ -29,8 +29,10 @@ flag.
 - A call counts from the moment the host makes it, even before it reaches the engine, until it
   ends. So a cancelled call counts until it has stopped, and one that finished without being awaited
   is no error.
-- A stopped save is rolled back, unless it was already committing. The stopped call itself fails as
-  if it was made after closing. Being cancelled always means that the host's own token did it.
+- A stopped save is rolled back. The stopped call itself fails as if it was made after closing.
+  Being cancelled always means that the host's own token did it.
+- A call that was too far to be stopped, such as a save that is already committing, succeeds, but
+  closing names it all the same. So only the result of the call tells whether it was done.
 - In C#, disposing throws. If another exception is already leaving the `await using` block, this one
   replaces it.
 - The same holds for whatever has calls of its own: engines, partitions, change sets, queries and
@@ -40,9 +42,9 @@ flag.
 - Closing frees no memory that the host can still read. A page of results is freed by its owner, in
   C# by the garbage collector. So a read during a close on another thread returns the right value or
   fails.
-- Calls look whether they must stop between steps. A migration is one step, so closing waits until it
-  has finished. A call that waits for another program's lock on the database stops only once it gets
-  the lock, or the busy timeout has passed.
+- Calls look whether they must stop between steps. A migration is one step, so closing waits until
+  it has finished. A call that waits for another program's lock on the database stops only once it
+  gets the lock, or the busy timeout has passed.
 - Runs, chunks and jobs will follow the same two rules.
 
 Behaviour: [The C interface](../guide/21-c-interface.md), [Queries](../guide/11-queries.md).

@@ -52,6 +52,7 @@ SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call
 - Closing a handle stops the calls that are still using it and waits until they have ended. It then
   returns `FACTS_ERROR_CALLS_RUNNING`, whose `detail` names them, but the handle is closed all the
   same. The stopped calls return `FACTS_ERROR_INVALID_HANDLE`, and a stopped save changes nothing.
+  A save that was already committing returns `FACTS_OK`.
 - The getters of a `FactsData` fail once its engine is closed. It must still be freed, and pointers
   returned earlier stay valid until then.
 - After closing, a `FactsBatch` can still be filled, but recording it into a change set is an error.
@@ -121,12 +122,13 @@ never appears in errors or logs.
 
 ## Disposing in C#
 
-Await every call before you dispose what it was made on. Disposing an engine, a partition or a change
-set stops the calls on it that still run, and then throws an `InvalidOperationException`:
+Await every call before you dispose what it was made on. Disposing an engine, a partition or a
+change set stops the calls on it that still run, and then throws an `InvalidOperationException`:
 
 > `Save` was still running when the engine was disposed. Did you forget to await it?
 
-- It is disposed anyway. A stopped save changes nothing.
+- It is disposed anyway. A stopped save changes nothing, but one that was already committing
+  succeeds. The task of the save tells which it was.
 - A call that you cancelled also runs until it has stopped, so await it too.
 - If another exception is already leaving the `await using` block, this one replaces it.
 - A call that waits for another program's lock on the database stops only once it gets the lock, or
