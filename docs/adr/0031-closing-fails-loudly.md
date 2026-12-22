@@ -40,8 +40,9 @@ flag.
 - Closing frees no memory that the host can still read. A page of results is freed by its owner, in
   C# by the garbage collector. So a read during a close on another thread returns the right value or
   fails.
-- A call that waits for another program's lock on the database stops only once it gets the lock, or
-  the busy timeout has passed.
+- Calls look whether they must stop between steps. A migration is one step, so closing waits until it
+  has finished. A call that waits for another program's lock on the database stops only once it gets
+  the lock, or the busy timeout has passed.
 - Runs, chunks and jobs will follow the same two rules.
 
 Behaviour: [The C interface](../guide/21-c-interface.md), [Queries](../guide/11-queries.md).

@@ -279,7 +279,8 @@ impl Drop for Pass<'_> {
     }
 }
 
-/// Lets a call through several nested [`Gate`]s, leaving all of them before waking any waiter.
+/// Lets a call through several nested [`Gate`]s, the outer ones first. It leaves all of them before
+/// waking any waiter, so that nothing that was closed is still seen as used by the call.
 struct Passes<'a> {
     call: Arc<Call>,
     gates: Vec<&'a Gate>,
@@ -303,7 +304,6 @@ impl<'a> Passes<'a> {
 
 impl Drop for Passes<'_> {
     fn drop(&mut self) {
-        // Leave outer-to-inner first, then wake waiters once every gate has dropped the call.
         self.gates.retain(|gate| gate.leave(&self.call));
         for &gate in &self.gates {
             gate.idle.notify_all();
@@ -435,9 +435,6 @@ impl PartitionHandle {
         cancel: FactsCancel,
         body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        // Outer-to-inner: a closed engine never touches the partition gate, and `Vec<Pass>` drops
-        // parent before child so closing the partition never returns while the call is still in
-        // the engine gate.
         run_call(
             &Call::new(name),
             &self.engine,
@@ -498,7 +495,6 @@ impl QueryHandle {
         body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let engine = &self.partition.engine;
-        // Outer-to-inner so closing a child gate waits until the call has left all parent gates.
         run_call(
             &Call::new(name),
             engine,

@@ -21,12 +21,8 @@ public sealed class ChangeSet : IDisposable
     private readonly SchemaModel _schema;
     /// <summary>The method that the host called, until it ends. There can be only one at a time.</summary>
     private string? _running;
-    /// <summary>Counts a running save on the partition and engine until it ends or is abandoned on dispose.</summary>
-    private RunningCall _savePartitionCall;
     /// <summary>Stops the save while it is in the engine.</summary>
     private NativeCancelScope? _saveInEngine;
-    /// <summary>True while SaveInEngine is executing, until native Save, cancel cleanup, and partition exit finish.</summary>
-    private bool _savingInEngine;
     private bool _disposed;
 
     internal ChangeSet(nint handle, nint batch, Partition partition)
@@ -191,27 +187,23 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Saves all pending changes in one transaction.</summary>
     public async Task<ChangeCounts> Save(CancellationToken ct)
     {
-        using var operation = BeginSave(ct);
-        return await Task.Run(() => SaveInEngine(ct), ct)
+        using var operation = Begin(nameof(Save));
+        ct.ThrowIfCancellationRequested();
+        return await _partition.Calls.Run(nameof(Save), () => SaveInEngine(ct), ct)
             .ConfigureAwait(false);
     }
 
     private ChangeCounts SaveInEngine(CancellationToken ct)
     {
-        // Otherwise a save that waited for a thread could still finish before the handle is closed.
-        _partition.Calls.ThrowIfClosed();
-        var cancel = NativeCancelScope.CreateAlways(ct);
-        var entered = false;
+        using var cancel = NativeCancelScope.CreateAlways(ct);
+        lock (_gate)
+        {
+            // Disposing does not wait for a save that did not get here yet.
+            ThrowIfDisposedLocked();
+            _saveInEngine = cancel;
+        }
         try
         {
-            lock (_gate)
-            {
-                // Disposing does not wait for a save that did not get here yet.
-                ThrowIfDisposedLocked();
-                _saveInEngine = cancel;
-                _savingInEngine = true;
-                entered = true;
-            }
             var code = NativeMethods.ChangeSetSave(_handle, cancel.Handle, out var counts, out var error);
             if (code == FactsErrorCode.Cancelled && !ct.IsCancellationRequested)
             {
@@ -226,28 +218,10 @@ public sealed class ChangeSet : IDisposable
         }
         finally
         {
-            if (entered)
+            lock (_gate)
             {
-                lock (_gate)
-                {
-                    _saveInEngine = null;
-                }
-            }
-            cancel.Dispose();
-            if (entered)
-            {
-                // Exit _running and _partition.Calls before waking Dispose(), so neither ChangeSet
-                // nor Partition/Engine sees this Save after Dispose returns.
-                EndSave();
-                lock (_gate)
-                {
-                    if (_disposed)
-                    {
-                        FreeHandles();
-                    }
-                    _savingInEngine = false;
-                    Monitor.PulseAll(_gate);
-                }
+                _saveInEngine = null;
+                Monitor.PulseAll(_gate);
             }
         }
     }
@@ -260,28 +234,18 @@ public sealed class ChangeSet : IDisposable
     public void Dispose()
     {
         string? running;
-        RunningCall abandonedSave = default;
         lock (_gate)
         {
             if (_disposed)
             {
-                while (_savingInEngine)
-                {
-                    Monitor.Wait(_gate);
-                }
                 return;
             }
             _disposed = true;
             running = _running;
             _saveInEngine?.Cancel();
-            while (_savingInEngine)
+            while (_saveInEngine is not null)
             {
                 Monitor.Wait(_gate);
-            }
-            if (running == nameof(Save))
-            {
-                abandonedSave = _savePartitionCall;
-                _savePartitionCall = default;
             }
             // A recording method can run the host's code, even code that called this. So do not wait for it, and
             // let it free the handles when it ends.
@@ -290,7 +254,6 @@ public sealed class ChangeSet : IDisposable
                 FreeHandles();
             }
         }
-        abandonedSave.Dispose();
         GC.SuppressFinalize(this);
         if (running == nameof(Save))
         {
@@ -317,12 +280,6 @@ public sealed class ChangeSet : IDisposable
     private readonly struct RunningOperation(ChangeSet changes) : IDisposable
     {
         public void Dispose() => changes.End();
-    }
-
-    /// <summary>A save that the host started, until it ends.</summary>
-    private readonly struct SaveOperation(ChangeSet changes) : IDisposable
-    {
-        public void Dispose() => changes.EndSave();
     }
 
     private void Change<TItems>(
@@ -365,61 +322,6 @@ public sealed class ChangeSet : IDisposable
     private static ObjectDisposedException NewDisposedException() =>
         new(objectName: null, "The change set was disposed.");
 
-    private static InvalidOperationException AlreadyRunningException(string name, string running)
-    {
-        var message = $"Cannot call {name} while {running} is in progress on this change set.";
-        return new InvalidOperationException(message);
-    }
-
-    private SaveOperation BeginSave(CancellationToken ct)
-    {
-        lock (_gate)
-        {
-            ThrowIfDisposedLocked();
-            if (_running is not null)
-            {
-                throw AlreadyRunningException(name: nameof(Save), running: _running);
-            }
-            ct.ThrowIfCancellationRequested();
-        }
-
-        var partitionCall = _partition.Calls.Enter(nameof(Save));
-        Exception? error;
-        lock (_gate)
-        {
-            if (!_disposed && _running is null)
-            {
-                _running = nameof(Save);
-                _savePartitionCall = partitionCall;
-                return new SaveOperation(this);
-            }
-            error = _disposed
-                ? NewDisposedException()
-                : AlreadyRunningException(name: nameof(Save), running: _running!);
-        }
-        partitionCall.Dispose();
-        throw error;
-    }
-
-    private void EndSave()
-    {
-        RunningCall partitionCall;
-        lock (_gate)
-        {
-            if (_running == nameof(Save))
-            {
-                _running = null;
-            }
-            partitionCall = _savePartitionCall;
-            _savePartitionCall = default;
-            if (_disposed && !_savingInEngine)
-            {
-                FreeHandles();
-            }
-        }
-        partitionCall.Dispose();
-    }
-
     private RunningOperation Begin(string name)
     {
         lock (_gate)
@@ -427,7 +329,8 @@ public sealed class ChangeSet : IDisposable
             ThrowIfDisposedLocked();
             if (_running is not null)
             {
-                throw AlreadyRunningException(name: name, running: _running);
+                var message = $"Cannot call {name} while {_running} is in progress on this change set.";
+                throw new InvalidOperationException(message);
             }
             _running = name;
         }
