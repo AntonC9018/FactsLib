@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using FactsLib.Tests.Guide;
 
 namespace FactsLib.Tests;
 

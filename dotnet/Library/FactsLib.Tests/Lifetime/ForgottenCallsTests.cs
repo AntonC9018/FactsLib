@@ -1,4 +1,3 @@
-using FactsLib.Tests.Guide;
 using Microsoft.Data.Sqlite;
 
 namespace FactsLib.Tests;

@@ -1,0 +1,318 @@
+using FactsLib.Generated;
+using FactsLib.Native;
+using Microsoft.Data.Sqlite;
+
+namespace FactsLib;
+
+/// <summary>Declares input folders, partition key, and fact kinds before opening an engine.</summary>
+public sealed class FactsBuilder
+{
+    private readonly SchemaModel _schema = new();
+    private bool _opened;
+
+    /// <summary>
+    /// Declares a fact kind whose shape was generated via <see cref="FactKindAttribute" />, or returns it if it
+    /// is declared already.
+    /// </summary>
+    public FactKind<TFact> Kind<TFact>() where TFact : notnull
+    {
+        EnsureNotOpened();
+        var shape = FactShape<TFact>.Registered;
+        if (shape is null)
+        {
+            var message = $"No generated shape is registered for '{typeof(TFact).FullName}'. Add [FactKind] or use AddKind<{typeof(TFact).Name}>(name).";
+            throw new InvalidOperationException(message);
+        }
+
+        var kindName = typeof(TFact).Name;
+        if (_schema.FindGeneratedKind(kindName, shape) is { } existing)
+        {
+            return new FactKind<TFact>(existing);
+        }
+        var kind = _schema.AddKind(kindName, typeof(TFact), shape);
+        var builder = new ShapeBuilder();
+        shape.Declare(builder);
+        kind.AddProperties(builder);
+        return new FactKind<TFact>(kind);
+    }
+
+    /// <summary>Declares a fact kind bound to <typeparamref name="TFact" /> by hand.</summary>
+    public FactKind<TFact> AddKind<TFact>(string name) where TFact : notnull
+    {
+        EnsureNotOpened();
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        var kind = _schema.AddKind(name, typeof(TFact), shape: null);
+        return new FactKind<TFact>(kind);
+    }
+
+    /// <summary>Declares an untyped fact kind without a CLR class.</summary>
+    public FactKind AddKind(string name)
+    {
+        EnsureNotOpened();
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        var kind = _schema.AddKind(name, clrType: null, shape: null);
+        return new FactKind(kind);
+    }
+
+    /// <summary>Declares the partition key type, or returns it if it is declared already.</summary>
+    public PartitionKey<TKey> PartitionKey<TKey>() where TKey : notnull
+    {
+        EnsureNotOpened();
+        if (typeof(TKey) == typeof(FileContent))
+        {
+            throw new ArgumentException("FileContent cannot be used as a partition key.");
+        }
+        if (_schema.PartitionKey is { } existing)
+        {
+            if (existing.ClrType == typeof(TKey))
+            {
+                return new PartitionKey<TKey>(existing);
+            }
+            throw new InvalidOperationException("Another partition key has already been declared.");
+        }
+
+        var shape = PartitionKeyShape<TKey>.Registered;
+        if (shape is not null)
+        {
+            var pk = _schema.SetPartitionKey(typeof(TKey), shape);
+            var sb = new ShapeBuilder();
+            shape.Declare(sb);
+            pk.AddProperties(sb);
+            return new PartitionKey<TKey>(pk);
+        }
+
+        if (PropertyCodec<TKey>.Instance is not null)
+        {
+            var pk = _schema.SetPartitionKey(typeof(TKey), shape: null);
+            pk.Declare<TKey>("Value", FactsPropertyFlags.Key);
+            return new PartitionKey<TKey>(pk);
+        }
+
+        var message = $"No partition key shape is registered for '{typeof(TKey).FullName}', and it is not a supported leaf type.";
+        throw new InvalidOperationException(message);
+    }
+
+    /// <summary>Declares an untyped partition key whose properties are added by hand.</summary>
+    public PartitionKey AddPartitionKey()
+    {
+        EnsureNotOpened();
+        if (_schema.PartitionKey is not null)
+        {
+            throw new InvalidOperationException("A partition key has already been declared.");
+        }
+        var pk = _schema.SetPartitionKey(clrType: null, shape: null);
+        return new PartitionKey(pk);
+    }
+
+    /// <summary>Declares or returns an input folder by name.</summary>
+    public InputFolder InputFolder(string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        if (_schema.TryGetInputFolder(name, out var existing))
+        {
+            return existing;
+        }
+        EnsureNotOpened();
+        return _schema.AddInputFolder(name);
+    }
+
+    /// <summary>
+    /// Opens or creates the database described by a connection string of <c>Microsoft.Data.Sqlite</c>. Settings
+    /// that only matter to other connections are ignored.
+    /// </summary>
+    public async Task<FactsEngine> Open(string connectionString, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(connectionString);
+        var options = ParseConnectionString(connectionString);
+        return await Open(options, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Opens or creates the database described by <paramref name="options" />.</summary>
+    public async Task<FactsEngine> Open(DatabaseOptions options, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(options.Path))
+        {
+            throw new ArgumentException(message: "The path of the database is missing.", paramName: nameof(options));
+        }
+        var openMode = options.NativeMode;
+        var busyTimeoutMs = options.BusyTimeoutMs;
+
+        _opened = true;
+        _schema.Freeze();
+        _schema.FinalizeAndValidate();
+
+        return await Task.Run(
+                () => OpenCore(
+                    path: options.Path,
+                    password: options.Password ?? string.Empty,
+                    vfs: options.Vfs ?? string.Empty,
+                    openMode: openMode,
+                    busyTimeoutMs: busyTimeoutMs,
+                    schema: _schema,
+                    ct: ct),
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    private static DatabaseOptions ParseConnectionString(string connectionString)
+    {
+        var csb = new SqliteConnectionStringBuilder(connectionString);
+        if (string.IsNullOrEmpty(csb.DataSource))
+        {
+            throw new ArgumentException(message: "Connection string must specify a Data Source.", paramName: nameof(connectionString));
+        }
+
+        var mode = csb.Mode switch
+        {
+            SqliteOpenMode.ReadWriteCreate => DatabaseMode.OpenOrCreate,
+            SqliteOpenMode.ReadWrite => DatabaseMode.OpenExisting,
+            SqliteOpenMode.ReadOnly => throw new ArgumentException(
+                message: "Mode=ReadOnly is not supported by FactsEngine.",
+                paramName: nameof(connectionString)),
+            SqliteOpenMode.Memory => throw new ArgumentException(
+                message: "Mode=Memory is not supported; use Data Source=:memory: instead.",
+                paramName: nameof(connectionString)),
+            _ => throw new ArgumentException(
+                message: "Unsupported SQLite open mode.",
+                paramName: nameof(connectionString)),
+        };
+        var isInMemory = csb.DataSource == ":memory:";
+        if (isInMemory && csb.Cache == SqliteCacheMode.Shared)
+        {
+            var message = "Cache=Shared is not supported with Data Source=:memory:, "
+                + "because the engine's in-memory database is its own.";
+            throw new ArgumentException(message: message, paramName: nameof(connectionString));
+        }
+        var busyTimeout = TimeSpan.FromSeconds(csb.DefaultTimeout);
+        if (busyTimeout < TimeSpan.Zero || busyTimeout > DatabaseOptions.MaxBusyTimeout)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(connectionString),
+                message: "Default Timeout must be between 0 and 2147483 seconds.");
+        }
+        return new DatabaseOptions
+        {
+            Path = csb.DataSource,
+            Mode = mode,
+            BusyTimeout = busyTimeout,
+            Vfs = csb.Vfs,
+            Password = csb.Password,
+        };
+    }
+
+    private void EnsureNotOpened()
+    {
+        if (_opened)
+        {
+            throw new InvalidOperationException("Cannot modify declarations after Open has been called.");
+        }
+    }
+
+    private static unsafe FactsEngine OpenCore(
+        string path,
+        string password,
+        string vfs,
+        FactsOpenMode openMode,
+        uint busyTimeoutMs,
+        SchemaModel schema,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Engine.EnsureSqliteConnected();
+
+        NativeCall.ThrowIfError(NativeMethods.SchemaCreate(out var nativeSchema, out var error), in error);
+        try
+        {
+            foreach (var folder in schema.InputFolders)
+            {
+                var nameBytes = NativeCall.ToUtf8Bytes(folder.Name);
+                fixed (byte* namePtr = nameBytes)
+                {
+                    var nameText = NativeText.FromBytes(namePtr, nameBytes.Length);
+                    var folderCode = NativeMethods.SchemaAddInputFolder(nativeSchema, nameText, out error);
+                    NativeCall.ThrowIfError(folderCode, in error);
+                }
+            }
+
+            if (schema.PartitionKey is { } pk)
+            {
+                AddNativeProperties(nativeSchema, NativeMethods.PartitionKeyKind, pk);
+            }
+
+            foreach (var kind in schema.Kinds)
+            {
+                var kindBytes = NativeCall.ToUtf8Bytes(kind.Name);
+                uint kindId;
+                fixed (byte* kindPtr = kindBytes)
+                {
+                    var kindText = NativeText.FromBytes(kindPtr, kindBytes.Length);
+                    var kindCode = NativeMethods.SchemaAddKind(nativeSchema, kindText, out kindId, out error);
+                    NativeCall.ThrowIfError(kindCode, in error);
+                }
+                if (kindId != kind.NativeId)
+                {
+                    var message = $"Native kind id {kindId} does not match declared index {kind.NativeId}.";
+                    throw new EngineBugException(message);
+                }
+
+                AddNativeProperties(nativeSchema, kindId, kind);
+            }
+
+            var pathBytes = NativeCall.ToUtf8Bytes(path);
+            var passwordBytes = NativeCall.ToUtf8Bytes(password);
+            var vfsBytes = NativeCall.ToUtf8Bytes(vfs);
+            fixed (byte* pathPtr = pathBytes, passwordPtr = passwordBytes, vfsPtr = vfsBytes)
+            {
+                var options = new NativeOpenOptions
+                {
+                    Path = NativeText.FromBytes(pathPtr, pathBytes.Length),
+                    Password = NativeText.FromBytes(passwordPtr, passwordBytes.Length),
+                    Vfs = NativeText.FromBytes(vfsPtr, vfsBytes.Length),
+                    Mode = openMode,
+                    BusyTimeoutMs = busyTimeoutMs,
+                };
+                var openCode = NativeMethods.Open(
+                    in options,
+                    schema: nativeSchema,
+                    engine: out var engineHandle,
+                    needsMigrate: out var needsMigrate,
+                    error: out error);
+                NativeCall.ThrowIfError(openCode, in error);
+                return new FactsEngine(engineHandle, schema, needsMigrate != 0);
+            }
+        }
+        finally
+        {
+            NativeMethods.SchemaFree(nativeSchema);
+        }
+    }
+
+    private static unsafe void AddNativeProperties(nint nativeSchema, uint kindId, KindSchema kind)
+    {
+        foreach (var prop in kind.Properties)
+        {
+            var nameBytes = NativeCall.ToUtf8Bytes(prop.Name);
+            fixed (byte* namePtr = nameBytes)
+            {
+                var nameText = NativeText.FromBytes(namePtr, nameBytes.Length);
+                var code = NativeMethods.SchemaAddProperty(
+                    nativeSchema,
+                    kind: kindId,
+                    name: nameText,
+                    type: prop.Descriptor.Type,
+                    keep: prop.Descriptor.Keep,
+                    flags: (uint) prop.Flags,
+                    property: out var propId,
+                    error: out var error);
+                NativeCall.ThrowIfError(code, in error);
+                if (propId != prop.NativeId)
+                {
+                    var message = $"Native property id {propId} does not match declared index {prop.NativeId}.";
+                    throw new EngineBugException(message);
+                }
+            }
+        }
+    }
+}

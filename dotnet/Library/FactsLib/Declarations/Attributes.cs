@@ -7,14 +7,3 @@ public sealed class FactKindAttribute : Attribute;
 /// <summary>Marks a property or constructor parameter as part of a fact kind's key.</summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
 public sealed class FactKeyAttribute : Attribute;
-
-/// <summary>Flags describing a declared property.</summary>
-[Flags]
-public enum PropertyFlags
-{
-    /// <summary>A normal property.</summary>
-    None = 0,
-
-    /// <summary>Part of the fact kind's identifying key.</summary>
-    Key = 1,
-}

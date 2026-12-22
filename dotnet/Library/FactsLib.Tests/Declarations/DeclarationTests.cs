@@ -1,4 +1,3 @@
-using FactsLib.Tests.Guide;
 
 namespace FactsLib.Tests;
 

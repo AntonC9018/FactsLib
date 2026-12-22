@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using FactsLib.Native;
-using FactsLib.Tests.Guide;
 
 namespace FactsLib.Tests;
 
