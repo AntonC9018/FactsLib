@@ -67,7 +67,8 @@ public sealed class FactsEngine : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ct.ThrowIfCancellationRequested();
 
-        var engineHandle = RequireHandle();
+        // Writing the key runs the host's code, so the call counts from here.
+        using var call = Calls.Enter(nameof(OpenPartition));
         var pkSchema = declared.Schema;
         if (pkSchema is null)
         {
@@ -80,7 +81,7 @@ public sealed class FactsEngine : IAsyncDisposable
 
         var buffer = new FactRowBuffer(pkSchema);
         pkSchema.WritePartitionKey(key, buffer);
-        return await OpenPartitionCore(engineHandle, buffer, options, ct)
+        return await OpenPartitionCore(buffer, options, ct)
             .ConfigureAwait(false);
     }
 
@@ -94,18 +95,17 @@ public sealed class FactsEngine : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ct.ThrowIfCancellationRequested();
 
-        var engineHandle = RequireHandle();
+        using var call = Calls.Enter(nameof(OpenPartition));
         if (!ReferenceEquals(objA: key.Schema.OwnerSchema, objB: Schema))
         {
             throw new ArgumentException(message: "PartitionKeyBuilder does not belong to this engine.", paramName: nameof(key));
         }
 
-        return await OpenPartitionCore(engineHandle, key.Buffer.Clone(), options, ct)
+        return await OpenPartitionCore(key.Buffer.Clone(), options, ct)
             .ConfigureAwait(false);
     }
 
     private async Task<Partition> OpenPartitionCore(
-        EngineHandle engineHandle,
         FactRowBuffer keyBuffer,
         PartitionOptions options,
         CancellationToken ct)
@@ -122,22 +122,18 @@ public sealed class FactsEngine : IAsyncDisposable
             folderPaths[folder.Index] = path;
         }
 
-        return await Calls.Run(
-                nameof(OpenPartition),
-                () => OpenPartitionSync(engineHandle, keyBuffer, options.Mode, folderPaths, ct),
-                ct)
+        return await Calls.RunCounted(() => OpenPartitionSync(keyBuffer, options.Mode, folderPaths, ct), ct)
             .ConfigureAwait(false);
     }
 
     private unsafe Partition OpenPartitionSync(
-        EngineHandle engineHandle,
         FactRowBuffer keyBuffer,
         PartitionMode mode,
         string?[] folderPaths,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        NativeCall.ThrowIfError(NativeMethods.BatchCreate(engineHandle, out var batch, out var error), in error);
+        NativeCall.ThrowIfError(NativeMethods.BatchCreate(_handle, out var batch, out var error), in error);
         try
         {
             keyBuffer.WritePartitionKeyToBatch(batch);
@@ -176,7 +172,7 @@ public sealed class FactsEngine : IAsyncDisposable
                         ptr = foldersPtr;
                     }
                     var code = NativeMethods.PartitionOpen(
-                        engineHandle,
+                        _handle,
                         key: batch,
                         mode: (FactsPartitionMode) mode,
                         folders: ptr,
@@ -210,7 +206,7 @@ public sealed class FactsEngine : IAsyncDisposable
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// A call on the engine, or on something that came from it, was not awaited. It was stopped, and the engine
-    /// is closed. A stopped save changed nothing.
+    /// is closed. A save changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
     public ValueTask DisposeAsync() => Calls.Close();
 }
@@ -450,7 +446,14 @@ public sealed class Partition : IAsyncDisposable
                         () =>
                         {
                             nativeQuery ??= OpenQuery(engineHandle, partitionHandle, kind, filterNode);
-                            return FetchNextPage(nativeQuery, kind, ct);
+                            var next = FetchNextPage(nativeQuery, kind, ct);
+                            if (next is null)
+                            {
+                                // Here it still belongs to the call that the host awaits.
+                                nativeQuery.Dispose();
+                                nativeQuery = null;
+                            }
+                            return next;
                         },
                         ct)
                     .ConfigureAwait(false);
@@ -524,7 +527,7 @@ public sealed class Partition : IAsyncDisposable
     /// <summary>Closes this partition and any queries opened from it. Their results stay readable.</summary>
     /// <exception cref="InvalidOperationException">
     /// A call on the partition, or on something that came from it, was not awaited. It was stopped, and the
-    /// partition is closed. A stopped save changed nothing.
+    /// partition is closed. A save changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
     public ValueTask DisposeAsync() => Calls.Close();
 }

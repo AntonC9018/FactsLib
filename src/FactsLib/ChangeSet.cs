@@ -193,7 +193,7 @@ public sealed class ChangeSet : IDisposable
         using var call = _partition.Calls.Enter(nameof(Save));
         using var operation = Begin(nameof(Save), call);
         ct.ThrowIfCancellationRequested();
-        return await Task.Run(() => SaveInEngine(ct), ct)
+        return await _partition.Calls.RunCounted(() => SaveInEngine(ct), ct)
             .ConfigureAwait(false);
     }
 
@@ -232,8 +232,8 @@ public sealed class ChangeSet : IDisposable
 
     /// <summary>Frees the changes. It blocks only if a save was not awaited, until that save has stopped.</summary>
     /// <exception cref="InvalidOperationException">
-    /// A save was not awaited, or another method was still running. The change set is disposed anyway, and a
-    /// stopped save changed nothing.
+    /// A save was not awaited, or another method was still running. The change set is disposed anyway. The save
+    /// changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
     public void Dispose()
     {

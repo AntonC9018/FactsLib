@@ -37,15 +37,21 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
     internal async Task<T> Run<T>(string name, Func<T> call, CancellationToken ct)
     {
         using var running = Enter(name);
-        return await Task.Run(
-                () =>
-                {
-                    // Otherwise a call that waited for a thread could still run before the handle is closed.
-                    ThrowIfClosed();
-                    return call();
-                },
-                ct)
+        return await RunCounted(call, ct)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Runs <paramref name="call" /> on another thread, for a caller that counts it itself.</summary>
+    internal Task<T> RunCounted<T>(Func<T> call, CancellationToken ct)
+    {
+        return Task.Run(
+            () =>
+            {
+                // Otherwise a call that waited for a thread could still run before the handle is closed.
+                ThrowIfClosed();
+                return call();
+            },
+            ct);
     }
 
     /// <inheritdoc cref="Run{T}" />
@@ -64,7 +70,8 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
     /// <summary>Counts a call until the result is disposed, which must happen before the host learns that it ended.</summary>
     internal RunningCall Enter(string name)
     {
-        // Checks every level first, so that no parent counts a call that is refused anyway.
+        // Checks every level first. A parent then counts a refused call only if the host closes this one at the same
+        // moment, which is a mistake that the parent may report.
         ThrowIfClosed();
         Count(name);
         return new RunningCall(this, name);
