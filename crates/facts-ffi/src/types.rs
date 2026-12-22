@@ -1,5 +1,6 @@
 //! Shared C ABI constants, value types, enums, and text helpers.
 
+use std::mem::MaybeUninit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use facts_core::{FileMeta, Fingerprint, Hash, Keep, PropertyType, Timestamp, Value};
@@ -216,6 +217,23 @@ impl TryFrom<u32> for FactsPartitionMode {
             _ => Err("Unknown `mode` value"),
         }
     }
+}
+
+/// Reads an enum that C passed, or fails if it has no such value.
+///
+/// A Rust enum with an unknown number is undefined behaviour, so functions and structs of the C
+/// interface take a `MaybeUninit` of it. `facts.h` shows that as the enum itself.
+///
+/// # Safety
+/// `value` must be initialized, but with any number.
+pub(crate) unsafe fn read_enum<T>(value: &MaybeUninit<T>) -> Result<T, Failure>
+where
+    T: TryFrom<u32, Error = &'static str>,
+{
+    const { assert!(size_of::<T>() == size_of::<u32>()) };
+    // SAFETY: both have the same size, and the caller guarantees that `value` is initialized.
+    let number: u32 = unsafe { std::mem::transmute_copy(value) };
+    T::try_from(number).map_err(Failure::invalid_argument)
 }
 
 /// Converts a borrowed `FactsText` to a byte slice.

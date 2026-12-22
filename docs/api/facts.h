@@ -146,7 +146,7 @@ FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, uint32_t rule, uin
 
 /* ---- Opening ---- */
 
-/* Planned for #76: facts_open gets the parameter `uint64_t shuffle_seed` after `busy_timeout_ms`.
+/* Planned for #76: FactsOpenOptions gets the member `uint64_t shuffle_seed` after `busy_timeout_ms`.
  * 0 gives sets in an arbitrary order, any other seed in the same order each time, for tests. */
 
 /* For tools and hosts without a generator. */

@@ -94,13 +94,23 @@ buffer, cannot be detected.
 
 ## Opening from C#
 
-`Open` takes an ordinary `Microsoft.Data.Sqlite` connection string. C# passes the path, password,
-open mode and timeout on as separate values.
+```csharp
+await using var engine = await facts.Open(new DatabaseOptions
+{
+    Path = "theses.db",
+    Mode = DatabaseMode.OpenExisting,          // by default, a missing file is created
+    BusyTimeout = TimeSpan.FromSeconds(5),     // how long to wait for locks, 30 seconds by default
+}, ct);
+```
 
-The same string may also be used for other connections, so the engine ignores `Cache`,
-`Foreign Keys` and `Recursive Triggers`. It always uses its own cache and checks foreign keys, and
-it has no triggers. These are errors: `Mode=ReadOnly`, `Mode=Memory` (use `Data Source=:memory:`),
-and `Cache=Shared` with `:memory:`, since that database belongs to the engine alone.
+`Vfs` names the SQLite VFS that reads and writes the file. An unknown name is an error.
+
+`Open` also takes an ordinary `Microsoft.Data.Sqlite` connection string, and turns it into the same
+options. The string may also be used for other connections, so the engine ignores `Cache`,
+`Pooling`, `Foreign Keys` and `Recursive Triggers`. It always uses its own connection and cache and
+checks foreign keys, and it has no triggers. These are errors: `Mode=ReadOnly`, `Mode=Memory` (use
+`Data Source=:memory:`), and `Cache=Shared` with `:memory:`, since that database belongs to the
+engine alone.
 
 Databases with a password are not supported yet
 ([#93](https://github.com/AntonC9018/FactsLib/issues/93)). Until then, a password is an error. It

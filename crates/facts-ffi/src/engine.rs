@@ -4,9 +4,10 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use facts_core::{Engine, KindId, PartitionMode};
-use facts_sqlite::{OpenMode, SqliteDatabase};
+use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 
 use crate::batch::FactsBatch;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -17,19 +18,95 @@ use crate::handles::{
     lock, lock_recover,
 };
 use crate::schema::FactsSchema;
-use crate::types::{FactsOpenMode, FactsPartitionMode, text_as_str};
+use crate::types::{FactsOpenMode, FactsPartitionMode, read_enum, text_as_str};
+
+/// The database that `facts_open` opens, and how. Only `path` must be set: the others can be zero.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsOpenOptions {
+    /// Path of the database file as UTF-8, or `:memory:`.
+    pub path: FactsText,
+    /// Must be empty: databases with a password are not supported yet.
+    pub password: FactsText,
+    /// Name of the SQLite VFS as UTF-8. Empty for SQLite's default.
+    pub vfs: FactsText,
+    /// Whether to create a missing database file.
+    pub mode: MaybeUninit<FactsOpenMode>,
+    /// How many milliseconds to wait for locks, at most `INT32_MAX`. 0 does not wait.
+    pub busy_timeout_ms: u32,
+}
+
+impl FactsOpenOptions {
+    /// Checks the options and borrows their texts.
+    ///
+    /// # Safety
+    /// The options must be initialized, and their texts valid for reading for `'a`.
+    unsafe fn read<'a>(&self) -> Result<OpenOptions<'a>, Failure> {
+        // SAFETY: forwarded from caller.
+        let mode = match unsafe { read_enum(&self.mode) }? {
+            FactsOpenMode::FactsOpenOrCreate => OpenMode::OpenOrCreate,
+            FactsOpenMode::FactsOpenExisting => OpenMode::OpenExisting,
+        };
+        if i32::try_from(self.busy_timeout_ms).is_err() {
+            return Err(Failure::invalid_argument(
+                "`busy_timeout_ms` is out of range",
+            ));
+        }
+        // SAFETY: forwarded from caller.
+        let path = unsafe {
+            text_as_str(
+                self.path,
+                "`path.data` is NULL",
+                "`path` is not valid UTF-8",
+            )
+        }?;
+        if path.is_empty() {
+            return Err(Failure::invalid_argument("`path` must not be empty"));
+        }
+        if path.contains('\0') {
+            return Err(Failure::invalid_argument(
+                "`path` must not contain NUL bytes",
+            ));
+        }
+        // SAFETY: forwarded from caller.
+        let vfs =
+            unsafe { text_as_str(self.vfs, "`vfs.data` is NULL", "`vfs` is not valid UTF-8") }?;
+        if vfs.contains('\0') {
+            return Err(Failure::invalid_argument(
+                "`vfs` must not contain NUL bytes",
+            ));
+        }
+        // SAFETY: forwarded from caller.
+        let password = unsafe {
+            text_as_str(
+                self.password,
+                "`password.data` is NULL",
+                "`password` is not valid UTF-8",
+            )
+        }?;
+        if !password.is_empty() {
+            return Err(Failure::invalid_argument(
+                "Databases with a password are not supported yet",
+            ));
+        }
+        Ok(OpenOptions {
+            path,
+            password,
+            vfs: (!vfs.is_empty()).then_some(vfs),
+            mode,
+            busy_timeout: Duration::from_millis(self.busy_timeout_ms.into()),
+        })
+    }
+}
 
 /// @brief Opens or creates a FactsLib database and returns an engine handle.
-/// @param path Database file path as UTF-8, or `:memory:`.
-/// @param password Must be empty: databases with a password are not supported yet.
-/// @param mode Whether to create a missing database file (a `FactsOpenMode` value).
-/// @param busy_timeout_ms SQLite busy timeout in milliseconds.
+/// @param options The database and how to open it. Read during the call only.
 /// @param schema Declared schema for this engine. Copied during the call.
 /// @param[out] engine Receives the opened engine handle.
 /// @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, path, UTF-8, or unknown `mode`.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` has an invalid value.
 /// @retval FACTS_ERROR_INVALID_DECLARATION The schema is invalid.
 /// @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
 /// @retval FACTS_ERROR_DATABASE Opening SQLite failed. Sets `data.database`.
@@ -39,46 +116,20 @@ use crate::types::{FactsOpenMode, FactsPartitionMode, text_as_str};
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_open(
-    path: FactsText,
-    password: FactsText,
-    mode: u32,
-    busy_timeout_ms: u32,
+    options: Option<&FactsOpenOptions>,
     schema: Option<&FactsSchema>,
     engine: Option<&mut MaybeUninit<FactsEngine>>,
     needs_migrate: Option<&mut MaybeUninit<u32>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
+        let options = options.ok_or_else(|| Failure::invalid_argument("`options` is NULL"))?;
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         let engine_out = engine.ok_or_else(|| Failure::invalid_argument("`engine` is NULL"))?;
         let needs_migrate_out =
             needs_migrate.ok_or_else(|| Failure::invalid_argument("`needs_migrate` is NULL"))?;
-        let mode = FactsOpenMode::try_from(mode).map_err(Failure::invalid_argument)?;
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let path =
-            unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
-        if path.is_empty() {
-            return Err(Failure::invalid_argument("`path` must not be empty"));
-        }
-        if path.contains('\0') {
-            return Err(Failure::invalid_argument(
-                "`path` must not contain NUL bytes",
-            ));
-        }
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let password = unsafe {
-            text_as_str(
-                password,
-                "`password.data` is NULL",
-                "`password` is not valid UTF-8",
-            )
-        }?;
-
-        if !password.is_empty() {
-            return Err(Failure::invalid_argument(
-                "Databases with a password are not supported yet",
-            ));
-        }
+        // SAFETY: C callers pass initialized options whose texts are valid for the call.
+        let options = unsafe { options.read() }?;
         // The engine checks this again, but only after the database file is created.
         schema.inner.validate_keys_present()?;
 
@@ -87,11 +138,7 @@ pub extern "C" fn facts_open(
             Err(err) => return Err(err.into()),
         }
 
-        let open_mode = match mode {
-            FactsOpenMode::FactsOpenOrCreate => OpenMode::OpenOrCreate,
-            FactsOpenMode::FactsOpenExisting => OpenMode::OpenExisting,
-        };
-        let db = SqliteDatabase::open(path, password, open_mode, busy_timeout_ms)?;
+        let db = SqliteDatabase::open(&options)?;
         let core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
         let migrate_flag = u32::from(core_engine.needs_migration());
 
@@ -372,7 +419,7 @@ pub extern "C" fn facts_cancel_close(
 /// @brief Opens or creates a partition matching `key`.
 /// @param engine Open engine handle.
 /// @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
-/// @param mode Whether the partition must exist, be new, or either (a `FactsPartitionMode` value).
+/// @param mode Whether the partition must exist, be new, or either.
 /// @param folders Input folder root paths in schema order. Empty entries mark unconfigured folders.
 /// @param folder_count Number of entries in `folders`. Must match the schema's input folder count.
 /// @param[out] partition Receives the opened partition handle.
@@ -396,7 +443,7 @@ pub extern "C" fn facts_cancel_close(
 pub unsafe extern "C" fn facts_partition_open(
     engine: FactsEngine,
     key: Option<&FactsBatch>,
-    mode: u32,
+    mode: MaybeUninit<FactsPartitionMode>,
     folders: *const FactsText,
     folder_count: u32,
     partition: Option<&mut MaybeUninit<FactsPartition>>,
@@ -406,7 +453,8 @@ pub unsafe extern "C" fn facts_partition_open(
         let key = key.ok_or_else(|| Failure::invalid_argument("`key` is NULL"))?;
         let partition_out =
             partition.ok_or_else(|| Failure::invalid_argument("`partition` is NULL"))?;
-        let mode = FactsPartitionMode::try_from(mode).map_err(Failure::invalid_argument)?;
+        // SAFETY: C callers pass a number.
+        let mode = unsafe { read_enum(&mode) }?;
         let folder_count_usize = usize::try_from(folder_count)
             .ok()
             .ok_or_else(|| Failure::invalid_argument("`folder_count` is out of range"))?;

@@ -78,7 +78,7 @@ pub enum PartitionMode {
 #[derive(Debug)]
 pub enum DatabaseError {
     Busy,
-    /// The database reported an error with its own `code`, or refused the password with code 0.
+    /// The database reported an error with its own `code`, or refused the options with code 0.
     Failed {
         code: i32,
         message: String,

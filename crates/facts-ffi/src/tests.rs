@@ -19,8 +19,9 @@ use crate::data::{
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_row_count,
 };
 use crate::engine::{
-    facts_cancel, facts_cancel_close, facts_cancel_create, facts_close, facts_kind_id,
-    facts_migrate, facts_open, facts_partition_close, facts_partition_open, facts_property_id,
+    FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create, facts_close,
+    facts_kind_id, facts_migrate, facts_open, facts_partition_close, facts_partition_open,
+    facts_property_id,
 };
 use crate::error::{FactsError, FactsErrorCode, FactsText};
 use crate::files::{
@@ -169,38 +170,9 @@ fn hash_str(s: &str) -> FactsHash {
     assume_init(out)
 }
 
-fn type_code(ty: FactsType) -> u32 {
-    match ty {
-        FactsType::FactsInteger => 1,
-        FactsType::FactsTimestamp => 2,
-        FactsType::FactsBoolean => 3,
-        FactsType::FactsText => 4,
-        FactsType::FactsBytes => 5,
-        FactsType::FactsFile => 6,
-    }
-}
-
-fn keep_code(keep: FactsKeep) -> u32 {
-    match keep {
-        FactsKeep::FactsKeepValue => 0,
-        FactsKeep::FactsKeepFingerprint => 1,
-        FactsKeep::FactsKeepHash => 2,
-    }
-}
-
-fn open_mode_code(mode: FactsOpenMode) -> u32 {
-    match mode {
-        FactsOpenMode::FactsOpenOrCreate => 0,
-        FactsOpenMode::FactsOpenExisting => 1,
-    }
-}
-
-fn partition_mode_code(mode: FactsPartitionMode) -> u32 {
-    match mode {
-        FactsPartitionMode::FactsPartitionOpen => 0,
-        FactsPartitionMode::FactsPartitionCreate => 1,
-        FactsPartitionMode::FactsPartitionOpenOrCreate => 2,
-    }
+/// What C can pass for an enum, but Rust must not hold as one.
+fn unknown_enum<T>() -> MaybeUninit<T> {
+    poisoned_uninit()
 }
 
 fn add_prop(
@@ -217,8 +189,8 @@ fn add_prop(
         Some(schema),
         kind,
         txt(name),
-        type_code(ty),
-        keep_code(keep),
+        MaybeUninit::new(ty),
+        MaybeUninit::new(keep),
         flags,
         Some(&mut out),
         Some(&mut err),
@@ -318,15 +290,26 @@ fn build_full_schema() -> (*mut FactsSchema, FullSchemaIds) {
     (schema_ptr, ids)
 }
 
+/// Everything but the path is zero.
+fn open_options(path: &str) -> FactsOpenOptions {
+    // SAFETY: numbers and pointers may be zero.
+    let zeroed: FactsOpenOptions = unsafe { MaybeUninit::zeroed().assume_init() };
+    FactsOpenOptions {
+        path: txt(path),
+        ..zeroed
+    }
+}
+
 fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsEngine, u32) {
     let mut err = MaybeUninit::uninit();
     let mut engine = MaybeUninit::uninit();
     let mut needs_migrate = MaybeUninit::uninit();
     let code = facts_open(
-        txt(path),
-        empty_txt(),
-        open_mode_code(mode),
-        5_000,
+        Some(&FactsOpenOptions {
+            mode: MaybeUninit::new(mode),
+            busy_timeout_ms: 5_000,
+            ..open_options(path)
+        }),
         Some(schema),
         Some(&mut engine),
         Some(&mut needs_migrate),
@@ -371,7 +354,7 @@ fn open_partition(
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            partition_mode_code(mode),
+            MaybeUninit::new(mode),
             folders.as_ptr(),
             count,
             Some(&mut partition),
@@ -536,8 +519,8 @@ fn schema_validation_and_free_null() {
                 Some(schema),
                 k,
                 txt("a"),
-                type_code(FactsType::FactsInteger),
-                keep_code(FactsKeep::FactsKeepValue),
+                MaybeUninit::new(FactsType::FactsInteger),
+                MaybeUninit::new(FactsKeep::FactsKeepValue),
                 unknown_flag,
                 Some(&mut prop),
                 Some(&mut err),
@@ -550,8 +533,8 @@ fn schema_validation_and_free_null() {
             Some(schema),
             k,
             txt("b"),
-            type_code(FactsType::FactsInteger),
-            keep_code(FactsKeep::FactsKeepValue),
+            MaybeUninit::new(FactsType::FactsInteger),
+            MaybeUninit::new(FactsKeep::FactsKeepValue),
             KEY | OPTIONAL,
             Some(&mut prop),
             Some(&mut err),
@@ -662,7 +645,7 @@ fn open_migrate_and_child_handle_invalidation() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            partition_mode_code(FactsPartitionMode::FactsPartitionCreate),
+            MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
             folders.as_ptr(),
             2,
             Some(&mut p_out),
@@ -1493,8 +1476,8 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             Some(schema),
             k,
             txt("bad_type"),
-            999,
-            keep_code(FactsKeep::FactsKeepValue),
+            unknown_enum(),
+            MaybeUninit::new(FactsKeep::FactsKeepValue),
             0,
             Some(&mut prop),
             Some(&mut err),
@@ -1506,8 +1489,8 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             Some(schema),
             k,
             txt("bad_keep"),
-            type_code(FactsType::FactsText),
-            999,
+            MaybeUninit::new(FactsType::FactsText),
+            unknown_enum(),
             0,
             Some(&mut prop),
             Some(&mut err),
@@ -1535,10 +1518,10 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
     let mut needs_migrate = MaybeUninit::uninit();
     assert_eq!(
         facts_open(
-            txt(":memory:"),
-            empty_txt(),
-            999,
-            5_000,
+            Some(&FactsOpenOptions {
+                mode: unknown_enum(),
+                ..open_options(":memory:")
+            }),
             Some(schema),
             Some(&mut engine_out),
             Some(&mut needs_migrate),
@@ -1559,7 +1542,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            999,
+            unknown_enum(),
             null(),
             0,
             Some(&mut p_out),
@@ -2062,6 +2045,122 @@ fn close_releases_engine_even_with_live_change_set() {
     remove_dir_quietly(&dir);
 }
 
+fn try_open(
+    options: Option<&FactsOpenOptions>,
+    schema: &FactsSchema,
+) -> Result<(FactsEngine, u32), (FactsErrorCode, Box<FactsError>)> {
+    let mut err = poisoned_uninit();
+    let mut engine = poisoned_uninit();
+    let mut needs_migrate = poisoned_uninit();
+    let code = facts_open(
+        options,
+        Some(schema),
+        Some(&mut engine),
+        Some(&mut needs_migrate),
+        Some(&mut err),
+    );
+    if code == FactsErrorCode::FactsOk {
+        Ok((assume_init(engine), assume_init(needs_migrate)))
+    } else {
+        Err((code, Box::new(assume_init(err))))
+    }
+}
+
+#[test]
+fn open_refuses_invalid_options_without_creating_the_file() {
+    let dir = temp_dir("open-options");
+    let path = dir.join("facts.db");
+    let path_str = path.to_string_lossy().into_owned();
+    let (schema_ptr, _) = build_full_schema();
+    let schema = as_ref(schema_ptr);
+
+    let options = open_options(&path_str);
+    let refused = [
+        (None, "`options` is NULL"),
+        (
+            Some(FactsOpenOptions {
+                path: empty_txt(),
+                ..options
+            }),
+            "`path` must not be empty",
+        ),
+        (
+            Some(FactsOpenOptions {
+                mode: unknown_enum(),
+                ..options
+            }),
+            "Unknown `mode` value",
+        ),
+        (
+            Some(FactsOpenOptions {
+                vfs: txt("mem\0db"),
+                ..options
+            }),
+            "`vfs` must not contain NUL bytes",
+        ),
+        (
+            Some(FactsOpenOptions {
+                busy_timeout_ms: 1 << 31,
+                ..options
+            }),
+            "`busy_timeout_ms` is out of range",
+        ),
+    ];
+    for (options, message) in refused {
+        let Err((code, err)) = try_open(options.as_ref(), schema) else {
+            panic!("opened in spite of: {message}");
+        };
+        assert_eq!(code, FactsErrorCode::FactsErrorInvalidArgument);
+        assert_eq!(read_text(err.message), message);
+        assert!(!path.exists());
+    }
+
+    let unknown_vfs = FactsOpenOptions {
+        vfs: txt("missing-vfs"),
+        ..options
+    };
+    let Err((code, err)) = try_open(Some(&unknown_vfs), schema) else {
+        panic!("opened with an unknown VFS");
+    };
+    assert_eq!(code, FactsErrorCode::FactsErrorDatabase);
+    assert!(read_detail(&err).contains("missing-vfs"));
+    assert!(!path.exists());
+
+    free_schema(schema_ptr);
+    remove_dir_quietly(&dir);
+}
+
+#[test]
+fn open_needs_only_a_path_and_uses_the_given_vfs() {
+    let dir = temp_dir("open-vfs");
+    let path = dir.join("facts.db");
+    let path_str = path.to_string_lossy().into_owned();
+    let (schema_ptr, _) = build_full_schema();
+    let mut err = MaybeUninit::uninit();
+
+    let default_vfs = open_options(&path_str);
+    // Keeps the database in memory.
+    let memdb = FactsOpenOptions {
+        vfs: txt("memdb"),
+        ..default_vfs
+    };
+    for (options, creates_file) in [(memdb, false), (default_vfs, true)] {
+        let Ok((engine, needs_migrate)) = try_open(Some(&options), as_ref(schema_ptr)) else {
+            panic!("could not open the database");
+        };
+        assert_eq!(needs_migrate, 1);
+        assert_eq!(
+            facts_migrate(engine, Some(&mut err)),
+            FactsErrorCode::FactsOk
+        );
+        assert_eq!(path.exists(), creates_file);
+        assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    }
+
+    free_schema(schema_ptr);
+    remove_dir_quietly(&dir);
+}
+
 #[test]
 fn open_validates_password_and_schema_before_creating_file() {
     let dir = temp_dir("open-prevalidate");
@@ -2072,10 +2171,10 @@ fn open_validates_password_and_schema_before_creating_file() {
     let mut engine = MaybeUninit::uninit();
     let mut needs_migrate = MaybeUninit::uninit();
     let pw_code = facts_open(
-        txt(&pw_str),
-        txt("secret"),
-        open_mode_code(FactsOpenMode::FactsOpenOrCreate),
-        500,
+        Some(&FactsOpenOptions {
+            password: txt("secret"),
+            ..open_options(&pw_str)
+        }),
         Some(as_ref(schema_ptr)),
         Some(&mut engine),
         Some(&mut needs_migrate),
@@ -2105,10 +2204,7 @@ fn open_validates_password_and_schema_before_creating_file() {
         FactsErrorCode::FactsOk
     );
     let bad_code = facts_open(
-        txt(&bad_str),
-        empty_txt(),
-        open_mode_code(FactsOpenMode::FactsOpenOrCreate),
-        500,
+        Some(&open_options(&bad_str)),
         Some(as_ref(bad_schema_ptr)),
         Some(&mut engine),
         Some(&mut needs_migrate),
@@ -2466,10 +2562,7 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
     let mut needs_migrate = poisoned_uninit::<u32>();
     assert_eq!(
         facts_open(
-            txt(":memory:"),
-            empty_txt(),
-            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
-            500,
+            Some(&open_options(":memory:")),
             Some(as_ref(schema_ptr)),
             Some(&mut engine),
             Some(&mut needs_migrate),
@@ -2560,10 +2653,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
     let mut needs_migrate = poisoned_uninit();
     assert_eq!(
         facts_open(
-            txt("bad\0path.db"),
-            empty_txt(),
-            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
-            500,
+            Some(&open_options("bad\0path.db")),
             Some(as_ref(schema_ptr)),
             Some(&mut engine_out),
             Some(&mut needs_migrate),
@@ -2589,7 +2679,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
-            partition_mode_code(FactsPartitionMode::FactsPartitionCreate),
+            MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
             bad_folders.as_ptr(),
             2,
             Some(&mut part_out),
@@ -2898,10 +2988,10 @@ fn input_file_edge_cases_and_password_non_leakage() {
     let mut open_err = poisoned_uninit();
     assert_eq!(
         facts_open(
-            txt(":memory:"),
-            txt("super-secret-pass-999"),
-            open_mode_code(FactsOpenMode::FactsOpenOrCreate),
-            500,
+            Some(&FactsOpenOptions {
+                password: txt("super-secret-pass-999"),
+                ..open_options(":memory:")
+            }),
             Some(as_ref(schema_ptr)),
             Some(&mut eng_out),
             Some(&mut nm_out),

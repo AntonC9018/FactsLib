@@ -39,10 +39,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_open")]
     internal static partial FactsErrorCode Open(
-        NativeText path,
-        NativeText password,
-        FactsOpenMode mode,
-        uint busyTimeoutMs,
+        in NativeOpenOptions options,
         nint schema,
         out EngineHandle engine,
         out uint needsMigrate,
@@ -402,6 +399,16 @@ internal enum FactsPropertyFlags : uint
     None = 0,
     Key = 1,
     Optional = 2,
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeOpenOptions
+{
+    internal NativeText Path;
+    internal NativeText Password;
+    internal NativeText Vfs;
+    internal FactsOpenMode Mode;
+    internal uint BusyTimeoutMs;
 }
 
 [StructLayout(LayoutKind.Sequential)]
