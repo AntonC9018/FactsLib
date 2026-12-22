@@ -52,7 +52,8 @@ pub struct OpenOptions<'a> {
     /// The name of the SQLite VFS, or `None` for SQLite's default.
     pub vfs: Option<&'a str>,
     pub mode: OpenMode,
-    /// How long to wait for locks, in whole milliseconds. SQLite allows at most `i32::MAX`.
+    /// How long to wait for locks, rounded up to whole milliseconds. SQLite allows at most
+    /// `i32::MAX` milliseconds.
     pub busy_timeout: Duration,
 }
 
@@ -72,10 +73,18 @@ impl SqliteDatabase {
         if !options.password.is_empty() {
             return Err(refused("databases with a password are not supported yet"));
         }
-        // rusqlite panics for a longer one.
-        if options.busy_timeout.as_millis() > i32::MAX.unsigned_abs().into() {
-            return Err(refused("the busy timeout is too long"));
+        if options.path.is_empty() {
+            return Err(refused("the path must not be empty"));
         }
+        if options.path.contains('\0') {
+            return Err(refused("the path must not contain NUL bytes"));
+        }
+        if let Some(vfs) = options.vfs
+            && vfs.contains('\0')
+        {
+            return Err(refused("the VFS name must not contain NUL bytes"));
+        }
+        let busy_timeout = busy_timeout_for_sqlite(options.busy_timeout)?;
 
         let flags = match options.mode {
             OpenMode::OpenOrCreate => {
@@ -88,8 +97,7 @@ impl SqliteDatabase {
             None => Connection::open_with_flags(options.path, flags),
         }
         .map_err(map_sqlite_error)?;
-        conn.busy_timeout(options.busy_timeout)
-            .map_err(map_sqlite_error)?;
+        conn.busy_timeout(busy_timeout).map_err(map_sqlite_error)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(map_sqlite_error)?;
         if options.path != ":memory:" {
@@ -115,6 +123,24 @@ impl SqliteDatabase {
             .kind(id)
             .ok_or_else(|| internal(format!("unknown kind id: {}", id.0)))
     }
+}
+
+/// Rounds a busy timeout up to whole milliseconds, or refuses one that SQLite cannot hold.
+fn busy_timeout_for_sqlite(timeout: Duration) -> Result<Duration, DatabaseError> {
+    let max_ms = u64::from(i32::MAX.unsigned_abs());
+    if timeout > Duration::from_millis(max_ms) {
+        return Err(refused("the busy timeout is too long"));
+    }
+    let ms = u64::try_from(timeout.as_millis())
+        .ok()
+        .ok_or_else(|| refused("the busy timeout is too long"))?;
+    let rounded = if Duration::from_millis(ms) < timeout {
+        ms.checked_add(1)
+            .ok_or_else(|| refused("the busy timeout is too long"))?
+    } else {
+        ms
+    };
+    Ok(Duration::from_millis(rounded))
 }
 
 /// An error for options that cannot be used, found before SQLite was called.
@@ -636,4 +662,44 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
         return Err(DatabaseError::Cancelled);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_timeout_rounds_up_to_whole_milliseconds() -> Result<(), Box<dyn std::error::Error>> {
+        facts_test_support::init_sqlite()?;
+        let max_ms = u64::from(i32::MAX.unsigned_abs());
+        let cases = [
+            (Duration::ZERO, 0),
+            (Duration::from_nanos(1), 1),
+            (Duration::from_micros(999), 1),
+            (Duration::from_millis(1), 1),
+            (
+                Duration::from_millis(1).saturating_add(Duration::from_nanos(1)),
+                2,
+            ),
+            (
+                Duration::from_millis(max_ms).saturating_sub(Duration::from_nanos(1)),
+                i32::MAX,
+            ),
+            (Duration::from_millis(max_ms), i32::MAX),
+        ];
+        for (timeout, expected_ms) in cases {
+            let db = SqliteDatabase::open(&OpenOptions {
+                path: ":memory:",
+                password: "",
+                vfs: None,
+                mode: OpenMode::OpenOrCreate,
+                busy_timeout: timeout,
+            })?;
+            let actual: i32 = db
+                .conn
+                .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))?;
+            assert_eq!(actual, expected_ms, "for {timeout:?}");
+        }
+        Ok(())
+    }
 }

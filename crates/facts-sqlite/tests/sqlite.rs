@@ -213,8 +213,17 @@ fn open_refuses_options_it_cannot_use() -> TestResult {
     let temp = TempDbFile::new("missing");
     let path = temp.path_str()?;
     let options = open_options(path, OpenMode::OpenOrCreate);
+    let max_timeout = Duration::from_millis(u64::from(i32::MAX.unsigned_abs()));
 
     let refused = [
+        OpenOptions {
+            path: "",
+            ..options
+        },
+        OpenOptions {
+            path: "bad\0path.db",
+            ..options
+        },
         OpenOptions {
             password: "secret",
             ..options
@@ -224,7 +233,23 @@ fn open_refuses_options_it_cannot_use() -> TestResult {
             ..options
         },
         OpenOptions {
+            busy_timeout: max_timeout.saturating_add(Duration::from_nanos(1)),
+            ..options
+        },
+        OpenOptions {
             busy_timeout: Duration::from_millis(1 << 31),
+            ..options
+        },
+        OpenOptions {
+            busy_timeout: Duration::MAX,
+            ..options
+        },
+        OpenOptions {
+            vfs: Some("mem\0db"),
+            ..options
+        },
+        OpenOptions {
+            vfs: Some(""),
             ..options
         },
         OpenOptions {
@@ -234,7 +259,14 @@ fn open_refuses_options_it_cannot_use() -> TestResult {
     ];
     for options in refused {
         let result = SqliteDatabase::open(&options);
-        assert!(matches!(result, Err(DatabaseError::Failed { .. })));
+        let Err(DatabaseError::Failed { code, message }) = result else {
+            return Err(format!("expected DatabaseError::Failed, got {result:?}").into());
+        };
+        assert!(!message.contains("secret"));
+        if options.vfs == Some("missing-vfs") {
+            assert_ne!(code, 0);
+            assert!(message.contains("missing-vfs"), "{message}");
+        }
         assert!(!Path::new(path).exists());
     }
     Ok(())
@@ -257,6 +289,46 @@ fn open_uses_the_given_vfs() -> TestResult {
     engine.migrate()?;
 
     assert!(!Path::new(path).exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn open_works_with_a_vfs_without_wal_or_shared_memory() -> TestResult {
+    init_sqlite()?;
+    let temp = TempDbFile::new("dotfile");
+    let path = temp.path_str()?;
+    let simple = open_simple_schema()?;
+    let options = OpenOptions {
+        vfs: Some("unix-dotfile"),
+        ..open_options(path, OpenMode::OpenOrCreate)
+    };
+
+    let mut engine = Engine::open(SqliteDatabase::open(&options)?, Arc::clone(&simple.schema))?;
+    engine.migrate()?;
+    let mut key = FactBatch::new(&simple.schema);
+    key.add(RowKind::PartitionKey)?;
+    key.set(simple.p_key, Value::Text("p"))?;
+    let partition = engine.open_partition(&key, PartitionMode::Create)?;
+    let mut facts = FactBatch::new(&simple.schema);
+    facts.add(RowKind::Kind(simple.kind))?;
+    facts.set(simple.id_prop, Value::Integer(7))?;
+    facts.set(simple.val_prop, Value::Text("ok"))?;
+    let mut changes = ChangeSet::new(&simple.schema);
+    changes.record(&facts, "dotfile")?;
+    engine.save(partition, &changes, Timestamp(1), &AtomicBool::new(false))?;
+    drop(engine);
+
+    let reopened = Engine::open(
+        SqliteDatabase::open(&OpenOptions {
+            mode: OpenMode::OpenExisting,
+            ..options
+        })?,
+        Arc::clone(&simple.schema),
+    )?;
+    assert!(!reopened.needs_migration());
+    assert!(!Path::new(&format!("{path}-wal")).exists());
+    assert!(!Path::new(&format!("{path}-shm")).exists());
     Ok(())
 }
 
