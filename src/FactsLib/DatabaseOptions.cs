@@ -16,7 +16,7 @@ public enum DatabaseMode
 /// <remarks>Not a record, because printing one would show the password.</remarks>
 public readonly struct DatabaseOptions
 {
-    private static readonly TimeSpan MaxBusyTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
+    internal static readonly TimeSpan MaxBusyTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
 
     /// <summary>Creates options with the default values.</summary>
     public DatabaseOptions()
@@ -35,7 +35,7 @@ public readonly struct DatabaseOptions
     /// </summary>
     public TimeSpan BusyTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>The name of the SQLite VFS, or <c>null</c> for SQLite's default.</summary>
+    /// <summary>The name of the SQLite VFS, or <c>null</c> or empty for SQLite's default.</summary>
     public string? Vfs { get; init; }
 
     /// <summary>Must be <c>null</c> or empty: databases with a password are not supported yet.</summary>

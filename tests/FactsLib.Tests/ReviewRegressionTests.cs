@@ -288,12 +288,22 @@ public sealed class ReviewRegressionTests
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             facts.Open("Data Source=:memory:;Cache=Shared", Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            facts.Open($"Data Source={dbPath};Mode=Memory", Ct));
         var memoryFacts = new FactsBuilder();
         await using var memory = await memoryFacts.Open("Data Source=:memory:;Cache=Private", Ct);
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            facts.Open($"Data Source={dbPath};Default Timeout=-5", Ct));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            facts.Open($"Data Source={dbPath};Default Timeout=5000000", Ct));
+        foreach (var badTimeout in new[] { -5, 2_147_484, 5_000_000 })
+        {
+            var timeoutError = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                facts.Open($"Data Source={dbPath};Default Timeout={badTimeout}", Ct));
+            Assert.Equal(expected: "connectionString", actual: timeoutError.ParamName);
+            Assert.Contains(expectedSubstring: "Default Timeout", actualString: timeoutError.Message);
+            Assert.DoesNotContain(expectedSubstring: "BusyTimeout", actualString: timeoutError.Message);
+        }
+        await using (var maxTimeout = await memoryFacts.Open("Data Source=:memory:;Default Timeout=2147483", Ct))
+        {
+            await maxTimeout.Migrate(Ct);
+        }
 
         const string ignoredSettings = "Cache=Shared;Pooling=False;Foreign Keys=False;Recursive Triggers=True";
         await using var engine = await facts.Open($"Data Source={dbPath};{ignoredSettings}", Ct);
