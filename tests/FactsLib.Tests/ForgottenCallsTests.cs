@@ -316,7 +316,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task OpeningAPartitionCountsWhileTheHostWritesTheKey()
+    public async Task CodeThatWritesAPartitionKeyCanDisposeTheEngine()
     {
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<HookedYear>();
@@ -324,9 +324,13 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var path = _temp.PathOf("hooked.db");
         var engine = await facts.Open($"Data Source={path}", Ct);
         await engine.Migrate(Ct);
-        Task? disposing = null;
-        HookedYear.OnRead = () => disposing ??= engine.DisposeAsync()
-            .AsTask();
+        var disposed = false;
+        HookedYear.OnRead = () =>
+        {
+            var disposing = engine.DisposeAsync()
+                .AsTask();
+            disposed = disposing.Wait(TimeSpan.FromSeconds(30), Ct);
+        };
         var options = new PartitionOptions
         {
             Mode = PartitionMode.Create,
@@ -336,9 +340,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         await Assert.ThrowsAsync<ObjectDisposedException>(() => engine.OpenPartition(years, year, options, Ct));
 
         HookedYear.OnRead = null;
-        await AssertNotAwaited(
-            disposing!,
-            "`OpenPartition` was still running when the engine was disposed. Did you forget to await it?");
+        Assert.True(disposed);
     }
 
     [Fact]

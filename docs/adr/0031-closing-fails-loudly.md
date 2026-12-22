@@ -33,6 +33,9 @@ flag.
   Being cancelled always means that the host's own token did it.
 - A call that was too far to be stopped, such as a save that is already committing, succeeds, but
   closing names it all the same. So only the result of the call tells whether it was done.
+- Closing never waits for the host's own code, which may be what closes. So a change set whose facts
+  are still being recorded throws at once, and opening a partition counts only once its key is
+  written.
 - In C#, disposing throws. If another exception is already leaving the `await using` block, this one
   replaces it.
 - The same holds for whatever has calls of its own: engines, partitions, change sets, queries and

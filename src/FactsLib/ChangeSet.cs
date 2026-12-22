@@ -193,7 +193,7 @@ public sealed class ChangeSet : IDisposable
         using var call = _partition.Calls.Enter(nameof(Save));
         using var operation = Begin(nameof(Save), call);
         ct.ThrowIfCancellationRequested();
-        return await _partition.Calls.RunCounted(() => SaveInEngine(ct), ct)
+        return await Task.Run(() => SaveInEngine(ct), ct)
             .ConfigureAwait(false);
     }
 

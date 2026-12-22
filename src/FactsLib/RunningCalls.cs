@@ -32,26 +32,22 @@ internal sealed class RunningCalls(string owner, OpenedHandle handle, RunningCal
 
     /// <summary>Runs <paramref name="call" /> on another thread, and counts it until it ends.</summary>
     /// <param name="name">The method that the host called.</param>
-    /// <param name="call">Works in the engine.</param>
+    /// <param name="call">
+    /// Works in the engine. It must not run the host's code, which could dispose the owner and wait for itself.
+    /// </param>
     /// <param name="ct">Stops the call only if it did not start yet.</param>
     internal async Task<T> Run<T>(string name, Func<T> call, CancellationToken ct)
     {
         using var running = Enter(name);
-        return await RunCounted(call, ct)
+        return await Task.Run(
+                () =>
+                {
+                    // Otherwise a call that waited for a thread could still run before the handle is closed.
+                    ThrowIfClosed();
+                    return call();
+                },
+                ct)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>Runs <paramref name="call" /> on another thread, for a caller that counts it itself.</summary>
-    internal Task<T> RunCounted<T>(Func<T> call, CancellationToken ct)
-    {
-        return Task.Run(
-            () =>
-            {
-                // Otherwise a call that waited for a thread could still run before the handle is closed.
-                ThrowIfClosed();
-                return call();
-            },
-            ct);
     }
 
     /// <inheritdoc cref="Run{T}" />

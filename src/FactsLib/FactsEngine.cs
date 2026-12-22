@@ -67,8 +67,7 @@ public sealed class FactsEngine : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ct.ThrowIfCancellationRequested();
 
-        // Writing the key runs the host's code, so the call counts from here.
-        using var call = Calls.Enter(nameof(OpenPartition));
+        Calls.ThrowIfClosed();
         var pkSchema = declared.Schema;
         if (pkSchema is null)
         {
@@ -79,6 +78,8 @@ public sealed class FactsEngine : IAsyncDisposable
             throw new ArgumentException(message: "PartitionKey does not belong to this engine.", paramName: nameof(declared));
         }
 
+        // This runs the host's code, so the call does not count yet. If that code disposes the engine and waits for
+        // it, it would otherwise wait for itself.
         var buffer = new FactRowBuffer(pkSchema);
         pkSchema.WritePartitionKey(key, buffer);
         return await OpenPartitionCore(buffer, options, ct)
@@ -95,7 +96,7 @@ public sealed class FactsEngine : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ct.ThrowIfCancellationRequested();
 
-        using var call = Calls.Enter(nameof(OpenPartition));
+        Calls.ThrowIfClosed();
         if (!ReferenceEquals(objA: key.Schema.OwnerSchema, objB: Schema))
         {
             throw new ArgumentException(message: "PartitionKeyBuilder does not belong to this engine.", paramName: nameof(key));
@@ -122,7 +123,10 @@ public sealed class FactsEngine : IAsyncDisposable
             folderPaths[folder.Index] = path;
         }
 
-        return await Calls.RunCounted(() => OpenPartitionSync(keyBuffer, options.Mode, folderPaths, ct), ct)
+        return await Calls.Run(
+                nameof(OpenPartition),
+                () => OpenPartitionSync(keyBuffer, options.Mode, folderPaths, ct),
+                ct)
             .ConfigureAwait(false);
     }
 
