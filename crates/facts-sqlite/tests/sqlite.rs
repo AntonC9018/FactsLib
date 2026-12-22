@@ -671,6 +671,39 @@ fn verify_filters(
         2
     );
 
+    // Several values of two properties, a missing value and an `And`, in one filter.
+    let equals =
+        |property, value| Ok::<_, Box<dyn Error>>(Filter::Equals(property, Some(fp(value)?)));
+    let or = |left, right| Filter::Or(Box::new(left), Box::new(right));
+    let none = or(
+        or(
+            equals(rs.key_id, Value::Integer(7))?,
+            equals(rs.text_val, Value::Text("no such text"))?,
+        ),
+        or(
+            equals(rs.key_id, Value::Integer(8))?,
+            Filter::And(
+                Box::new(equals(rs.key_id, Value::Integer(1))?),
+                Box::new(Filter::Equals(rs.opt_text, None)),
+            ),
+        ),
+    );
+    let keys_found = |engine: &mut Engine<SqliteDatabase>, filter: &Filter| {
+        let page = engine.current_page(part, rs.kind, Some(filter), None, 10, cancel)?;
+        (0..page.facts.len())
+            .map(|row| match page.facts.get(row, rs.key_id) {
+                Some(Value::Integer(key)) => Ok(key),
+                other => Err(format!("unexpected key {other:?}").into()),
+            })
+            .collect::<Result<Vec<_>, Box<dyn Error>>>()
+    };
+    let first = or(none.clone(), equals(rs.key_id, Value::Integer(1))?);
+    let second = or(equals(rs.text_val, Value::Text(long_text))?, none.clone());
+    assert_eq!(keys_found(engine, &none)?, []);
+    assert_eq!(keys_found(engine, &first)?, [1]);
+    assert_eq!(keys_found(engine, &second)?, [2]);
+    assert_eq!(keys_found(engine, &or(first, second))?, [1, 2]);
+
     // Values that no stored value can equal are refused.
     for impossible in [
         Filter::Equals(rs.key_id, Fingerprint::from_bytes(&[1, 2, 3])),

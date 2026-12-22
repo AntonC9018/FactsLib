@@ -91,6 +91,24 @@ public sealed class PropertyValueTests
     }
 
     [Fact]
+    public async Task FilterWithMoreThan900ConditionsIsRefused()
+    {
+        await using var store = await Store.Open();
+        await store.Record(Full, Empty);
+
+        var filter = store.Long.EqualTo(LongEnum.Min);
+        for (var value = 1; value < 900; value++)
+        {
+            filter |= store.Long.EqualTo((LongEnum) value);
+        }
+        Assert.Single(await store.Query(filter));
+
+        var tooLong = filter | store.Long.EqualTo((LongEnum) 900);
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() => store.Query(tooLong));
+        Assert.Contains("at most 900 conditions", exception.Message);
+    }
+
+    [Fact]
     public void UnknownPropertyFlagsAreRefused()
     {
         var kind = new FactsBuilder().AddKind("Kind");
