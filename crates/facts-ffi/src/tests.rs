@@ -1,5 +1,7 @@
 //! End-to-end tests for the C ABI exported by `facts-ffi`.
 
+mod closing;
+
 use std::fs;
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
@@ -1900,87 +1902,6 @@ fn prepare_unsaved_change_set(
     );
     free_batch(batch_ptr);
     cs_ptr
-}
-
-#[test]
-fn partition_close_waits_for_active_call_and_rejects_new_save() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let mut err = MaybeUninit::uninit();
-    let (schema_ptr, ids) = build_full_schema();
-    let (engine, _) = open_engine(
-        ":memory:",
-        FactsOpenMode::FactsOpenOrCreate,
-        as_ref(schema_ptr),
-    );
-    assert_eq!(
-        facts_migrate(engine, Some(&mut err)),
-        FactsErrorCode::FactsOk
-    );
-    let folders = [empty_txt(), empty_txt()];
-    let partition = open_partition(
-        engine,
-        "gate",
-        &folders,
-        FactsPartitionMode::FactsPartitionCreate,
-    );
-    let cs_ptr = prepare_unsaved_change_set(engine, partition, &ids);
-    let cs = as_mut(cs_ptr);
-
-    let part_handle = crate::handles::get_partition(partition);
-    assert!(part_handle.is_ok());
-    let Ok(part_handle) = part_handle else {
-        return;
-    };
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let active_thread = std::thread::spawn(move || {
-        let guard = part_handle.gate.enter("closed");
-        assert!(guard.is_ok());
-        assert!(entered_tx.send(()).is_ok());
-        assert!(release_rx.recv().is_ok());
-        drop(guard);
-    });
-    assert!(entered_rx.recv().is_ok());
-
-    let (closed_tx, closed_rx) = mpsc::channel();
-    let close_thread = std::thread::spawn(move || {
-        let mut close_err = MaybeUninit::uninit();
-        let code = facts_partition_close(partition, Some(&mut close_err));
-        assert!(closed_tx.send(code).is_ok());
-    });
-
-    // Close must block while the active guard is held.
-    assert!(matches!(
-        closed_rx.recv_timeout(Duration::from_millis(50)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    ));
-
-    // Once closing starts, new saves must be rejected immediately.
-    let mut counts = MaybeUninit::uninit();
-    assert_eq!(
-        facts_change_set_save(Some(cs), NO_CANCEL, Some(&mut counts), Some(&mut err)),
-        FactsErrorCode::FactsErrorInvalidHandle
-    );
-
-    assert!(release_tx.send(()).is_ok());
-    assert!(active_thread.join().is_ok());
-    assert_eq!(
-        closed_rx.recv_timeout(Duration::from_secs(2)),
-        Ok(FactsErrorCode::FactsOk)
-    );
-    assert!(close_thread.join().is_ok());
-
-    // After close returns, saving must still fail.
-    assert_eq!(
-        facts_change_set_save(Some(cs), NO_CANCEL, Some(&mut counts), Some(&mut err)),
-        FactsErrorCode::FactsErrorInvalidHandle
-    );
-
-    free_change_set(cs_ptr);
-    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
-    free_schema(schema_ptr);
 }
 
 #[test]

@@ -10,7 +10,7 @@ use facts_core::{
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
-use crate::handles::{FactsEngine, get_engine, lock};
+use crate::handles::{FactsEngine, get_engine};
 use crate::types::{
     FACTS_PARTITION_KEY, FactsFile, FactsHash, FactsTimestamp, integer_value, text_as_fingerprint,
     text_as_str, text_value,
@@ -46,10 +46,8 @@ pub extern "C" fn facts_batch_create(
     guard::call(error, || {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         let engine = get_engine(engine)?;
-        guard::call_engine(&engine, || {
-            let _guard = engine.gate.enter("Invalid or closed engine handle")?;
-            let state = lock(&engine.state)?;
-            let schema = Arc::clone(state.engine()?.schema());
+        engine.run("facts_batch_create", |stopped| {
+            let schema = Arc::clone(engine.lock_state(stopped)?.engine()?.schema());
             let created = Box::new(FactsBatch {
                 inner: FactBatch::new(&schema),
                 schema,

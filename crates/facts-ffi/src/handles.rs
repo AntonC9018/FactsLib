@@ -1,12 +1,19 @@
 //! Generational handles and internal handle tables.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use facts_core::{Engine, FactId, Filter, Hasher, KindId, PartitionId};
 use facts_sqlite::SqliteDatabase;
 
-use crate::error::Failure;
+use crate::error::{FactsErrorCode, Failure};
+use crate::guard;
+
+pub(crate) const CLOSED_ENGINE: &str = "Invalid or closed engine handle";
+pub(crate) const CLOSED_PARTITION: &str = "Invalid or closed partition handle";
+pub(crate) const CLOSED_QUERY: &str = "Invalid or closed query handle";
+pub(crate) const CLOSED_HASHER: &str = "Invalid or closed hasher handle";
 
 /// Handle to an open engine. `id == 0` is never valid.
 #[repr(C)]
@@ -42,6 +49,9 @@ pub struct FactsHasher {
 pub struct FactsCancel {
     pub id: u64,
 }
+
+/// For calls that the host cannot cancel. They still stop when something they use is closed.
+pub(crate) const NO_CANCEL: FactsCancel = FactsCancel { id: 0 };
 
 #[derive(Debug)]
 struct Slot<T> {
@@ -141,121 +151,193 @@ pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Tracks active calls on a handle so closing rejects new calls and waits for in-flight ones.
+/// One C call while it runs.
 #[derive(Debug)]
-pub(crate) struct ActiveGate {
-    /// Only set while `active` is locked, so no call can enter once closing has begun.
-    closing: AtomicBool,
-    active: Mutex<usize>,
+pub(crate) struct Call {
+    name: &'static str,
+    /// Set when the host cancels the call, or closes something that it uses.
+    stopped: AtomicBool,
+}
+
+impl Call {
+    pub(crate) fn new(name: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            stopped: AtomicBool::new(false),
+        })
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
+/// Knows the calls that use something, so that closing it can refuse new calls, and stop and wait for
+/// the running ones.
+#[derive(Debug)]
+pub(crate) struct Gate {
+    /// Only set while `running` is locked, so no call can enter once closing has begun.
+    closed: AtomicBool,
+    running: Mutex<Vec<Arc<Call>>>,
     idle: Condvar,
 }
 
-impl ActiveGate {
+impl Gate {
     pub(crate) const fn new() -> Self {
         Self {
-            closing: AtomicBool::new(false),
-            active: Mutex::new(0),
+            closed: AtomicBool::new(false),
+            running: Mutex::new(Vec::new()),
             idle: Condvar::new(),
         }
     }
 
-    pub(crate) fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 
-    pub(crate) fn enter(&self, closed_message: &'static str) -> Result<ActiveGuard<'_>, Failure> {
-        let mut active = lock(&self.active)?;
-        if self.is_closing() {
-            return Err(Failure::invalid_handle(closed_message));
+    /// Lets `call` in until the pass is dropped. Returns `None` if the gate is closed.
+    pub(crate) fn enter(&self, call: &Arc<Call>) -> Option<Pass<'_>> {
+        let mut running = lock_recover(&self.running);
+        if self.is_closed() {
+            return None;
         }
-        *active = active
-            .checked_add(1)
-            .ok_or_else(|| Failure::internal("active handle count overflow".to_owned()))?;
-        Ok(ActiveGuard { gate: self })
+        running.push(Arc::clone(call));
+        Some(Pass {
+            gate: self,
+            call: Arc::clone(call),
+        })
     }
 
-    /// Marks the gate as closing and returns `true` if this call transitioned `false -> true`.
-    pub(crate) fn begin_close(&self) -> bool {
-        let _active = lock_recover(&self.active);
-        !self.closing.swap(true, Ordering::AcqRel)
-    }
-
-    /// Waits until all active guards on this gate have been dropped, recovering poisoned locks.
-    pub(crate) fn wait_idle_recover(&self) {
-        let mut active = lock_recover(&self.active);
-        while *active > 0 {
-            active = self
-                .idle
-                .wait(active)
-                .unwrap_or_else(PoisonError::into_inner);
+    /// Refuses new calls and tells the running ones to stop, without waiting for them. Returns `None`
+    /// if the gate was closed before.
+    pub(crate) fn close(&self) -> Option<StoppedCalls> {
+        let running = lock_recover(&self.running);
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return None;
         }
+        for call in running.iter() {
+            call.stop();
+        }
+        Some(StoppedCalls(running.iter().map(|call| call.name).collect()))
     }
 
-    /// Waits until all active guards on this gate have been dropped.
-    pub(crate) fn wait_idle(&self) -> Result<(), Failure> {
-        let mut active = lock(&self.active)?;
-        while *active > 0 {
-            active = match self.idle.wait(active) {
-                Ok(guard) => guard,
-                Err(err) => {
-                    return Err(Failure::internal(format!(
-                        "internal lock was poisoned: {err}"
-                    )));
-                }
-            };
-        }
-        Ok(())
+    #[cfg(test)]
+    pub(crate) fn is_running(&self, name: &str) -> bool {
+        let running = lock_recover(&self.running);
+        running.iter().any(|call| call.name == name)
+    }
+
+    pub(crate) fn wait_until_idle(&self) {
+        let running = lock_recover(&self.running);
+        let _running = self
+            .idle
+            .wait_while(running, |running| !running.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 
-/// Releases one active slot on an [`ActiveGate`] when dropped.
+/// The names of the calls that were running when a gate was closed.
 #[derive(Debug)]
-pub(crate) struct ActiveGuard<'a> {
-    gate: &'a ActiveGate,
+#[must_use]
+pub(crate) struct StoppedCalls(BTreeSet<&'static str>);
+
+impl StoppedCalls {
+    /// Fails if there were any, since the host closed something that it was still using.
+    pub(crate) fn refuse(self, message: &'static str) -> Result<(), Failure> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<_> = self.0.into_iter().collect();
+        Err(Failure::calls_running(message, names.join(", ")))
+    }
 }
 
-impl Drop for ActiveGuard<'_> {
+/// Lets a call through a [`Gate`] until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Pass<'a> {
+    gate: &'a Gate,
+    call: Arc<Call>,
+}
+
+impl Drop for Pass<'_> {
     fn drop(&mut self) {
-        let mut active = lock_recover(&self.gate.active);
-        *active = active.saturating_sub(1);
-        if *active == 0 {
+        let mut running = lock_recover(&self.gate.running);
+        if let Some(index) = running
+            .iter()
+            .position(|call| Arc::ptr_eq(call, &self.call))
+        {
+            running.swap_remove(index);
+        }
+        if running.is_empty() {
             self.gate.idle.notify_all();
         }
     }
 }
 
+/// Runs `body` as a call that passes `gates`, all of them things of `engine`. `body` gets the flag that
+/// tells it to stop.
+fn run_call<T>(
+    call: &Arc<Call>,
+    engine: &EngineHandle,
+    gates: &[&Gate],
+    closed_message: &'static str,
+    cancel: FactsCancel,
+    body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    guard::call_engine(engine, || {
+        let _passes = gates
+            .iter()
+            .map(|gate| gate.enter(call))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| Failure::invalid_handle(closed_message))?;
+        let cancel = get_cancel(cancel)?;
+        let _cancel_pass = cancel.as_ref().and_then(|cancel| cancel.attach(call));
+        body(&call.stopped).map_err(|failure| {
+            let cancelled = cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.gate.is_closed());
+            if failure.code == FactsErrorCode::FactsErrorCancelled && !cancelled {
+                failure.into_closed_during_call()
+            } else {
+                failure
+            }
+        })
+    })
+}
+
 #[derive(Debug)]
 pub(crate) struct EngineState {
-    pub(crate) open: bool,
+    /// `None` once the engine is closed.
     pub(crate) engine: Option<Engine<SqliteDatabase>>,
-    pub(crate) child_partitions: Vec<(u64, Arc<PartitionHandle>)>,
-    pub(crate) child_queries: Vec<(u64, u64, Arc<QueryHandle>)>,
+    pub(crate) partitions: Vec<u64>,
+    pub(crate) queries: Vec<ChildQuery>,
+}
+
+/// A query that is open, by the ids of its handle and of its partition's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChildQuery {
+    pub(crate) id: u64,
+    pub(crate) partition: u64,
 }
 
 impl EngineState {
     pub(crate) fn engine(&self) -> Result<&Engine<SqliteDatabase>, Failure> {
-        if !self.open {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
         self.engine
             .as_ref()
-            .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))
+            .ok_or_else(|| Failure::invalid_handle(CLOSED_ENGINE))
     }
 
     pub(crate) fn engine_mut(&mut self) -> Result<&mut Engine<SqliteDatabase>, Failure> {
-        if !self.open {
-            return Err(Failure::invalid_handle("Invalid or closed engine handle"));
-        }
         self.engine
             .as_mut()
-            .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))
+            .ok_or_else(|| Failure::invalid_handle(CLOSED_ENGINE))
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct EngineHandle {
     pub(crate) poisoned: AtomicBool,
-    pub(crate) gate: ActiveGate,
+    pub(crate) gate: Gate,
     pub(crate) state: Mutex<EngineState>,
 }
 
@@ -268,6 +350,34 @@ impl EngineHandle {
         }
         Ok(())
     }
+
+    /// Runs `body` as the C call `name` on this engine.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        run_call(
+            &Call::new(name),
+            self,
+            &[&self.gate],
+            CLOSED_ENGINE,
+            NO_CANCEL,
+            body,
+        )
+    }
+
+    /// Waits for the other calls that use the state, unless this call is stopped meanwhile.
+    pub(crate) fn lock_state(
+        &self,
+        stopped: &AtomicBool,
+    ) -> Result<MutexGuard<'_, EngineState>, Failure> {
+        let state = lock(&self.state)?;
+        if stopped.load(Ordering::Acquire) {
+            return Err(Failure::cancelled());
+        }
+        Ok(state)
+    }
 }
 
 #[derive(Debug)]
@@ -275,7 +385,30 @@ pub(crate) struct PartitionHandle {
     pub(crate) engine: Arc<EngineHandle>,
     pub(crate) partition_id: PartitionId,
     pub(crate) folder_roots: FolderRoots,
-    pub(crate) gate: ActiveGate,
+    pub(crate) gate: Gate,
+}
+
+impl PartitionHandle {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.gate.is_closed() || self.engine.gate.is_closed()
+    }
+
+    /// Runs `body` as the C call `name` on this partition.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        cancel: FactsCancel,
+        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        run_call(
+            &Call::new(name),
+            &self.engine,
+            &[&self.gate, &self.engine.gate],
+            CLOSED_PARTITION,
+            cancel,
+            body,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -310,19 +443,80 @@ pub(crate) struct QueryHandle {
     pub(crate) partition: Arc<PartitionHandle>,
     pub(crate) kind: KindId,
     pub(crate) filter: Option<Filter>,
-    pub(crate) gate: ActiveGate,
+    pub(crate) gate: Gate,
     pub(crate) state: Mutex<QueryState>,
+}
+
+impl QueryHandle {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.gate.is_closed() || self.partition.is_closed()
+    }
+
+    /// Runs `body` as the C call `name` on this query.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        cancel: FactsCancel,
+        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let engine = &self.partition.engine;
+        run_call(
+            &Call::new(name),
+            engine,
+            &[&self.gate, &self.partition.gate, &engine.gate],
+            CLOSED_QUERY,
+            cancel,
+            body,
+        )
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct HasherHandle {
-    pub(crate) gate: ActiveGate,
+    pub(crate) gate: Gate,
     pub(crate) state: Mutex<Option<Hasher>>,
 }
 
+impl HasherHandle {
+    /// Runs `body` as the C call `name` on this hasher.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        body: impl FnOnce(&mut Option<Hasher>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let _pass = self
+            .gate
+            .enter(&Call::new(name))
+            .ok_or_else(|| Failure::invalid_handle(CLOSED_HASHER))?;
+        body(&mut *lock(&self.state)?)
+    }
+}
+
+/// The host's request to stop the calls that it gave this handle to.
 #[derive(Debug)]
 pub(crate) struct CancelHandle {
-    pub(crate) flag: Arc<AtomicBool>,
+    /// Closed once the host cancels.
+    gate: Gate,
+}
+
+impl CancelHandle {
+    pub(crate) const fn new() -> Self {
+        Self { gate: Gate::new() }
+    }
+
+    pub(crate) fn cancel(&self) {
+        // Cancelling twice, or cancelling running calls, is not a mistake.
+        drop(self.gate.close());
+    }
+
+    /// Stops `call` when the host cancels, or now if it already did.
+    fn attach(&self, call: &Arc<Call>) -> Option<Pass<'_>> {
+        let pass = self.gate.enter(call);
+        if pass.is_none() {
+            call.stop();
+        }
+        pass
+    }
 }
 
 pub(crate) static ENGINES: Mutex<HandleTable<Arc<EngineHandle>>> = Mutex::new(HandleTable::new());
@@ -335,7 +529,7 @@ pub(crate) static CANCELS: Mutex<HandleTable<Arc<CancelHandle>>> = Mutex::new(Ha
 pub(crate) fn get_engine(handle: FactsEngine) -> Result<Arc<EngineHandle>, Failure> {
     let engine = lock(&ENGINES)?
         .get(handle.id)
-        .ok_or_else(|| Failure::invalid_handle("Invalid or closed engine handle"))?;
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_ENGINE))?;
     engine.check_not_poisoned()?;
     Ok(engine)
 }
@@ -343,12 +537,10 @@ pub(crate) fn get_engine(handle: FactsEngine) -> Result<Arc<EngineHandle>, Failu
 pub(crate) fn get_partition(handle: FactsPartition) -> Result<Arc<PartitionHandle>, Failure> {
     let partition = lock(&PARTITIONS)?
         .get(handle.id)
-        .ok_or_else(|| Failure::invalid_handle("Invalid or closed partition handle"))?;
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_PARTITION))?;
     partition.engine.check_not_poisoned()?;
-    if partition.gate.is_closing() || partition.engine.gate.is_closing() {
-        return Err(Failure::invalid_handle(
-            "Invalid or closed partition handle",
-        ));
+    if partition.is_closed() {
+        return Err(Failure::invalid_handle(CLOSED_PARTITION));
     }
     Ok(partition)
 }
@@ -356,13 +548,10 @@ pub(crate) fn get_partition(handle: FactsPartition) -> Result<Arc<PartitionHandl
 pub(crate) fn get_query(handle: FactsQuery) -> Result<Arc<QueryHandle>, Failure> {
     let query = lock(&QUERIES)?
         .get(handle.id)
-        .ok_or_else(|| Failure::invalid_handle("Invalid or closed query handle"))?;
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_QUERY))?;
     query.partition.engine.check_not_poisoned()?;
-    if query.gate.is_closing()
-        || query.partition.gate.is_closing()
-        || query.partition.engine.gate.is_closing()
-    {
-        return Err(Failure::invalid_handle("Invalid or closed query handle"));
+    if query.is_closed() {
+        return Err(Failure::invalid_handle(CLOSED_QUERY));
     }
     Ok(query)
 }
@@ -370,16 +559,16 @@ pub(crate) fn get_query(handle: FactsQuery) -> Result<Arc<QueryHandle>, Failure>
 pub(crate) fn get_hasher(handle: FactsHasher) -> Result<Arc<HasherHandle>, Failure> {
     lock(&HASHERS)?
         .get(handle.id)
-        .ok_or_else(|| Failure::invalid_handle("Invalid or closed hasher handle"))
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_HASHER))
 }
 
-/// Returns the shared cancellation flag for `handle`, or `None` when `handle.id == 0`.
-pub(crate) fn get_cancel_flag(handle: FactsCancel) -> Result<Option<Arc<AtomicBool>>, Failure> {
-    if handle.id == 0 {
+/// Returns `None` for [`NO_CANCEL`].
+fn get_cancel(handle: FactsCancel) -> Result<Option<Arc<CancelHandle>>, Failure> {
+    if handle == NO_CANCEL {
         return Ok(None);
     }
-    let cancel = lock(&CANCELS)?
+    lock(&CANCELS)?
         .get(handle.id)
-        .ok_or_else(|| Failure::invalid_handle("Invalid or closed cancel handle"))?;
-    Ok(Some(Arc::clone(&cancel.flag)))
+        .map(Some)
+        .ok_or_else(|| Failure::invalid_handle("Invalid or closed cancel handle"))
 }

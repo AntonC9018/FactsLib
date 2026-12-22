@@ -100,7 +100,7 @@ impl FactsData {
 
     /// Every getter finds its rows here, so none of them works after the engine was closed.
     fn require_row_set(&self, row_set: u32) -> Result<&FactBatch, Failure> {
-        if self.engine.gate.is_closing() {
+        if self.engine.gate.is_closed() {
             return Err(Failure::invalid_handle("The engine of `data` was closed"));
         }
         if row_set == 0 {
