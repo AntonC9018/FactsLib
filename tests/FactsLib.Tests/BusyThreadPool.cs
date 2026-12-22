@@ -20,18 +20,24 @@ internal sealed class BusyThreadPool : IDisposable
         {
             // This thread can be one of the pool.
             var others = Thread.CurrentThread.IsThreadPoolThread ? workers - 1 : workers;
-            using var started = new CountdownEvent(others);
+            var started = 0;
             for (var i = 0; i < others; i++)
             {
                 ThreadPool.UnsafeQueueUserWorkItem(
                     _ =>
                     {
-                        started.Signal();
+                        Interlocked.Increment(ref started);
                         _released.Wait();
                     },
                     state: null);
             }
-            var allBusy = started.Wait(TimeSpan.FromSeconds(30));
+            var allBusy = SpinWait.SpinUntil(
+                () =>
+                {
+                    var current = Volatile.Read(ref started);
+                    return current == others;
+                },
+                TimeSpan.FromSeconds(30));
             Assert.True(allBusy);
         }
         catch

@@ -1,4 +1,5 @@
 using FactsLib.Tests.Guide;
+using Microsoft.Data.Sqlite;
 
 namespace FactsLib.Tests;
 
@@ -13,6 +14,8 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     private Partition _partition = null!;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private string DatabasePath => _temp.PathOf("forgotten-calls.db");
 
     public async ValueTask InitializeAsync()
     {
@@ -38,12 +41,16 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     [InlineData(Owner.Partition, "partition")]
     public async Task ASaveInTheEngineIsRolledBack(Owner owner, string name)
     {
-        var changes = _partition.NewChangeSet();
-        RecordManyItems(changes);
-        var save = changes.Save(Ct);
-        await Task.Delay(millisecondsDelay: 20, Ct);
+        using var changes = _partition.NewChangeSet();
+        changes.Record(NewItem(0));
+        Task<ChangeCounts> save;
+        Task disposing;
+        using (new WriteLock(DatabasePath))
+        {
+            save = await SaveInEngine(changes);
+            disposing = Dispose(owner);
+        }
 
-        var disposing = Dispose(owner);
         await AssertNotAwaited(
             disposing,
             $"`Save` was still running when the {name} was disposed. Did you forget to await it?");
@@ -81,12 +88,14 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     public async Task AChangeSetStopsItsSaveInTheEngine()
     {
         var changes = _partition.NewChangeSet();
-        RecordManyItems(changes);
-        var save = changes.Save(Ct);
-        await Task.Delay(millisecondsDelay: 20, Ct);
+        changes.Record(NewItem(0));
+        using var writeLock = new WriteLock(DatabasePath);
+        var save = await SaveInEngine(changes);
+        var unlocking = UnlockOnceDisposed(writeLock, changes);
 
         AssertSaveNotAwaited(changes);
 
+        await unlocking;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         // The change set was disposed anyway, and the engine still works.
         changes.Dispose();
@@ -199,10 +208,14 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     public async Task ACancelledCallThatWasAwaitedIsNoError()
     {
         using var changes = _partition.NewChangeSet();
-        RecordManyItems(changes);
+        changes.Record(NewItem(0));
         using var cancel = new CancellationTokenSource();
-        var save = changes.Save(cancel.Token);
-        await cancel.CancelAsync();
+        Task<ChangeCounts> save;
+        using (new WriteLock(DatabasePath))
+        {
+            save = changes.Save(cancel.Token);
+            await cancel.CancelAsync();
+        }
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save);
 
         await _partition.DisposeAsync();
@@ -283,94 +296,49 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DisposingDoesNotDeadlockWhenEveryThreadPoolWorkerIsBusy()
+    public async Task DisposingNeedsNoThreadOfTheBusyPoolToStopCalls()
     {
         var handle = _engine.RequireHandle();
-        using var started = new ManualResetEventSlim();
-        using var releaseOthers = new ManualResetEventSlim();
+        Task call;
+        Task disposing;
+        using (new BusyThreadPool())
+        {
+            call = _partition.Calls.Run(name: "LongCall", static () => { }, Ct);
+            disposing = Dispose(Owner.Engine);
+            var closed = SpinWait.SpinUntil(() => handle.IsClosed, TimeSpan.FromSeconds(30));
+            Assert.True(closed);
+        }
 
-        ThreadPool.GetMinThreads(workerThreads: out var workers, completionPortThreads: out _);
-        ThreadPool.GetMaxThreads(workerThreads: out var oldMaxWorkers, completionPortThreads: out var oldMaxIo);
-        Assert.True(ThreadPool.SetMaxThreads(workerThreads: workers, completionPortThreads: oldMaxIo));
-        var reserved = Thread.CurrentThread.IsThreadPoolThread ? 2 : 1;
-        var others = Math.Max(0, workers - reserved);
-        using var othersExited = new CountdownEvent(others);
-        Task? call = null;
+        await AssertNotAwaited(
+            disposing,
+            "`LongCall` was still running when the engine was disposed. Did you forget to await it?");
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => call);
+    }
+
+    [Fact]
+    public async Task OpeningAPartitionCountsWhileTheHostWritesTheKey()
+    {
+        var facts = new FactsBuilder();
+        var years = facts.PartitionKey<HookedYear>();
+        facts.Kind<BulkItem>();
+        var path = _temp.PathOf("hooked.db");
+        var engine = await facts.Open($"Data Source={path}", Ct);
+        await engine.Migrate(Ct);
         Task? disposing = null;
-        var callStarted = false;
-        var allBusy = false;
-        var disposedInTime = false;
-        try
+        HookedYear.OnRead = () => disposing ??= engine.DisposeAsync()
+            .AsTask();
+        var options = new PartitionOptions
         {
-            // Drive from a dedicated thread so synchronous Wait does not need a ThreadPool thread to time out.
-            var driver = new Thread(() =>
-            {
-                call = _partition.Calls.Run(
-                    name: "BlockedCall",
-                    () =>
-                    {
-                        started.Set();
-                        while (!handle.IsClosed)
-                        {
-                            Thread.Sleep(1);
-                        }
-                    },
-                    Ct);
-                callStarted = started.Wait(TimeSpan.FromSeconds(30), Ct);
-                if (!callStarted)
-                {
-                    return;
-                }
+            Mode = PartitionMode.Create,
+        };
 
-                using var othersStarted = new CountdownEvent(others);
-                for (var i = 0; i < others; i++)
-                {
-                    ThreadPool.UnsafeQueueUserWorkItem(
-                        _ =>
-                        {
-                            othersStarted.Signal();
-                            releaseOthers.Wait();
-                            othersExited.Signal();
-                        },
-                        state: null);
-                }
-                allBusy = othersStarted.Wait(TimeSpan.FromSeconds(30), Ct);
-                if (!allBusy)
-                {
-                    return;
-                }
+        var year = new HookedYear(2026);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => engine.OpenPartition(years, year, options, Ct));
 
-                disposing = _engine.DisposeAsync()
-                    .AsTask();
-                try
-                {
-                    disposedInTime = disposing.Wait(TimeSpan.FromSeconds(30), Ct);
-                }
-                catch (AggregateException)
-                {
-                    disposedInTime = true;
-                }
-            });
-            driver.Start();
-            driver.Join();
-        }
-        finally
-        {
-            releaseOthers.Set();
-            othersExited.Wait(TimeSpan.FromSeconds(30), Ct);
-            Assert.True(ThreadPool.SetMaxThreads(workerThreads: oldMaxWorkers, completionPortThreads: oldMaxIo));
-            if (call is not null)
-            {
-                await call;
-            }
-        }
-
-        Assert.True(callStarted);
-        Assert.True(allBusy);
-        Assert.True(disposedInTime, "DisposeAsync deadlocked when every ThreadPool worker was busy.");
+        HookedYear.OnRead = null;
         await AssertNotAwaited(
             disposing!,
-            "`BlockedCall` was still running when the engine was disposed. Did you forget to await it?");
+            "`OpenPartition` was still running when the engine was disposed. Did you forget to await it?");
     }
 
     [Fact]
@@ -481,9 +449,10 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     public async Task DisposingAChangeSetWhileItsSaveRunsLetsParentsDisposeWithoutReportingSaveAgain()
     {
         var changes = _partition.NewChangeSet();
-        RecordManyItems(changes);
-        var save = changes.Save(Ct);
-        await Task.Delay(millisecondsDelay: 20, Ct);
+        changes.Record(NewItem(0));
+        using var writeLock = new WriteLock(DatabasePath);
+        var save = await SaveInEngine(changes);
+        var unlocking = UnlockOnceDisposed(writeLock, changes);
 
         AssertSaveNotAwaited(changes);
 
@@ -493,6 +462,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var engineDisposing = _engine.DisposeAsync();
         Assert.True(engineDisposing.IsCompletedSuccessfully);
 
+        await unlocking;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -501,9 +471,10 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     public async Task ConcurrentChangeSetDisposeWaitsUntilSaveStops()
     {
         var changes = _partition.NewChangeSet();
-        RecordManyItems(changes);
-        var save = changes.Save(Ct);
-        await Task.Delay(millisecondsDelay: 20, Ct);
+        changes.Record(NewItem(0));
+        using var writeLock = new WriteLock(DatabasePath);
+        var save = await SaveInEngine(changes);
+        var unlocking = UnlockOnceDisposed(writeLock, changes);
 
         var first = Task.Run(() => Record.Exception(changes.Dispose), Ct);
         var second = Task.Run(() => Record.Exception(changes.Dispose), Ct);
@@ -515,6 +486,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var errors = await Task.WhenAll(first, second);
         var error = Assert.Single(errors, static error => error is not null);
         Assert.IsType<InvalidOperationException>(error);
+        await unlocking;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -567,6 +539,50 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         }
     }
 
+    /// <summary>Starts a save while the database is locked. After the delay it waits for the lock in the engine.</summary>
+    private static async Task<Task<ChangeCounts>> SaveInEngine(ChangeSet changes)
+    {
+        var save = changes.Save(Ct);
+        await Task.Delay(millisecondsDelay: 20, Ct);
+        return save;
+    }
+
+    /// <summary>Disposing the change set waits for its save, so another thread has to unlock the database.</summary>
+    private static Task UnlockOnceDisposed(WriteLock writeLock, ChangeSet changes)
+    {
+        return Task.Run(
+            () =>
+            {
+                // Until it is disposed, it refuses this because of the running save.
+                while (Record.Exception(() => changes.Record(NewItem(1))) is not ObjectDisposedException)
+                {
+                    Thread.Sleep(1);
+                }
+                writeLock.Dispose();
+            },
+            Ct);
+    }
+
+    /// <summary>Holds the lock that every save needs, like another program that writes to the database.</summary>
+    private sealed class WriteLock : IDisposable
+    {
+        private readonly SqliteConnection _connection;
+        private readonly SqliteTransaction _transaction;
+
+        internal WriteLock(string path)
+        {
+            _connection = new SqliteConnection($"Data Source={path};Pooling=False");
+            _connection.Open();
+            _transaction = _connection.BeginTransaction(deferred: false);
+        }
+
+        public void Dispose()
+        {
+            _transaction.Dispose();
+            _connection.Dispose();
+        }
+    }
+
     private Task Dispose(Owner owner)
     {
         IAsyncDisposable disposed = owner == Owner.Engine ? _engine : _partition;
@@ -603,8 +619,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         _years = facts.PartitionKey<Year>();
         _scans = facts.InputFolder("scans");
         facts.Kind<BulkItem>();
-        var path = _temp.PathOf("forgotten-calls.db");
-        return facts.Open($"Data Source={path}", Ct);
+        return facts.Open($"Data Source={DatabasePath}", Ct);
     }
 
     private Task<Partition> OpenPartition(FactsEngine engine)
@@ -616,13 +631,20 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         return engine.OpenPartition(_years, new Year(2026), options, Ct);
     }
 
-    /// <summary>Saving them takes much longer than the delays in these tests.</summary>
-    private static void RecordManyItems(ChangeSet changes)
-    {
-        var items = Enumerable.Range(start: 0, count: 100_000)
-            .Select(NewItem);
-        changes.RecordRange(items);
-    }
-
     private static BulkItem NewItem(int id) => new(id, $"item-{id}", Payload: []);
+}
+
+/// <summary>A partition key whose writer runs code of the host.</summary>
+public sealed record HookedYear(int Value)
+{
+    internal static Action? OnRead { get; set; }
+
+    public int Value
+    {
+        get
+        {
+            OnRead?.Invoke();
+            return field;
+        }
+    } = Value;
 }
