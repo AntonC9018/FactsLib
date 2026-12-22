@@ -16,21 +16,29 @@ internal sealed class BusyThreadPool : IDisposable
         ThreadPool.GetMaxThreads(workerThreads: out _oldMaxWorkers, completionPortThreads: out _oldMaxCompletionPorts);
         Assert.True(ThreadPool.SetMaxThreads(workerThreads: workers, completionPortThreads: _oldMaxCompletionPorts));
 
-        // This thread can be one of the pool.
-        var others = Thread.CurrentThread.IsThreadPoolThread ? workers - 1 : workers;
-        using var started = new CountdownEvent(others);
-        for (var i = 0; i < others; i++)
+        try
         {
-            ThreadPool.UnsafeQueueUserWorkItem(
-                _ =>
-                {
-                    started.Signal();
-                    _released.Wait();
-                },
-                state: null);
+            // This thread can be one of the pool.
+            var others = Thread.CurrentThread.IsThreadPoolThread ? workers - 1 : workers;
+            using var started = new CountdownEvent(others);
+            for (var i = 0; i < others; i++)
+            {
+                ThreadPool.UnsafeQueueUserWorkItem(
+                    _ =>
+                    {
+                        started.Signal();
+                        _released.Wait();
+                    },
+                    state: null);
+            }
+            var allBusy = started.Wait(TimeSpan.FromSeconds(30));
+            Assert.True(allBusy);
         }
-        var allBusy = started.Wait(TimeSpan.FromSeconds(30));
-        Assert.True(allBusy);
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     // Threads can still be leaving the event, so it is not disposed.

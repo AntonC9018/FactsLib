@@ -101,6 +101,29 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ARunningQueryThrowsAtTheNextRowWhenItsPartitionIsDisposed()
+    {
+        await using var typedRows = _partition.QueryAllCurrent<BulkItem>(Ct)
+            .GetAsyncEnumerator(Ct);
+        Assert.True(await typedRows.MoveNextAsync());
+        var typedFirst = typedRows.Current;
+
+        var kind = new FactKind(_engine.Schema.RequireKindByType(typeof(BulkItem)));
+        await using var untypedRows = _partition.QueryAllCurrent(kind, Ct)
+            .GetAsyncEnumerator(Ct);
+        Assert.True(await untypedRows.MoveNextAsync());
+        var untypedFirst = untypedRows.Current;
+
+        await _partition.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await typedRows.MoveNextAsync());
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await untypedRows.MoveNextAsync());
+        // Already-yielded results stay readable until the engine is disposed.
+        Assert.Equal(expected: "item-0", actual: typedFirst.Text.GetValue());
+        Assert.Equal(expected: "BulkItem", actual: untypedFirst.Kind.Name);
+    }
+
+    [Fact]
     public async Task UnusedPagesAreFreedWhileTheEngineIsOpen()
     {
         var page = await ReadPageAndForgetIt();

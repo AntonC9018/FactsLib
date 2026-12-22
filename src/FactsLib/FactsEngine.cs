@@ -398,7 +398,7 @@ public sealed class Partition : IAsyncDisposable
             for (uint row = 0; row < rowCount; row++)
             {
                 ct.ThrowIfCancellationRequested();
-                page.CheckAlive();
+                Calls.ThrowIfClosed();
                 var accessor = new Accessor<TFact>(page, row: row, property: 0, AccessorKind.Fact);
                 if (residual is null || residual(accessor))
                 {
@@ -421,7 +421,7 @@ public sealed class Partition : IAsyncDisposable
             for (uint row = 0; row < rowCount; row++)
             {
                 ct.ThrowIfCancellationRequested();
-                page.CheckAlive();
+                Calls.ThrowIfClosed();
                 yield return new Accessor(page, row);
             }
         }
