@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/Library/">
+    <Project Path="Library/FactsLib/FactsLib.csproj" />
+    <Project Path="Library/FactsLib.BundledSqlite.Tests/FactsLib.BundledSqlite.Tests.csproj" />
+    <Project Path="Library/FactsLib.OldSqlite.Tests/FactsLib.OldSqlite.Tests.csproj" />
+    <Project Path="Library/FactsLib.Tests/FactsLib.Tests.csproj" />
+  </Folder>
+  <Folder Name="/CodeGeneration/">
+    <Project Path="CodeGeneration/Shared/FactsLib.Shared.csproj" />
+    <Project Path="CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj" />
+    <Project Path="CodeGeneration/SourceGenerator.Tests/FactsLib.SourceGenerator.Tests.csproj" />
+  </Folder>
+  <Folder Name="/Package/">
+    <Project Path="Package/Consumers/SqliteVersion/SqliteVersion.csproj" />
+    <Project Path="Package/FactsLib.Package.Tests/FactsLib.Package.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -58,9 +58,9 @@ public sealed class ConsumerTests
         var tester = await LocalNuGetPackageTester.CreateAsync();
         var test = new PackageConsumptionTestBuilder(name)
             .AllowNuGetOrg()
-            .AddPackage("src/FactsLib/FactsLib.csproj")
+            .AddPackage("dotnet/Library/FactsLib/FactsLib.csproj")
             .AddProjectConsumer(
-                "tests/Consumers/SqliteVersion",
+                "dotnet/Package/Consumers/SqliteVersion",
                 consumer => consumer.BlockCommands("cargo", "rustc").Verify(verify))
             .Build();
         await tester.AssertAsync(test, TestContext.Current.CancellationToken);

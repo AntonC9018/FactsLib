@@ -1,11 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Description>An embeddable incremental computation engine on SQLite.</Description>
+    <Authors>Anton C.</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/AntonC9018/FactsLib</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <!-- Calls the C functions. No other project may. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <InternalsVisibleTo Include="FactsLib.Tests" />
     <InternalsVisibleTo Include="FactsLib.BundledSqlite.Tests" />

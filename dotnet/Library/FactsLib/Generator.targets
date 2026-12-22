@@ -6,7 +6,7 @@
 
   <ItemGroup>
     <ProjectReference
-      Include="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
+      Include="$(MSBuildThisFileDirectory)../../CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj"
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
       PrivateAssets="all" />
@@ -15,12 +15,12 @@
   <Target Name="AddGeneratorPackageFiles">
     <MSBuild
       Condition="'$(NoBuild)' != 'true'"
-      Projects="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
+      Projects="$(MSBuildThisFileDirectory)../../CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj"
       Targets="Build"
       Properties="Configuration=$(Configuration)"
       RemoveProperties="TargetFramework;TargetFrameworks" />
     <MSBuild
-      Projects="$(MSBuildThisFileDirectory)../SourceGenerator/FactsLib.SourceGenerator.csproj"
+      Projects="$(MSBuildThisFileDirectory)../../CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj"
       Targets="GetGeneratorPackageFiles"
       Properties="Configuration=$(Configuration)"
       RemoveProperties="TargetFramework;TargetFrameworks">

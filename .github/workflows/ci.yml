@@ -75,7 +75,7 @@ jobs:
           pattern: "*-x64"
           path: artifacts/engines
       - run: >-
-          dotnet pack src/FactsLib/FactsLib.csproj --configuration Release
+          dotnet pack dotnet/Library/FactsLib/FactsLib.csproj --configuration Release
           --output artifacts/package -p:ContinuousIntegrationBuild=true
         env:
           EnginesDirectory: ${{ github.workspace }}/artifacts/engines
@@ -111,7 +111,7 @@ jobs:
         with:
           name: package
           path: artifacts/package
-      - run: dotnet test --solution FactsLib.slnx --configuration Release
+      - run: dotnet test --solution dotnet/FactsLib.slnx --configuration Release
         env:
           EnginesDirectory: ${{ github.workspace }}/artifacts/engines
           PACKAGE_TESTING_DIRECTORY: artifacts/package

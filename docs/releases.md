@@ -1,6 +1,6 @@
 # Releases
 
-1. Change `Version` in `src/Directory.Build.props`, merge it, and wait until CI passes on `main`.
+1. Change `Version` in `dotnet/Directory.Build.props`, merge it, and wait until CI passes on `main`.
 2. Publish a GitHub release with the tag `v<Version>` on that commit. The tag alone does nothing.
 
 The release builds nothing. It publishes the package that CI built and tested for that commit on
