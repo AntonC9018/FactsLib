@@ -72,16 +72,33 @@ public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
     /// <summary>Declares the rule. Then declare where each of its inputs comes from.</summary>
     /// <param name="name">The saved name of the rule.</param>
     /// <param name="version">
-    /// The version of the code that does the work. When the code changes, raise it to run all jobs again.
+    /// The version of the code that does the work, at least 1. When the code changes, raise it to run all jobs again.
     /// </param>
     public Rule<TInputs, TOutput> Create(string name, int version)
     {
         var outputs = new OutputsBuilder(_schema);
         _shape.Declare(outputs);
-        var layout = ObjectLayout.Of(typeof(TInputs));
-        var inputs = Array.ConvertAll(layout.Members, static input => input.Member.Name);
+        var inputs = GetInputNames();
         var rule = _schema.AddRule(name, version, outputs.Outputs, inputs);
         return new Rule<TInputs, TOutput>(rule, _shape);
+    }
+
+    private static string[] GetInputNames()
+    {
+        var type = typeof(TInputs);
+        var layout = ObjectLayout.Of(type);
+        var names = Array.ConvertAll(layout.Members, static input => input.Member.Name);
+        // Otherwise nobody would notice that such a member has no source.
+        var other = TypeMemberLayout.Collect(type)
+            .Keys
+            .Except(names, StringComparer.Ordinal)
+            .FirstOrDefault();
+        if (other is not null)
+        {
+            var message = $"Member '{other}' of '{type.FullName}' cannot be an input, because neither a constructor nor an initializer can set it.";
+            throw new InvalidOperationException(message);
+        }
+        return names;
     }
 }
 

@@ -10,6 +10,11 @@ public sealed record SplitOutputs(ScanInfo Info, ScanPage[] Pages, Classificatio
 
 public sealed record NoInputs;
 
+public sealed class UnsettableInputs
+{
+    public Scan? Pdf { get; }
+}
+
 /// <summary>Chapter 3 of the guide.</summary>
 public sealed class RuleDeclarationTests
 {
@@ -191,7 +196,8 @@ public sealed class RuleDeclarationTests
 
         string path = temp.PathOf("facts.db");
         var connectionString = $"Data Source={path}";
-        await Assert.ThrowsAsync<ArgumentException>(() => facts.Open(connectionString, Ct));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => facts.Open(connectionString, Ct));
+        Assert.Contains("a fact kind depends on itself", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -206,7 +212,13 @@ public sealed class RuleDeclarationTests
         Assert.Throws<InvalidOperationException>(() => builder.Producing<PageKey>());
         Assert.Throws<ArgumentException>(() => builder.ProducingOptional<ScanSize>(default(ScanSize)));
 
+        var unsettable = facts.Rule<UnsettableInputs>()
+            .ProducingMany<ScanPage>();
+        var error = Assert.Throws<InvalidOperationException>(() => unsettable.Create("unsettable", version: 1));
+        Assert.StartsWith("Member 'Pdf' of", error.Message, StringComparison.Ordinal);
+
         var pages = builder.ProducingMany<ScanPage>();
+        Assert.Throws<ArgumentOutOfRangeException>(() => pages.Create("split", version: 0));
         var rule = pages.Create("split", version: 1);
         var notAMember = new Scan("x", PageCount: 1);
         Assert.Throws<ArgumentException>(AnchorNotAMember);

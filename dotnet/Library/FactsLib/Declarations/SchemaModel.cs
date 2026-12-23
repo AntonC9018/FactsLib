@@ -162,7 +162,7 @@ internal sealed class SchemaModel
     {
         ThrowIfFrozen();
         ArgumentException.ThrowIfNullOrEmpty(name);
-        ArgumentOutOfRangeException.ThrowIfNegative(version);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(version);
         if (_rulesByName.ContainsKey(name))
         {
             var message = $"Rule '{name}' is already declared.";
