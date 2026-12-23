@@ -52,8 +52,15 @@ pub(crate) unsafe fn read_list<'a, T>(
         return Err(Failure::invalid_argument(null_message));
     }
     let count = usize::try_from(count)
-        .map_err(|err| Failure::internal(format!("a count exceeds usize: {err}")))?;
-    // SAFETY: `items` is not NULL, and the caller guarantees that it is valid for reading.
+        .ok()
+        .filter(|count| {
+            count
+                .checked_mul(size_of::<T>())
+                .is_some_and(|bytes| isize::try_from(bytes).is_ok())
+        })
+        .ok_or_else(|| Failure::invalid_argument("`count` is out of range"))?;
+    // SAFETY: `items` is not NULL, the list has at most `isize::MAX` bytes, and the caller guarantees
+    // that it is valid for reading.
     Ok(unsafe { std::slice::from_raw_parts(items, count) })
 }
 

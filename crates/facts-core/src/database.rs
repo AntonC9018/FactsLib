@@ -145,6 +145,9 @@ impl Error for DatabaseError {}
 /// A key has the fingerprint of each key property, in the order of the saved schema.
 pub trait Database {
     fn begin(&mut self) -> Result<(), DatabaseError>;
+    /// Begins a transaction that only reads. Everything it reads is from the same moment, and others
+    /// can write meanwhile.
+    fn begin_read(&mut self) -> Result<(), DatabaseError>;
     fn commit(&mut self) -> Result<(), DatabaseError>;
     fn roll_back(&mut self) -> Result<(), DatabaseError>;
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError>;
@@ -190,13 +193,14 @@ pub trait Database {
         kind: KindId,
         facts: &[FactId],
     ) -> Result<FactBatch, DatabaseError>;
-    /// Returns the [`hash_projection`](crate::hash_projection) of each of these versions, in the same
-    /// order. None of them is retracted.
+    /// Returns the [`hash_projection`](crate::hash_projection) of the current version of each of these
+    /// facts, in the same order. None of them is retracted.
     fn projections(
         &mut self,
+        partition: PartitionId,
         kind: KindId,
         projection: &Projection,
-        versions: &[VersionId],
+        facts: &[FactId],
     ) -> Result<Vec<Hash>, DatabaseError>;
 
     fn insert_run(

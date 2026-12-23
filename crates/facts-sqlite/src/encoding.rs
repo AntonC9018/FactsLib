@@ -19,7 +19,7 @@ const MADE_BY_TAG: &[u8] = b"made-by\0";
 pub(crate) struct Field<'a> {
     pub(crate) value: Value<'a>,
     /// `None` if the value is missing.
-    fingerprint: Option<Fingerprint>,
+    pub(crate) fingerprint: Option<Fingerprint>,
 }
 
 impl<'a> Field<'a> {

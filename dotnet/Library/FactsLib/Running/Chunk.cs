@@ -33,8 +33,8 @@ public sealed class ClaimedChunk<TInputs, TOutput> : Chunk<TInputs, TOutput>, IA
     /// <summary>
     /// Saves the results and failures of the jobs in one transaction, and ends the chunk. A job that reported neither
     /// counts as failed. A result is rejected, so not saved, if something that its job depends on changed since it
-    /// was claimed. Such a job can be claimed again from a new frontier. If this throws, nothing was saved, and it can
-    /// be called again.
+    /// was claimed. Such a job can be claimed again from a new frontier, unless that changed back. If this throws,
+    /// nothing was saved, and it can be called again.
     /// </summary>
     public Task Finish(CancellationToken ct) => State.Finish(nameof(Finish), ct);
 

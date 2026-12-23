@@ -1122,7 +1122,33 @@ fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), Databa
             }
         },
     )?;
-    Ok(())
+    refuse_stray_projected_properties(conn)
+}
+
+/// Only inputs that are invalidated by some properties may have rows for them.
+fn refuse_stray_projected_properties(conn: &Connection) -> Result<(), DatabaseError> {
+    let stray = query(
+        conn,
+        "SELECT p.rule_position, p.input_position
+         FROM facts_rule_input_properties p
+         LEFT JOIN facts_rule_inputs i
+             ON i.rule_position = p.rule_position AND i.position = p.input_position
+         WHERE i.projection IS NOT ?1
+         LIMIT 1",
+        params![PROPERTIES],
+        |mut columns| {
+            Ok((
+                columns.integer("rule_position")?,
+                columns.integer("input_position")?,
+            ))
+        },
+    )?;
+    match stray.first() {
+        None => Ok(()),
+        Some((rule, input)) => Err(damaged(format!(
+            "input {input} of rule {rule} has properties that it does not declare"
+        ))),
+    }
 }
 
 fn load_projected_properties(

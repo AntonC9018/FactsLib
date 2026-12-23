@@ -154,6 +154,96 @@ public sealed class StalenessTests
         Assert.Throws<InvalidOperationException>(anchor.InvalidatedOnlyByExistence);
     }
 
+    private sealed record Untyped(
+        Rule Rule,
+        FactKind Page,
+        PropertyId<int> Number,
+        OptionalPropertyId<string> Text,
+        OptionalPropertyId<string> Note,
+        FactKind Other,
+        PropertyId<int> Id);
+
+    private static Task<RuleDatabase<Untyped>> CreateUntyped(Action<Anchor, Untyped> declare)
+    {
+        return RuleDatabase<Untyped>.Create(
+            facts =>
+            {
+                var page = facts.AddKind("Page");
+                var number = page.AddProperty<int>("Number", PropertyFlags.Key);
+                var text = page.AddOptionalProperty<string>("Text");
+                var note = page.AddOptionalProperty<string>("Note");
+                var other = facts.AddKind("Other");
+                var id = other.AddProperty<int>("Id", PropertyFlags.Key);
+                var rule = facts.Rule()
+                    .Producing(other)
+                    .Create("rule", version: 1);
+                var ids = new Untyped(rule, page, number, Text: text, Note: note, other, id);
+                declare(rule.Anchor("Page", page), ids);
+                return ids;
+            });
+    }
+
+    [Fact]
+    public async Task ARuleWithoutClassesRunsAgainOnlyWhenWhatItDependsOnChanges()
+    {
+        await using var byText = await CreateUntyped(
+            static (anchor, ids) => anchor.InvalidatedWhenAnyOfTheseChange(ids.Number, ids.Text));
+        Assert.Equal(expected: [1, 0, 1], actual: await CountUntypedJobs(byText));
+        await using var byExistence = await CreateUntyped(
+            static (anchor, _) => anchor.InvalidatedOnlyByExistence());
+        Assert.Equal(expected: [1, 0, 0], actual: await CountUntypedJobs(byExistence));
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(OpenWithTextTwice);
+        Assert.Contains("'Text' is given twice", error.Message, StringComparison.Ordinal);
+
+        static Task OpenWithTextTwice()
+        {
+            return CreateUntyped(
+                static (anchor, ids) => anchor.InvalidatedWhenAnyOfTheseChange(ids.Text, ids.Text));
+        }
+    }
+
+    private readonly record struct PageContent(string Text, string Note);
+
+    /// <summary>Records a page, changes its note and then its text, and counts the jobs after each.</summary>
+    private static async Task<int[]> CountUntypedJobs(RuleDatabase<Untyped> database)
+    {
+        var ids = database.Declarations;
+        PageContent[] contents =
+        [
+            new(Text: "old", Note: "old"),
+            new(Text: "old", Note: "new"),
+            new(Text: "new", Note: "new"),
+        ];
+        var counts = new int[contents.Length];
+        for (var i = 0; i < contents.Length; i++)
+        {
+            using var changes = database.Partition.NewChangeSet();
+            var page = ids.Page.NewFact()
+                .Set(ids.Number, 1)
+                .Set(ids.Text, contents[i].Text)
+                .Set(ids.Note, contents[i].Note);
+            changes.Record(page);
+            await changes.Save(Ct);
+
+            var before = database.ReadAttempts().Count;
+            await database.RunOnce(ids.Rule.RunWith(
+                (chunk, _) =>
+                {
+                    foreach (var job in chunk.Jobs)
+                    {
+                        var result = ids.Other.NewFact()
+                            .Set(ids.Id, 1);
+                        job.Complete(result);
+                    }
+                    return Task.CompletedTask;
+                },
+                chunkSize: 1));
+            counts[i] = database.ReadAttempts().Count - before;
+        }
+        return counts;
+    }
+
     /// <summary>A kind declared by hand can get its properties after the rule.</summary>
     [Fact]
     public async Task PropertiesCanBeDeclaredAfterTheRule()

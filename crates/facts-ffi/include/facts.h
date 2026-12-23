@@ -692,7 +692,8 @@ typedef struct {
    */
   uint32_t blocked;
   /**
-   * Were tried in this run already, and nothing that they depend on changed since.
+   * Were tried in this run already, without an accepted result, and nothing that they depend on
+   * changed since.
    */
   uint32_t failed_before;
   uint32_t up_to_date;
@@ -711,8 +712,8 @@ typedef struct {
 typedef struct {
   uint32_t accepted;
   /**
-   * Depend on something that changed while they ran. Their results were not saved, and a new frontier
-   * has them again.
+   * Depend on something that changed while they ran. Their results were not saved. A new frontier has
+   * them again, unless they were retracted or what they depend on changed back.
    */
   uint32_t rejected;
   uint32_t failed;
@@ -1745,6 +1746,10 @@ FactsErrorCode facts_rule_add_input(FactsSchema *schema,
  * @retval FACTS_ERROR_INVALID_DECLARATION `input` or a property is unknown, there are no
  * properties, one is given twice, or what invalidates `input` is already declared.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ *
+ * # Safety
+ * If `properties.count > 0`, `properties.items` must be NULL or point to `properties.count` readable
+ * ids.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_input_invalidated_when_any_of_these_change(FactsSchema *schema,
@@ -1878,7 +1883,7 @@ FactsErrorCode facts_run_close(FactsRun run,
                                FactsError *error);
 
 /**
- * @brief Finds the jobs of a rule that must run now.
+ * @brief Finds the jobs of a rule that must run now. The last chunk of the run must have ended.
  * @param run Open run handle.
  * @param rule Rule id.
  * @param options Must be NULL: there are no options yet.
@@ -1889,7 +1894,7 @@ FactsErrorCode facts_run_close(FactsRun run,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` is not.
  * @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown.
- * @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished, or still has an open chunk.
  * @retval FACTS_ERROR_INVALID_HANDLE `run` or `cancel` is invalid, or `run` or a parent was closed.
  * @retval FACTS_ERROR_CANCELLED The call was cancelled.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.

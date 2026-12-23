@@ -13,6 +13,7 @@ use facts_core::{
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
+use rusqlite::Connection;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -542,6 +543,71 @@ fn a_projection_must_be_valid_and_is_declared_once() -> TestResult {
 }
 
 #[test]
+fn a_frontier_opens_while_another_connection_writes() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    let other = Connection::open(test.file.path_str()?)?;
+    other.execute_batch("BEGIN IMMEDIATE")?;
+    assert_eq!(test.frontier(run, SPLIT)?.counts().to_run, 1);
+    Ok(())
+}
+
+#[test]
+fn damage_to_what_jobs_read_is_found() -> TestResult {
+    // Each time, `a` was split and then changed, so its two versions are compared.
+    for damage in [
+        "UPDATE facts_k0_versions SET p1 = 'hacked'",
+        "UPDATE facts_k0_versions SET p1_fp = x'00'",
+        "UPDATE facts_k0_versions SET integrity = zeroblob(32)",
+        "UPDATE facts_k0_versions SET retracted = 2",
+        "UPDATE facts_k1_versions SET attempt_id = 999999",
+        "DELETE FROM facts_observations",
+        "INSERT INTO facts_observations
+         SELECT attempt_id, input_position, 999999, projection FROM facts_observations",
+        // The rule at position 2 has no anchor.
+        "UPDATE facts_attempts SET rule_position = 2, anchor_id = (SELECT partition_id FROM facts_runs)",
+    ] {
+        let mut schema = sample_schema(1)?;
+        schema.invalidate_only_by_existence(SPLIT, InputId(0))?;
+        let mut test = Fixture::with_schema(schema)?;
+        test.record(PDF, &[("a", "old")])?;
+        let run = test.start()?;
+        test.split_into(run, &[("a", "")])?;
+        test.record(PDF, &[("a", "new")])?;
+
+        let conn = Connection::open(test.file.path_str()?)?;
+        conn.pragma_update(None, "foreign_keys", false)?;
+        conn.execute(damage, [])?;
+        let is_damaged = [SPLIT, CLASSIFY, SUMMARY].into_iter().any(|rule| {
+            matches!(
+                test.frontier(run, rule),
+                Err(EngineError::Database(DatabaseError::Damaged { .. }))
+            )
+        });
+        assert!(is_damaged, "{damage}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stray_properties_of_an_input_are_damage() -> TestResult {
+    for input in [0, 7] {
+        let test = Fixture::new()?;
+        Connection::open(test.file.path_str()?)?.execute(
+            "INSERT INTO facts_rule_input_properties VALUES (0, ?1, 1)",
+            [input],
+        )?;
+        let opened = Engine::open(open_database(&test.file)?, Arc::new(sample_schema(1)?));
+        assert!(matches!(
+            opened,
+            Err(EngineError::Database(DatabaseError::Damaged { .. }))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_claim_leaves_out_what_no_longer_must_run() -> TestResult {
     let mut test = Fixture::new()?;
     test.record(PDF, &[("a", ""), ("b", "")])?;
@@ -717,6 +783,7 @@ fn a_partition_has_one_open_run_with_one_open_chunk() -> TestResult {
         .ok_or("no jobs")?;
     let second = test.engine.claim(&mut frontier, 1, NOW, &NEVER);
     assert!(message(second).contains("open chunk"));
+    assert!(message(test.frontier(run, SPLIT)).contains("open chunk"));
     assert!(message(test.end(run)).contains("open chunk"));
 
     // Cancelling the run ends the chunk too.

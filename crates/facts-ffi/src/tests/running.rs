@@ -112,7 +112,8 @@ fn invalidated_by(
         items: items.as_ptr(),
         count: u32::try_from(items.len()).expect("few properties"),
     };
-    outcome(|error| {
+    // SAFETY: `properties` points to `items`.
+    outcome(|error| unsafe {
         facts_input_invalidated_when_any_of_these_change(
             Some(as_mut(schema)),
             input,
@@ -129,7 +130,8 @@ fn what_invalidates_an_input_is_declared_once() {
         items: null(),
         count: 1,
     };
-    let result = outcome(|error| {
+    // SAFETY: NULL is refused before it is read.
+    let result = outcome(|error| unsafe {
         facts_input_invalidated_when_any_of_these_change(
             Some(as_mut(schema)),
             PAGE_INPUT,

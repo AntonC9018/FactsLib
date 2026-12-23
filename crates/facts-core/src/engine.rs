@@ -183,6 +183,22 @@ pub(crate) fn in_transaction<D: Database, T>(
     body: impl FnOnce(&mut D) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
     database.begin()?;
+    end_transaction(database, body)
+}
+
+/// Runs `body`, which only reads, so that everything it reads is from the same moment.
+pub(crate) fn in_read_transaction<D: Database, T>(
+    database: &mut D,
+    body: impl FnOnce(&mut D) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    database.begin_read()?;
+    end_transaction(database, body)
+}
+
+fn end_transaction<D: Database, T>(
+    database: &mut D,
+    body: impl FnOnce(&mut D) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
     let result = body(database).and_then(|value| {
         database.commit()?;
         Ok(value)

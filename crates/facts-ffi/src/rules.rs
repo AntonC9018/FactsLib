@@ -210,9 +210,13 @@ pub extern "C" fn facts_rule_add_input(
 /// @retval FACTS_ERROR_INVALID_DECLARATION `input` or a property is unknown, there are no
 /// properties, one is given twice, or what invalidates `input` is already declared.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+///
+/// # Safety
+/// If `properties.count > 0`, `properties.items` must be NULL or point to `properties.count` readable
+/// ids.
 #[must_use]
 #[unsafe(no_mangle)]
-pub extern "C" fn facts_input_invalidated_when_any_of_these_change(
+pub unsafe extern "C" fn facts_input_invalidated_when_any_of_these_change(
     schema: Option<&mut FactsSchema>,
     input: FactsInputId,
     properties: FactsPropertyIds,
@@ -220,7 +224,7 @@ pub extern "C" fn facts_input_invalidated_when_any_of_these_change(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
-        // SAFETY: C callers pass `count` readable ids.
+        // SAFETY: forwarded from caller.
         let properties = unsafe {
             read_list(
                 properties.items,

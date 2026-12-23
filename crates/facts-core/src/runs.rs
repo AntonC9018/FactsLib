@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::error::EngineError;
 use crate::rules::{Rule, RuleId};
-use crate::schema::{PartitionId, VersionId};
+use crate::schema::{FactId, PartitionId, VersionId};
 use crate::value::Hash;
 
 /// Identifies a run in a database.
@@ -187,17 +187,21 @@ pub(crate) struct ComparedJob {
 }
 
 impl StoredJob {
-    /// Returns the version whose projection [`ComparedJob::new`] needs. Most jobs have none, because
+    /// Returns the fact whose projection [`ComparedJob::new`] needs. Most jobs have none, because
     /// they read the current version already.
-    pub(crate) fn version_to_compare(&self) -> Option<VersionId> {
+    pub(crate) fn fact_to_compare(&self) -> Option<FactId> {
         let observed = self.latest_attempt?.observed?;
-        self.anchor_version
-            .filter(|&current| current != observed.version)
+        self.anchor_fact()
+            .filter(|_| self.anchor_version != Some(observed.version))
+    }
+
+    pub(crate) fn anchor_fact(&self) -> Option<FactId> {
+        self.anchor_version.map(|_version| FactId(self.anchor.0))
     }
 }
 
 impl ComparedJob {
-    /// `current` is the projection of [`StoredJob::version_to_compare`].
+    /// `current` is the projection of [`StoredJob::fact_to_compare`].
     pub(crate) fn new(stored: StoredJob, current: Option<Hash>) -> Self {
         let observed = stored.latest_attempt.and_then(|attempt| attempt.observed);
         let comparison = if observed.map(|observed| observed.version) == stored.anchor_version {

@@ -92,6 +92,10 @@ impl Database for TestDb {
         self.database.begin()
     }
 
+    fn begin_read(&mut self) -> Result<(), DatabaseError> {
+        self.database.begin_read()
+    }
+
     fn commit(&mut self) -> Result<(), DatabaseError> {
         self.database.commit()
     }
@@ -223,11 +227,13 @@ impl Database for TestDb {
 
     fn projections(
         &mut self,
+        partition: PartitionId,
         kind: KindId,
         projection: &Projection,
-        versions: &[VersionId],
+        facts: &[FactId],
     ) -> Result<Vec<Hash>, DatabaseError> {
-        self.database.projections(kind, projection, versions)
+        self.database
+            .projections(partition, kind, projection, facts)
     }
 
     fn insert_run(

@@ -8,14 +8,14 @@ use crate::batch::{FactBatch, ValueError};
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
 use crate::database::{Database, NewAttempt, NewAttempts};
-use crate::engine::{Engine, check_cancelled, in_transaction, write_versions};
+use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction, write_versions};
 use crate::error::EngineError;
 use crate::rules::{Rule, RuleId};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, ChunkCounts, ComparedJob, JobCounts, JobState, Observation,
     RunEnding, RunId, StoredJob, Unsettled,
 };
-use crate::schema::{FactId, PartitionId, Schema, VersionId, is_same_schema};
+use crate::schema::{FactId, PartitionId, Schema, is_same_schema};
 use crate::value::{Hash, Timestamp};
 
 /// The jobs of a rule that must run, as they were when the frontier was opened.
@@ -85,7 +85,7 @@ impl<D: Database> Engine<D> {
         })
     }
 
-    /// Finds the jobs of `rule` that must run.
+    /// Finds the jobs of `rule` that must run. The last chunk of the run must have been finished.
     pub fn frontier(
         &mut self,
         run: RunId,
@@ -93,36 +93,39 @@ impl<D: Database> Engine<D> {
         cancelled: &AtomicBool,
     ) -> Result<Frontier, EngineError> {
         self.require_migrated()?;
-        let partition = require_open_run(&mut self.database, run)?;
-        let declared = require_rule(&self.schema, rule)?;
+        let schema = &self.schema;
+        in_read_transaction(&mut self.database, |database| {
+            let partition = require_no_open_chunk(database, run)?;
+            let declared = require_rule(schema, rule)?;
 
-        let mut unsettled = Unsettled::default();
-        for id in self.schema.rules_up_to(rule)? {
+            let mut unsettled = Unsettled::default();
+            for id in schema.rules_up_to(rule)? {
+                check_cancelled(cancelled)?;
+                if id != rule {
+                    let above = require_rule(schema, id)?;
+                    let jobs = compared_jobs(database, partition, id, above, None)?;
+                    unsettled.add(id, above, &jobs);
+                }
+            }
+
+            let mut counts = JobCounts::default();
+            let mut waiting = Vec::new();
             check_cancelled(cancelled)?;
-            if id != rule {
-                let above = require_rule(&self.schema, id)?;
-                let jobs = compared_jobs(&mut self.database, partition, id, above, None)?;
-                unsettled.add(id, above, &jobs);
+            for job in compared_jobs(database, partition, rule, declared, None)? {
+                let state = unsettled.state_of(run, declared, &job);
+                counts.add(state)?;
+                if state == JobState::ToRun {
+                    waiting.push(job.stored.anchor);
+                }
             }
-        }
-
-        let mut counts = JobCounts::default();
-        let mut waiting = Vec::new();
-        check_cancelled(cancelled)?;
-        for job in compared_jobs(&mut self.database, partition, rule, declared, None)? {
-            let state = unsettled.state_of(run, declared, &job);
-            counts.add(state)?;
-            if state == JobState::ToRun {
-                waiting.push(job.stored.anchor);
-            }
-        }
-        waiting.reverse();
-        Ok(Frontier {
-            run,
-            partition,
-            rule,
-            waiting,
-            counts,
+            waiting.reverse();
+            Ok(Frontier {
+                run,
+                partition,
+                rule,
+                waiting,
+                counts,
+            })
         })
     }
 
@@ -145,10 +148,7 @@ impl<D: Database> Engine<D> {
         let run = frontier.run;
 
         let (chunk, left) = in_transaction(&mut self.database, |database| {
-            require_open_run(database, run)?;
-            if !database.open_attempts(run)?.is_empty() {
-                return Err(open_chunk(run));
-            }
+            require_no_open_chunk(database, run)?;
             let mut left = frontier.waiting.len();
             while left > 0 {
                 check_cancelled(cancelled)?;
@@ -230,39 +230,38 @@ fn compared_jobs<D: Database>(
     anchors: Option<&[AnchorId]>,
 ) -> Result<Vec<ComparedJob>, EngineError> {
     let stored = database.jobs(partition, id, anchors)?;
-    let versions: Vec<VersionId> = stored
+    let facts: Vec<FactId> = stored
         .iter()
-        .filter_map(StoredJob::version_to_compare)
+        .filter_map(StoredJob::fact_to_compare)
         .collect();
-    let mut projections = projections(database, rule, &versions)?.into_iter();
+    let mut projections = projections(database, partition, rule, &facts)?.into_iter();
     Ok(stored
         .into_iter()
         .map(|job| {
-            let current = job
-                .version_to_compare()
-                .and_then(|_version| projections.next());
+            let current = job.fact_to_compare().and_then(|_fact| projections.next());
             ComparedJob::new(job, current)
         })
         .collect())
 }
 
-/// Returns the projection of each of these versions of the anchor facts of `rule`.
+/// Returns the projection of the current version of each of these anchor facts of `rule`.
 fn projections<D: Database>(
     database: &mut D,
+    partition: PartitionId,
     rule: &Rule,
-    versions: &[VersionId],
+    facts: &[FactId],
 ) -> Result<Vec<Hash>, EngineError> {
-    if versions.is_empty() {
+    if facts.is_empty() {
         return Ok(Vec::new());
     }
     let (_, input) = rule
         .anchor()
-        .ok_or_else(|| EngineError::internal("a job without an anchor has read a version"))?;
-    let projections = database.projections(input.kind, &input.projection, versions)?;
-    if projections.len() != versions.len() {
+        .ok_or_else(|| EngineError::internal("a job without an anchor has read a fact"))?;
+    let projections = database.projections(partition, input.kind, &input.projection, facts)?;
+    if projections.len() != facts.len() {
         return Err(EngineError::internal(format!(
             "expected {} projections, got {}",
-            versions.len(),
+            facts.len(),
             projections.len()
         )));
     }
@@ -302,28 +301,23 @@ fn save_claim<D: Database>(
 ) -> Result<Chunk, EngineError> {
     let count = u32::try_from(jobs.len())
         .map_err(|err| EngineError::internal(format!("too many jobs in a chunk: {err}")))?;
-    let versions: Vec<VersionId> = jobs
+    let facts: Vec<FactId> = jobs
         .iter()
-        .filter_map(|job| job.stored.anchor_version)
+        .filter_map(|job| job.stored.anchor_fact())
         .collect();
-    let projections = projections(database, rule, &versions)?;
-    let mut observations = versions
-        .into_iter()
-        .zip(projections)
-        .map(|(version, projection)| Observation {
-            version,
-            projection,
-        });
+    let mut projections = projections(database, frontier.partition, rule, &facts)?.into_iter();
     let first_id = database.take_ids(count)?;
     let attempts: Vec<NewAttempt> = (first_id..)
         .zip(jobs)
         .map(|(id, job)| NewAttempt {
             attempt: AttemptId(id),
             anchor: job.stored.anchor,
-            observed: job
-                .stored
-                .anchor_version
-                .and_then(|_version| observations.next()),
+            observed: job.stored.anchor_version.zip(projections.next()).map(
+                |(version, projection)| Observation {
+                    version,
+                    projection,
+                },
+            ),
         })
         .collect();
     database.insert_attempts(&NewAttempts {
@@ -335,10 +329,7 @@ fn save_claim<D: Database>(
     })?;
 
     let anchors = match rule.anchor() {
-        Some((_, input)) => {
-            let ids: Vec<FactId> = jobs.iter().map(|job| FactId(job.stored.anchor.0)).collect();
-            database.facts_by_id(frontier.partition, input.kind, &ids)?
-        }
+        Some((_, input)) => database.facts_by_id(frontier.partition, input.kind, &facts)?,
         None => FactBatch::new(schema),
     };
     let jobs = attempts
@@ -369,6 +360,18 @@ fn require_open_run<D: Database>(database: &mut D, run: RunId) -> Result<Partiti
         )));
     }
     Ok(found.partition)
+}
+
+/// Returns the partition of `run`, which must be open and have no open chunk.
+fn require_no_open_chunk<D: Database>(
+    database: &mut D,
+    run: RunId,
+) -> Result<PartitionId, EngineError> {
+    let partition = require_open_run(database, run)?;
+    if !database.open_attempts(run)?.is_empty() {
+        return Err(open_chunk(run));
+    }
+    Ok(partition)
 }
 
 fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
