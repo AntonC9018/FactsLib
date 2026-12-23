@@ -189,8 +189,14 @@ pub extern "C" fn facts_run_close(
         let engine = &handle.partition.engine;
         let ended = {
             let mut state = lock_recover(&engine.state);
-            state.runs.retain(|child| child.id != run.id);
-            close_run(engine, &mut state, run.id)
+            // Its partition or engine may have been closed at the same moment, and closed the run.
+            match state.runs.iter().position(|child| child.id == run.id) {
+                Some(index) => {
+                    state.runs.swap_remove(index);
+                    close_run(engine, &mut state, run.id)
+                }
+                None => Err(Failure::invalid_handle(CLOSED_RUN)),
+            }
         };
         stopped.refuse("Calls were still running when their run was closed")?;
         ended
@@ -405,7 +411,7 @@ pub extern "C" fn facts_frontier_close(
 }
 
 /// @brief Records the whole result of a job, which `facts_chunk_finish` saves. The first result or
-/// failure of a job is final. This does not wait for the database.
+/// failure of a job is final. This waits for the database only while the chunk is being finished.
 /// @param chunk Open chunk handle.
 /// @param attempt Attempt of the job, from `facts_job_attempt`.
 /// @param facts Facts of the kinds that the rule outputs, as many of each as it declares. Copied.
@@ -434,8 +440,8 @@ pub extern "C" fn facts_complete(
     })
 }
 
-/// @brief Records that a job failed. The first result or failure of a job is final. This does not wait
-/// for the database.
+/// @brief Records that a job failed. The first result or failure of a job is final. This waits for
+/// the database only while the chunk is being finished.
 /// @param chunk Open chunk handle.
 /// @param attempt Attempt of the job, from `facts_job_attempt`.
 /// @param message What went wrong, as UTF-8.

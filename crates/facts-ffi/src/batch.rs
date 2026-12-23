@@ -25,7 +25,7 @@ impl std::fmt::Debug for FactsBatch {
     }
 }
 
-/// @brief Creates an empty batch using the schema of `engine`.
+/// @brief Creates an empty batch using the schema of `engine`. This does not wait for the database.
 /// @param engine Open engine handle.
 /// @param[out] batch Receives the new batch pointer. Caller frees it with `facts_batch_free`.
 /// @param[out] error Set on failure. Must not be NULL.
@@ -43,9 +43,9 @@ pub extern "C" fn facts_batch_create(
     guard::call(error, || {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         let engine = get_engine(engine)?;
-        engine.run("facts_batch_create", |stopped| {
+        engine.run("facts_batch_create", |_stopped| {
             let created = Box::new(FactsBatch {
-                inner: FactBatch::new(engine.lock_state(stopped)?.engine()?.schema()),
+                inner: FactBatch::new(&engine.schema),
             });
             batch.write(Box::into_raw(created));
             Ok(())

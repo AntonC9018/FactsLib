@@ -18,8 +18,8 @@ use crate::rules::{
     facts_rule_count, facts_rule_id, facts_schema_add_rule,
 };
 use crate::runs::{
-    FactsChunkCounts, FactsJobCounts, FactsOptions, facts_chunk_finish, facts_complete, facts_fail,
-    facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
+    FactsChunkCounts, FactsJobCounts, FactsOptions, close_runs, facts_chunk_finish, facts_complete,
+    facts_fail, facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
     facts_run_finish, facts_run_start,
 };
 use crate::types::{FactsAttemptId, FactsRunId};
@@ -541,14 +541,32 @@ fn recording_a_result_does_not_wait_for_the_engine() {
     let (run, _) = host.start_run();
     let (chunk, data) = claim_all(run, CLASSIFY);
     let attempt = attempt_of(data, 0);
-    let facts = host.batch(CLASS, &[("a", "")]);
     let engine = get_engine(host.engine).expect("the engine is open");
     let busy = engine.state.lock().expect("nothing panicked");
+    let facts = host.batch(CLASS, &[("a", "")]);
     let completed = outcome(|error| facts_complete(chunk, attempt, Some(as_ref(facts)), error));
     drop(busy);
     assert_eq!(completed, OK);
     free_batch(facts);
     free_data(data);
+    host.delete();
+}
+
+#[test]
+fn a_run_that_its_partition_closed_first_is_closed() {
+    let host = Host::create("close-run-with-partition");
+    let (run, _) = host.start_run();
+    let handle = get_run(run).expect("the run is open");
+    let engine = get_engine(host.engine).expect("the engine is open");
+    thread::scope(|scope| {
+        let mut state = engine.state.lock().expect("nothing panicked");
+        let closing = scope.spawn(|| outcome(|error| facts_run_close(run, error)));
+        wait_until(|| handle.gate.is_closed());
+        assert!(close_runs(&engine, &mut state, None).is_ok());
+        drop(state);
+        let closed = closing.join().expect("the call does not panic");
+        assert_eq!(closed.0, FactsErrorCode::FactsErrorInvalidHandle);
+    });
     host.delete();
 }
 

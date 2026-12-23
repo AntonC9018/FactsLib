@@ -144,6 +144,7 @@ pub extern "C" fn facts_open(
         let migrate_flag = u32::from(core_engine.needs_migration());
 
         let handle = Arc::new(EngineHandle {
+            schema: Arc::clone(core_engine.schema()),
             poisoned: AtomicBool::new(false),
             gate: Gate::new(),
             state: Mutex::new(EngineState {
@@ -162,9 +163,9 @@ pub extern "C" fn facts_open(
 
 /// @brief Closes an engine and everything that came from it.
 ///
-/// Its partitions, queries and runs become invalid, and its open runs are cancelled. Using its `FactsData` or its change sets then fails
-/// with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them. Its batches can still be
-/// filled.
+/// Its partitions, queries and runs become invalid, and its open runs are cancelled. Using its
+/// `FactsData` or its change sets then fails with `FACTS_ERROR_INVALID_HANDLE`, but the caller still
+/// frees them. Its batches can still be filled.
 ///
 /// Calls that are still running on other threads are a mistake of the host. They are stopped and fail
 /// with `FACTS_ERROR_INVALID_HANDLE`, a stopped save is rolled back, and this waits for all of them. A
@@ -180,6 +181,10 @@ pub extern "C" fn facts_open(
 /// @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The engine is closed anyway.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or already closed.
+/// @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
+/// `data.database`. The engine is closed anyway, as with the next two.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -510,14 +515,18 @@ unsafe fn read_folder_roots(
     Ok(FolderRoots(roots))
 }
 
-/// @brief Closes a partition handle and its queries. Calls that still use them are stopped, as by
-/// `facts_close`.
+/// @brief Closes a partition handle, its queries and its runs, and cancels an open run. Calls that
+/// still use them are stopped, as by `facts_close`.
 /// @param partition Partition handle to close.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The partition is closed anyway.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, closed, or its engine was closed.
+/// @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
+/// `data.database`. The partition is closed anyway, as with the next two.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]

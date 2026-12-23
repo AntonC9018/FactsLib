@@ -47,14 +47,10 @@ pub extern "C" fn facts_change_set_create(
     guard::call(error, || {
         let changes_out = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let partition = get_partition(partition)?;
-        partition.run("facts_change_set_create", NO_CANCEL, |stopped| {
-            let schema = {
-                let state = partition.engine.lock_state(stopped)?;
-                Arc::clone(state.engine()?.schema())
-            };
+        partition.run("facts_change_set_create", NO_CANCEL, |_stopped| {
             let created = Box::new(FactsChangeSet {
                 partition: Arc::clone(&partition),
-                inner: ChangeSet::new(&schema),
+                inner: ChangeSet::new(&partition.engine.schema),
                 saved: false,
             });
             changes_out.write(Box::into_raw(created));

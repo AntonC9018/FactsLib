@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use facts_core::{Chunk, Engine, FactId, Filter, Frontier, Hasher, KindId, PartitionId, RunId};
+use facts_core::{
+    Chunk, Engine, FactId, Filter, Frontier, Hasher, KindId, PartitionId, RunId, Schema,
+};
 use facts_sqlite::SqliteDatabase;
 
 use crate::error::{FactsErrorCode, Failure};
@@ -396,6 +398,8 @@ impl EngineState {
 
 #[derive(Debug)]
 pub(crate) struct EngineHandle {
+    /// Never changes, so reading it does not wait for the calls that use the state.
+    pub(crate) schema: Arc<Schema>,
     pub(crate) poisoned: AtomicBool,
     pub(crate) gate: Gate,
     pub(crate) state: Mutex<EngineState>,
@@ -785,6 +789,7 @@ mod tests {
     #[test]
     fn child_gate_does_not_become_idle_while_call_is_still_in_parent_gate() {
         let engine = Arc::new(EngineHandle {
+            schema: Arc::new(Schema::default()),
             poisoned: AtomicBool::new(false),
             gate: Gate::new(),
             state: Mutex::new(EngineState {
