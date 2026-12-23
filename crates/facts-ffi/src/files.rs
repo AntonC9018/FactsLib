@@ -1,7 +1,7 @@
 //! Input file metadata/hashing and standalone BLAKE3 hashing functions.
 
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::mem::MaybeUninit;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,7 +72,7 @@ pub extern "C" fn facts_input_file(
                     return Err(Failure::invalid_argument("Input folder is not declared"));
                 }
                 FolderLookup::Unconfigured => {
-                    return Err(Failure::input_file(folder.to_owned()));
+                    return Err(Failure::refused_input_file(folder));
                 }
                 FolderLookup::Configured(root) => root,
             };
@@ -80,24 +80,21 @@ pub extern "C" fn facts_input_file(
             let full_path = Path::new(root).join(rel_path);
             let full_path_str = full_path.to_string_lossy().into_owned();
 
+            let unreadable =
+                |cause: io::Error| Failure::unreadable_input_file(&full_path_str, &cause);
+
             check_cancelled(stopped)?;
-            let canonical_root = std::fs::canonicalize(root)
-                .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
-            let canonical_full = std::fs::canonicalize(&full_path)
-                .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
+            let canonical_root = std::fs::canonicalize(root).map_err(unreadable)?;
+            let canonical_full = std::fs::canonicalize(&full_path).map_err(unreadable)?;
             if !canonical_full.starts_with(&canonical_root) {
-                return Err(Failure::input_file(full_path_str));
+                return Err(Failure::refused_input_file(&full_path_str));
             }
-            let pre_metadata = std::fs::metadata(&canonical_full)
-                .map_err(|_io| Failure::input_file(full_path_str.clone()))?;
+            let pre_metadata = std::fs::metadata(&canonical_full).map_err(unreadable)?;
             if !pre_metadata.is_file() {
-                return Err(Failure::input_file(full_path_str));
+                return Err(Failure::refused_input_file(&full_path_str));
             }
 
-            let mut handle = match File::open(&canonical_full) {
-                Ok(file) => file,
-                Err(_io) => return Err(Failure::input_file(full_path_str)),
-            };
+            let mut handle = File::open(&canonical_full).map_err(unreadable)?;
             let facts_file = hash_input_file(&mut handle, &full_path_str, stopped)?;
             file_out.write(facts_file);
             Ok(())
@@ -108,18 +105,18 @@ pub extern "C" fn facts_input_file(
 fn read_file_stamp(file: &File, full_path: &str) -> Result<(i64, facts_core::Timestamp), Failure> {
     let metadata = file
         .metadata()
-        .map_err(|_io| Failure::input_file(full_path.to_owned()))?;
+        .map_err(|cause| Failure::unreadable_input_file(full_path, &cause))?;
     if !metadata.is_file() {
-        return Err(Failure::input_file(full_path.to_owned()));
+        return Err(Failure::refused_input_file(full_path));
     }
     let size = i64::try_from(metadata.len())
         .ok()
-        .ok_or_else(|| Failure::input_file(full_path.to_owned()))?;
+        .ok_or_else(|| Failure::refused_input_file(full_path))?;
     let modified = metadata
         .modified()
-        .map_err(|_io| Failure::input_file(full_path.to_owned()))?;
+        .map_err(|cause| Failure::unreadable_input_file(full_path, &cause))?;
     let modified_at =
-        system_time_to_ticks(modified).map_err(|_err| Failure::input_file(full_path.to_owned()))?;
+        system_time_to_ticks(modified).map_err(|_err| Failure::refused_input_file(full_path))?;
     Ok((size, modified_at))
 }
 
@@ -137,18 +134,18 @@ fn hash_input_file(
         check_cancelled(stopped)?;
         let read = match handle.read(&mut buf) {
             Ok(read) => read,
-            Err(io) if io.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_io) => return Err(Failure::input_file(full_path.to_owned())),
+            Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
+            Err(cause) => return Err(Failure::unreadable_input_file(full_path, &cause)),
         };
         if read == 0 {
             break;
         }
         let read_i64 = i64::try_from(read)
             .ok()
-            .ok_or_else(|| Failure::input_file(full_path.to_owned()))?;
+            .ok_or_else(|| Failure::refused_input_file(full_path))?;
         total_read = total_read
             .checked_add(read_i64)
-            .ok_or_else(|| Failure::input_file(full_path.to_owned()))?;
+            .ok_or_else(|| Failure::refused_input_file(full_path))?;
         let chunk = buf
             .get(..read)
             .ok_or_else(|| Failure::internal("read length exceeded buffer".to_owned()))?;
@@ -157,7 +154,7 @@ fn hash_input_file(
 
     let (post_size, post_modified_at) = read_file_stamp(handle, full_path)?;
     if post_size != size || total_read != size || post_modified_at != modified_at {
-        return Err(Failure::input_file(full_path.to_owned()));
+        return Err(Failure::refused_input_file(full_path));
     }
 
     Ok(FactsFile {

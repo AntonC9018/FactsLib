@@ -73,8 +73,14 @@ internal struct NativeError
             FactsErrorCode.Database => new DatabaseException(message, Data.Database.SqliteErrorCode),
             FactsErrorCode.DatabaseBusy => new DatabaseException(message, sqliteErrorCode: 0),
             FactsErrorCode.DamagedData => new DamagedDataException(message),
-            FactsErrorCode.InputFile => new InputFileException(message: message, path: GetDetail()),
-            FactsErrorCode.EngineFile => new EngineFileException(message: message, path: GetDetail()),
+            FactsErrorCode.InputFile => new InputFileException(
+                message: FormatFileMessage(),
+                path: GetDetail(),
+                osErrorCode: Data.File.GetOsErrorCode()),
+            FactsErrorCode.EngineFile => new EngineFileException(
+                message: FormatFileMessage(),
+                path: GetDetail(),
+                osErrorCode: Data.File.GetOsErrorCode()),
             FactsErrorCode.Cancelled => new OperationCanceledException(message),
             FactsErrorCode.Internal => new EngineBugException(message),
             _ => new UnknownErrorCodeException(message, (uint) code),
@@ -100,6 +106,16 @@ internal struct NativeError
         }
         return $"{message}: {GetDetail()}";
     }
+
+    private readonly string FormatFileMessage()
+    {
+        var message = FormatMessage();
+        if (Data.File.GetOsErrorCode() is not { } code)
+        {
+            return message;
+        }
+        return $"{message}: {Marshal.GetPInvokeErrorMessage(code)}";
+    }
 }
 
 [InlineArray(NativeError.DetailSize)]
@@ -120,6 +136,18 @@ internal struct NativeErrorData
 
     [FieldOffset(0)]
     internal NativeRunAlreadyOpen RunAlreadyOpen;
+
+    [FieldOffset(0)]
+    internal NativeFileError File;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeFileError
+{
+    /// <summary>0 if the operating system reported none.</summary>
+    private int _osErrorCode;
+
+    internal readonly int? GetOsErrorCode() => _osErrorCode == 0 ? null : _osErrorCode;
 }
 
 [StructLayout(LayoutKind.Sequential)]

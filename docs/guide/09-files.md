@@ -32,6 +32,10 @@ old hash. A file modified just before it is checked is always hashed, since a se
 same clock tick would go unnoticed. The host can also ask to hash everything, which finds edits that
 kept both size and time. Do this when a rescan is meant as a full check.
 
+`InputFile` throws an `InputFileException` if it cannot read the file. Its `OsErrorCode` is the error
+code of the operating system, or null if the engine itself refused the file, for example because the
+file changed while it was read.
+
 Windows allows file names with an unpaired surrogate, which cannot be stored as UTF-8. `InputFile`
 throws `InvalidTextException` for them, so a scan can catch it to skip or report the file.
 

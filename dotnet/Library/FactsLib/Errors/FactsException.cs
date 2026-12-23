@@ -98,14 +98,21 @@ public sealed class InvalidTextException : FactsException
 /// <summary>An input file could not be read or its folder was not configured.</summary>
 public sealed class InputFileException : FactsException
 {
-    internal InputFileException(string message, string path)
+    internal InputFileException(string message, string path, int? osErrorCode)
         : base(message)
     {
         Path = path;
+        OsErrorCode = osErrorCode;
     }
 
     /// <summary>The path or folder name that failed.</summary>
     public string Path { get; }
+
+    /// <summary>
+    /// The error code of the operating system, such as "permission denied": <c>errno</c> on Linux, a Win32 error
+    /// code on Windows. Null if it reported none, for example because the folder was not configured.
+    /// </summary>
+    public int? OsErrorCode { get; }
 }
 
 /// <summary>
@@ -114,14 +121,21 @@ public sealed class InputFileException : FactsException
 /// </summary>
 public sealed class EngineFileException : FactsException
 {
-    internal EngineFileException(string message, string path)
+    internal EngineFileException(string message, string path, int? osErrorCode)
         : base(message)
     {
         Path = path;
+        OsErrorCode = osErrorCode;
     }
 
     /// <summary>The path of the file.</summary>
     public string Path { get; }
+
+    /// <summary>
+    /// The error code of the operating system, such as "permission denied": <c>errno</c> on Linux, a Win32 error
+    /// code on Windows. Null if it reported none.
+    /// </summary>
+    public int? OsErrorCode { get; }
 }
 
 /// <summary>

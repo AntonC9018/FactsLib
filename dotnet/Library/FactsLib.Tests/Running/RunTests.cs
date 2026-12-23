@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace FactsLib.Tests;
 
 /// <summary>Runs, and a loop of one's own as in chapter 13 of the guide.</summary>
@@ -167,6 +169,8 @@ public sealed class RunTests
         await File.WriteAllTextAsync(folder, "in the way", Ct);
         var error = await Assert.ThrowsAsync<EngineFileException>(() => database.Partition.StartRun(Ct));
         Assert.Contains("rules.db.facts", error.Path, StringComparison.Ordinal);
+        var code = Assert.NotNull(error.OsErrorCode);
+        Assert.EndsWith(Marshal.GetPInvokeErrorMessage(code), error.Message, StringComparison.Ordinal);
 
         File.Delete(folder);
         await using var run = await database.Partition.StartRun(Ct);

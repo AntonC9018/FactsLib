@@ -126,12 +126,12 @@ enum FactsErrorCode
    */
   FACTS_ERROR_DAMAGED_DATA = 0x00030004,
   /**
-   * An input file could not be read. `detail` holds the path.
+   * An input file could not be read. `detail` holds the path. Sets `data.file`.
    */
   FACTS_ERROR_INPUT_FILE = 0x00030005,
   /**
    * A file in the engine's own folder, next to the database, could not be used. `detail` holds the
-   * path.
+   * path. Sets `data.file`.
    */
   FACTS_ERROR_ENGINE_FILE = 0x00030006,
   /**
@@ -423,12 +423,24 @@ typedef struct {
 } FactsRunAlreadyOpen;
 
 /**
+ * Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
+ */
+typedef struct {
+  /**
+   * The operating system's error code: `errno` on Linux, `GetLastError()` on Windows. 0 if the
+   * operating system reported none, such as for an input file that changed while it was read.
+   */
+  int32_t os_error_code;
+} FactsFileError;
+
+/**
  * The code that the function returned tells which member is set. Most errors set none.
  */
 typedef union {
   FactsSqliteTooOld sqlite_too_old;
   FactsDatabaseError database;
   FactsRunAlreadyOpen run_already_open;
+  FactsFileError file;
   /**
    * Room for later errors.
    */

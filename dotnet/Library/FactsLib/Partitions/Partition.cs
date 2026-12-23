@@ -140,7 +140,7 @@ public sealed class Partition : IAsyncDisposable
                 catch (ValueDoesNotFitException ex)
                 {
                     var message = $"Input file modification time is out of range for DateTimeOffset: {ex.Message}";
-                    throw new InputFileException(message: message, path: path);
+                    throw new InputFileException(message: message, path: path, osErrorCode: null);
                 }
                 var hash = new Hash<byte[]>(in file.Hash);
                 return new FileContent(folder, path, file.Size, modifiedAt, hash);

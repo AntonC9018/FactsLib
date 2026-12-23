@@ -50,7 +50,7 @@ pub use engine::{
 };
 pub use error::{
     FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
-    FactsRunAlreadyOpen, FactsSqliteTooOld, FactsText, FactsTexts,
+    FactsFileError, FactsRunAlreadyOpen, FactsSqliteTooOld, FactsText, FactsTexts,
 };
 pub use files::{
     facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
