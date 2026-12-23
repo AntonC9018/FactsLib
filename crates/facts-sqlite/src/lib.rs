@@ -939,7 +939,10 @@ mod tests {
             .query_map(params![1, 0, 1], |row| row.get("detail"))?
             .collect::<Result<_, _>>()?;
         let plan = plan.join(" | ");
-        assert!(plan.contains("facts_idx_k0_versions_job"), "{plan}");
+        assert!(
+            plan.contains("COVERING INDEX facts_idx_k0_versions_job"),
+            "{plan}"
+        );
         // This would read the whole partition.
         assert!(!plan.contains("(partition_id=?)"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");

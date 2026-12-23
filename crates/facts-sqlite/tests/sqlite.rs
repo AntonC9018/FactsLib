@@ -1262,7 +1262,7 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
              ALTER TABLE facts_k0_versions_tmp RENAME TO facts_k0_versions;
              CREATE INDEX facts_idx_k0_versions_fact ON facts_k0_versions(fact_id);
              CREATE INDEX facts_idx_k0_versions_job
-                 ON facts_k0_versions(made_by_rule, made_by_anchor_id);
+                 ON facts_k0_versions(made_by_rule, made_by_anchor_id, fact_id);
              CREATE VIEW facts_k0_current AS
                  SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
                  FROM facts_k0_facts f

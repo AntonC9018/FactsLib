@@ -619,7 +619,7 @@ fn create_kind_tables(
              integrity BLOB NOT NULL{property_definitions}
          );
          CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
-         CREATE INDEX {idx_versions_job} ON {versions_table}(made_by_rule, made_by_anchor_id);
+         CREATE INDEX {idx_versions_job} ON {versions_table}(made_by_rule, made_by_anchor_id, fact_id);
          {current_view_sql};"
     );
 
@@ -798,7 +798,7 @@ fn verify_structure(
                 &versions_table,
                 &idx_versions_job,
                 false,
-                &["made_by_rule", "made_by_anchor_id"],
+                &["made_by_rule", "made_by_anchor_id", "fact_id"],
             ),
         ] {
             verify_index(conn, table, index, unique, columns)?;
