@@ -12,6 +12,14 @@ public enum SavedEnding
     Interrupted = 5,
 }
 
+/// <summary>How a run ended. The values are those in the database.</summary>
+public enum SavedRunEnding
+{
+    Finished = 1,
+    Cancelled = 2,
+    Interrupted = 3,
+}
+
 /// <summary>Why an attempt failed. The values are those in the database.</summary>
 public enum SavedFailure
 {
@@ -203,12 +211,18 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
             Details: details);
     }
 
-    /// <summary>Whether each run reached its end, in the order they started, or null if it is open.</summary>
-    internal List<bool?> ReadRunsFinished()
+    /// <summary>How each run ended, in the order they started, or null if it is open.</summary>
+    internal List<SavedRunEnding?> ReadRuns()
     {
-        return Read<bool?>(
-            "SELECT ending FROM facts_runs ORDER BY run_id",
-            static row => row.IsDBNull(0) ? null : row.GetInt32(0) == 1);
+        return Read("SELECT ending, ended_at IS NOT NULL FROM facts_runs ORDER BY run_id", ReadRun);
+    }
+
+    private static SavedRunEnding? ReadRun(SqliteDataReader row)
+    {
+        SavedRunEnding? ending = row.IsDBNull(0) ? null : (SavedRunEnding) row.GetInt32(0);
+        var isTimeKnown = ending is SavedRunEnding.Finished or SavedRunEnding.Cancelled;
+        Assert.Equal(expected: isTimeKnown, actual: row.GetBoolean(1));
+        return ending;
     }
 
     private List<T> Read<T>(string sql, Func<SqliteDataReader, T> read)

@@ -663,6 +663,23 @@ fn a_run_that_its_partition_closed_first_is_closed() {
 }
 
 #[test]
+fn closing_a_run_after_a_panic_releases_its_lock() {
+    let host = Host::create("close-run-after-panic");
+    let (run, _) = host.start_run();
+    let engine = get_engine(host.engine).expect("the engine is open");
+    let panicked = crate::guard::catch(|| {
+        crate::guard::call_engine(&engine, || -> Result<(), Failure> { panic!("boom") })
+    });
+    assert!(panicked.is_err());
+    assert_eq!(outcome(|error| facts_run_close(run, error)), OK);
+    // The engine holds the lock.
+    let state = engine.state.lock().expect("nothing panicked");
+    assert!(state.engine.is_none());
+    drop(state);
+    host.delete();
+}
+
+#[test]
 fn a_result_that_waits_for_the_chunk_to_end_is_refused() {
     let host = Host::create("complete-while-finishing");
     let (run, _) = host.start_run();

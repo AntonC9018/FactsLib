@@ -122,7 +122,13 @@ public sealed class RunningModelTests
                 default:
                     throw new InvalidOperationException("Unknown ending.");
             }
+            if (random.Next(10) == 0)
+            {
+                // The process can also die between two chunks.
+                return database.CopyAsAfterCrash();
+            }
         }
+        model.FinishRun();
         await run.Finish(Ct);
         return null;
     }
@@ -215,6 +221,7 @@ public sealed class RunningModelTests
     private static async Task AssertSame(RuleDatabase<ThesisRules> database, RunningModel model, List<string> ran)
     {
         Assert.Equal(expected: model.Ran, actual: ran);
+        Assert.Equal(expected: model.Runs, actual: database.ReadRuns());
         var attempts = database.ReadAttempts()
             .Select(static attempt => (attempt.Rule, attempt.Ending, attempt.Failure));
         var expectedAttempts = model.Attempts

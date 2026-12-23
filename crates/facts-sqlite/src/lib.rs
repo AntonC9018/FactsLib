@@ -9,6 +9,7 @@ mod filter;
 mod runs;
 mod schema_sql;
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,9 +142,15 @@ fn engine_folder_of(options: &OpenOptions<'_>) -> Result<Option<PathBuf>, Databa
     if path == IN_MEMORY || is_private_memdb {
         return Ok(None);
     }
-    // A VFS may keep the database somewhere else, and then there is no file to find.
     let mut folder = std::fs::canonicalize(path)
-        .or_else(|_not_found| std::path::absolute(path))
+        .or_else(|error| {
+            // A VFS may keep the database somewhere else. Then there is only its name.
+            if error.kind() == ErrorKind::NotFound && options.vfs.is_some() {
+                std::path::absolute(path)
+            } else {
+                Err(error)
+            }
+        })
         .map_err(|error| refused(&format!("the path cannot be resolved: {error}")))?
         .into_os_string();
     folder.push(".facts");

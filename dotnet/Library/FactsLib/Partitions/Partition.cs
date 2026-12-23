@@ -52,7 +52,10 @@ public sealed class Partition : IAsyncDisposable
         return _handle;
     }
 
-    /// <summary>Starts a run, which is one pass over the work. A partition has at most one open run.</summary>
+    /// <summary>
+    /// Starts a run, which is one pass over the work. A partition has at most one open run. If the process of that one
+    /// died, it is saved as interrupted, and its jobs are offered again.
+    /// </summary>
     /// <exception cref="RunAlreadyOpenException">The partition has an open run. The exception names it.</exception>
     /// <exception cref="EngineFileException">The lock file of the partition could not be used.</exception>
     public async Task<Run> StartRun(CancellationToken ct)
@@ -342,6 +345,9 @@ public sealed class Partition : IAsyncDisposable
     /// A call on the partition, or on something that came from it, was not awaited. It was stopped, and the
     /// partition is closed. A save changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
-    /// <exception cref="DatabaseException">An open run could not be cancelled. The partition is closed anyway.</exception>
+    /// <exception cref="DatabaseException">
+    /// An open run could not be cancelled. The partition is closed anyway, and the run counts as interrupted once
+    /// another one starts.
+    /// </exception>
     public ValueTask DisposeAsync() => Calls.Close();
 }

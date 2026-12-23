@@ -164,7 +164,8 @@ pub extern "C" fn facts_run_finish(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `run` is invalid, closed, or a parent was closed.
 /// @retval FACTS_ERROR_DATABASE The run could not be cancelled, because of a SQLite error. Sets
-/// `data.database`. The handle is closed anyway, as with the next two.
+/// `data.database`. The handle is closed anyway, as with the next two, and the next run saves this one as
+/// interrupted.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -237,9 +238,13 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
     if let Some(chunk) = children.chunk {
         let _ = lock_recover(&CHUNKS).remove(chunk);
     }
-    // After a panic nothing is known about the engine, so the database stays as it is, as after a
-    // crash of the whole program.
-    if children.finished || engine.poisoned.load(Ordering::Acquire) {
+    // After a panic nothing is known about the engine. So it is dropped, which releases the locks of
+    // its runs and leaves the database as after a crash of the whole program.
+    if engine.poisoned.load(Ordering::Acquire) {
+        state.engine = None;
+        return Ok(());
+    }
+    if children.finished {
         return Ok(());
     }
     guard::call_engine(engine, || {

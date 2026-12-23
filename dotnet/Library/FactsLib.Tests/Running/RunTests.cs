@@ -43,7 +43,7 @@ public sealed class RunTests
         }
 
         Assert.Equal(expected: 3, actual: (await database.ReadCurrent<Classification>()).Count);
-        Assert.Equal(expected: [true], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Finished], actual: database.ReadRuns());
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class RunTests
 
         var error = await Assert.ThrowsAsync<ObjectDisposedException>(() => run.Finish(Ct));
         Assert.Equal(expected: "The run was disposed.", actual: error.Message);
-        Assert.Equal(expected: [false], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Cancelled], actual: database.ReadRuns());
     }
 
     [Fact]
@@ -121,10 +121,10 @@ public sealed class RunTests
         {
             await Assert.ThrowsAsync<DatabaseException>(async () => await run.DisposeAsync());
         }
-        Assert.Equal(expected: [null], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [null], actual: database.ReadRuns());
 
         await using var next = await database.Partition.StartRun(Ct);
-        Assert.Equal(expected: [false, null], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Interrupted, null], actual: database.ReadRuns());
     }
 
     [Fact]
@@ -209,6 +209,6 @@ public sealed class RunTests
         await Assert.ThrowsAsync<ObjectDisposedException>(() => pass);
         var attempt = Assert.Single(database.ReadAttempts());
         Assert.Equal(expected: SavedEnding.Cancelled, actual: attempt.Ending);
-        Assert.Equal(expected: [false], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Cancelled], actual: database.ReadRuns());
     }
 }

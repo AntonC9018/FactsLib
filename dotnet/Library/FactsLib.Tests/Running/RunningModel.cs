@@ -54,6 +54,9 @@ internal sealed class RunningModel
     /// <summary>The attempts of all runs, in order.</summary>
     internal List<ModelAttempt> Attempts { get; } = [];
 
+    /// <summary>How each run ended, in order, or null if it did not end yet.</summary>
+    internal List<SavedRunEnding?> Runs { get; } = [];
+
     internal int ClassifyVersion { get; set; } = 1;
 
     internal IEnumerable<ScanPage> Pages => _pages.Select(static page => page.Value!);
@@ -102,9 +105,14 @@ internal sealed class RunningModel
         saved?.Set(null);
     }
 
-    /// <summary>Says how the attempts of a run whose process died ended.</summary>
+    /// <summary>Starts a run. If the process of the last one died, that one is now interrupted.</summary>
     internal void StartRun()
     {
+        if (Runs is [.., null])
+        {
+            Runs[^1] = SavedRunEnding.Interrupted;
+        }
+        Runs.Add(null);
         for (var i = 0; i < Attempts.Count; i++)
         {
             Attempts[i] = Attempts[i] with
@@ -113,6 +121,8 @@ internal sealed class RunningModel
             };
         }
     }
+
+    internal void FinishRun() => Runs[^1] = SavedRunEnding.Finished;
 
     internal PassEnding Execute(ModelPass pass)
     {

@@ -35,8 +35,8 @@ public sealed class ExecuteAllTests
         var attempts = database.ReadAttempts();
         Assert.Equal(expected: 6, actual: attempts.Count);
         Assert.All(attempts, static attempt => Assert.Equal(SavedEnding.Accepted, attempt.Ending));
-        bool? finished = Assert.Single(database.ReadRunsFinished());
-        Assert.True(finished);
+        var runEnding = Assert.Single(database.ReadRuns());
+        Assert.Equal(expected: SavedRunEnding.Finished, actual: runEnding);
     }
 
     [Fact]
@@ -171,8 +171,8 @@ public sealed class ExecuteAllTests
         Assert.Equal(
             expected: [SavedEnding.Accepted, SavedEnding.Accepted, SavedEnding.Failed, SavedEnding.Cancelled],
             actual: endings);
-        bool? finished = Assert.Single(database.ReadRunsFinished());
-        Assert.False(finished);
+        var runEnding = Assert.Single(database.ReadRuns());
+        Assert.Equal(expected: SavedRunEnding.Cancelled, actual: runEnding);
         var saved = Assert.Single(await database.ReadCurrent<Classification>());
         Assert.Equal(expected: Ion1, actual: saved.Page);
 

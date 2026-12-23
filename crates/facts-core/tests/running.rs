@@ -1,6 +1,7 @@
 //! Runs, claims and results.
 
 use std::error::Error;
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -846,6 +847,24 @@ fn a_run_without_a_living_process_is_interrupted() -> TestResult {
 }
 
 #[test]
+fn a_start_waits_for_the_lock_of_a_run_that_just_ended() -> TestResult {
+    let mut test = Fixture::new()?;
+    let run = test.start()?;
+    test.end(run)?;
+    let path = format!("{}.facts/locks/{}", test.file.path_str()?, test.partition.0);
+    let lock = File::open(path)?;
+    lock.lock()?;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(lock);
+        });
+        test.start()
+    })?;
+    Ok(())
+}
+
+#[test]
 fn a_run_that_could_not_be_cancelled_is_given_up() -> TestResult {
     let mut test = Fixture::new()?;
     let run = test.start()?;
@@ -953,12 +972,17 @@ fn the_next_run_carries_on_after_a_process_was_killed() -> TestResult {
         .map_while(Result::ok)
         .any(|line| line.contains(CHILD_IS_READY));
     let while_alive = test.start();
-    child.kill()?;
+    let killed = child.kill();
     child.wait()?;
     assert!(is_ready);
+    killed?;
     assert!(matches!(while_alive, Err(EngineError::RunAlreadyOpen(_))));
 
     let run = test.start()?;
+    assert_eq!(
+        saved_endings(&test, "facts_runs")?,
+        [(None, false), (Some(3), false)]
+    );
     assert_eq!(saved_endings(&test, "facts_attempts")?, [(Some(5), false)]);
     assert_eq!(test.split(run)?, accepted(2));
     test.end(run)
