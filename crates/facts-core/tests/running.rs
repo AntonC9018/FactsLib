@@ -75,6 +75,23 @@ fn sample_schema(classify_version: u32) -> Result<Schema, Box<dyn Error>> {
     Ok(schema)
 }
 
+const OUTLINE: RuleId = RuleId(3);
+const TOTALS: RuleId = RuleId(4);
+
+/// Adds rules that output the same kinds as others: `outline` for each PDF, and `totals` without an
+/// anchor.
+fn schema_with_shared_kinds(totals_version: u32) -> Result<Schema, Box<dyn Error>> {
+    let mut schema = sample_schema(1)?;
+    let outline = schema.add_rule("outline", 1)?;
+    schema.add_anchor(outline, "Pdf", PDF)?;
+    let totals = schema.add_rule("totals", totals_version)?;
+    for rule in [outline, totals] {
+        schema.add_output(rule, CLASS, Cardinality::Many)?;
+        schema.add_output(rule, REPORT, Cardinality::Many)?;
+    }
+    Ok(schema)
+}
+
 struct Fixture {
     engine: Engine<SqliteDatabase>,
     partition: PartitionId,
@@ -188,6 +205,23 @@ impl Fixture {
             chunk.complete(attempt, &self.facts(CLASS, &[(&name, text)])?)?;
         }
         Ok(self.finish(&mut chunk)?)
+    }
+
+    /// Completes the only job of a rule with these classes and reports.
+    fn complete_with(
+        &mut self,
+        run: RunId,
+        rule: RuleId,
+        classes: &[(&str, &str)],
+        reports: &[(&str, &str)],
+    ) -> TestResult {
+        let mut chunk = self.require_claim(run, rule)?;
+        let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+        let mut facts = self.facts(CLASS, classes)?;
+        add_facts(&mut facts, REPORT, reports)?;
+        chunk.complete(attempt, &facts)?;
+        assert_eq!(self.finish(&mut chunk)?, accepted(1));
+        Ok(())
     }
 
     fn end(&mut self, run: RunId) -> TestResult {
@@ -549,6 +583,84 @@ fn a_job_without_an_accepted_result_retracts_nothing() -> TestResult {
 }
 
 #[test]
+fn a_job_whose_key_is_taken_keeps_what_it_output_before() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+
+    test.record(PDF, &[("b", "new")])?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (_, attempt) in named_attempts(&chunk)? {
+        chunk.complete(attempt, &test.facts(PAGE, &[("b/1", ""), ("a/1", "")])?)?;
+    }
+    assert_eq!(test.finish(&mut chunk)?.failed, 1);
+    assert_eq!(test.names(PAGE)?, ["a/1", "a/2", "b/1", "b/2"]);
+    assert_eq!(test.retractions(PAGE)?, 0);
+    Ok(())
+}
+
+#[test]
+fn rules_that_output_the_same_kind_only_lose_their_own_facts() -> TestResult {
+    let mut test = Fixture::with_schema(schema_with_shared_kinds(1)?)?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.classify(run, "")?;
+    let outline = [("outline", "")];
+    let totals = [("totals", "")];
+    test.complete_with(run, OUTLINE, &outline, &outline)?;
+    test.complete_with(run, TOTALS, &totals, &totals)?;
+    assert_eq!(test.names(CLASS)?, ["a/1", "a/2", "outline", "totals"]);
+
+    // One page goes away, and with it only its own class.
+    test.record(PDF, &[("a", "shorter")])?;
+    test.split_into(run, &[("a/1", "one")])?;
+    assert_eq!(test.names(CLASS)?, ["a/1", "outline", "totals"]);
+
+    // Each kind that a job outputs is compared on its own.
+    test.complete_with(run, OUTLINE, &[], &outline)?;
+    assert_eq!(test.names(CLASS)?, ["a/1", "totals"]);
+    assert_eq!(test.names(REPORT)?, ["outline", "totals"]);
+
+    test.retract(PDF, "a")?;
+    assert_eq!(test.names(CLASS)?, ["totals"]);
+    assert_eq!(test.names(REPORT)?, ["totals"]);
+    Ok(())
+}
+
+#[test]
+fn a_job_without_an_anchor_retracts_only_in_its_partition() -> TestResult {
+    let mut test = Fixture::with_schema(schema_with_shared_kinds(1)?)?;
+    let first = test.partition;
+    let second = open_year(&mut test.engine, 2027)?;
+    let both = [("1", ""), ("2", "")];
+    for partition in [first, second] {
+        test.partition = partition;
+        let run = test.start()?;
+        test.complete_with(run, TOTALS, &both, &both)?;
+        test.end(run)?;
+    }
+
+    test.engine = open(schema_with_shared_kinds(2)?, &test.file)?;
+    test.partition = first;
+    let run = test.start()?;
+    test.complete_with(run, TOTALS, &[("2", "")], &[])?;
+    for (partition, classes, reports) in [
+        (first, vec!["2"], vec![]),
+        (second, vec!["1", "2"], vec!["1", "2"]),
+    ] {
+        test.partition = partition;
+        let names = |facts: Vec<(String, String)>| -> Vec<String> {
+            facts.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(names(test.current(CLASS)?), classes);
+        assert_eq!(names(test.current(REPORT)?), reports);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_later_job_of_a_chunk_can_output_what_an_earlier_one_left_out() -> TestResult {
     let mut test = Fixture::new()?;
     test.record(PDF, &[("a", ""), ("b", "")])?;
@@ -728,6 +840,8 @@ fn damage_to_what_jobs_read_is_found() -> TestResult {
         "UPDATE facts_k0_versions SET integrity = zeroblob(32)",
         "UPDATE facts_k0_versions SET retracted = 2",
         "UPDATE facts_k1_versions SET attempt_id = 999999",
+        // `classify` does not output pages.
+        "UPDATE facts_k1_versions SET made_by_rule = 0",
         "DELETE FROM facts_observations",
         "INSERT INTO facts_observations
          SELECT attempt_id, input_position, 999999, projection FROM facts_observations",
