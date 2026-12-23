@@ -29,7 +29,7 @@ public sealed record CtorArgModel(
     bool IsOptional,
     int LeafStartIndex);
 
-/// <summary>The class with the accessor properties of a type.</summary>
+/// <summary>The class with the properties that extend the accessor of a type, or the inputs of a job.</summary>
 public sealed record AccessorExtension(
     string OwnerKey,
     bool IsPublic,
@@ -101,3 +101,28 @@ public sealed record PartitionKeyModel(
     string ShortName,
     string GlobalTypeName,
     EquatableArray<LeafPropertyModel> Leaves);
+
+public sealed record InputMemberModel(string Name, string GlobalTypeName, bool IsPublic);
+
+/// <summary>What the jobs of a rule read, with the members that are a single fact.</summary>
+public sealed record InputsModel(
+    string GlobalTypeName,
+    string Namespace,
+    AccessorExtension Extension,
+    EquatableArray<InputMemberModel> Members);
+
+public enum OutputCount
+{
+    One,
+    Optional,
+    Many,
+}
+
+public sealed record OutputMemberModel(string Name, string GlobalTypeName, OutputCount Count);
+
+/// <summary>What a job of a rule makes, if that is a type whose members are facts.</summary>
+public sealed record OutputsModel(
+    string ShortName,
+    string GlobalTypeName,
+    bool IsReferenceType,
+    EquatableArray<OutputMemberModel> Members);

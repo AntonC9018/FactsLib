@@ -30,86 +30,126 @@ public sealed class FactsGenerator : IIncrementalGenerator
                 })
             .Where(static m => m is not null);
 
-        IncrementalValuesProvider<PartitionKeyModel?> partitionKeys = context.SyntaxProvider
-            .CreateSyntaxProvider(
-                predicate: static (node, _) => IsPartitionKeyInvocation(node),
-                transform: static (ctx, _) =>
-                {
-                    var invocation = (InvocationExpressionSyntax) ctx.Node;
-                    if (ctx.SemanticModel.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method)
-                    {
-                        return null;
-                    }
+        IncrementalValuesProvider<PartitionKeyModel?> partitionKeys = ReadTypeArguments(
+            context,
+            methodName: "PartitionKey",
+            containingType: MetadataNames.FactsBuilder,
+            FactTypeReader.AnalyzePartitionKey);
+        IncrementalValuesProvider<InputsModel?> inputs = ReadTypeArguments(
+            context,
+            methodName: "Rule",
+            containingType: MetadataNames.FactsBuilder,
+            FactTypeReader.AnalyzeInputs);
+        IncrementalValuesProvider<OutputsModel?> outputs = ReadTypeArguments(
+            context,
+            methodName: "Producing",
+            containingType: MetadataNames.RuleBuilderGeneric,
+            FactTypeReader.AnalyzeOutputs);
 
-                    if (method.Name != "PartitionKey" || method.TypeArguments.Length != 1)
-                    {
-                        return null;
-                    }
+        var combined = factKinds.Collect()
+            .Combine(partitionKeys.Collect())
+            .Combine(inputs.Collect())
+            .Combine(outputs.Collect());
 
-                    bool isFactsBuilder = method.ContainingType is not null
-                        && TypeClassification.GetFullMetadataName(method.ContainingType) == MetadataNames.FactsBuilder;
-                    if (!isFactsBuilder)
-                    {
-                        return null;
-                    }
-
-                    PartitionKeyModel? partitionKey = FactTypeReader.AnalyzePartitionKey(
-                        method.TypeArguments[0],
-                        ctx.SemanticModel.Compilation);
-                    return partitionKey;
-                })
-            .Where(static m => m is not null);
-
-        var combined = factKinds.Collect().Combine(partitionKeys.Collect());
-
-        context.RegisterSourceOutput(combined, static (spc, pair) =>
+        context.RegisterSourceOutput(combined, static (spc, all) =>
         {
-            ImmutableArray<FactKindModel> kinds = pair.Left
-                .Where(static k => k is not null)
-                .Select(static k => k!)
-                .GroupBy(static k => k.Object.GlobalTypeName, StringComparer.Ordinal)
-                .Select(static g => g.First())
-                .OrderBy(static k => k.Object.GlobalTypeName, StringComparer.Ordinal)
-                .ToImmutableArray();
-
-            ImmutableArray<PartitionKeyModel> keys = pair.Right
-                .Where(static k => k is not null)
-                .Select(static k => k!)
-                .GroupBy(static k => k.GlobalTypeName, StringComparer.Ordinal)
-                .Select(static g => g.First())
-                .OrderBy(static k => k.GlobalTypeName, StringComparer.Ordinal)
-                .ToImmutableArray();
-
-            if (kinds.Length == 0 && keys.Length == 0)
+            var (((kinds, partitionKeys), inputs), outputs) = all;
+            var distinctKinds = DistinctByType(kinds, static k => k.Object.GlobalTypeName);
+            var distinctPartitionKeys = DistinctByType(partitionKeys, static k => k.GlobalTypeName);
+            var distinctInputs = DistinctByType(inputs, static i => i.GlobalTypeName);
+            var distinctOutputs = DistinctByType(outputs, static o => o.GlobalTypeName);
+            var model = new GeneratedModel(
+                Kinds: distinctKinds,
+                PartitionKeys: distinctPartitionKeys,
+                Inputs: distinctInputs,
+                Outputs: distinctOutputs);
+            if (model.IsEmpty)
             {
                 return;
             }
 
-            string source = Emit(kinds, keys);
+            string source = Emit(model);
             spc.AddSource("FactsLib.Generated.g.cs", SourceText.From(source, Encoding.UTF8));
         });
     }
 
-    private static bool IsPartitionKeyInvocation(SyntaxNode node)
+    /// <summary>Reads the type argument of each call such as <c>facts.PartitionKey&lt;Year&gt;()</c>.</summary>
+    private static IncrementalValuesProvider<TModel?> ReadTypeArguments<TModel>(
+        IncrementalGeneratorInitializationContext context,
+        string methodName,
+        string containingType,
+        Func<ITypeSymbol, Compilation, TModel?> analyze)
+        where TModel : class
     {
-        return node is InvocationExpressionSyntax
+        return context.SyntaxProvider
+            .CreateSyntaxProvider(
+                predicate: (node, _) => IsGenericInvocation(node, methodName),
+                transform: (ctx, _) =>
+                {
+                    if (ctx.SemanticModel.GetSymbolInfo(ctx.Node).Symbol is not IMethodSymbol
+                        {
+                            TypeArguments: [var argument],
+                            ContainingType: { } declaringType,
+                        })
+                    {
+                        return null;
+                    }
+
+                    if (TypeClassification.GetFullMetadataName(declaringType.OriginalDefinition) != containingType)
+                    {
+                        return null;
+                    }
+
+                    TModel? model = analyze(argument, ctx.SemanticModel.Compilation);
+                    return model;
+                })
+            .Where(static m => m is not null);
+    }
+
+    private static bool IsGenericInvocation(SyntaxNode node, string methodName)
+    {
+        if (node is not InvocationExpressionSyntax invocation)
         {
-            Expression: MemberAccessExpressionSyntax
-            {
-                Name: GenericNameSyntax
-                {
-                    Identifier.ValueText: "PartitionKey",
-                    TypeArgumentList.Arguments.Count: 1,
-                },
-            } or MemberBindingExpressionSyntax
-            {
-                Name: GenericNameSyntax
-                {
-                    Identifier.ValueText: "PartitionKey",
-                    TypeArgumentList.Arguments.Count: 1,
-                },
-            },
+            return false;
+        }
+
+        SimpleNameSyntax? name = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax access => access.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            _ => null,
         };
+        if (name is not GenericNameSyntax { TypeArgumentList.Arguments.Count: 1 })
+        {
+            return false;
+        }
+
+        bool isMethod = name.Identifier.ValueText == methodName;
+        return isMethod;
+    }
+
+    private static ImmutableArray<TModel> DistinctByType<TModel>(
+        ImmutableArray<TModel?> models,
+        Func<TModel, string> getTypeName)
+        where TModel : class
+    {
+        var modelByTypeName = new SortedDictionary<string, TModel>(StringComparer.Ordinal);
+        foreach (TModel? model in models)
+        {
+            string typeName = getTypeName(model!);
+            modelByTypeName[typeName] = model!;
+        }
+
+        return modelByTypeName.Values.ToImmutableArray();
+    }
+
+    private readonly record struct GeneratedModel(
+        ImmutableArray<FactKindModel> Kinds,
+        ImmutableArray<PartitionKeyModel> PartitionKeys,
+        ImmutableArray<InputsModel> Inputs,
+        ImmutableArray<OutputsModel> Outputs)
+    {
+        public bool IsEmpty => Kinds.Length + PartitionKeys.Length + Inputs.Length + Outputs.Length == 0;
     }
 
     private sealed class KeyShapeEntry
@@ -130,10 +170,10 @@ public sealed class FactsGenerator : IIncrementalGenerator
         public string InPlaceClassName => $"__FactsKeyInPlace_{Id}";
     }
 
-    private static string Emit(
-        ImmutableArray<FactKindModel> kinds,
-        ImmutableArray<PartitionKeyModel> partitionKeys)
+    private static string Emit(GeneratedModel model)
     {
+        ImmutableArray<FactKindModel> kinds = model.Kinds;
+        ImmutableArray<PartitionKeyModel> partitionKeys = model.PartitionKeys;
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
@@ -230,6 +270,13 @@ public sealed class FactsGenerator : IIncrementalGenerator
             EmitPartitionKeyShape(sb, shapeName, pk);
         }
 
+        for (int i = 0; i < model.Outputs.Length; i++)
+        {
+            OutputsModel outputs = model.Outputs[i];
+            string shapeName = GetOutputsShapeName(i, outputs);
+            EmitOutputsShape(sb, shapeName, outputs);
+        }
+
         // Emit KeyShape<TKey> (and KeyShape<Accessor<TKey>> when in-place).
         foreach (KeyShapeEntry entry in keyShapes.Values)
         {
@@ -258,6 +305,13 @@ public sealed class FactsGenerator : IIncrementalGenerator
         {
             string shapeName = partitionShapeNames[pk.GlobalTypeName];
             sb.AppendLine($"        global::FactsLib.Generated.PartitionKeyShape<{pk.GlobalTypeName}>.Register(new {shapeName}());");
+        }
+
+        for (int i = 0; i < model.Outputs.Length; i++)
+        {
+            OutputsModel outputs = model.Outputs[i];
+            string shapeName = GetOutputsShapeName(i, outputs);
+            sb.AppendLine($"        global::FactsLib.Generated.OutputsShape<{outputs.GlobalTypeName}>.Register(new {shapeName}());");
         }
 
         sb.AppendLine("    }");
@@ -314,6 +368,23 @@ public sealed class FactsGenerator : IIncrementalGenerator
         foreach (ObjectModel nested in orderedNested)
         {
             AddAccessorGroup(nested);
+        }
+
+        foreach (InputsModel inputs in model.Inputs)
+        {
+            if (inputs.Extension.IsInReference)
+            {
+                continue;
+            }
+
+            AddToGroup(
+                ns: inputs.Namespace,
+                isPublic: inputs.Extension.IsPublic,
+                ownerKey: inputs.Extension.OwnerKey,
+                (builder, indent) =>
+                {
+                    EmitInputsExtensions(builder, indent, inputs);
+                });
         }
 
         var orderedGroups = groups
@@ -521,6 +592,58 @@ public sealed class FactsGenerator : IIncrementalGenerator
         EmitWrite(sb, pk.GlobalTypeName, leaves);
         sb.AppendLine("}");
         sb.AppendLine();
+    }
+
+    private static string GetOutputsShapeName(int index, OutputsModel outputs) =>
+        $"__FactsOutputs_{index}_{outputs.ShortName}";
+
+    private static void EmitOutputsShape(StringBuilder sb, string shapeName, OutputsModel outputs)
+    {
+        static string GetMethod(OutputMemberModel member) => $"Add{member.Count}";
+
+        sb.AppendLine($"file sealed class {shapeName} : global::FactsLib.Generated.OutputsShape<{outputs.GlobalTypeName}>");
+        sb.AppendLine("{");
+        sb.AppendLine("    public override void Declare(global::FactsLib.Generated.OutputsBuilder o)");
+        sb.AppendLine("    {");
+        foreach (OutputMemberModel member in outputs.Members)
+        {
+            sb.AppendLine($"        o.{GetMethod(member)}<{member.GlobalTypeName}>();");
+        }
+
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    public override void Write({outputs.GlobalTypeName} v, global::FactsLib.Generated.OutputsWriter t)");
+        sb.AppendLine("    {");
+        if (outputs.IsReferenceType)
+        {
+            sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(v);");
+        }
+
+        foreach (OutputMemberModel member in outputs.Members)
+        {
+            string name = TypeClassification.EscapeIdentifier(member.Name);
+            sb.AppendLine($"        t.{GetMethod(member)}<{member.GlobalTypeName}>(v.{name});");
+        }
+
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
+    private static void EmitInputsExtensions(StringBuilder sb, string indent, InputsModel inputs)
+    {
+        sb.AppendLine($"{indent}extension(global::FactsLib.Inputs<{inputs.GlobalTypeName}> i)");
+        sb.AppendLine($"{indent}{{");
+        foreach (InputMemberModel member in inputs.Members)
+        {
+            string accessibility = inputs.Extension.IsPublic && member.IsPublic ? "public" : "internal";
+            string name = TypeClassification.EscapeIdentifier(member.Name);
+            string type = member.GlobalTypeName;
+            sb.AppendLine($"{indent}    /// <summary>Reads the input in place, until the chunk ends.</summary>");
+            sb.AppendLine($"{indent}    {accessibility} global::FactsLib.Accessor<{type}> {name} => global::FactsLib.Generated.Parts.GetInput<{inputs.GlobalTypeName}, {type}>(i, \"{member.Name}\");");
+        }
+
+        sb.AppendLine($"{indent}}}");
     }
 
     private static void EmitKeyShape(StringBuilder sb, KeyShapeEntry entry)

@@ -27,7 +27,7 @@ public sealed class RuleBuilder<TInputs> where TInputs : notnull
         {
             return With(shape);
         }
-        var message = $"'{typeof(TOutput).FullName}' is neither a declared fact kind nor a type whose members are facts. Declare the fact kinds before the rules that output them.";
+        var message = $"'{typeof(TOutput).FullName}' is neither a declared fact kind nor an internal or public type whose members are facts. Declare the fact kinds before the rules that output them.";
         throw new InvalidOperationException(message);
     }
 
