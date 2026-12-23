@@ -25,5 +25,5 @@
   </ItemGroup>
 
   <Import Project="Engine.targets" />
-  <Import Project="PackAnalyzers.targets" Sdk="Anton.SourceGeneration.Sdk" Version="1.2.0" />
+  <Import Project="PackAnalyzers.targets" Sdk="Anton.SourceGeneration.Sdk" Version="1.2.1" />
 </Project>

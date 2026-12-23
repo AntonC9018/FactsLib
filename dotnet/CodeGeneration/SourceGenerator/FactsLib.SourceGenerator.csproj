@@ -1,4 +1,4 @@
-<Project Sdk="Anton.SourceGeneration.Sdk/1.2.0">
+<Project Sdk="Anton.SourceGeneration.Sdk/1.2.1">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <IsPackable>false</IsPackable>
