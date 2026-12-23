@@ -23,7 +23,12 @@
 extern "C" {
 #endif
 
-#define FACTS_ALL_KINDS UINT32_MAX
+/* Asks facts_query_drift, facts_query_manual_entries or facts_query_collisions about every kind. */
+#ifdef __cplusplus
+#define FACTS_ALL_KINDS (FactsKindId{UINT32_MAX})
+#else
+#define FACTS_ALL_KINDS ((FactsKindId){UINT32_MAX})
+#endif
 
 /* ---- Passing facts or keys in ---- */
 
