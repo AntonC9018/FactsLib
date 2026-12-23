@@ -1,0 +1,248 @@
+namespace FactsLib.Tests;
+
+/// <summary>What the function of a rule does with a job.</summary>
+internal enum JobAction
+{
+    Complete,
+    Fail,
+    ReportNothing,
+
+    /// <summary>Throw out of the function, which stops the pass.</summary>
+    Throw,
+}
+
+/// <summary>What one pass over the rules is given.</summary>
+internal sealed record ModelPass(
+    int Run,
+    int SplitChunkSize,
+    int ClassifyChunkSize,
+    bool WithoutClassify,
+    Func<string, JobAction> ChooseAction);
+
+/// <summary>
+/// Says what running <see cref="ThesisRules" /> should do, in the simplest way that is right. The pages of a scan
+/// are named after the first letter of its path, so scans with the same first letter output the same facts.
+/// </summary>
+internal sealed class RunningModel
+{
+    private readonly List<ModelFact<string, Scan>> _scans = [];
+    private readonly List<ModelFact<PageKey, ScanPage>> _pages = [];
+    private readonly Dictionary<PageKey, Classification> _classifications = [];
+
+    /// <summary>The names of the jobs whose code ran, in order.</summary>
+    internal List<string> Ran { get; } = [];
+
+    /// <summary>The attempts of all runs, in order.</summary>
+    internal List<ModelAttempt> Attempts { get; } = [];
+
+    internal int ClassifyVersion { get; set; } = 1;
+
+    internal IEnumerable<ScanPage> Pages => _pages.Select(static page => page.Value!);
+
+    internal IEnumerable<Classification> Classifications => _classifications.Values;
+
+    internal static string NameOf(Scan scan) => $"split {scan.Path}";
+
+    internal static string NameOf(PageKey page) => $"classify {page.Pdf} {page.Number}";
+
+    internal static ScanPage[] SplitScan(Scan scan)
+    {
+        var pages = new ScanPage[scan.PageCount];
+        for (var i = 0; i < pages.Length; i++)
+        {
+            var key = new PageKey(scan.Path[..1], Number: i + 1);
+            pages[i] = new ScanPage(key, $"{scan.Path}, {scan.PageCount} pages");
+        }
+        return pages;
+    }
+
+    internal static Classification ClassifyPage(ScanPage page) =>
+        new(page.Key, DocType.Other, Name: page.Text, Count: null);
+
+    internal void Record(Scan scan)
+    {
+        var saved = FindOrAdd(_scans, scan.Path);
+        saved.Set(scan);
+    }
+
+    /// <summary>Does nothing if the scan was never recorded.</summary>
+    internal void Retract(string path)
+    {
+        var saved = _scans.Find(scan => scan.Key == path);
+        saved?.Set(null);
+    }
+
+    /// <summary>Returns whether the pass reached its end.</summary>
+    internal bool Execute(ModelPass pass)
+    {
+        var splits = _scans.FindAll(scan => scan.MustRun(version: 1, run: pass.Run));
+        var splitDone = ExecuteRule(
+            pass,
+            splits,
+            rule: "split",
+            version: 1,
+            chunkSize: pass.SplitChunkSize,
+            getName: static scan => NameOf(scan.Value!),
+            save: SaveSplit);
+        if (!splitDone || pass.WithoutClassify)
+        {
+            return splitDone;
+        }
+
+        var classifies = _pages.FindAll(page =>
+            page.MustRun(version: ClassifyVersion, run: pass.Run) && !IsBlocked(page));
+        var classifyDone = ExecuteRule(
+            pass,
+            classifies,
+            rule: "classify",
+            version: ClassifyVersion,
+            chunkSize: pass.ClassifyChunkSize,
+            getName: static page => NameOf(page.Key),
+            save: SaveClassify);
+        return classifyDone;
+    }
+
+    /// <summary>A page waits for the scan it is from, unless that scan was retracted.</summary>
+    private bool IsBlocked(ModelFact<PageKey, ScanPage> page) =>
+        _scans.Exists(scan => scan.Key == page.MadeBy && scan.IsStale(version: 1));
+
+    private bool ExecuteRule<TKey, TFact>(
+        ModelPass pass,
+        List<ModelFact<TKey, TFact>> anchors,
+        string rule,
+        int version,
+        int chunkSize,
+        Func<ModelFact<TKey, TFact>, string> getName,
+        Func<ModelFact<TKey, TFact>, bool> save)
+        where TKey : notnull
+        where TFact : class
+    {
+        foreach (var chunk in anchors.Chunk(chunkSize))
+        {
+            var throws = Array.Exists(chunk, anchor => pass.ChooseAction(getName(anchor)) == JobAction.Throw);
+            var silentEnding = throws
+                ? new ModelAttempt(rule, SavedEnding.Cancelled, Failure: null)
+                : new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.NoResult);
+            var stopped = false;
+            foreach (var anchor in chunk)
+            {
+                var attempt = silentEnding;
+                if (!stopped)
+                {
+                    var name = getName(anchor);
+                    Ran.Add(name);
+                    var action = pass.ChooseAction(name);
+                    stopped = action == JobAction.Throw;
+                    attempt = Report(rule, action, () => save(anchor)) ?? silentEnding;
+                }
+                Attempts.Add(attempt);
+                var isAccepted = attempt.Ending == SavedEnding.Accepted;
+                anchor.SetTried(run: pass.Run, ruleVersion: version, isAccepted: isAccepted);
+            }
+            if (throws)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Returns null if the job reports nothing.</summary>
+    private static ModelAttempt? Report(string rule, JobAction action, Func<bool> save)
+    {
+        return action switch
+        {
+            JobAction.Complete when save() => new ModelAttempt(rule, SavedEnding.Accepted, Failure: null),
+            JobAction.Complete => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.KeyTaken),
+            JobAction.Fail => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.Host),
+            JobAction.ReportNothing or JobAction.Throw => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+    }
+
+    /// <summary>Returns false if another scan already output one of the pages.</summary>
+    private bool SaveSplit(ModelFact<string, Scan> scan)
+    {
+        var pages = SplitScan(scan.Value!);
+        var keys = pages.Select(static page => page.Key)
+            .ToHashSet();
+        if (_pages.Exists(other => keys.Contains(other.Key) && other.MadeBy != scan.Key))
+        {
+            return false;
+        }
+        foreach (var page in pages)
+        {
+            var saved = FindOrAdd(_pages, page.Key);
+            saved.Set(page);
+            saved.MadeBy = scan.Key;
+        }
+        return true;
+    }
+
+    private bool SaveClassify(ModelFact<PageKey, ScanPage> page)
+    {
+        _classifications[page.Key] = ClassifyPage(page.Value!);
+        return true;
+    }
+
+    private static ModelFact<TKey, TFact> FindOrAdd<TKey, TFact>(List<ModelFact<TKey, TFact>> facts, TKey key)
+        where TKey : notnull
+        where TFact : class
+    {
+        var found = facts.Find(fact => EqualityComparer<TKey>.Default.Equals(fact.Key, key));
+        if (found is null)
+        {
+            found = new ModelFact<TKey, TFact>(key);
+            facts.Add(found);
+        }
+        return found;
+    }
+
+    internal sealed record ModelAttempt(string Rule, SavedEnding Ending, SavedFailure? Failure);
+
+    /// <summary>A fact, and the latest attempt of the job that it anchors.</summary>
+    private sealed class ModelFact<TKey, TFact>(TKey key)
+        where TKey : notnull
+        where TFact : class
+    {
+        private int _version;
+        private Tried? _latest;
+
+        internal TKey Key { get; } = key;
+
+        /// <summary>Null while the fact is retracted.</summary>
+        internal TFact? Value { get; private set; }
+
+        /// <summary>The path of the scan whose job output this fact.</summary>
+        internal string? MadeBy { get; set; }
+
+        internal void Set(TFact? value)
+        {
+            if (!Equals(Value, value))
+            {
+                Value = value;
+                _version++;
+            }
+        }
+
+        internal void SetTried(int run, int ruleVersion, bool isAccepted) =>
+            _latest = new Tried(Run: run, RuleVersion: ruleVersion, FactVersion: _version, IsAccepted: isAccepted);
+
+        internal bool IsStale(int version)
+        {
+            var isUpToDate = _latest is { IsAccepted: true }
+                && _latest.RuleVersion == version
+                && _latest.FactVersion == _version;
+            return Value is not null && !isUpToDate;
+        }
+
+        /// <summary>Each run tries a job once.</summary>
+        internal bool MustRun(int version, int run)
+        {
+            var wasTried = _latest is { IsAccepted: false } && _latest.Run == run;
+            return IsStale(version) && !wasTried;
+        }
+
+        private sealed record Tried(int Run, int RuleVersion, int FactVersion, bool IsAccepted);
+    }
+}

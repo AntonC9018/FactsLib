@@ -84,7 +84,7 @@ public sealed class Run : IAsyncDisposable
         {
             if (!codeByRule.TryGetValue(rule, out var code))
             {
-                var message = $"Rule '{rule.Name}' is not listed. To leave it out, add it to {nameof(ExecuteAllOptions.WithoutRules)}.";
+                var message = $"Rule '{rule.Name}' has no function. Add it to `{nameof(ExecuteAllOptions.Rules)}`, or to `{nameof(ExecuteAllOptions.WithoutRules)}` to leave it out.";
                 throw new ArgumentException(message: message, paramName: nameof(options));
             }
             if (code is not null)

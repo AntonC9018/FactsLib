@@ -1,5 +1,3 @@
-using Microsoft.Data.Sqlite;
-
 namespace FactsLib.Tests;
 
 /// <summary>Disposing something stops the calls on it that the host did not await, and names them.</summary>
@@ -563,26 +561,6 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
                 writeLock.Dispose();
             },
             Ct);
-    }
-
-    /// <summary>Holds the lock that every save needs, like another program that writes to the database.</summary>
-    private sealed class WriteLock : IDisposable
-    {
-        private readonly SqliteConnection _connection;
-        private readonly SqliteTransaction _transaction;
-
-        internal WriteLock(string path)
-        {
-            _connection = new SqliteConnection($"Data Source={path};Pooling=False");
-            _connection.Open();
-            _transaction = _connection.BeginTransaction(deferred: false);
-        }
-
-        public void Dispose()
-        {
-            _transaction.Dispose();
-            _connection.Dispose();
-        }
     }
 
     private Task Dispose(Owner owner)
