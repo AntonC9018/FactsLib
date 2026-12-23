@@ -90,7 +90,7 @@ public sealed class FactsEngine : IAsyncDisposable
 
     /// <summary>Opens a partition using an untyped partition key builder.</summary>
     public async Task<Partition> OpenPartition(
-        PartitionKeyBuilder key,
+        PartitionKeyValueBuilder key,
         PartitionOptions options,
         CancellationToken ct)
     {
@@ -101,7 +101,7 @@ public sealed class FactsEngine : IAsyncDisposable
         Calls.ThrowIfClosed();
         if (!ReferenceEquals(objA: key.Schema.OwnerSchema, objB: Schema))
         {
-            throw new ArgumentException(message: "PartitionKeyBuilder does not belong to this engine.", paramName: nameof(key));
+            throw new ArgumentException(message: "PartitionKeyValueBuilder does not belong to this engine.", paramName: nameof(key));
         }
 
         return await OpenPartitionCore(key.Buffer.Clone(), options, ct)

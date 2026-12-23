@@ -56,9 +56,10 @@ public sealed class StoredValueTests
 
         var before = new FactsBuilder();
         var beforeYears = before.PartitionKey<Year>();
-        var beforeKind = before.AddKind("Typed");
-        var beforeId = beforeKind.AddProperty<int>("Id", PropertyFlags.Key);
-        var stored = beforeKind.AddProperty<TStored>("Value");
+        var beforeBuilder = before.AddKind("Typed");
+        var beforeId = beforeBuilder.AddProperty<int>("Id", PropertyFlags.Key);
+        var stored = beforeBuilder.AddProperty<TStored>("Value");
+        FactKind beforeKind = beforeBuilder;
         await using (var engine = await before.Open(connection, Ct))
         {
             await engine.Migrate(Ct);

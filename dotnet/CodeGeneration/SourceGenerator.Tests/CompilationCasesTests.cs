@@ -31,7 +31,7 @@ public sealed class CompilationCasesTests
         {
             return new()
             {
-                { "Required text set to null", "pages.AddProperty<string>(\"Name\"); p1.Set(required, null);", ["CS0121"] },
+                { "Required text set to null", "p1.Set(required, null);", ["CS0121"] },
                 { "Text property given a number", "p1.Set(required, 5);", ["CS1503"] },
                 { "Optional int read as int", "int n = a.GetValue(count);", ["CS0266", "CS8629"] },
                 { "Optional property in a key", "key.Set(scanner, \"x\");", ["CS1503"] },
@@ -49,6 +49,8 @@ public sealed class CompilationCasesTests
                 { "Constructing FileContent", "var f = new FileContent();", ["CS1729"] },
                 { "Required property checked for missing", "year.QueryCurrent(pages, dpi.IsMissing(), ct);", ["CS1061"] },
                 { "File accessor compared", "year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct);", ["CS0619"] },
+                { "Property added after declaring", "kind.AddProperty<int>(\"Late\");", ["CS1061"] },
+                { "Fact made while declaring", "facts.AddKind(\"Late\").NewFact();", ["CS1061"] },
                 { "List passed to Retract", "changes.Retract(new List<FactKey>());", ["CS0311"] },
             };
         }

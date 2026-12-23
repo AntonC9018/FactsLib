@@ -219,7 +219,9 @@ public sealed class RuleDeclarationTests
 
         var pages = builder.ProducingMany<ScanPage>();
         Assert.Throws<ArgumentOutOfRangeException>(() => pages.Create("split", version: 0));
-        var rule = pages.Create("split", version: 1);
+        var builtRule = pages.Create("split", version: 1);
+        Rule<SplitInputs, ScanPage[]> rule = builtRule;
+        Assert.Same(expected: rule, actual: (Rule<SplitInputs, ScanPage[]>) builtRule);
         var notAMember = new Scan("x", PageCount: 1);
         Assert.Throws<ArgumentException>(AnchorNotAMember);
         AnchorPdf();
@@ -227,8 +229,8 @@ public sealed class RuleDeclarationTests
         Assert.ThrowsAny<Exception>(() => pages.Create("split", version: 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => rule.RunWith(ThesisJobs.Split, chunkSize: 0));
 
-        void AnchorNotAMember() => rule.Anchor(i => notAMember);
-        void AnchorPdf() => rule.Anchor(i => i.Pdf);
+        void AnchorNotAMember() => builtRule.Anchor(i => notAMember);
+        void AnchorPdf() => builtRule.Anchor(i => i.Pdf);
     }
 
     [Fact]

@@ -26,7 +26,7 @@ public sealed class LambdaFilterTests
 
         var facts = new FactsBuilder();
         PartitionKey<Year> years = facts.PartitionKey<Year>();
-        FactKind<OptionalFilterFact> kind = facts.AddKind<OptionalFilterFact>("OptionalFilterFact");
+        FactKindBuilder<OptionalFilterFact> kind = facts.AddKind<OptionalFilterFact>("OptionalFilterFact");
         kind.AddProperty<string>("Key", PropertyFlags.Key);
         kind.AddOptionalProperty<DateOnly>("OptDate");
         kind.AddOptionalProperty<DateTimeOffset>("OptTimestamp");
@@ -81,8 +81,9 @@ public sealed class LambdaFilterTests
         using var temp = new TempFolder();
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
-        var kind = facts.Kind<ComputedCollisionFact>();
-        var scanner = kind.AddOptionalProperty<string>("Scanner");
+        var builder = facts.Kind<ComputedCollisionFact>();
+        var scanner = builder.AddOptionalProperty<string>("Scanner");
+        FactKind<ComputedCollisionFact> kind = builder;
 
         var dbPath = temp.PathOf("lambda.db");
         var dbConn = $"Data Source={dbPath}";

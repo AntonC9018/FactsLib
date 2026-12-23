@@ -328,7 +328,7 @@ public static class TypeClassification
             or MetadataNames.FactKindGeneric
             or MetadataNames.PartitionKey
             or MetadataNames.PartitionKeyGeneric
-            or MetadataNames.PartitionKeyBuilder
+            or MetadataNames.PartitionKeyValueBuilder
             or MetadataNames.InputFolder
             or MetadataNames.PropertyId
             or MetadataNames.PropertyId1

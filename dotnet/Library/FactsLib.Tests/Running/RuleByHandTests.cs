@@ -10,21 +10,23 @@ public sealed class RuleByHandTests
     {
         internal Untyped(FactsBuilder facts)
         {
-            Page = facts.AddKind("Page");
-            Pdf = Page.AddProperty<string>("Pdf", PropertyFlags.Key);
-            Number = Page.AddProperty<int>("Number", PropertyFlags.Key);
+            var page = facts.AddKind("Page");
+            Page = page;
+            Pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
+            Number = page.AddProperty<int>("Number", PropertyFlags.Key);
 
-            Classification = facts.AddKind("Classification");
-            OfPdf = Classification.AddProperty<string>("Pdf", PropertyFlags.Key);
-            OfNumber = Classification.AddProperty<int>("Number", PropertyFlags.Key);
-            Type = Classification.AddProperty<DocType>("Type");
-            Name = Classification.AddOptionalProperty<string>("Name");
+            var classification = facts.AddKind("Classification");
+            Classification = classification;
+            OfPdf = classification.AddProperty<string>("Pdf", PropertyFlags.Key);
+            OfNumber = classification.AddProperty<int>("Number", PropertyFlags.Key);
+            Type = classification.AddProperty<DocType>("Type");
+            Name = classification.AddOptionalProperty<string>("Name");
 
-            Classify = facts.Rule()
-                .Producing(Classification)
+            var classify = facts.Rule()
+                .Producing(classification)
                 .Create("classify", version: 1);
-            PageInput = Classify.Anchor("Page", Page)
-                .Input;
+            Classify = classify;
+            PageInput = classify.Anchor("Page", page);
         }
 
         internal FactKind Page { get; }
@@ -154,13 +156,11 @@ public sealed class RuleByHandTests
                 var classify = facts.Rule<ClassifyInputs>()
                     .Producing<Classification>()
                     .Create("classify", version: 1);
-                var page = classify.Anchor(i => i.Page)
-                    .Input;
+                var page = classify.Anchor(i => i.Page);
                 var other = facts.Rule<SplitInputs>()
                     .Producing<ScanInfo>()
                     .Create("other", version: 1);
-                var otherInput = other.Anchor(i => i.Pdf)
-                    .Input;
+                var otherInput = other.Anchor(i => i.Pdf);
                 return new Mixed(classify, page, scanner, other, otherInput);
             });
         var ids = database.Declarations;

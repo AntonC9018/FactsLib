@@ -22,10 +22,12 @@ public sealed class DeclarationTests
     public void GeneratedKindCanBeDeclaredAgain()
     {
         var facts = new FactsBuilder();
-        var first = facts.Kind<Page>();
-        first.AddOptionalProperty<string>("Scanner");
+        var builder = facts.Kind<Page>();
+        builder.AddOptionalProperty<string>("Scanner");
+        FactKind<Page> first = builder;
+        FactKind<Page> second = facts.Kind<Page>();
 
-        Assert.Equal(expected: first, actual: facts.Kind<Page>());
+        Assert.Equal(expected: first, actual: second);
         Assert.Throws<InvalidOperationException>(() => facts.AddKind("Page"));
     }
 

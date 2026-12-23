@@ -69,7 +69,7 @@ public sealed class MigrationTests
         var v2 = new FactsBuilder();
         v2.InputFolder("theses");
         v2.PartitionKey<Year>();
-        FactKind<ChangedPdf> changed = v2.AddKind<ChangedPdf>("Pdf");
+        FactKindBuilder<ChangedPdf> changed = v2.AddKind<ChangedPdf>("Pdf");
         changed.AddProperty<string>("Path", PropertyFlags.Key);
         changed.AddProperty<int>("Size");
 

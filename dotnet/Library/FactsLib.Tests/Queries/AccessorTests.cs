@@ -150,8 +150,9 @@ public sealed class AccessorTests
         using var temp = new TempFolder();
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
-        var kind = facts.Kind<ComputedCollisionFact>();
-        var scanner = kind.AddOptionalProperty<string>("Scanner");
+        var builder = facts.Kind<ComputedCollisionFact>();
+        var scanner = builder.AddOptionalProperty<string>("Scanner");
+        FactKind<ComputedCollisionFact> kind = builder;
 
         var dbPath = temp.PathOf("extra-eq.db");
         var dbConn = $"Data Source={dbPath}";

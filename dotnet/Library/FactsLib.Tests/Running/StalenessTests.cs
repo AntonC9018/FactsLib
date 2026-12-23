@@ -8,7 +8,7 @@ public sealed class StalenessTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static async Task<RuleDatabase<Rule<TitleInputs, ScanInfo>>> CreateDatabase(
-        Action<Anchor<TitleInputs, Classification>> declare)
+        Action<AnchorBuilder<TitleInputs, Classification>> declare)
     {
         return await RuleDatabase<Rule<TitleInputs, ScanInfo>>.Create(
             facts =>
@@ -112,7 +112,7 @@ public sealed class StalenessTests
         Assert.Contains("'Page.Pdf' is given twice", error.Message, StringComparison.Ordinal);
     }
 
-    private static Task<Exception> OpenWrongly(Action<Anchor<TitleInputs, Classification>> declare)
+    private static Task<Exception> OpenWrongly(Action<AnchorBuilder<TitleInputs, Classification>> declare)
     {
         return Assert.ThrowsAnyAsync<Exception>(Open);
 
@@ -163,7 +163,7 @@ public sealed class StalenessTests
         FactKind Other,
         PropertyId<int> Id);
 
-    private static Task<RuleDatabase<Untyped>> CreateUntyped(Action<Anchor, Untyped> declare)
+    private static Task<RuleDatabase<Untyped>> CreateUntyped(Action<AnchorBuilder, Untyped> declare)
     {
         return RuleDatabase<Untyped>.Create(
             facts =>

@@ -118,9 +118,10 @@ public sealed class PropertyValueTests
     [Fact]
     public void KeyPropertyIsRequiredByKeyBuilder()
     {
-        var kind = new FactsBuilder().AddKind("Kind");
-        kind.AddProperty<int>("Id", PropertyFlags.Key);
-        var name = kind.AddProperty<string>("Name");
+        var builder = new FactsBuilder().AddKind("Kind");
+        builder.AddProperty<int>("Id", PropertyFlags.Key);
+        var name = builder.AddProperty<string>("Name");
+        FactKind kind = builder;
         Assert.Throws<ArgumentException>(() => kind.NewKey().Set(name, "x"));
         Assert.Throws<ArgumentException>(() => kind.NewKey().Set(name, "x".AsSpan()));
         Assert.Throws<ArgumentException>(() => kind.NewKey().Set(name, "x"u8));
@@ -209,7 +210,7 @@ public sealed class PropertyValueTests
         private FactsEngine? _engine;
         private Partition? _partition;
 
-        private Store(FactKind<WideFact> kind)
+        private Store(FactKindBuilder<WideFact> kind)
         {
             _id = kind.AddProperty<int>("Id", PropertyFlags.Key);
             SByte = kind.AddOptionalProperty<SByteEnum>("SByte");
@@ -240,8 +241,9 @@ public sealed class PropertyValueTests
         {
             var ct = TestContext.Current.CancellationToken;
             var facts = new FactsBuilder();
-            var partitionKey = facts.AddPartitionKey();
-            var year = partitionKey.AddProperty<int>("Year");
+            var partitionKeyBuilder = facts.AddPartitionKey();
+            var year = partitionKeyBuilder.AddProperty<int>("Year");
+            PartitionKey partitionKey = partitionKeyBuilder;
             var kind = facts.AddKind<WideFact>("Wide");
             var store = new Store(kind);
             var path = store._temp.PathOf("values.db");

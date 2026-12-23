@@ -14,9 +14,10 @@ public sealed class DamagedDataTests
 
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
-        var kind = facts.AddKind("Typed");
-        var id = kind.AddProperty<int>("Id", PropertyFlags.Key);
-        var small = kind.AddProperty<int>("Small");
+        var kindBuilder = facts.AddKind("Typed");
+        var id = kindBuilder.AddProperty<int>("Id", PropertyFlags.Key);
+        var small = kindBuilder.AddProperty<int>("Small");
+        FactKind kind = kindBuilder;
 
         await using (var engine = await facts.Open($"Data Source={dbPath}", Ct))
         {

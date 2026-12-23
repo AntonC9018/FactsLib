@@ -36,9 +36,10 @@ public sealed class FactsGeneratorTests
                 InputFolder theses = facts.InputFolder("theses");
                 PartitionKey<Year> years = facts.PartitionKey<Year>();
                 facts.Kind<Pdf>();
-                FactKind<Page> pages = facts.Kind<Page>();
-                OptionalPropertyId<Page, string> scanner = pages.AddOptionalProperty<string>("Scanner");
-                PropertyId<Page, int> dpi = pages.AddProperty<int>("Dpi");
+                FactKindBuilder<Page> pagesBuilder = facts.Kind<Page>();
+                OptionalPropertyId<Page, string> scanner = pagesBuilder.AddOptionalProperty<string>("Scanner");
+                PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
+                FactKind<Page> pages = pagesBuilder;
 
                 await using FactsEngine engine = await facts.Open("Data Source=facts.db", ct);
                 if (engine.NeedsMigration)
@@ -128,26 +129,28 @@ public sealed class FactsGeneratorTests
             static async Task WithoutClasses(CancellationToken ct)
             {
                 var facts = new FactsBuilder();
-                PartitionKey batches = facts.AddPartitionKey();
-                PropertyId<int> batchYear = batches.AddProperty<int>("Year");
-                PropertyId<string> faculty = batches.AddProperty<string>("Faculty");
+                PartitionKeyBuilder batchesBuilder = facts.AddPartitionKey();
+                PropertyId<int> batchYear = batchesBuilder.AddProperty<int>("Year");
+                PropertyId<string> faculty = batchesBuilder.AddProperty<string>("Faculty");
+                PartitionKey batches = batchesBuilder;
 
-                FactKind page = facts.AddKind("Page");
-                PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
-                PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
-                PropertyId<FileContent> image = page.AddProperty<FileContent>("Image");
-                OptionalPropertyId<FileContent> scan = page.AddOptionalProperty<FileContent>("Scan");
-                PropertyId<DocType> type = page.AddProperty<DocType>("Type");
-                OptionalPropertyId<string> name = page.AddOptionalProperty<string>("Name");
-                OptionalPropertyId<int> count = page.AddOptionalProperty<int>("Count");
-                PropertyId<byte[]> data = page.AddProperty<byte[]>("Data");
-                OptionalPropertyId<byte[]> extra = page.AddOptionalProperty<byte[]>("Extra");
-                PropertyId<Hash<string>> secret = page.AddProperty<Hash<string>>("Secret");
-                PropertyId<Guid> batch = page.AddProperty<Guid>("Batch");
-                PropertyId<DateOnly> due = page.AddProperty<DateOnly>("Due");
+                FactKindBuilder pageBuilder = facts.AddKind("Page");
+                PropertyId<string> pdf = pageBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
+                PropertyId<int> number = pageBuilder.AddProperty<int>("Number", PropertyFlags.Key);
+                PropertyId<FileContent> image = pageBuilder.AddProperty<FileContent>("Image");
+                OptionalPropertyId<FileContent> scan = pageBuilder.AddOptionalProperty<FileContent>("Scan");
+                PropertyId<DocType> type = pageBuilder.AddProperty<DocType>("Type");
+                OptionalPropertyId<string> name = pageBuilder.AddOptionalProperty<string>("Name");
+                OptionalPropertyId<int> count = pageBuilder.AddOptionalProperty<int>("Count");
+                PropertyId<byte[]> data = pageBuilder.AddProperty<byte[]>("Data");
+                OptionalPropertyId<byte[]> extra = pageBuilder.AddOptionalProperty<byte[]>("Extra");
+                PropertyId<Hash<string>> secret = pageBuilder.AddProperty<Hash<string>>("Secret");
+                PropertyId<Guid> batch = pageBuilder.AddProperty<Guid>("Batch");
+                PropertyId<DateOnly> due = pageBuilder.AddProperty<DateOnly>("Due");
+                FactKind page = pageBuilder;
 
                 await using FactsEngine engine = await facts.Open("Data Source=facts.db", ct);
-                PartitionKeyBuilder cs2026 = batches.NewKey()
+                PartitionKeyValueBuilder cs2026 = batches.NewKey()
                     .Set(batchYear, 2026)
                     .Set(faculty, "CS");
                 await using Partition year = await engine.OpenPartition(cs2026, new PartitionOptions(), ct);

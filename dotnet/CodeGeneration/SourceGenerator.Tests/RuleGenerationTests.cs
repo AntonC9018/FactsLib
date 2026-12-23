@@ -30,7 +30,7 @@ public sealed class RuleGenerationTests
             {
                 static void Declare(FactsBuilder facts)
                 {
-                    Rule<SplitInputs, SplitOutputs> split = facts.Rule<SplitInputs>()
+                    RuleBuilder<SplitInputs, SplitOutputs> split = facts.Rule<SplitInputs>()
                         .Producing<SplitOutputs>()
                         .Create("split", version: 1);
                     split.Anchor(i => i.Pdf);
