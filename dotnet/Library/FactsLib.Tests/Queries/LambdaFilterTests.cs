@@ -1,0 +1,152 @@
+namespace FactsLib.Tests;
+
+public sealed record OptionalFilterFact(
+    string Key,
+    DateOnly? OptDate,
+    DateTimeOffset? OptTimestamp,
+    Guid? OptToken,
+    Hash<string>? OptTextHash,
+    Fingerprint<string>? OptTextFp);
+
+internal static class UnrelatedHelper
+{
+    internal static int GetValue(ComputedCollisionFact fact, int offset) => fact.Id + offset;
+}
+
+public sealed class LambdaFilterTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task LambdaFilters_OptionalNonConvertibleStructs_CompareAgainstNonNullableValues()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var temp = new TempFolder();
+        string dbPath = temp.PathOf("opt-filters.db");
+
+        var facts = new FactsBuilder();
+        PartitionKey<Year> years = facts.PartitionKey<Year>();
+        FactKind<OptionalFilterFact> kind = facts.AddKind<OptionalFilterFact>("OptionalFilterFact");
+        kind.AddProperty<string>("Key", PropertyFlags.Key);
+        kind.AddOptionalProperty<DateOnly>("OptDate");
+        kind.AddOptionalProperty<DateTimeOffset>("OptTimestamp");
+        kind.AddOptionalProperty<Guid>("OptToken");
+        kind.AddOptionalProperty<Hash<string>>("OptTextHash");
+        kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
+
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
+        await engine.Migrate(ct);
+        var opts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        await using Partition part = await engine.OpenPartition(years, new Year(2026), opts, ct);
+
+        var targetDate = new DateOnly(2026, 6, 15);
+        var targetTs = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+        var targetGuid = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        Hash<string> targetHash = Hash.Of("hello");
+        Fingerprint<string> targetFp = Fingerprint.Of("world");
+
+        var full = new OptionalFilterFact("full", targetDate, targetTs, targetGuid, targetHash, targetFp);
+        var empty = new OptionalFilterFact("empty", OptDate: null, OptTimestamp: null, OptToken: null, OptTextHash: null, OptTextFp: null);
+
+        using (ChangeSet cs = part.NewChangeSet())
+        {
+            cs.RecordRange([full, empty]);
+            await cs.Save(ct);
+        }
+
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptDate == targetDate, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTimestamp == targetTs, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptToken == targetGuid, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTextHash == targetHash, ct)));
+        Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTextFp == targetFp, ct)));
+        Assert.Equal(["empty"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptDate == null, ct)));
+
+        static async Task<List<string>> QueryKeys(IAsyncEnumerable<Accessor<OptionalFilterFact>> query)
+        {
+            var keys = new List<string>();
+            await foreach (Accessor<OptionalFilterFact> row in query)
+            {
+                keys.Add(row.GetValue().Key);
+            }
+            return keys;
+        }
+    }
+
+    [Fact]
+    public async Task LambdaFilter_CastsExtraPropertiesAndUnrelatedGetValueWorkAccurately()
+    {
+        using var temp = new TempFolder();
+        var facts = new FactsBuilder();
+        var years = facts.PartitionKey<Year>();
+        var kind = facts.Kind<ComputedCollisionFact>();
+        var scanner = kind.AddOptionalProperty<string>("Scanner");
+
+        var dbPath = temp.PathOf("lambda.db");
+        var dbConn = $"Data Source={dbPath}";
+        await using var engine = await facts.Open(dbConn, Ct);
+        await engine.Migrate(Ct);
+        var openOpts = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        await using var part = await engine.OpenPartition(years, new Year(2026), openOpts, Ct);
+
+        using (var cs = part.NewChangeSet())
+        {
+            var f1 = kind.NewFact(new ComputedCollisionFact(1, 10, "one"));
+            f1.Set(scanner, "Canon");
+            var f2 = kind.NewFact(new ComputedCollisionFact(3, null, "three"));
+            f2.Set(scanner, "Epson");
+            var f3 = kind.NewFact(new ComputedCollisionFact(4, 40, "four"));
+            f3.Set(scanner, "Canon");
+            cs.RecordRange([f1, f2, f3]);
+            await cs.Save(Ct);
+        }
+
+        // Float cast must truncate (3.7 -> 3), NOT round (3.7 -> 4).
+        double d = 3.7;
+        var truncated = await CollectIds(part.QueryCurrent<ComputedCollisionFact>(x => x.Id == (int) d, Ct));
+        Assert.Equal(expected: [3], actual: truncated);
+
+        // Unchecked narrowing long -> int must wrap (0x1_0000_0001L -> 1), NOT throw OverflowException.
+        long big = 0x1_0000_0001L;
+        var narrowed = await CollectIds(part.QueryCurrent<ComputedCollisionFact>(x => x.Id == (int) big, Ct));
+        Assert.Equal(expected: [1], actual: narrowed);
+
+        // Explicit cast of null int? to int must throw InvalidOperationException, NOT match missing rows.
+        int? nullInt = null;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in part.QueryCurrent<ComputedCollisionFact>(x => x.OptId == (int) nullInt!, Ct))
+            {
+            }
+        });
+
+        // C# computed property `Scanner` (int => 42) must not collide with extra string property `"Scanner"`.
+        var computedMatches = await CollectIds(part.QueryCurrent<ComputedCollisionFact>(x => x.Scanner == 42, Ct));
+        Assert.Equal(expected: [1, 3, 4], actual: computedMatches);
+
+        // Extra property read through Facts.GetValue must filter properly.
+        var extraQuery = part.QueryCurrent<ComputedCollisionFact>(x => Facts.GetValue(x, scanner) == "Canon", Ct);
+        var extraMatches = await CollectIds(extraQuery);
+        Assert.Equal(expected: [1, 4], actual: extraMatches);
+
+        // Unrelated static method named GetValue must not be rewritten as Facts.GetValue.
+        var unrelatedQuery = part.QueryCurrent<ComputedCollisionFact>(x => UnrelatedHelper.GetValue(x, 10) == 13, Ct);
+        var unrelatedMatches = await CollectIds(unrelatedQuery);
+        Assert.Equal(expected: [3], actual: unrelatedMatches);
+    }
+
+    private static async Task<List<int>> CollectIds(IAsyncEnumerable<Accessor<ComputedCollisionFact>> query)
+    {
+        var ids = new List<int>();
+        await foreach (var row in query)
+        {
+            ids.Add(row.Id);
+        }
+        return ids;
+    }
+}

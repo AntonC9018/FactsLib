@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 case "$*" in
-  "") solution=build/Quick.slnf ;;
-  --full) solution=FactsLib.slnx ;;
+  "") solution=dotnet/Quick.slnf ;;
+  --full) solution=dotnet/FactsLib.slnx ;;
   *) echo "Usage: build/check.sh [--full]" >&2; exit 2 ;;
 esac
 
@@ -41,5 +41,5 @@ done
 c++ -x c++ -std=c++17 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only $header
 clang -x c -std=c11 -ffreestanding -Wdocumentation -Werror -fsyntax-only $header
 
-# To update the licenses: build/notices/notices.py > src/FactsLib/THIRD-PARTY-NOTICES.txt
-build/notices/notices.py | diff src/FactsLib/THIRD-PARTY-NOTICES.txt -
+# To update the licenses: build/notices/notices.py > dotnet/Library/FactsLib/THIRD-PARTY-NOTICES.txt
+build/notices/notices.py | diff dotnet/Library/FactsLib/THIRD-PARTY-NOTICES.txt -

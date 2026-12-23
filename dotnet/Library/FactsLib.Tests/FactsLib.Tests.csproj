@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="SQLite" Version="3.55.0" />
+    <None Include="$(RepositoryRoot)crates/facts-ffi/include/facts.h" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="$(DotNetFolder)CodeGeneration/SourceGenerator/FactsLib.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="$(DotNetFolder)CodeGeneration/Analyzers/FactsLib.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

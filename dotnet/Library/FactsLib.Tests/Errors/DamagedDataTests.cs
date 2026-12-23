@@ -1,0 +1,58 @@
+using Microsoft.Data.Sqlite;
+
+namespace FactsLib.Tests;
+
+public sealed class DamagedDataTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task DamagedStoredRow_ThrowsDamagedDataException()
+    {
+        using var temp = new TempFolder();
+        var dbPath = temp.PathOf("damaged-codecs.db");
+
+        var facts = new FactsBuilder();
+        var years = facts.PartitionKey<Year>();
+        var kind = facts.AddKind("Typed");
+        var id = kind.AddProperty<int>("Id", PropertyFlags.Key);
+        var small = kind.AddProperty<int>("Small");
+
+        await using (var engine = await facts.Open($"Data Source={dbPath}", Ct))
+        {
+            await engine.Migrate(Ct);
+            var openOpts = new PartitionOptions
+            {
+                Mode = PartitionMode.OpenOrCreate,
+            };
+            await using var part = await engine.OpenPartition(years, new Year(2026), openOpts, Ct);
+            using var cs = part.NewChangeSet();
+            var f = kind.NewFact();
+            f.Set(id, 1);
+            f.Set(small, 5);
+            cs.Record(f);
+            await cs.Save(Ct);
+        }
+
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync(Ct);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE facts_k0_versions SET p1 = 999999999999";
+            await cmd.ExecuteNonQueryAsync(Ct);
+        }
+
+        await using var reopened = await facts.Open($"Data Source={dbPath}", Ct);
+        var reopenOpts = new PartitionOptions
+        {
+            Mode = PartitionMode.Open,
+        };
+        await using var part2 = await reopened.OpenPartition(years, new Year(2026), reopenOpts, Ct);
+        await Assert.ThrowsAsync<DamagedDataException>(async () =>
+        {
+            await foreach (var _ in part2.QueryAllCurrent(kind, Ct))
+            {
+            }
+        });
+    }
+}
