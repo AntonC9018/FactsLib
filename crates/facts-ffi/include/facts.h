@@ -684,7 +684,7 @@ typedef struct {
    */
   uint32_t to_run;
   /**
-   * Read something that changed, but not what they depend on. Always 0 for now.
+   * Read something that has a new version from this run, but nothing that they depend on changed.
    */
   uint32_t unchanged;
   /**
@@ -692,7 +692,7 @@ typedef struct {
    */
   uint32_t blocked;
   /**
-   * Were tried in this run already.
+   * Were tried in this run already, and nothing that they depend on changed since.
    */
   uint32_t failed_before;
   uint32_t up_to_date;
@@ -711,7 +711,8 @@ typedef struct {
 typedef struct {
   uint32_t accepted;
   /**
-   * Read something that changed meanwhile. Always 0 for now.
+   * Depend on something that changed while they ran. Their results were not saved, and a new frontier
+   * has them again.
    */
   uint32_t rejected;
   uint32_t failed;
@@ -1992,8 +1993,9 @@ FactsErrorCode facts_fail(FactsChunk chunk,
                           FactsError *error);
 
 /**
- * @brief Saves everything that was recorded about the jobs of a chunk, and closes its handle. If this
- * fails, nothing was saved and the chunk stays open, so that the host can try again.
+ * @brief Saves what was recorded about the jobs of a chunk, except the results of rejected jobs, and
+ * closes its handle. If this fails, nothing was saved and the chunk stays open, so that the host can
+ * try again.
  * @param chunk Open chunk handle.
  * @param cancelled Whether jobs without a result or failure count as cancelled. If false, they fail.
  * @param[out] counts Receives how many jobs ended in each way.

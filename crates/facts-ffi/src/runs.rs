@@ -30,11 +30,11 @@ pub struct FactsOptions {
 pub struct FactsJobCounts {
     /// Can be claimed.
     pub to_run: u32,
-    /// Read something that changed, but not what they depend on. Always 0 for now.
+    /// Read something that has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
     /// Wait for a job that must run first.
     pub blocked: u32,
-    /// Were tried in this run already.
+    /// Were tried in this run already, and nothing that they depend on changed since.
     pub failed_before: u32,
     pub up_to_date: u32,
 }
@@ -56,7 +56,8 @@ impl From<JobCounts> for FactsJobCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsChunkCounts {
     pub accepted: u32,
-    /// Read something that changed meanwhile. Always 0 for now.
+    /// Depend on something that changed while they ran. Their results were not saved, and a new frontier
+    /// has them again.
     pub rejected: u32,
     pub failed: u32,
     pub cancelled: u32,
@@ -486,8 +487,9 @@ pub extern "C" fn facts_fail(
     })
 }
 
-/// @brief Saves everything that was recorded about the jobs of a chunk, and closes its handle. If this
-/// fails, nothing was saved and the chunk stays open, so that the host can try again.
+/// @brief Saves what was recorded about the jobs of a chunk, except the results of rejected jobs, and
+/// closes its handle. If this fails, nothing was saved and the chunk stays open, so that the host can
+/// try again.
 /// @param chunk Open chunk handle.
 /// @param cancelled Whether jobs without a result or failure count as cancelled. If false, they fail.
 /// @param[out] counts Receives how many jobs ended in each way.

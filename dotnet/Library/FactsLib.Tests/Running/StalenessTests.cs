@@ -166,18 +166,23 @@ public sealed class StalenessTests
                     .Producing<ScanInfo>()
                     .Create("info", version: 1);
                 rule.Anchor(i => i.Scan)
-                    .InvalidatedWhenAnyOfTheseChange(s => new { s.PageCount, Scanner = Facts.GetValue(s, scanner) });
+                    .InvalidatedWhenAnyOfTheseChange(
+                        s => new { s.PageCount, s.Size!.Value.Width, Scanner = Facts.GetValue(s, scanner) });
                 scan.AddProperty<string>("Path", PropertyFlags.Key);
                 scan.AddProperty<int>("PageCount");
+                scan.AddOptionalProperty<int>("Size.Width");
+                scan.AddOptionalProperty<int>("Size.Height");
                 scanner = scan.AddOptionalProperty<string>("Scanner");
                 return rule;
             });
         var input = Assert.Single(database.Declarations.Schema.Inputs);
         var names = input.InvalidatingProperties!.Select(static property => property.Name);
-        Assert.Equal(expected: ["PageCount", "Scanner"], actual: names);
+        Assert.Equal(expected: ["PageCount", "Size.Width", "Scanner"], actual: names);
     }
 }
 
-public sealed record ByHandScan(string Path, int PageCount);
+public readonly record struct PaperSize(int Width, int Height);
+
+public sealed record ByHandScan(string Path, int PageCount, PaperSize? Size);
 
 public sealed record ByHandInputs(ByHandScan Scan);

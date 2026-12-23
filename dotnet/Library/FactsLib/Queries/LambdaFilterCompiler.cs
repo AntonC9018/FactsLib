@@ -206,13 +206,24 @@ internal static class LambdaFilterCompiler
         TryResolveProperty(expr, param, kind, comparingToNull: false, out property, isFileHash: out _);
 
     /// <summary>Returns a path such as "Key.Pdf", or null if the expression is not a member of the parameter.</summary>
-    internal static string? GetMemberPath(Expression expr, ParameterExpression param)
+    /// <param name="expr">The expression that names the member.</param>
+    /// <param name="param">The fact.</param>
+    /// <param name="skipNullableValue">
+    /// Whether to leave out <see cref="Nullable{T}.Value" />, which no property has in its name. It throws if there
+    /// is no value, so a condition must keep it.
+    /// </param>
+    internal static string? GetMemberPath(Expression expr, ParameterExpression param, bool skipNullableValue)
     {
         var parts = new Stack<string>();
         var current = UnwrapConvert(expr, comparingToNull: false);
         while (current is MemberExpression member)
         {
-            parts.Push(member.Member.Name);
+            var declaringType = member.Member.DeclaringType!;
+            var isNullableValue = Nullable.GetUnderlyingType(declaringType) is not null;
+            if (!isNullableValue || !skipNullableValue)
+            {
+                parts.Push(member.Member.Name);
+            }
             current = UnwrapConvert(member.Expression, comparingToNull: false);
         }
         if (current != param || parts.Count == 0)
@@ -249,10 +260,22 @@ internal static class LambdaFilterCompiler
             }
         }
 
-        if (GetMemberPath(unwrapped, param) is not { } fullName)
+        if (GetMemberPath(unwrapped, param, skipNullableValue: false) is { } path
+            && TryFindByPath(kind, path, out property, out isFileHash))
         {
-            return false;
+            return true;
         }
+        return false;
+    }
+
+    /// <summary>Finds the property of a member. The hash of a file is found as the file.</summary>
+    internal static bool TryFindByPath(
+        KindSchema kind,
+        string fullName,
+        out PropertySchema property,
+        out bool isFileHash)
+    {
+        isFileHash = false;
         if (kind.TryGetProperty(fullName, out property) && property.IsClrMapped)
         {
             return true;

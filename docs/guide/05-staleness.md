@@ -28,7 +28,8 @@ An input can also depend only on whether the fact exists:
 Notify.Anchor(i => i.Pdf).InvalidatedOnlyByExistence();
 ```
 
-A file counts by its content, so moving it or changing its time makes no job run again.
+A file counts by its content, so moving it or changing its time makes no job run again. But if its
+path is the key, a moved file is [another fact](09-files.md) with jobs of its own.
 
 ## What is saved
 

@@ -45,8 +45,13 @@ internal static class PropertySelection
             found.Add(property);
             return;
         }
-        if (LambdaFilterCompiler.GetMemberPath(part, fact) is not { } path)
+        if (LambdaFilterCompiler.GetMemberPath(part, fact, skipNullableValue: true) is not { } path)
         {
+            return;
+        }
+        if (LambdaFilterCompiler.TryFindByPath(kind, path, out property, isFileHash: out _))
+        {
+            found.Add(property);
             return;
         }
         var prefix = $"{path}.";
