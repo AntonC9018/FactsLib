@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use facts_core::{
-    DatabaseError, Keep, Kind, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema,
-    properties_with_ids,
+    Cardinality, DatabaseError, InputRole, Keep, Kind, KindId, Property, PropertyId, PropertyRole,
+    PropertyType, RuleId, Schema, properties_with_ids,
 };
 use rusqlite::{Connection, params};
 
@@ -19,7 +19,7 @@ const DECLARATION_VERSION: i64 = 1;
 pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
 /// The tables whose columns do not depend on the declarations.
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 5] = [
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 11] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
@@ -58,18 +58,94 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 5] = [
             ("role", "INTEGER", 0),
         ],
     ),
+    (
+        "facts_rules",
+        &[
+            ("position", "INTEGER", 1),
+            ("name", "TEXT", 0),
+            ("implementation_version", "INTEGER", 0),
+            ("declaration_version", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_rule_outputs",
+        &[
+            ("rule_position", "INTEGER", 1),
+            ("position", "INTEGER", 2),
+            ("kind_position", "INTEGER", 0),
+            ("cardinality", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_rule_inputs",
+        &[
+            ("rule_position", "INTEGER", 1),
+            ("position", "INTEGER", 2),
+            ("name", "TEXT", 0),
+            ("kind_position", "INTEGER", 0),
+            ("role", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_runs",
+        &[
+            ("run_id", "INTEGER", 1),
+            ("partition_id", "INTEGER", 0),
+            ("started_at", "INTEGER", 0),
+            ("ended_at", "INTEGER", 0),
+            ("ending", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_attempts",
+        &[
+            ("attempt_id", "INTEGER", 1),
+            ("run_id", "INTEGER", 0),
+            ("rule_position", "INTEGER", 0),
+            ("anchor_id", "INTEGER", 0),
+            ("implementation_version", "INTEGER", 0),
+            ("started_at", "INTEGER", 0),
+            ("ended_at", "INTEGER", 0),
+            ("ending", "INTEGER", 0),
+            ("error_kind", "INTEGER", 0),
+            ("error_message", "TEXT", 0),
+            ("error_details", "TEXT", 0),
+        ],
+    ),
+    (
+        "facts_observations",
+        &[
+            ("attempt_id", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("version_id", "INTEGER", 3),
+        ],
+    ),
+];
+
+/// The indexes of these tables, by table, index and columns. None of them is unique.
+const META_INDEX_SPECS: [(&str, &str, &[&str]); 3] = [
+    ("facts_runs", "facts_idx_runs_partition", &["partition_id"]),
+    ("facts_attempts", "facts_idx_attempts_run", &["run_id"]),
+    (
+        "facts_attempts",
+        "facts_idx_attempts_job",
+        &["rule_position", "anchor_id"],
+    ),
 ];
 
 const PARTITIONS_TABLE: &str = "facts_partitions";
 const PARTITIONS_KEY_INDEX: &str = "facts_idx_partitions_key";
 
-const VERSION_META_COLUMNS: [ColumnSpec<&'static str>; 7] = [
+const VERSION_META_COLUMNS: [ColumnSpec<&'static str>; 10] = [
     ("version_id", "INTEGER", 1),
     ("fact_id", "INTEGER", 0),
     ("partition_id", "INTEGER", 0),
     ("retracted", "INTEGER", 0),
     ("note", "TEXT", 0),
     ("recorded_at", "INTEGER", 0),
+    ("attempt_id", "INTEGER", 0),
+    ("made_by_rule", "INTEGER", 0),
+    ("made_by_anchor_id", "INTEGER", 0),
     ("integrity", "BLOB", 0),
 ];
 
@@ -212,6 +288,7 @@ pub(crate) fn create_tables(conn: &Connection, schema: &Schema) -> Result<(), Da
     create_meta_tables(conn)?;
     insert_declaration_rows(conn, schema)?;
     create_partitions_table(conn, schema)?;
+    create_run_tables(conn)?;
     for (id, kind) in schema.kinds_with_ids() {
         create_kind_tables(conn, id, kind)?;
     }
@@ -250,6 +327,29 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              role INTEGER NOT NULL,
              PRIMARY KEY (kind_position, position),
              UNIQUE (kind_position, name)
+         );
+         CREATE TABLE facts_rules (
+             position INTEGER PRIMARY KEY,
+             name TEXT NOT NULL UNIQUE,
+             implementation_version INTEGER NOT NULL,
+             declaration_version INTEGER NOT NULL
+         );
+         CREATE TABLE facts_rule_outputs (
+             rule_position INTEGER NOT NULL,
+             position INTEGER NOT NULL,
+             kind_position INTEGER NOT NULL,
+             cardinality INTEGER NOT NULL,
+             PRIMARY KEY (rule_position, position),
+             UNIQUE (rule_position, kind_position)
+         );
+         CREATE TABLE facts_rule_inputs (
+             rule_position INTEGER NOT NULL,
+             position INTEGER NOT NULL,
+             name TEXT NOT NULL,
+             kind_position INTEGER NOT NULL,
+             role INTEGER NOT NULL,
+             PRIMARY KEY (rule_position, position),
+             UNIQUE (rule_position, name)
          );",
     )
     .map_err(map_sqlite_error)?;
@@ -264,6 +364,44 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
             "INSERT INTO facts_meta (key, int_value) VALUES (?1, ?2)",
             params![key, value],
         )?;
+    }
+    Ok(())
+}
+
+/// Creates the tables of runs and their attempts, which refer to the partitions.
+fn create_run_tables(conn: &Connection) -> Result<(), DatabaseError> {
+    conn.execute_batch(
+        "CREATE TABLE facts_runs (
+             run_id INTEGER PRIMARY KEY,
+             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id),
+             started_at INTEGER NOT NULL,
+             ended_at INTEGER,
+             ending INTEGER
+         );
+         CREATE TABLE facts_attempts (
+             attempt_id INTEGER PRIMARY KEY,
+             run_id INTEGER NOT NULL REFERENCES facts_runs(run_id),
+             rule_position INTEGER NOT NULL,
+             anchor_id INTEGER NOT NULL,
+             implementation_version INTEGER NOT NULL,
+             started_at INTEGER NOT NULL,
+             ended_at INTEGER,
+             ending INTEGER,
+             error_kind INTEGER,
+             error_message TEXT,
+             error_details TEXT
+         );
+         CREATE TABLE facts_observations (
+             attempt_id INTEGER NOT NULL REFERENCES facts_attempts(attempt_id),
+             input_position INTEGER NOT NULL,
+             version_id INTEGER NOT NULL,
+             PRIMARY KEY (attempt_id, input_position, version_id)
+         ) WITHOUT ROWID;",
+    )
+    .map_err(map_sqlite_error)?;
+    for (table, index, columns) in META_INDEX_SPECS {
+        let sql = format!("CREATE INDEX {index} ON {table}({})", columns.join(", "));
+        execute(conn, &sql, [])?;
     }
     Ok(())
 }
@@ -307,6 +445,50 @@ fn insert_declaration_rows(conn: &Connection, schema: &Schema) -> Result<(), Dat
                  (kind_position, position, name, prop_type, keep, role)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![kind_id.0, id.0, property.name, property_type, keep, role],
+            )?;
+        }
+    }
+    insert_rules(conn, schema)
+}
+
+fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError> {
+    for (rule_id, rule) in schema.rules_with_ids() {
+        execute(
+            conn,
+            "INSERT INTO facts_rules (position, name, implementation_version, declaration_version)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                rule_id.0,
+                rule.name,
+                rule.implementation_version,
+                DECLARATION_VERSION
+            ],
+        )?;
+        for (position, output) in (0_i64..).zip(&rule.outputs) {
+            execute(
+                conn,
+                "INSERT INTO facts_rule_outputs (rule_position, position, kind_position, cardinality)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    rule_id.0,
+                    position,
+                    output.kind.0,
+                    encode_cardinality(output.cardinality)
+                ],
+            )?;
+        }
+        for (position, input) in (0_i64..).zip(&rule.inputs) {
+            execute(
+                conn,
+                "INSERT INTO facts_rule_inputs (rule_position, position, name, kind_position, role)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    rule_id.0,
+                    position,
+                    input.name,
+                    input.kind.0,
+                    encode_input_role(input.role)
+                ],
             )?;
         }
     }
@@ -387,6 +569,9 @@ fn create_kind_tables(
              retracted INTEGER NOT NULL,
              note TEXT NOT NULL,
              recorded_at INTEGER NOT NULL,
+             attempt_id INTEGER REFERENCES facts_attempts(attempt_id),
+             made_by_rule INTEGER,
+             made_by_anchor_id INTEGER,
              integrity BLOB NOT NULL{property_definitions}
          );
          CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
@@ -441,8 +626,11 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     load_partition_properties(conn, &mut schema)?;
     load_kinds(conn, &mut schema)?;
     load_properties(conn, &mut schema)?;
+    load_rules(conn, &mut schema)?;
+    load_rule_outputs(conn, &mut schema)?;
+    load_rule_inputs(conn, &mut schema)?;
     schema
-        .validate_keys_present()
+        .validate()
         .map_err(|err| damaged(format!("invalid saved schema: {err}")))?;
     verify_structure(conn, &facts_objects, &schema)?;
 
@@ -490,6 +678,12 @@ fn verify_structure(
         .iter()
         .map(|(table, _)| ("table", (*table).to_owned()))
         .collect();
+
+    for (table, index, columns) in META_INDEX_SPECS {
+        require_object(facts_objects, "index", index)?;
+        expected_objects.insert(("index", index.to_owned()));
+        verify_index(conn, table, index, false, columns)?;
+    }
 
     let partition_columns = partition_columns(schema)?;
     require_object(facts_objects, "table", PARTITIONS_TABLE)?;
@@ -809,6 +1003,90 @@ fn load_properties(conn: &Connection, schema: &mut Schema) -> Result<(), Databas
     Ok(())
 }
 
+fn load_rules(conn: &Connection, schema: &mut Schema) -> Result<(), DatabaseError> {
+    query(
+        conn,
+        "SELECT position, name, implementation_version, declaration_version
+         FROM facts_rules
+         ORDER BY position ASC",
+        [],
+        |mut columns| {
+            read_position(&mut columns, "rule", schema.rules().len())?;
+            let name = columns.text("facts_rules.name")?;
+            let version = columns.integer("facts_rules.implementation_version")?;
+            let version = u32::try_from(version).map_err(|err| {
+                damaged(format!(
+                    "rule '{name}' has invalid implementation_version {version}: {err}"
+                ))
+            })?;
+            let declaration_version = columns.integer("facts_rules.declaration_version")?;
+            if declaration_version < 1 {
+                return Err(damaged(format!(
+                    "rule '{name}' has invalid declaration_version {declaration_version}"
+                )));
+            }
+            schema
+                .add_rule(name, version)
+                .map_err(|err| damaged(format!("invalid saved rule: {err}")))
+        },
+    )?;
+    Ok(())
+}
+
+fn load_rule_outputs(conn: &Connection, schema: &mut Schema) -> Result<(), DatabaseError> {
+    query(
+        conn,
+        "SELECT rule_position, position, kind_position, cardinality
+         FROM facts_rule_outputs
+         ORDER BY rule_position ASC, position ASC",
+        [],
+        |mut columns| {
+            let rule = RuleId(read_id(&mut columns, "facts_rule_outputs.rule_position")?);
+            let expected = schema.rule(rule).map_or(0, |rule| rule.outputs.len());
+            read_position(&mut columns, "output", expected)?;
+            let kind = KindId(read_id(&mut columns, "facts_rule_outputs.kind_position")?);
+            let cardinality =
+                decode_cardinality(columns.integer("facts_rule_outputs.cardinality")?)?;
+            schema
+                .add_output(rule, kind, cardinality)
+                .map_err(|err| damaged(format!("invalid saved output: {err}")))
+        },
+    )?;
+    Ok(())
+}
+
+fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), DatabaseError> {
+    query(
+        conn,
+        "SELECT rule_position, position, name, kind_position, role
+         FROM facts_rule_inputs
+         ORDER BY rule_position ASC, position ASC",
+        [],
+        |mut columns| {
+            let rule = RuleId(read_id(&mut columns, "facts_rule_inputs.rule_position")?);
+            let expected = schema.rule(rule).map_or(0, |rule| rule.inputs.len());
+            read_position(&mut columns, "input", expected)?;
+            let name = columns.text("facts_rule_inputs.name")?;
+            let kind = KindId(read_id(&mut columns, "facts_rule_inputs.kind_position")?);
+            let added = match decode_input_role(columns.integer("facts_rule_inputs.role")?)? {
+                InputRole::Anchor => schema.add_anchor(rule, name, kind),
+            };
+            added.map_err(|err| damaged(format!("invalid saved input: {err}")))
+        },
+    )?;
+    Ok(())
+}
+
+/// Reads the position of another declaration.
+pub(crate) fn read_id(columns: &mut Columns<'_>, name: &str) -> Result<u32, DatabaseError> {
+    let position = columns.integer(name)?;
+    u32::try_from(position).map_err(|err| {
+        damaged(format!(
+            "column '{name}' has invalid value {position}: {err}"
+        ))
+    })
+}
+
 /// Reads a position and checks that it follows the `expected` declarations before it.
 fn read_position(
     columns: &mut Columns<'_>,
@@ -896,6 +1174,36 @@ fn decode_property_role(code: i64) -> Result<PropertyRole, DatabaseError> {
         1 => Ok(PropertyRole::Required),
         2 => Ok(PropertyRole::Optional),
         _ => Err(damaged(format!("unknown property role code: {code}"))),
+    }
+}
+
+fn encode_cardinality(cardinality: Cardinality) -> i64 {
+    match cardinality {
+        Cardinality::One => 0,
+        Cardinality::Optional => 1,
+        Cardinality::Many => 2,
+    }
+}
+
+fn decode_cardinality(code: i64) -> Result<Cardinality, DatabaseError> {
+    match code {
+        0 => Ok(Cardinality::One),
+        1 => Ok(Cardinality::Optional),
+        2 => Ok(Cardinality::Many),
+        _ => Err(damaged(format!("unknown cardinality code: {code}"))),
+    }
+}
+
+fn encode_input_role(role: InputRole) -> i64 {
+    match role {
+        InputRole::Anchor => 0,
+    }
+}
+
+fn decode_input_role(code: i64) -> Result<InputRole, DatabaseError> {
+    match code {
+        0 => Ok(InputRole::Anchor),
+        _ => Err(damaged(format!("unknown input role code: {code}"))),
     }
 }
 

@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::batch::ValueError;
 use crate::database::DatabaseError;
+use crate::runs::RunId;
 use crate::schema::DeclarationError;
 
 /// An error returned by [`Engine`](crate::Engine) operations.
@@ -17,6 +18,8 @@ pub enum EngineError {
     MigrationRefused(String),
     PartitionNotFound,
     PartitionExists,
+    /// The partition has this run, which has not ended.
+    RunAlreadyOpen(RunId),
     Cancelled,
     Database(DatabaseError),
     /// The operation failed with `cause`, and then undoing its transaction failed too.
@@ -43,6 +46,9 @@ impl fmt::Display for EngineError {
             Self::MigrationRefused(difference) => write!(f, "migration refused: {difference}"),
             Self::PartitionNotFound => f.write_str("partition not found"),
             Self::PartitionExists => f.write_str("partition already exists"),
+            Self::RunAlreadyOpen(run) => {
+                write!(f, "run {} is still open in this partition", run.0)
+            }
             Self::Cancelled => f.write_str("operation was cancelled"),
             Self::Database(err) => fmt::Display::fmt(err, f),
             Self::RollBackFailed { cause, roll_back } => {
@@ -64,6 +70,7 @@ impl Error for EngineError {
             | Self::MigrationRefused(_)
             | Self::PartitionNotFound
             | Self::PartitionExists
+            | Self::RunAlreadyOpen(_)
             | Self::Cancelled
             | Self::Internal(_) => None,
         }

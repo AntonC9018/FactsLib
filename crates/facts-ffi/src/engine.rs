@@ -131,7 +131,7 @@ pub extern "C" fn facts_open(
         // SAFETY: C callers pass initialized options whose texts are valid for the call.
         let options = unsafe { options.read() }?;
         // The engine checks this again, but only after the database file is created.
-        schema.inner.validate_keys_present()?;
+        schema.inner.validate()?;
 
         match facts_sqlite_init::use_bundled() {
             Ok(()) | Err(facts_sqlite_init::UseBundledError::HostChosen) => {}

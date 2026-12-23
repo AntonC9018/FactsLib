@@ -1,11 +1,13 @@
 //! Compares the declared schema with a saved one.
 
+use crate::rules::Rule;
 use crate::schema::{Property, Schema};
 
 /// Checks that data of one schema fits the other. The error says what differs.
 ///
-/// Kinds and properties are identified by their position, so their order matters. The order of
-/// input folders does not, because values refer to them by name.
+/// Kinds, properties, rules and inputs are identified by their position, so their order matters. The
+/// order of input folders does not, because values refer to them by name. The implementation versions
+/// of the rules may differ, because each attempt has its own.
 pub(crate) fn check_same_declarations(declared: &Schema, saved: &Schema) -> Result<(), String> {
     check_folders(declared, saved)?;
     check_properties(
@@ -20,6 +22,22 @@ pub(crate) fn check_same_declarations(declared: &Schema, saved: &Schema) -> Resu
     for (kind, saved_kind) in declared.kinds().iter().zip(saved.kinds()) {
         check_properties("property", &kind.properties, &saved_kind.properties)
             .map_err(|difference| format!("in kind '{}', {difference}", kind.name))?;
+    }
+    check_rules(declared.rules(), saved.rules())
+}
+
+/// The kinds must be the same, so that their ids mean the same.
+fn check_rules(declared: &[Rule], saved: &[Rule]) -> Result<(), String> {
+    let declared_names: Vec<&str> = declared.iter().map(|rule| rule.name.as_str()).collect();
+    let saved_names: Vec<&str> = saved.iter().map(|rule| rule.name.as_str()).collect();
+    check_names("rule", &declared_names, &saved_names)?;
+    for (rule, saved_rule) in declared.iter().zip(saved) {
+        if rule.outputs != saved_rule.outputs {
+            return Err(format!("rule '{}' was saved with other outputs", rule.name));
+        }
+        if rule.inputs != saved_rule.inputs {
+            return Err(format!("rule '{}' was saved with other inputs", rule.name));
+        }
     }
     Ok(())
 }

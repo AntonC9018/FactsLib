@@ -5,6 +5,10 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
+use crate::rules::RuleId;
+use crate::runs::{
+    AnchorId, AttemptEnding, AttemptId, JobId, RunEnding, RunId, StoredJob, StoredRun,
+};
 use crate::schema::{FactId, KindId, PartitionId, PropertyId, Schema, VersionId};
 use crate::value::{Fingerprint, Hash, Timestamp};
 
@@ -32,6 +36,8 @@ pub struct StoredFact {
     pub fact: FactId,
     pub key: Vec<Fingerprint>,
     pub content: StoredContent,
+    /// The job that output the current version, or `None` if the host recorded it.
+    pub made_by: Option<JobId>,
 }
 
 /// The content of a new version to insert.
@@ -39,6 +45,13 @@ pub struct StoredFact {
 pub enum VersionContent<'a> {
     Values(BatchRow<'a>),
     Retraction,
+}
+
+/// The job that output a version, and the attempt that it did so in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MadeBy {
+    pub job: JobId,
+    pub attempt: AttemptId,
 }
 
 /// A single version record to write to storage.
@@ -49,6 +62,27 @@ pub struct NewVersion<'a> {
     pub content: VersionContent<'a>,
     pub note: &'a str,
     pub recorded_at: Timestamp,
+    /// `None` if the host recorded it.
+    pub made_by: Option<MadeBy>,
+}
+
+/// An attempt to save before its job runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewAttempt {
+    pub attempt: AttemptId,
+    pub anchor: AnchorId,
+    /// The version of the anchor fact that the job reads, or `None` if the rule has no anchor.
+    pub anchor_version: Option<VersionId>,
+}
+
+/// The attempts of one chunk.
+#[derive(Debug, Clone, Copy)]
+pub struct NewAttempts<'a> {
+    pub run: RunId,
+    pub rule: RuleId,
+    pub implementation_version: u32,
+    pub started_at: Timestamp,
+    pub attempts: &'a [NewAttempt],
 }
 
 /// A filter over properties of a fact kind when reading a page.
@@ -148,4 +182,44 @@ pub trait Database {
         max_rows: u32,
         cancelled: &AtomicBool,
     ) -> Result<Page, DatabaseError>;
+    /// Returns the current facts with these ids, in the same order. Each must have one.
+    fn facts_by_id(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<FactBatch, DatabaseError>;
+
+    fn insert_run(
+        &mut self,
+        run: RunId,
+        partition: PartitionId,
+        started_at: Timestamp,
+    ) -> Result<(), DatabaseError>;
+    fn end_run(
+        &mut self,
+        run: RunId,
+        ending: RunEnding,
+        ended_at: Timestamp,
+    ) -> Result<(), DatabaseError>;
+    fn find_run(&mut self, run: RunId) -> Result<Option<StoredRun>, DatabaseError>;
+    /// Returns the run of `partition` that has not ended, if there is one.
+    fn find_open_run(&mut self, partition: PartitionId) -> Result<Option<RunId>, DatabaseError>;
+
+    /// Returns the jobs of `rule` in the order of their anchors, or only those of `anchors` that
+    /// exist.
+    fn jobs(
+        &mut self,
+        partition: PartitionId,
+        rule: RuleId,
+        anchors: Option<&[AnchorId]>,
+    ) -> Result<Vec<StoredJob>, DatabaseError>;
+    fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError>;
+    /// Returns the attempts of `run` that have not ended.
+    fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError>;
+    fn end_attempts(
+        &mut self,
+        attempts: &[(AttemptId, AttemptEnding)],
+        ended_at: Timestamp,
+    ) -> Result<(), DatabaseError>;
 }

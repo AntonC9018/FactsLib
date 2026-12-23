@@ -1,8 +1,8 @@
 //! How property values, keys and integrity hashes are stored.
 
 use facts_core::{
-    BatchRow, DatabaseError, FileMeta, Fingerprint, Hash, Hasher, Keep, Kind, Property, PropertyId,
-    PropertyRole, PropertyType, StoredValue, Timestamp, Value, properties_with_ids,
+    BatchRow, DatabaseError, FileMeta, Fingerprint, Hash, Hasher, Keep, Kind, MadeBy, Property,
+    PropertyId, PropertyRole, PropertyType, StoredValue, Timestamp, Value, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 
@@ -11,6 +11,8 @@ use crate::error::{damaged, internal};
 use crate::schema_sql::{invalid_property_storage, property_columns};
 
 const INTEGRITY_TAG: &[u8] = b"facts-version-v1\0";
+/// Comes before the job of a version, so that a version without one has another hash.
+const MADE_BY_TAG: &[u8] = b"made-by\0";
 
 /// A property value with its fingerprint, so that long text is hashed once.
 #[derive(Debug, Clone, Copy)]
@@ -338,6 +340,7 @@ pub(crate) struct VersionMeta<'a> {
     pub(crate) retracted: bool,
     pub(crate) note: &'a str,
     pub(crate) recorded_at: i64,
+    pub(crate) made_by: Option<MadeBy>,
 }
 
 /// Hashes everything a version's row holds, so that a damaged row is noticed when it is read.
@@ -358,6 +361,12 @@ pub(crate) fn hash_version(
     hasher.update(&[u8::from(meta.retracted)]);
     hash_with_length(&mut hasher, meta.note.as_bytes())?;
     hasher.update(&meta.recorded_at.to_le_bytes());
+    if let Some(MadeBy { job, attempt }) = meta.made_by {
+        hasher.update(MADE_BY_TAG);
+        hasher.update(&attempt.0.to_le_bytes());
+        hasher.update(&job.rule.0.to_le_bytes());
+        hasher.update(&job.anchor.0.to_le_bytes());
+    }
     if meta.retracted {
         for fingerprint in key {
             hash_with_length(&mut hasher, fingerprint.as_bytes())?;

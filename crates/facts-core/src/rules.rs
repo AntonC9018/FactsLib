@@ -1,0 +1,267 @@
+//! Declarations of rules, and the order that their fact kinds put them in.
+
+use crate::schema::{DeclarationError, KindId, Schema, next_id};
+
+/// Identifies a rule within a schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RuleId(pub u32);
+
+/// Identifies an input within a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InputId(pub u32);
+
+impl RuleId {
+    /// The position of the rule in its schema. An id too large for this platform gives a position
+    /// that no rule has.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+/// How many facts of a kind each result of a rule has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cardinality {
+    One,
+    Optional,
+    Many,
+}
+
+/// A fact kind that a rule outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Output {
+    pub kind: KindId,
+    pub cardinality: Cardinality,
+}
+
+/// How the facts of an input are found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputRole {
+    /// There is one job for each current fact of the kind.
+    Anchor,
+}
+
+/// Something that the jobs of a rule read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    pub name: String,
+    pub kind: KindId,
+    pub role: InputRole,
+}
+
+/// A declared rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub name: String,
+    /// The version of the host's code. It is no part of what must match the saved declarations: each
+    /// attempt saves the version it ran with.
+    pub implementation_version: u32,
+    pub outputs: Vec<Output>,
+    pub inputs: Vec<Input>,
+}
+
+impl Rule {
+    /// Returns the anchor, or `None` if the rule has one job for each partition.
+    #[must_use]
+    pub fn anchor(&self) -> Option<(InputId, &Input)> {
+        (0..=u32::MAX)
+            .map(InputId)
+            .zip(&self.inputs)
+            .find(|(_, input)| input.role == InputRole::Anchor)
+    }
+
+    pub(crate) fn output(&self, kind: KindId) -> Option<&Output> {
+        self.outputs.iter().find(|output| output.kind == kind)
+    }
+
+    /// Whether `next` reads a fact kind that this rule outputs.
+    fn feeds(&self, next: &Self) -> bool {
+        next.inputs
+            .iter()
+            .any(|input| self.output(input.kind).is_some())
+    }
+}
+
+impl Schema {
+    /// Declares a rule with a non-empty, unique name. Raise `implementation_version`, which starts at
+    /// 1, when the host's code changes.
+    pub fn add_rule(
+        &mut self,
+        name: &str,
+        implementation_version: u32,
+    ) -> Result<RuleId, DeclarationError> {
+        let id = next_id("rule", name, self.rules.iter().map(|rule| &rule.name))?;
+        if implementation_version == 0 {
+            return Err(DeclarationError::new(format!(
+                "the version of rule '{name}' must be at least 1"
+            )));
+        }
+        self.rules.push(Rule {
+            name: name.to_owned(),
+            implementation_version,
+            outputs: Vec::new(),
+            inputs: Vec::new(),
+        });
+        Ok(RuleId(id))
+    }
+
+    /// Declares that `rule` outputs facts of `kind`.
+    pub fn add_output(
+        &mut self,
+        rule: RuleId,
+        kind: KindId,
+        cardinality: Cardinality,
+    ) -> Result<(), DeclarationError> {
+        let kind_name = self.require_kind_name(kind)?;
+        let rule = self.require_rule_mut(rule)?;
+        if rule.output(kind).is_some() {
+            return Err(DeclarationError::new(format!(
+                "rule '{}' outputs kind '{kind_name}' twice",
+                rule.name
+            )));
+        }
+        rule.outputs.push(Output { kind, cardinality });
+        Ok(())
+    }
+
+    /// Declares the anchor of `rule`, which has one job for each current fact of `kind`.
+    pub fn add_anchor(
+        &mut self,
+        rule: RuleId,
+        name: &str,
+        kind: KindId,
+    ) -> Result<InputId, DeclarationError> {
+        self.require_kind_name(kind)?;
+        let rule = self.require_rule_mut(rule)?;
+        if let Some((_, anchor)) = rule.anchor() {
+            return Err(DeclarationError::new(format!(
+                "rule '{}' already has the anchor '{}'",
+                rule.name, anchor.name
+            )));
+        }
+        let what = format!("input of rule '{}'", rule.name);
+        let id = next_id(&what, name, rule.inputs.iter().map(|input| &input.name))?;
+        rule.inputs.push(Input {
+            name: name.to_owned(),
+            kind,
+            role: InputRole::Anchor,
+        });
+        Ok(InputId(id))
+    }
+
+    /// Returns all declared rules in declaration order.
+    #[must_use]
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    /// Returns the rule that `id` identifies.
+    #[must_use]
+    pub fn rule(&self, id: RuleId) -> Option<&Rule> {
+        self.rules.get(id.index())
+    }
+
+    /// Returns all declared rules with their ids, in declaration order.
+    pub fn rules_with_ids(&self) -> impl Iterator<Item = (RuleId, &Rule)> {
+        // `add_rule` refuses more rules than there are ids, so none is left out.
+        (0..=u32::MAX).map(RuleId).zip(&self.rules)
+    }
+
+    /// Looks up a rule id by name.
+    #[must_use]
+    pub fn rule_id(&self, name: &str) -> Option<RuleId> {
+        self.rules_with_ids()
+            .find(|(_, rule)| rule.name == name)
+            .map(|(id, _)| id)
+    }
+
+    /// Returns the rules so that each comes after those that output what it reads. Fails if a fact
+    /// kind depends on itself.
+    pub fn rules_in_order(&self) -> Result<Vec<RuleId>, DeclarationError> {
+        let mut waiting: Vec<(RuleId, &Rule)> = self.rules_with_ids().collect();
+        let mut order = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            let next = waiting
+                .iter()
+                .position(|(_, rule)| !waiting.iter().any(|(_, other)| other.feeds(rule)))
+                .ok_or_else(|| cycle_error(&waiting))?;
+            order.push(waiting.remove(next).0);
+        }
+        Ok(order)
+    }
+
+    /// Returns `rule` and all rules that it depends on, also through others, in the order of
+    /// [`Self::rules_in_order`].
+    pub(crate) fn rules_up_to(&self, last: RuleId) -> Result<Vec<RuleId>, DeclarationError> {
+        let mut needed_kinds = Vec::new();
+        let mut rules = Vec::new();
+        for id in self.rules_in_order()?.into_iter().rev() {
+            let Some(rule) = self.rule(id) else {
+                continue;
+            };
+            if id == last || needed_kinds.iter().any(|&kind| rule.output(kind).is_some()) {
+                needed_kinds.extend(rule.inputs.iter().map(|input| input.kind));
+                rules.push(id);
+            }
+        }
+        rules.reverse();
+        Ok(rules)
+    }
+
+    /// Returns a rule that outputs `kind`, or `None` if only the host records its facts.
+    pub(crate) fn maker_of(&self, kind: KindId) -> Option<&Rule> {
+        self.rules.iter().find(|rule| rule.output(kind).is_some())
+    }
+
+    pub(crate) fn validate_rules(&self) -> Result<(), DeclarationError> {
+        if let Some(rule) = self.rules.iter().find(|rule| rule.outputs.is_empty()) {
+            return Err(DeclarationError::new(format!(
+                "rule '{}' outputs no fact kind",
+                rule.name
+            )));
+        }
+        self.rules_in_order()?;
+        Ok(())
+    }
+
+    fn require_kind_name(&self, kind: KindId) -> Result<String, DeclarationError> {
+        self.kind(kind)
+            .map(|kind| kind.name.clone())
+            .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind.0)))
+    }
+
+    fn require_rule_mut(&mut self, rule: RuleId) -> Result<&mut Rule, DeclarationError> {
+        self.rules
+            .get_mut(rule.index())
+            .ok_or_else(|| DeclarationError::new(format!("unknown rule id: {}", rule.0)))
+    }
+}
+
+/// Names the rules of a cycle. Each rule in `waiting` reads what another one of them outputs.
+fn cycle_error(waiting: &[(RuleId, &Rule)]) -> DeclarationError {
+    let mut path: Vec<&(RuleId, &Rule)> = waiting.first().into_iter().collect();
+    // Walking from each rule to one before it must come back to a rule after at most one step for
+    // each of them.
+    for _ in waiting {
+        let Some((_, last)) = path.last() else {
+            break;
+        };
+        let Some(previous) = waiting.iter().find(|(_, rule)| rule.feeds(last)) else {
+            break;
+        };
+        if let Some(start) = path.iter().position(|(id, _)| *id == previous.0) {
+            path.drain(..start);
+            break;
+        }
+        path.push(previous);
+    }
+    path.reverse();
+    let names: Vec<String> = path
+        .iter()
+        .map(|(_, rule)| format!("'{}'", rule.name))
+        .collect();
+    DeclarationError::new(format!(
+        "a fact kind depends on itself through these rules: {}",
+        names.join(", ")
+    ))
+}

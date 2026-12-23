@@ -18,17 +18,17 @@ use crate::value::Timestamp;
 /// Coordinates schema checks, partitions, reads, and transactional saves.
 #[derive(Debug)]
 pub struct Engine<D> {
-    database: D,
+    pub(crate) database: D,
     /// Shared, so that the batches, pages and change sets of a closed engine never read freed memory
     /// (ADR 0031). Clone it once for each of them, never for each value.
-    schema: Arc<Schema>,
+    pub(crate) schema: Arc<Schema>,
     needs_migration: bool,
 }
 
 impl<D: Database> Engine<D> {
     /// Opens an engine over `database` for `schema`, checking whether migration is needed.
     pub fn open(mut database: D, schema: Arc<Schema>) -> Result<Self, EngineError> {
-        schema.validate_keys_present()?;
+        schema.validate()?;
         let needs_migration = match database.read_schema()? {
             Some(saved) => check_same_declarations(&schema, &saved).is_err(),
             None => true,
@@ -169,7 +169,7 @@ impl<D: Database> Engine<D> {
         })
     }
 
-    fn require_migrated(&self) -> Result<(), EngineError> {
+    pub(crate) fn require_migrated(&self) -> Result<(), EngineError> {
         if self.needs_migration {
             return Err(EngineError::NeedsMigration);
         }
@@ -178,7 +178,7 @@ impl<D: Database> Engine<D> {
 }
 
 /// Commits what `body` did, or rolls it back if it or the commit fails.
-fn in_transaction<D: Database, T>(
+pub(crate) fn in_transaction<D: Database, T>(
     database: &mut D,
     body: impl FnOnce(&mut D) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
@@ -218,7 +218,7 @@ fn plan_kind<'a, D: Database>(
 }
 
 /// Gives each write an id and inserts it. A new fact gets the id of its first version.
-fn write_versions<D: Database>(
+pub(crate) fn write_versions<D: Database>(
     database: &mut D,
     partition: PartitionId,
     kinds: Vec<(KindId, Vec<PlannedWrite<'_>>)>,
@@ -252,6 +252,7 @@ fn write_versions<D: Database>(
                     content: write.content,
                     note: write.note,
                     recorded_at,
+                    made_by: write.made_by,
                 })
             })
             .collect::<Result<Vec<_>, EngineError>>()?;
@@ -260,7 +261,7 @@ fn write_versions<D: Database>(
     Ok(())
 }
 
-fn check_cancelled(cancelled: &AtomicBool) -> Result<(), EngineError> {
+pub(crate) fn check_cancelled(cancelled: &AtomicBool) -> Result<(), EngineError> {
     if cancelled.load(Ordering::Acquire) {
         return Err(EngineError::Cancelled);
     }

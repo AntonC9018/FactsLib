@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::rules::Rule;
 use crate::schema_difference::check_same_declarations;
 
 /// Identifies a fact kind within a schema.
@@ -135,10 +136,11 @@ impl fmt::Display for DeclarationError {
 
 impl Error for DeclarationError {}
 
-/// The declared fact kinds, partition properties, and input folders.
+/// The declared fact kinds, rules, partition properties, and input folders.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Schema {
     kinds: Vec<Kind>,
+    pub(crate) rules: Vec<Rule>,
     partition_properties: Vec<Property>,
     input_folders: Vec<String>,
 }
@@ -243,8 +245,8 @@ impl Schema {
         self.input_folders.iter().any(|existing| existing == name)
     }
 
-    /// Refuses a schema that has a fact kind without key properties.
-    pub fn validate_keys_present(&self) -> Result<(), DeclarationError> {
+    /// Checks what cannot be checked before everything is declared.
+    pub fn validate(&self) -> Result<(), DeclarationError> {
         for kind in &self.kinds {
             if kind.key_properties().next().is_none() {
                 return Err(DeclarationError::new(format!(
@@ -253,7 +255,7 @@ impl Schema {
                 )));
             }
         }
-        Ok(())
+        self.validate_rules()
     }
 }
 
@@ -263,7 +265,7 @@ pub(crate) fn is_same_schema(left: &Arc<Schema>, right: &Arc<Schema>) -> bool {
 }
 
 /// Checks that `name` can be declared after the names in `existing`, and returns the id it gets.
-fn next_id<'a>(
+pub(crate) fn next_id<'a>(
     what: &str,
     name: &str,
     mut existing: impl ExactSizeIterator<Item = &'a String>,

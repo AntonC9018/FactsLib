@@ -1,0 +1,328 @@
+//! The tables of runs, attempts and what they read. A job has no table: it is a rule and the id of
+//! its anchor fact, or of its partition.
+
+use facts_core::{
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FailureKind, InputId, JobId,
+    MadeBy, NewAttempts, PartitionId, Rule, RuleId, RunEnding, RunId, StoredAttempt, StoredJob,
+    StoredRun, Timestamp, VersionId,
+};
+use rusqlite::{Connection, params};
+
+use crate::columns::{Columns, execute, query, read_rows};
+use crate::error::{damaged, map_sqlite_error};
+use crate::schema_sql::{kind_facts_table, kind_versions_table};
+
+const RUN_FINISHED: i64 = 1;
+const RUN_CANCELLED: i64 = 2;
+
+const ATTEMPT_ACCEPTED: i64 = 1;
+const ATTEMPT_FAILED: i64 = 2;
+const ATTEMPT_CANCELLED: i64 = 3;
+
+pub(crate) fn insert_run(
+    conn: &Connection,
+    run: RunId,
+    partition: PartitionId,
+    started_at: Timestamp,
+) -> Result<(), DatabaseError> {
+    execute(
+        conn,
+        "INSERT INTO facts_runs (run_id, partition_id, started_at) VALUES (?1, ?2, ?3)",
+        params![run.0, partition.0, started_at.0],
+    )
+}
+
+pub(crate) fn end_run(
+    conn: &Connection,
+    run: RunId,
+    ending: RunEnding,
+    ended_at: Timestamp,
+) -> Result<(), DatabaseError> {
+    let ending = match ending {
+        RunEnding::Finished => RUN_FINISHED,
+        RunEnding::Cancelled => RUN_CANCELLED,
+    };
+    let updated = conn
+        .execute(
+            "UPDATE facts_runs SET ended_at = ?2, ending = ?3 WHERE run_id = ?1 AND ending IS NULL",
+            params![run.0, ended_at.0, ending],
+        )
+        .map_err(map_sqlite_error)?;
+    require_one(updated, "run", run.0)
+}
+
+pub(crate) fn find_run(conn: &Connection, run: RunId) -> Result<Option<StoredRun>, DatabaseError> {
+    let mut found = query(
+        conn,
+        "SELECT partition_id, ending FROM facts_runs WHERE run_id = ?1",
+        params![run.0],
+        |mut columns| {
+            Ok(StoredRun {
+                partition: PartitionId(columns.integer("partition_id")?),
+                ending: match columns.optional_integer("ending")? {
+                    None => None,
+                    Some(RUN_FINISHED) => Some(RunEnding::Finished),
+                    Some(RUN_CANCELLED) => Some(RunEnding::Cancelled),
+                    Some(other) => {
+                        return Err(damaged(format!("run {} has invalid ending {other}", run.0)));
+                    }
+                },
+            })
+        },
+    )?;
+    Ok(found.pop())
+}
+
+pub(crate) fn find_open_run(
+    conn: &Connection,
+    partition: PartitionId,
+) -> Result<Option<RunId>, DatabaseError> {
+    let found = query(
+        conn,
+        "SELECT run_id FROM facts_runs WHERE partition_id = ?1 AND ending IS NULL",
+        params![partition.0],
+        |mut columns| Ok(RunId(columns.integer("run_id")?)),
+    )?;
+    match *found {
+        [] => Ok(None),
+        [run] => Ok(Some(run)),
+        _ => Err(damaged(format!(
+            "partition {} has several open runs",
+            partition.0
+        ))),
+    }
+}
+
+pub(crate) fn read_jobs(
+    conn: &Connection,
+    partition: PartitionId,
+    rule_id: RuleId,
+    rule: &Rule,
+    anchors: Option<&[AnchorId]>,
+) -> Result<Vec<StoredJob>, DatabaseError> {
+    let sql = select_jobs(rule);
+    let input = rule.anchor().map_or(0, |(input, _)| input.0);
+    let statement = |condition: &str| {
+        conn.prepare(&format!("{sql}{condition}"))
+            .map_err(map_sqlite_error)
+    };
+    let Some(anchors) = anchors else {
+        return read_rows(
+            &mut statement(" ORDER BY j.anchor_id ASC")?,
+            params![partition.0, rule_id.0, input],
+            read_job,
+        );
+    };
+    let mut statement = statement(" AND j.anchor_id = ?4")?;
+    let mut jobs = Vec::with_capacity(anchors.len());
+    for anchor in anchors {
+        jobs.extend(read_rows(
+            &mut statement,
+            params![partition.0, rule_id.0, input, anchor.0],
+            read_job,
+        )?);
+    }
+    Ok(jobs)
+}
+
+/// Selects the jobs in partition `?1` of rule `?2`, whose anchor is input `?3`.
+fn select_jobs(rule: &Rule) -> String {
+    let anchors = match rule.anchor() {
+        // An anchor fact without a valid version stays, so that reading it reports damage.
+        Some((_, input)) => format!(
+            "SELECT f.fact_id AS anchor_id, v.version_id IS NULL AS is_damaged, v.version_id,
+                    v.attempt_id, v.made_by_rule, v.made_by_anchor_id
+             FROM {} f
+             LEFT JOIN {} v ON v.version_id = f.current_version_id
+             WHERE f.partition_id = ?1 AND v.retracted IS NOT 1",
+            kind_facts_table(input.kind),
+            kind_versions_table(input.kind)
+        ),
+        None => "SELECT ?1 AS anchor_id, 0 AS is_damaged, NULL AS version_id, NULL AS attempt_id,
+                        NULL AS made_by_rule, NULL AS made_by_anchor_id"
+            .to_owned(),
+    };
+    format!(
+        "SELECT j.anchor_id, j.is_damaged, j.version_id,
+                j.attempt_id, j.made_by_rule, j.made_by_anchor_id,
+                a.run_id, a.implementation_version, a.ending, o.version_id
+         FROM ({anchors}) j
+         LEFT JOIN facts_attempts a ON a.attempt_id = (
+             SELECT MAX(latest.attempt_id) FROM facts_attempts latest
+             WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
+         )
+         LEFT JOIN facts_observations o ON o.attempt_id = a.attempt_id AND o.input_position = ?3
+         WHERE TRUE"
+    )
+}
+
+fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
+    let anchor = AnchorId(columns.integer("anchor_id")?);
+    if columns.integer("is_damaged")? != 0 {
+        return Err(damaged(format!(
+            "fact {} is missing its current version row",
+            anchor.0
+        )));
+    }
+    let anchor_version = columns.optional_integer("version_id")?.map(VersionId);
+    let anchor_made_by = read_made_by(&mut columns)?.map(|made_by| made_by.job);
+    let run = columns.optional_integer("run_id")?;
+    let implementation_version = columns.optional_integer("implementation_version")?;
+    let ending = columns.optional_integer("ending")?;
+    let observed = columns.optional_integer("version_id")?.map(VersionId);
+    let latest_attempt = match (run, implementation_version) {
+        (Some(run), Some(version)) => Some(StoredAttempt {
+            run: RunId(run),
+            implementation_version: u32::try_from(version).map_err(|err| {
+                damaged(format!(
+                    "an attempt has invalid implementation_version {version}: {err}"
+                ))
+            })?,
+            anchor_version: observed,
+            accepted: is_accepted(ending)?,
+        }),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(damaged("an attempt has no run or implementation version"));
+        }
+    };
+    Ok(StoredJob {
+        anchor,
+        anchor_version,
+        anchor_made_by,
+        latest_attempt,
+    })
+}
+
+fn is_accepted(ending: Option<i64>) -> Result<bool, DatabaseError> {
+    match ending {
+        Some(ATTEMPT_ACCEPTED) => Ok(true),
+        None | Some(ATTEMPT_FAILED | ATTEMPT_CANCELLED) => Ok(false),
+        Some(other) => Err(damaged(format!("an attempt has invalid ending {other}"))),
+    }
+}
+
+/// Reads the columns `attempt_id`, `made_by_rule` and `made_by_anchor_id` of a version.
+pub(crate) fn read_made_by(columns: &mut Columns<'_>) -> Result<Option<MadeBy>, DatabaseError> {
+    let attempt = columns.optional_integer("attempt_id")?;
+    let rule = columns.optional_integer("made_by_rule")?;
+    let anchor = columns.optional_integer("made_by_anchor_id")?;
+    match (attempt, rule, anchor) {
+        (None, None, None) => Ok(None),
+        (Some(attempt), Some(rule), Some(anchor)) => Ok(Some(MadeBy {
+            attempt: AttemptId(attempt),
+            job: JobId {
+                rule: RuleId(u32::try_from(rule).map_err(|err| {
+                    damaged(format!("a version has invalid made_by_rule {rule}: {err}"))
+                })?),
+                anchor: AnchorId(anchor),
+            },
+        })),
+        _ => Err(damaged("some columns of a version's job are NULL")),
+    }
+}
+
+/// `anchor` is the input that the versions in `attempts` were read for.
+pub(crate) fn insert_attempts(
+    conn: &Connection,
+    attempts: &NewAttempts<'_>,
+    anchor: Option<InputId>,
+) -> Result<(), DatabaseError> {
+    let mut insert_attempt = conn
+        .prepare(
+            "INSERT INTO facts_attempts
+             (attempt_id, run_id, rule_position, anchor_id, implementation_version, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .map_err(map_sqlite_error)?;
+    let mut insert_observation = conn
+        .prepare(
+            "INSERT INTO facts_observations (attempt_id, input_position, version_id)
+             VALUES (?1, ?2, ?3)",
+        )
+        .map_err(map_sqlite_error)?;
+    for attempt in attempts.attempts {
+        insert_attempt
+            .execute(params![
+                attempt.attempt.0,
+                attempts.run.0,
+                attempts.rule.0,
+                attempt.anchor.0,
+                attempts.implementation_version,
+                attempts.started_at.0
+            ])
+            .map_err(map_sqlite_error)?;
+        if let (Some(input), Some(version)) = (anchor, attempt.anchor_version) {
+            insert_observation
+                .execute(params![attempt.attempt.0, input.0, version.0])
+                .map_err(map_sqlite_error)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn open_attempts(
+    conn: &Connection,
+    run: RunId,
+) -> Result<Vec<AttemptId>, DatabaseError> {
+    query(
+        conn,
+        "SELECT attempt_id FROM facts_attempts
+         WHERE run_id = ?1 AND ending IS NULL
+         ORDER BY attempt_id ASC",
+        params![run.0],
+        |mut columns| Ok(AttemptId(columns.integer("attempt_id")?)),
+    )
+}
+
+pub(crate) fn end_attempts(
+    conn: &Connection,
+    attempts: &[(AttemptId, AttemptEnding)],
+    ended_at: Timestamp,
+) -> Result<(), DatabaseError> {
+    let mut statement = conn
+        .prepare(
+            "UPDATE facts_attempts
+             SET ended_at = ?2, ending = ?3, error_kind = ?4, error_message = ?5, error_details = ?6
+             WHERE attempt_id = ?1 AND ending IS NULL",
+        )
+        .map_err(map_sqlite_error)?;
+    for (attempt, ending) in attempts {
+        let (code, failure) = match ending {
+            AttemptEnding::Accepted => (ATTEMPT_ACCEPTED, None),
+            AttemptEnding::Failed(failure) => (ATTEMPT_FAILED, Some(failure)),
+            AttemptEnding::Cancelled => (ATTEMPT_CANCELLED, None),
+        };
+        let updated = statement
+            .execute(params![
+                attempt.0,
+                ended_at.0,
+                code,
+                failure.map(|failure| encode_failure_kind(failure.kind)),
+                failure.map(|failure: &AttemptFailure| failure.message.as_str()),
+                failure
+                    .map(|failure| failure.details.as_str())
+                    .filter(|details| !details.is_empty())
+            ])
+            .map_err(map_sqlite_error)?;
+        require_one(updated, "attempt", attempt.0)?;
+    }
+    Ok(())
+}
+
+fn encode_failure_kind(kind: FailureKind) -> i64 {
+    match kind {
+        FailureKind::Host => 1,
+        FailureKind::NoResult => 2,
+        FailureKind::KeyTaken => 3,
+    }
+}
+
+fn require_one(updated: usize, what: &str, id: i64) -> Result<(), DatabaseError> {
+    if updated != 1 {
+        return Err(damaged(format!(
+            "{what} {id} is missing or has already ended"
+        )));
+    }
+    Ok(())
+}
