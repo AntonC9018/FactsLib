@@ -13,8 +13,8 @@ use crate::data::FactsData;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    CLOSED_QUERY, ChildQuery, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate,
-    NO_CANCEL, QUERIES, QueryHandle, QueryState, get_engine, get_partition, get_query, lock,
+    CLOSED_QUERY, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate, NO_CANCEL,
+    PartitionChild, QUERIES, QueryHandle, QueryState, get_engine, get_partition, get_query, lock,
     lock_recover,
 };
 use crate::types::{FactsHash, FactsTimestamp, integer_value, text_as_fingerprint, text_value};
@@ -416,7 +416,7 @@ pub extern "C" fn facts_query_current(
                     done: false,
                 }),
             }))?;
-            state.queries.push(ChildQuery {
+            state.queries.push(PartitionChild {
                 id,
                 partition: partition_handle_id,
             });
@@ -469,10 +469,12 @@ pub extern "C" fn facts_query_next(
                 return Ok(());
             }
 
-            let (page, schema) = {
-                let mut engine_state = handle.partition.engine.lock_state(stopped)?;
-                let core_engine = engine_state.engine_mut()?;
-                let page = core_engine.current_page(
+            let page = handle
+                .partition
+                .engine
+                .lock_state(stopped)?
+                .engine_mut()?
+                .current_page(
                     handle.partition.partition_id,
                     handle.kind,
                     handle.filter.as_ref(),
@@ -480,8 +482,6 @@ pub extern "C" fn facts_query_next(
                     max_rows,
                     stopped,
                 )?;
-                (page, Arc::clone(core_engine.schema()))
-            };
 
             if page.facts.is_empty() && page.next_after.is_none() {
                 query_state.done = true;
@@ -492,7 +492,6 @@ pub extern "C" fn facts_query_next(
             let next_after = page.next_after;
             let wrapped = Box::new(FactsData::from_page(
                 page.facts,
-                schema,
                 handle.kind,
                 handle.partition.folder_roots.clone(),
                 Arc::clone(&handle.partition.engine),

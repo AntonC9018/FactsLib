@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use facts_core::{Engine, FactId, Filter, Hasher, KindId, PartitionId};
+use facts_core::{Chunk, Engine, FactId, Filter, Frontier, Hasher, KindId, PartitionId, RunId};
 use facts_sqlite::SqliteDatabase;
 
 use crate::error::{FactsErrorCode, Failure};
@@ -13,6 +13,9 @@ use crate::guard;
 pub(crate) const CLOSED_ENGINE: &str = "Invalid or closed engine handle";
 pub(crate) const CLOSED_PARTITION: &str = "Invalid or closed partition handle";
 pub(crate) const CLOSED_QUERY: &str = "Invalid or closed query handle";
+pub(crate) const CLOSED_RUN: &str = "Invalid or closed run handle";
+pub(crate) const CLOSED_FRONTIER: &str = "Invalid or closed frontier handle";
+pub(crate) const CLOSED_CHUNK: &str = "Invalid or ended chunk handle";
 pub(crate) const CLOSED_HASHER: &str = "Invalid or closed hasher handle";
 
 /// Handle to an open engine. `id == 0` is never valid.
@@ -33,6 +36,27 @@ pub struct FactsPartition {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsQuery {
+    pub id: u64,
+}
+
+/// Handle to an open run. `id == 0` is never valid.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsRun {
+    pub id: u64,
+}
+
+/// Handle to the jobs of a rule that must run. `id == 0` is never valid.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsFrontier {
+    pub id: u64,
+}
+
+/// Handle to claimed jobs. `id == 0` is never valid.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsChunk {
     pub id: u64,
 }
 
@@ -345,12 +369,13 @@ pub(crate) struct EngineState {
     /// `None` once the engine is closed.
     pub(crate) engine: Option<Engine<SqliteDatabase>>,
     pub(crate) partitions: Vec<u64>,
-    pub(crate) queries: Vec<ChildQuery>,
+    pub(crate) queries: Vec<PartitionChild>,
+    pub(crate) runs: Vec<PartitionChild>,
 }
 
-/// A query that is open, by the ids of its handle and of its partition's.
+/// Something that is open, by the ids of its handle and of its partition's.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ChildQuery {
+pub(crate) struct PartitionChild {
     pub(crate) id: u64,
     pub(crate) partition: u64,
 }
@@ -506,6 +531,105 @@ impl QueryHandle {
     }
 }
 
+/// What a run still has open, and whether it ended.
+#[derive(Debug, Default)]
+pub(crate) struct RunState {
+    pub(crate) finished: bool,
+    pub(crate) frontiers: Vec<u64>,
+    pub(crate) chunk: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RunHandle {
+    pub(crate) partition: Arc<PartitionHandle>,
+    pub(crate) run_id: RunId,
+    pub(crate) gate: Gate,
+    /// Locked after the state of the engine.
+    pub(crate) state: Mutex<RunState>,
+}
+
+impl RunHandle {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.gate.is_closed() || self.partition.is_closed()
+    }
+
+    /// Runs `body` as the C call `name` on this run.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        cancel: FactsCancel,
+        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let engine = &self.partition.engine;
+        run_call(
+            &Call::new(name),
+            engine,
+            &[&engine.gate, &self.partition.gate, &self.gate],
+            CLOSED_RUN,
+            cancel,
+            body,
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FrontierHandle {
+    pub(crate) run: Arc<RunHandle>,
+    pub(crate) gate: Gate,
+    /// Locked before the state of the engine.
+    pub(crate) state: Mutex<Frontier>,
+}
+
+impl FrontierHandle {
+    /// Runs `body` as the C call `name` on this frontier.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        cancel: FactsCancel,
+        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let partition = &self.run.partition;
+        run_call(
+            &Call::new(name),
+            &partition.engine,
+            &[
+                &partition.engine.gate,
+                &partition.gate,
+                &self.run.gate,
+                &self.gate,
+            ],
+            CLOSED_FRONTIER,
+            cancel,
+            body,
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ChunkHandle {
+    pub(crate) run: Arc<RunHandle>,
+    /// `None` once the chunk ended. Locked before the state of the engine, so that recording results
+    /// does not wait for SQLite.
+    pub(crate) state: Mutex<Option<Chunk>>,
+}
+
+impl ChunkHandle {
+    /// Runs `body` as the C call `name` on this chunk.
+    pub(crate) fn run<T>(
+        &self,
+        name: &'static str,
+        body: impl FnOnce(&mut Option<Chunk>, &AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.run.run(name, NO_CANCEL, |stopped| {
+            let mut state = lock(&self.state)?;
+            if stopped.load(Ordering::Acquire) {
+                return Err(Failure::cancelled());
+            }
+            body(&mut state, stopped)
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct HasherHandle {
     pub(crate) gate: Gate,
@@ -563,6 +687,10 @@ pub(crate) static ENGINES: Mutex<HandleTable<Arc<EngineHandle>>> = Mutex::new(Ha
 pub(crate) static PARTITIONS: Mutex<HandleTable<Arc<PartitionHandle>>> =
     Mutex::new(HandleTable::new());
 pub(crate) static QUERIES: Mutex<HandleTable<Arc<QueryHandle>>> = Mutex::new(HandleTable::new());
+pub(crate) static RUNS: Mutex<HandleTable<Arc<RunHandle>>> = Mutex::new(HandleTable::new());
+pub(crate) static FRONTIERS: Mutex<HandleTable<Arc<FrontierHandle>>> =
+    Mutex::new(HandleTable::new());
+pub(crate) static CHUNKS: Mutex<HandleTable<Arc<ChunkHandle>>> = Mutex::new(HandleTable::new());
 pub(crate) static HASHERS: Mutex<HandleTable<Arc<HasherHandle>>> = Mutex::new(HandleTable::new());
 pub(crate) static CANCELS: Mutex<HandleTable<Arc<CancelHandle>>> = Mutex::new(HandleTable::new());
 
@@ -594,6 +722,39 @@ pub(crate) fn get_query(handle: FactsQuery) -> Result<Arc<QueryHandle>, Failure>
         return Err(Failure::invalid_handle(CLOSED_QUERY));
     }
     Ok(query)
+}
+
+pub(crate) fn get_run(handle: FactsRun) -> Result<Arc<RunHandle>, Failure> {
+    let run = lock(&RUNS)?
+        .get(handle.id)
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_RUN))?;
+    run.partition.engine.check_not_poisoned()?;
+    if run.is_closed() {
+        return Err(Failure::invalid_handle(CLOSED_RUN));
+    }
+    Ok(run)
+}
+
+pub(crate) fn get_frontier(handle: FactsFrontier) -> Result<Arc<FrontierHandle>, Failure> {
+    let frontier = lock(&FRONTIERS)?
+        .get(handle.id)
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_FRONTIER))?;
+    frontier.run.partition.engine.check_not_poisoned()?;
+    if frontier.gate.is_closed() || frontier.run.is_closed() {
+        return Err(Failure::invalid_handle(CLOSED_FRONTIER));
+    }
+    Ok(frontier)
+}
+
+pub(crate) fn get_chunk(handle: FactsChunk) -> Result<Arc<ChunkHandle>, Failure> {
+    let chunk = lock(&CHUNKS)?
+        .get(handle.id)
+        .ok_or_else(|| Failure::invalid_handle(CLOSED_CHUNK))?;
+    chunk.run.partition.engine.check_not_poisoned()?;
+    if chunk.run.is_closed() {
+        return Err(Failure::invalid_handle(CLOSED_CHUNK));
+    }
+    Ok(chunk)
 }
 
 pub(crate) fn get_hasher(handle: FactsHasher) -> Result<Arc<HasherHandle>, Failure> {
@@ -630,6 +791,7 @@ mod tests {
                 engine: None,
                 partitions: Vec::new(),
                 queries: Vec::new(),
+                runs: Vec::new(),
             }),
         });
         let partition = PartitionHandle {

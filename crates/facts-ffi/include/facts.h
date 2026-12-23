@@ -79,6 +79,10 @@ enum FactsErrorCode
    */
   FACTS_ERROR_CALLS_RUNNING = 0x00010007,
   /**
+   * The call does not fit what happened before, such as a second result for a job.
+   */
+  FACTS_ERROR_OUT_OF_ORDER = 0x00010008,
+  /**
    * The process already uses another copy of SQLite.
    */
   FACTS_ERROR_SQLITE_ALREADY_CHOSEN = 0x00020001,
@@ -94,6 +98,10 @@ enum FactsErrorCode
    * The saved schema cannot be migrated automatically to the requested schema.
    */
   FACTS_ERROR_MIGRATION_REFUSED = 0x00020004,
+  /**
+   * The partition already has an open run. Sets `data.run_already_open`.
+   */
+  FACTS_ERROR_RUN_ALREADY_OPEN = 0x00020005,
   /**
    * Sets `data.sqlite_too_old`.
    */
@@ -167,6 +175,54 @@ enum FactsPartitionMode
 typedef enum FactsPartitionMode FactsPartitionMode;
 #else
 typedef uint32_t FactsPartitionMode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * How many facts of a kind a job outputs.
+ */
+enum FactsCardinality
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_ONE = 1,
+  /**
+   * One or none.
+   */
+  FACTS_OPTIONAL = 2,
+  /**
+   * Any number, also none.
+   */
+  FACTS_MANY = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsCardinality FactsCardinality;
+#else
+typedef uint32_t FactsCardinality;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * How a job finds the facts of an input. The engine has no lookups yet, and refuses their numbers
+ * like any unknown one.
+ */
+enum FactsInputRole
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The rule has one job for each fact of the kind, and the job reads that fact.
+   */
+  FACTS_ANCHOR = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsInputRole FactsInputRole;
+#else
+typedef uint32_t FactsInputRole;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -265,9 +321,10 @@ typedef struct FactsChangeSet FactsChangeSet;
  * It can be read until its engine is closed. After that its getters fail with
  * `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
  *
- * It holds one or more row sets, numbered from 0. All rows of a row set have the same properties,
- * and the getters find a value by row set, property and row. A page of current facts has only row
- * set 0, whose rows are the facts.
+ * It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
+ * getters find a value by row set, property and row. A page of current facts has only row set 0,
+ * whose rows are the facts. The data of a claimed chunk has the facts that its jobs read:
+ * `facts_input_row` tells where they are.
  */
 typedef struct FactsData FactsData;
 
@@ -275,6 +332,11 @@ typedef struct FactsData FactsData;
  * Postfix filter expression owned by the caller and freed with `facts_filter_free`.
  */
 typedef struct FactsFilter FactsFilter;
+
+/**
+ * Which jobs `facts_frontier_open` returns. There are no such options yet, so it can only be NULL.
+ */
+typedef struct FactsOptions FactsOptions;
 
 /**
  * Schema declarations owned by the caller and freed with `facts_schema_free`.
@@ -332,11 +394,29 @@ typedef struct {
 } FactsDatabaseError;
 
 /**
+ * Names a run in its database.
+ */
+typedef struct {
+  uint64_t id;
+} FactsRunId;
+
+/**
+ * Set for `FACTS_ERROR_RUN_ALREADY_OPEN`.
+ */
+typedef struct {
+  /**
+   * The run that is open.
+   */
+  FactsRunId run;
+} FactsRunAlreadyOpen;
+
+/**
  * The code that the function returned tells which member is set. Most errors set none.
  */
 typedef union {
   FactsSqliteTooOld sqlite_too_old;
   FactsDatabaseError database;
+  FactsRunAlreadyOpen run_already_open;
   /**
    * Room for later errors.
    */
@@ -409,6 +489,13 @@ typedef struct {
 } FactsChanges;
 
 /**
+ * Names an attempt in its database.
+ */
+typedef struct {
+  uint64_t id;
+} FactsAttemptId;
+
+/**
  * The database that `facts_open` opens, and how. Only `path` must be set: the others can be zero.
  */
 typedef struct {
@@ -447,6 +534,63 @@ typedef struct {
 typedef struct {
   uint64_t id;
 } FactsQuery;
+
+/**
+ * Handle to an open run. `id == 0` is never valid.
+ */
+typedef struct {
+  uint64_t id;
+} FactsRun;
+
+/**
+ * Handle to the jobs of a rule that must run. `id == 0` is never valid.
+ */
+typedef struct {
+  uint64_t id;
+} FactsFrontier;
+
+/**
+ * How many jobs of a rule were in each state when its frontier was opened.
+ */
+typedef struct {
+  /**
+   * Can be claimed.
+   */
+  uint32_t to_run;
+  /**
+   * Read something that changed, but not what they depend on. Always 0 for now.
+   */
+  uint32_t unchanged;
+  /**
+   * Wait for a job that must run first.
+   */
+  uint32_t blocked;
+  /**
+   * Were tried in this run already.
+   */
+  uint32_t failed_before;
+  uint32_t up_to_date;
+} FactsJobCounts;
+
+/**
+ * Handle to claimed jobs. `id == 0` is never valid.
+ */
+typedef struct {
+  uint64_t id;
+} FactsChunk;
+
+/**
+ * How the jobs of a chunk ended.
+ */
+typedef struct {
+  uint32_t accepted;
+  /**
+   * Read something that changed meanwhile. Always 0 for now.
+   */
+  uint32_t rejected;
+  uint32_t failed;
+  uint32_t cancelled;
+} FactsChunkCounts;
 
 #ifdef __cplusplus
 extern "C" {
@@ -716,6 +860,76 @@ FactsErrorCode facts_row_count(const FactsData *data,
                                uint32_t *count);
 
 /**
+ * @brief Counts the jobs of a claimed chunk. They are numbered from 0.
+ * @param data Data returned by `facts_frontier_claim`.
+ * @param[out] count Receives the number of jobs.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `data` is not of a claimed chunk.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_job_count(const FactsData *data, uint32_t *count);
+
+/**
+ * @brief Reads the attempt of a claimed job, which `facts_complete` and `facts_fail` need.
+ * @param data Data returned by `facts_frontier_claim`.
+ * @param job Job number.
+ * @param[out] attempt Receives the id of the attempt.
+ * @param[out] folder Receives the folder where the job can write files. Empty until the engine
+ * supports such files.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
+ * `job` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_job_attempt(const FactsData *data,
+                                 uint32_t job,
+                                 FactsAttemptId *attempt,
+                                 FactsText *folder);
+
+/**
+ * @brief Counts the facts that a job reads for an input.
+ * @param data Data returned by `facts_frontier_claim`.
+ * @param job Job number.
+ * @param input Input number.
+ * @param[out] count Receives the number of facts. It is 1 for the anchor.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
+ * `job` or `input` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_count(const FactsData *data,
+                                 uint32_t job,
+                                 uint32_t input,
+                                 uint32_t *count);
+
+/**
+ * @brief Finds a fact that a job reads for an input, to read its values with the other getters.
+ * @param data Data returned by `facts_frontier_claim`.
+ * @param job Job number.
+ * @param input Input number.
+ * @param index Which of the facts of `facts_input_count`.
+ * @param[out] row_set Receives the row set number.
+ * @param[out] row Receives the row number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
+ * `job`, `input` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_row(const FactsData *data,
+                               uint32_t job,
+                               uint32_t input,
+                               uint32_t index,
+                               uint32_t *row_set,
+                               uint32_t *row);
+
+/**
  * @brief Reads an integer or boolean value from `data`.
  * @param data Result data returned by a query.
  * @param row_set Number of the row set, see `FactsData`.
@@ -885,7 +1099,7 @@ FactsErrorCode facts_open(const FactsOpenOptions *options,
 /**
  * @brief Closes an engine and everything that came from it.
  *
- * Its partitions and queries become invalid. Using its `FactsData` or its change sets then fails
+ * Its partitions, queries and runs become invalid, and its open runs are cancelled. Using its `FactsData` or its change sets then fails
  * with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them. Its batches can still be
  * filled.
  *
@@ -1325,6 +1539,318 @@ FactsErrorCode facts_query_next(FactsQuery query,
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE FactsErrorCode facts_query_close(FactsQuery query, FactsError *error);
+
+/**
+ * @brief Declares a rule on `schema`. It has one job for each fact of its anchor, or one job per
+ * partition if it gets no anchor. It needs at least one output.
+ * @param schema Schema to update.
+ * @param name Rule name as UTF-8.
+ * @param implementation_version Version of the host's code for the jobs, at least 1. All jobs run
+ * again when it differs from the version that they ran with.
+ * @param[out] rule Receives the rule number assigned in declaration order.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `name` is empty or already declared, or
+ * `implementation_version` is 0.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_schema_add_rule(FactsSchema *schema,
+                                     FactsText name,
+                                     uint32_t implementation_version,
+                                     uint32_t *rule,
+                                     FactsError *error);
+
+/**
+ * @brief Declares a fact kind that the jobs of a rule output. The host can no longer record facts of
+ * that kind itself.
+ * @param schema Schema to update.
+ * @param rule Rule number.
+ * @param kind Kind number.
+ * @param cardinality How many facts of the kind each job outputs.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL or `cardinality` is unknown.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `rule` or `kind` is unknown, or the rule outputs `kind`
+ * already.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_rule_add_output(FactsSchema *schema,
+                                     uint32_t rule,
+                                     uint32_t kind,
+                                     FactsCardinality cardinality,
+                                     FactsError *error);
+
+/**
+ * @brief Declares an input that the jobs of a rule read.
+ * @param schema Schema to update.
+ * @param rule Rule number.
+ * @param name Input name as UTF-8.
+ * @param kind Kind number.
+ * @param role How a job finds the facts of the input. A rule has at most one anchor.
+ * @param[out] input Receives the input number, counted for each rule in declaration order.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `name` is invalid UTF-8, or `role` is
+ * unknown.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `rule` or `kind` is unknown, `name` is empty, or the rule
+ * already has an anchor.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_rule_add_input(FactsSchema *schema,
+                                    uint32_t rule,
+                                    FactsText name,
+                                    uint32_t kind,
+                                    FactsInputRole role,
+                                    uint32_t *input,
+                                    FactsError *error);
+
+/**
+ * @brief Finds the number of a rule by name.
+ * @param engine Open engine handle.
+ * @param name Rule name as UTF-8.
+ * @param[out] rule Receives the rule number.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `name` is invalid UTF-8 or unknown.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_rule_id(FactsEngine engine,
+                             FactsText name,
+                             uint32_t *rule,
+                             FactsError *error);
+
+/**
+ * @brief Counts the declared rules.
+ * @param engine Open engine handle.
+ * @param[out] count Receives the number of rules.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_rule_count(FactsEngine engine,
+                                uint32_t *count,
+                                FactsError *error);
+
+/**
+ * @brief Finds the rule at a position in dependency order: each comes after the rules that output
+ * what it reads.
+ * @param engine Open engine handle.
+ * @param position Position, less than `facts_rule_count`.
+ * @param[out] rule Receives the rule number.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `position` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_rule_at(FactsEngine engine,
+                             uint32_t position,
+                             uint32_t *rule,
+                             FactsError *error);
+
+/**
+ * @brief Starts a run in a partition. A partition has at most one open run.
+ * @param partition Open partition handle.
+ * @param[out] run Receives the new run handle. Close it with `facts_run_close`.
+ * @param[out] id Receives the id of the run in the database.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, or it or its engine was closed.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
+ * `data.run_already_open`.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_run_start(FactsPartition partition,
+                               FactsRun *run,
+                               FactsRunId *id,
+                               FactsError *error);
+
+/**
+ * @brief Ends a run as finished, also if some of its jobs failed. It must have no open chunk. The
+ * handle must still be closed, but nothing else can use it.
+ * @param run Open run handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The run has an open chunk or was already finished.
+ * @retval FACTS_ERROR_INVALID_HANDLE `run` is invalid, or it or a parent was closed.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_run_finish(FactsRun run, FactsError *error);
+
+/**
+ * @brief Closes a run handle, its frontiers and its chunk. The run counts as cancelled if it was not
+ * finished. Calls that still use it are stopped, as by `facts_close`.
+ * @param run Run handle to close.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The run is closed anyway.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `run` is invalid, closed, or a parent was closed.
+ * @retval FACTS_ERROR_DATABASE The run could not be cancelled, because of a SQLite error. Sets
+ * `data.database`. The handle is closed anyway, as with the next two.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_run_close(FactsRun run,
+                               FactsError *error);
+
+/**
+ * @brief Finds the jobs of a rule that must run now.
+ * @param run Open run handle.
+ * @param rule Rule number.
+ * @param options Must be NULL: there are no options yet.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] frontier Receives the new frontier handle. Close it with `facts_frontier_close`.
+ * @param[out] counts Receives how many jobs are in each state.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` is not.
+ * @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished.
+ * @retval FACTS_ERROR_INVALID_HANDLE `run` or `cancel` is invalid, or `run` or a parent was closed.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_frontier_open(FactsRun run,
+                                   uint32_t rule,
+                                   const FactsOptions *options,
+                                   FactsCancel cancel,
+                                   FactsFrontier *frontier,
+                                   FactsJobCounts *counts,
+                                   FactsError *error);
+
+/**
+ * @brief Claims the next jobs of a frontier. The run must have no other open chunk.
+ * @param frontier Open frontier handle.
+ * @param max_jobs Maximum number of jobs to claim.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] chunk Receives the new chunk handle, or id 0 if no work is left. End it with
+ * `facts_chunk_finish`.
+ * @param[out] data Receives what the jobs read (caller frees with `facts_data_free`), or NULL if no
+ * work is left.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_jobs` is 0.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The run has an open chunk or was already finished.
+ * @retval FACTS_ERROR_INVALID_HANDLE `frontier` or `cancel` is invalid, or `frontier` or a parent
+ * was closed.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled. Nothing was claimed.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_frontier_claim(FactsFrontier frontier,
+                                    uint32_t max_jobs,
+                                    FactsCancel cancel,
+                                    FactsChunk *chunk,
+                                    FactsData **data,
+                                    FactsError *error);
+
+/**
+ * @brief Closes a frontier handle. A chunk claimed from it stays open. Calls that still use the
+ * frontier are stopped, as by `facts_close`.
+ * @param frontier Frontier handle to close.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The frontier is closed anyway.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `frontier` is invalid, closed, or a parent was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_frontier_close(FactsFrontier frontier, FactsError *error);
+
+/**
+ * @brief Records the whole result of a job, which `facts_chunk_finish` saves. The first result or
+ * failure of a job is final. This does not wait for the database.
+ * @param chunk Open chunk handle.
+ * @param attempt Attempt of the job, from `facts_job_attempt`.
+ * @param facts Facts of the kinds that the rule outputs, as many of each as it declares. Copied.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_VALUE The facts are not a result of the rule, or `attempt` is not in
+ * the chunk.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
+ * @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_complete(FactsChunk chunk,
+                              FactsAttemptId attempt,
+                              const FactsBatch *facts,
+                              FactsError *error);
+
+/**
+ * @brief Records that a job failed. The first result or failure of a job is final. This does not wait
+ * for the database.
+ * @param chunk Open chunk handle.
+ * @param attempt Attempt of the job, from `facts_job_attempt`.
+ * @param message What went wrong, as UTF-8.
+ * @param details More about it, such as a stack trace, as UTF-8. Can be empty.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL, or a text is invalid UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE `attempt` is not in the chunk.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
+ * @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_fail(FactsChunk chunk,
+                          FactsAttemptId attempt,
+                          FactsText message,
+                          FactsText details,
+                          FactsError *error);
+
+/**
+ * @brief Saves everything that was recorded about the jobs of a chunk, and closes its handle. If this
+ * fails, nothing was saved and the chunk stays open, so that the host can try again.
+ * @param chunk Open chunk handle.
+ * @param cancelled Whether jobs without a result or failure count as cancelled. If 0, they fail.
+ * @param[out] counts Receives how many jobs ended in each way.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_chunk_finish(FactsChunk chunk,
+                                  uint32_t cancelled,
+                                  FactsChunkCounts *counts,
+                                  FactsError *error);
 
 /**
  * @brief Creates an empty schema declaration object.

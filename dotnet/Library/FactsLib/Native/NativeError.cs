@@ -18,10 +18,12 @@ internal enum FactsErrorCode : uint
     AlreadySaved = 0x00010005,
     NeedsMigration = 0x00010006,
     CallsRunning = 0x00010007,
+    OutOfOrder = 0x00010008,
     SqliteAlreadyChosen = 0x00020001,
     PartitionNotFound = 0x00020002,
     PartitionExists = 0x00020003,
     MigrationRefused = 0x00020004,
+    RunAlreadyOpen = 0x00020005,
     SqliteTooOld = 0x00030001,
     Database = 0x00030002,
     DatabaseBusy = 0x00030003,
@@ -57,10 +59,12 @@ internal struct NativeError
             FactsErrorCode.AlreadySaved => new InvalidOperationException(message),
             FactsErrorCode.NeedsMigration => new InvalidOperationException(message),
             FactsErrorCode.CallsRunning => new InvalidOperationException(message),
+            FactsErrorCode.OutOfOrder => new InvalidOperationException(message),
             FactsErrorCode.SqliteAlreadyChosen => new InvalidOperationException(message),
             FactsErrorCode.PartitionNotFound => new PartitionNotFoundException(message),
             FactsErrorCode.PartitionExists => new PartitionExistsException(message),
             FactsErrorCode.MigrationRefused => new MigrationRefusedException(message),
+            FactsErrorCode.RunAlreadyOpen => new RunAlreadyOpenException(message, new RunId(Data.RunAlreadyOpen.Run)),
             FactsErrorCode.SqliteTooOld => new SqliteTooOldException(
                 message,
                 found: Data.SqliteTooOld.Found,
@@ -111,6 +115,15 @@ internal struct NativeErrorData
 
     [FieldOffset(0)]
     internal NativeDatabaseError Database;
+
+    [FieldOffset(0)]
+    internal NativeRunAlreadyOpen RunAlreadyOpen;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRunAlreadyOpen
+{
+    internal long Run;
 }
 
 [StructLayout(LayoutKind.Sequential)]

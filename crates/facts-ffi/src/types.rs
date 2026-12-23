@@ -388,6 +388,11 @@ pub(crate) unsafe fn text_as_fingerprint(value: FactsText) -> Result<Fingerprint
         .ok_or_else(|| Failure::invalid_argument("Fingerprint length must be at most 32 bytes"))
 }
 
+/// Returns the current time.
+pub(crate) fn now() -> Result<Timestamp, Failure> {
+    system_time_to_ticks(SystemTime::now())
+}
+
 /// Converts a `SystemTime` to 100 ns ticks since 1970-01-01T00:00:00Z.
 pub(crate) fn system_time_to_ticks(time: SystemTime) -> Result<Timestamp, Failure> {
     let (distance, is_before) = match time.duration_since(UNIX_EPOCH) {

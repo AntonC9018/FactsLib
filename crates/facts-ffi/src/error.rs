@@ -47,6 +47,8 @@ pub enum FactsErrorCode {
     /// Calls were still running when what they use was closed. It is closed anyway. `detail` names
     /// the calls, such as `facts_change_set_save`.
     FactsErrorCallsRunning = 0x0001_0007,
+    /// The call does not fit what happened before, such as a second result for a job.
+    FactsErrorOutOfOrder = 0x0001_0008,
     /// The process already uses another copy of SQLite.
     FactsErrorSqliteAlreadyChosen = 0x0002_0001,
     /// The requested partition does not exist.
@@ -319,6 +321,11 @@ impl From<EngineError> for Failure {
         match error {
             EngineError::Declaration(err) => err.into(),
             EngineError::Value(err) => err.into(),
+            EngineError::OutOfOrder(problem) => Self::with_detail(
+                FactsErrorCode::FactsErrorOutOfOrder,
+                "The call is out of order",
+                problem,
+            ),
             EngineError::NeedsMigration => Self::new(
                 FactsErrorCode::FactsErrorNeedsMigration,
                 "The database needs migration",

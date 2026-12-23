@@ -17,6 +17,7 @@ use crate::handles::{
     FactsCancel, FactsEngine, FactsPartition, FolderRoots, Gate, PARTITIONS, PartitionHandle,
     QUERIES, get_engine, lock, lock_recover,
 };
+use crate::runs::close_runs;
 use crate::schema::FactsSchema;
 use crate::types::{FactsOpenMode, FactsPartitionMode, read_enum, text_as_str};
 
@@ -149,6 +150,7 @@ pub extern "C" fn facts_open(
                 engine: Some(core_engine),
                 partitions: Vec::new(),
                 queries: Vec::new(),
+                runs: Vec::new(),
             }),
         });
         let id = lock(&ENGINES)?.insert(handle)?;
@@ -160,7 +162,7 @@ pub extern "C" fn facts_open(
 
 /// @brief Closes an engine and everything that came from it.
 ///
-/// Its partitions and queries become invalid. Using its `FactsData` or its change sets then fails
+/// Its partitions, queries and runs become invalid, and its open runs are cancelled. Using its `FactsData` or its change sets then fails
 /// with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them. Its batches can still be
 /// filled.
 ///
@@ -198,11 +200,12 @@ pub extern "C" fn facts_close(
             .ok_or_else(|| Failure::invalid_handle(CLOSED_ENGINE))?;
         handle.gate.wait_until_idle();
 
-        let (partitions, queries, core_engine) = {
+        let (partitions, queries, ended_runs, core_engine) = {
             let mut state = lock_recover(&handle.state);
             (
                 std::mem::take(&mut state.partitions),
                 std::mem::take(&mut state.queries),
+                close_runs(&handle, &mut state, None),
                 // Closes the database even if something still refers to the handle.
                 state.engine.take(),
             )
@@ -219,7 +222,8 @@ pub extern "C" fn facts_close(
         }
         let _ = lock_recover(&ENGINES).remove(engine.id);
         drop(core_engine);
-        stopped.refuse("Calls were still running when their engine was closed")
+        stopped.refuse("Calls were still running when their engine was closed")?;
+        ended_runs
     })
 }
 
@@ -537,13 +541,17 @@ pub extern "C" fn facts_partition_close(
             .ok_or_else(|| Failure::invalid_handle(CLOSED_PARTITION))?;
         handle.gate.wait_until_idle();
 
-        let queries: Vec<_> = {
+        let (queries, ended_runs) = {
             let mut state = lock_recover(&handle.engine.state);
             state.partitions.retain(|&id| id != partition.id);
-            state
+            let queries: Vec<_> = state
                 .queries
                 .extract_if(.., |query| query.partition == partition.id)
-                .collect()
+                .collect();
+            (
+                queries,
+                close_runs(&handle.engine, &mut state, Some(partition.id)),
+            )
         };
         for query in queries {
             if let Some(query) = lock_recover(&QUERIES).remove(query.id) {
@@ -551,6 +559,7 @@ pub extern "C" fn facts_partition_close(
             }
         }
         let _ = lock_recover(&PARTITIONS).remove(partition.id);
-        stopped.refuse("Calls were still running when their partition was closed")
+        stopped.refuse("Calls were still running when their partition was closed")?;
+        ended_runs
     })
 }

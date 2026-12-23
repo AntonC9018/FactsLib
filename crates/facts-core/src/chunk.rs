@@ -128,9 +128,9 @@ impl Chunk {
         self.set_report(index, report)
     }
 
-    pub(crate) fn require_open(&self) -> Result<(), ValueError> {
+    pub(crate) fn require_open(&self) -> Result<(), EngineError> {
         if self.ended {
-            return Err(ValueError::new("the chunk has already ended"));
+            return Err(EngineError::out_of_order("the chunk has already ended"));
         }
         Ok(())
     }
@@ -183,7 +183,7 @@ impl Chunk {
     }
 
     /// Returns the position of a job that has no report yet.
-    fn unreported(&self, attempt: AttemptId) -> Result<usize, ValueError> {
+    fn unreported(&self, attempt: AttemptId) -> Result<usize, EngineError> {
         self.require_open()?;
         let index = self
             .jobs
@@ -193,7 +193,7 @@ impl Chunk {
                 ValueError::new(format!("attempt {} is not in this chunk", attempt.0))
             })?;
         match self.reports.get(index) {
-            Some(Some(_)) => Err(ValueError::new(format!(
+            Some(Some(_)) => Err(EngineError::out_of_order(format!(
                 "attempt {} already has a result or a failure",
                 attempt.0
             ))),

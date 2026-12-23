@@ -13,6 +13,8 @@ use crate::schema::DeclarationError;
 pub enum EngineError {
     Declaration(DeclarationError),
     Value(ValueError),
+    /// The call does not fit what happened before, such as a second result for a job.
+    OutOfOrder(String),
     NeedsMigration,
     /// The saved schema differs from the declared one, as described.
     MigrationRefused(String),
@@ -35,6 +37,10 @@ impl EngineError {
     pub(crate) fn internal(problem: impl fmt::Display) -> Self {
         Self::Internal(problem.to_string())
     }
+
+    pub(crate) fn out_of_order(problem: impl fmt::Display) -> Self {
+        Self::OutOfOrder(problem.to_string())
+    }
 }
 
 impl fmt::Display for EngineError {
@@ -42,6 +48,7 @@ impl fmt::Display for EngineError {
         match self {
             Self::Declaration(err) => fmt::Display::fmt(err, f),
             Self::Value(err) => fmt::Display::fmt(err, f),
+            Self::OutOfOrder(problem) => f.write_str(problem),
             Self::NeedsMigration => f.write_str("database needs migration"),
             Self::MigrationRefused(difference) => write!(f, "migration refused: {difference}"),
             Self::PartitionNotFound => f.write_str("partition not found"),
@@ -66,7 +73,8 @@ impl Error for EngineError {
             Self::Value(err) => Some(err),
             Self::Database(err) => Some(err),
             Self::RollBackFailed { cause, .. } => Some(cause),
-            Self::NeedsMigration
+            Self::OutOfOrder(_)
+            | Self::NeedsMigration
             | Self::MigrationRefused(_)
             | Self::PartitionNotFound
             | Self::PartitionExists

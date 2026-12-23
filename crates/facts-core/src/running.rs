@@ -29,6 +29,12 @@ pub struct Frontier {
 }
 
 impl Frontier {
+    /// Returns the rule whose jobs these are.
+    #[must_use]
+    pub fn rule(&self) -> RuleId {
+        self.rule
+    }
+
     /// Returns how many jobs were in each state when the frontier was opened.
     #[must_use]
     pub fn counts(&self) -> JobCounts {
@@ -262,7 +268,10 @@ fn require_open_run<D: Database>(database: &mut D, run: RunId) -> Result<Partiti
         .find_run(run)?
         .ok_or_else(|| ValueError::new(format!("there is no run {}", run.0)))?;
     if found.ending.is_some() {
-        return Err(ValueError::new(format!("run {} has already ended", run.0)).into());
+        return Err(EngineError::out_of_order(format!(
+            "run {} has already ended",
+            run.0
+        )));
     }
     Ok(found.partition)
 }
@@ -274,5 +283,5 @@ fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
 }
 
 fn open_chunk(run: RunId) -> EngineError {
-    ValueError::new(format!("run {} still has an open chunk", run.0)).into()
+    EngineError::out_of_order(format!("run {} still has an open chunk", run.0))
 }
