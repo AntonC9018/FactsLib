@@ -14,3 +14,7 @@ rusqlite.workspace = true
 
 [dev-dependencies]
 facts-test-support.workspace = true
+
+[[bench]]
+name = "frontier"
+harness = false
