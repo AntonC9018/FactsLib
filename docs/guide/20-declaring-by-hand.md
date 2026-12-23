@@ -15,7 +15,7 @@ PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
 InputId<ClassifyInputs, Page> page = classify.Anchor(i => i.Page);
 ```
 
-`FactsBuilder` returns builders, which only declare. Each converts to the type that is used later:
+These calls return builders, which only declare. Each converts to the type that is used later:
 
 | Builder | Converts to |
 | --- | --- |
@@ -23,6 +23,9 @@ InputId<ClassifyInputs, Page> page = classify.Anchor(i => i.Page);
 | `PartitionKeyBuilder` | `PartitionKey`, which makes keys |
 | `RuleBuilder` | `Rule`, which runs jobs |
 | `AnchorBuilder` | `InputId`, which reads the input in a job |
+
+Store the result in a variable or property of the type on the right, as above. With `var` you keep
+the builder, which methods such as `GetInput` do not accept.
 
 ```csharp
 job.Inputs.Page.Key.Number                     // with the generator

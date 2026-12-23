@@ -11,6 +11,8 @@ public static class MetadataNames
     public const string FactGeneric = "FactsLib.Fact`1";
     public const string FactKind = "FactsLib.FactKind";
     public const string FactKindGeneric = "FactsLib.FactKind`1";
+    public const string FactKindBuilder = "FactsLib.FactKindBuilder";
+    public const string FactKindBuilderGeneric = "FactsLib.FactKindBuilder`1";
     public const string Accessor = "FactsLib.Accessor";
     public const string AccessorGeneric = "FactsLib.Accessor`1";
     public const string IFactKey = "FactsLib.IFactKey";
@@ -19,6 +21,7 @@ public static class MetadataNames
     public const string FingerprintGeneric = "FactsLib.Fingerprint`1";
     public const string PartitionKey = "FactsLib.PartitionKey";
     public const string PartitionKeyGeneric = "FactsLib.PartitionKey`1";
+    public const string PartitionKeyBuilder = "FactsLib.PartitionKeyBuilder";
     public const string PartitionKeyValueBuilder = "FactsLib.PartitionKeyValueBuilder";
     public const string InputFolder = "FactsLib.InputFolder";
     public const string PropertyId = "FactsLib.PropertyId";

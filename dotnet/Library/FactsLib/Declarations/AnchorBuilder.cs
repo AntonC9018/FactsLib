@@ -40,11 +40,18 @@ public sealed class AnchorBuilder<TInputs, TFact> where TInputs : notnull where 
     }
 
     /// <summary>Returns the id that reads the input in a job.</summary>
-    public static implicit operator InputId<TInputs, TFact>(AnchorBuilder<TInputs, TFact> anchor) =>
-        new(anchor._schema);
+    public static implicit operator InputId<TInputs, TFact>(AnchorBuilder<TInputs, TFact> anchor)
+    {
+        ArgumentNullException.ThrowIfNull(anchor);
+        return new(anchor._schema);
+    }
 
     /// <summary>Returns the id that reads the input in a job, for code that does not know the types.</summary>
-    public static implicit operator InputId(AnchorBuilder<TInputs, TFact> anchor) => new(anchor._schema);
+    public static implicit operator InputId(AnchorBuilder<TInputs, TFact> anchor)
+    {
+        ArgumentNullException.ThrowIfNull(anchor);
+        return new(anchor._schema);
+    }
 }
 
 /// <summary>
@@ -88,5 +95,9 @@ public sealed class AnchorBuilder
     }
 
     /// <summary>Returns the id that reads the input in a job.</summary>
-    public static implicit operator InputId(AnchorBuilder anchor) => new(anchor._schema);
+    public static implicit operator InputId(AnchorBuilder anchor)
+    {
+        ArgumentNullException.ThrowIfNull(anchor);
+        return new(anchor._schema);
+    }
 }

@@ -138,6 +138,36 @@ public sealed class FactsUsageAnalyzerTests
     }
 
     [Fact]
+    public async Task DeclarationsPassedToRecord_ReportFL0005()
+    {
+        const string source = """
+            using FactsLib;
+
+            [FactKind]
+            public sealed record Pdf([FactKey] string Path);
+
+            public static class BadDeclarations
+            {
+                public static void Run(FactsBuilder facts, ChangeSet changes, FactKind<Pdf> kind)
+                {
+                    changes.Record(kind);
+                    changes.Record(facts.Kind<Pdf>());
+                    changes.Record(facts.AddKind("Page"));
+                    changes.Record(facts.AddPartitionKey());
+                }
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(
+            TestContext.Current.CancellationToken,
+            source);
+
+        ImmutableArray<Diagnostic> errors = CompilationHelper.GetErrors(diagnostics);
+        Assert.Equal(4, errors.Length);
+        Assert.All(errors, static d => Assert.Equal(DiagnosticIds.NotAFactKind, d.Id));
+    }
+
+    [Fact]
     public async Task FactKeyPassedToRecord_ReportsFL0004()
     {
         const string source = """

@@ -10,12 +10,10 @@ namespace FactsLib;
 [CodingRules.ConfigurationBuilder]
 public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
 {
-    private readonly RuleSchema _schema;
     private readonly Rule<TInputs, TOutput> _rule;
 
     internal RuleBuilder(RuleSchema schema, OutputsShape<TOutput> shape)
     {
-        _schema = schema;
         _rule = new Rule<TInputs, TOutput>(schema, shape);
     }
 
@@ -28,13 +26,17 @@ public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
             var message = $"'{input}' must name a member of {typeof(TInputs).Name}, such as `i => i.Page`.";
             throw new ArgumentException(message: message, paramName: nameof(input));
         }
-        var kind = _schema.OwnerSchema.RequireKindByType(typeof(TFact));
-        var anchor = _schema.AddAnchor(member.Member.Name, kind);
+        var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
+        var anchor = _rule.Schema.AddAnchor(member.Member.Name, kind);
         return new AnchorBuilder<TInputs, TFact>(anchor);
     }
 
     /// <summary>Returns the declared rule, which is the same object each time.</summary>
-    public static implicit operator Rule<TInputs, TOutput>(RuleBuilder<TInputs, TOutput> builder) => builder._rule;
+    public static implicit operator Rule<TInputs, TOutput>(RuleBuilder<TInputs, TOutput> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return builder._rule;
+    }
 }
 
 /// <summary>
@@ -44,12 +46,10 @@ public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
 [CodingRules.ConfigurationBuilder]
 public sealed class RuleBuilder
 {
-    private readonly RuleSchema _schema;
     private readonly Rule _rule;
 
     internal RuleBuilder(RuleSchema schema)
     {
-        _schema = schema;
         _rule = new Rule(schema);
     }
 
@@ -59,10 +59,14 @@ public sealed class RuleBuilder
     public AnchorBuilder Anchor(string input, FactKind kind)
     {
         ArgumentException.ThrowIfNullOrEmpty(input);
-        var anchor = _schema.AddAnchor(input, kind.RequireSchema());
+        var anchor = _rule.Schema.AddAnchor(input, kind.RequireSchema());
         return new AnchorBuilder(anchor);
     }
 
     /// <summary>Returns the declared rule, which is the same object each time.</summary>
-    public static implicit operator Rule(RuleBuilder builder) => builder._rule;
+    public static implicit operator Rule(RuleBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return builder._rule;
+    }
 }

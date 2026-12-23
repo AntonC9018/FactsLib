@@ -30,7 +30,11 @@ public sealed class FactKindBuilder
     }
 
     /// <summary>Returns the declared kind.</summary>
-    public static implicit operator FactKind(FactKindBuilder builder) => new(builder._schema);
+    public static implicit operator FactKind(FactKindBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return new(builder._schema);
+    }
 }
 
 /// <summary>
@@ -62,8 +66,16 @@ public sealed class FactKindBuilder<TFact> where TFact : notnull
     }
 
     /// <summary>Returns the declared kind.</summary>
-    public static implicit operator FactKind<TFact>(FactKindBuilder<TFact> builder) => new(builder._schema);
+    public static implicit operator FactKind<TFact>(FactKindBuilder<TFact> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return new(builder._schema);
+    }
 
     /// <summary>Returns the declared kind, for code that does not know its class.</summary>
-    public static implicit operator FactKind(FactKindBuilder<TFact> builder) => new(builder._schema);
+    public static implicit operator FactKind(FactKindBuilder<TFact> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return new(builder._schema);
+    }
 }

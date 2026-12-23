@@ -23,5 +23,9 @@ public sealed class PartitionKeyBuilder
     }
 
     /// <summary>Returns the declared partition key.</summary>
-    public static implicit operator PartitionKey(PartitionKeyBuilder builder) => new(builder._schema);
+    public static implicit operator PartitionKey(PartitionKeyBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return new(builder._schema);
+    }
 }

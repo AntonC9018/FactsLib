@@ -234,6 +234,29 @@ public sealed class RuleDeclarationTests
     }
 
     [Fact]
+    public void BuilderWithoutClasses_ConvertsToTheSameRule()
+    {
+        var facts = new FactsBuilder();
+        FactKind page = facts.AddKind("Page");
+        var builder = facts.Rule()
+            .Producing(page)
+            .Create("classify", version: 1);
+        Rule rule = builder;
+        Assert.Same(expected: rule, actual: (Rule) builder);
+    }
+
+    [Fact]
+    public void ConvertingANullBuilder_IsRefused()
+    {
+        Assert.Throws<ArgumentNullException>(() => (FactKind) default(FactKindBuilder)!);
+        Assert.Throws<ArgumentNullException>(() => (FactKind) default(FactKindBuilder<Scan>)!);
+        Assert.Throws<ArgumentNullException>(() => (FactKind<Scan>) default(FactKindBuilder<Scan>)!);
+        Assert.Throws<ArgumentNullException>(() => (PartitionKey) default(PartitionKeyBuilder)!);
+        Assert.Throws<ArgumentNullException>(() => (Rule) default(RuleBuilder)!);
+        Assert.Throws<ArgumentNullException>(() => (InputId) default(AnchorBuilder)!);
+    }
+
+    [Fact]
     public async Task TwoJobsCannotOutputTheSameKey()
     {
         await using var database = await ThesisRules.CreateDatabase();
