@@ -30,7 +30,7 @@ use crate::encoding::{
     Field, VersionMeta, fields_of_row, hash_version, key_of_fields, key_params, push_field_params,
     push_key_params, read_field, read_key,
 };
-use crate::error::{damaged, internal, map_sqlite_error};
+use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
 use crate::orphans::{not_orphaned, outputs};
 use crate::schema_sql::{
@@ -175,14 +175,6 @@ fn busy_timeout_for_sqlite(timeout: Duration) -> Result<Duration, DatabaseError>
         ms
     };
     Ok(Duration::from_millis(rounded))
-}
-
-/// An error for options that cannot be used, found before SQLite was called.
-fn refused(message: &str) -> DatabaseError {
-    DatabaseError::Failed {
-        code: 0,
-        message: message.to_owned(),
-    }
 }
 
 impl SqliteDatabase {

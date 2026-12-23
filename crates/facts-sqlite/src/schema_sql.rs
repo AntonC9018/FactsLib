@@ -10,7 +10,7 @@ use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query};
 use crate::error::{damaged, internal, map_sqlite_error};
-use crate::orphans::not_orphaned;
+use crate::orphans::{check_size, not_orphaned};
 
 const FORMAT_VERSION: i64 = 1;
 const SCHEMA_VERSION: i64 = 1;
@@ -305,6 +305,7 @@ pub(crate) fn version_columns(kind: &Kind) -> Result<Vec<ColumnSpec<String>>, Da
 }
 
 pub(crate) fn create_tables(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError> {
+    check_size(schema)?;
     create_meta_tables(conn)?;
     insert_declaration_rows(conn, schema)?;
     create_partitions_table(conn, schema)?;
