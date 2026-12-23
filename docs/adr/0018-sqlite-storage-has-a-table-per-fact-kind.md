@@ -43,9 +43,9 @@ views directly (#30).
 - Indexes that search by values start with the partition, since the same key in two partitions is
   two facts. Indexes on ids do not. An index on just the partition keeps its facts in the order of
   their ids, so reading them page by page needs no sorting.
-- Built-in storage registers the engine's projection hash as a SQL function, so a staleness check
-  compares hashes inside the query. Storage without it returns the changed rows' fingerprints and
-  the engine hashes them. Both paths call the same Rust function.
+- A staleness check compares version ids inside its query. Only where they differ does it read the
+  fingerprints of the new version and hash them, with a function of the engine that custom storage
+  calls too. Most jobs have no new version, so hashing inside the query would save little.
 - The engine calls SQLite only through a function table: by default its own bundled, hidden copy,
   or the host's when the host supplies one. The C# package loads the engine as an extension of the
   SQLite .NET already uses. A spike verified both modes in one binary

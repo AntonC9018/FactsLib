@@ -6,10 +6,10 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use facts_core::{
-    AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError, Engine,
-    EngineError, FactBatch, Frontier, JobCounts, Keep, KindId, PartitionId, PartitionMode,
-    PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, Schema, Timestamp,
-    Value,
+    AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError,
+    DeclarationError, Engine, EngineError, FactBatch, FileMeta, FolderId, Frontier, Hash, InputId,
+    JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
+    RowKind, RuleId, RunEnding, RunId, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -27,6 +27,9 @@ const REPORT: KindId = KindId(3);
 const CLASSIFY: RuleId = RuleId(0);
 const SPLIT: RuleId = RuleId(1);
 const SUMMARY: RuleId = RuleId(2);
+
+/// What `classify` reads.
+const PAGE_INPUT: InputId = InputId(0);
 
 const NAME: PropertyId = PropertyId(0);
 const TEXT: PropertyId = PropertyId(1);
@@ -90,8 +93,12 @@ fn open(schema: Schema, file: &TempDbFile) -> Result<Engine<SqliteDatabase>, Box
 
 impl Fixture {
     fn new() -> Result<Self, Box<dyn Error>> {
+        Self::with_schema(sample_schema(1)?)
+    }
+
+    fn with_schema(schema: Schema) -> Result<Self, Box<dyn Error>> {
         let file = TempDbFile::new("running");
-        let mut engine = open(sample_schema(1)?, &file)?;
+        let mut engine = open(schema, &file)?;
         engine.migrate()?;
         let partition = open_year(&mut engine, 2026)?;
         Ok(Self {
@@ -110,6 +117,16 @@ impl Fixture {
     fn record(&mut self, kind: KindId, facts: &[(&str, &str)]) -> TestResult {
         let mut changes = ChangeSet::new(self.engine.schema());
         changes.record(&self.facts(kind, facts)?, "")?;
+        self.engine.save(self.partition, &changes, NOW, &NEVER)?;
+        Ok(())
+    }
+
+    fn retract(&mut self, kind: KindId, name: &str) -> TestResult {
+        let mut key = FactBatch::new(self.engine.schema());
+        key.add(RowKind::Kind(kind))?;
+        key.set(NAME, Value::Text(name))?;
+        let mut changes = ChangeSet::new(self.engine.schema());
+        changes.retract(&key, "")?;
         self.engine.save(self.partition, &changes, NOW, &NEVER)?;
         Ok(())
     }
@@ -147,6 +164,16 @@ impl Fixture {
             chunk.complete(attempt, &pages)?;
         }
         Ok(self.finish(&mut chunk)?)
+    }
+
+    /// Splits the only PDF that must be split into these pages.
+    fn split_into(&mut self, run: RunId, pages: &[(&str, &str)]) -> TestResult {
+        let mut chunk = self.require_claim(run, SPLIT)?;
+        for (_, attempt) in named_attempts(&chunk)? {
+            chunk.complete(attempt, &self.facts(PAGE, pages)?)?;
+        }
+        assert_eq!(self.finish(&mut chunk)?, accepted(1));
+        Ok(())
     }
 
     /// Gives each page a class with its own name.
@@ -343,17 +370,174 @@ fn a_job_runs_again_after_its_anchor_or_its_version_changed() -> TestResult {
 }
 
 #[test]
-fn a_change_during_a_chunk_leaves_the_job_stale() -> TestResult {
+fn a_result_is_rejected_if_what_its_job_read_changed() -> TestResult {
     let mut test = Fixture::new()?;
-    test.record(PDF, &[("a", "old")])?;
+    test.record(
+        PDF,
+        &[("a", "old"), ("b", "old"), ("c", "old"), ("d", "old")],
+    )?;
     let run = test.start()?;
     let mut chunk = test.require_claim(run, SPLIT)?;
-    test.record(PDF, &[("a", "new")])?;
-    for (_, attempt) in named_attempts(&chunk)? {
-        chunk.complete(attempt, &test.facts(PAGE, &[])?)?;
+    test.record(PDF, &[("a", "new"), ("b", "new"), ("d", "new")])?;
+    // Changing it back makes a new version, but with the same content.
+    test.record(PDF, &[("b", "old")])?;
+    test.retract(PDF, "c")?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        if name == "d" {
+            chunk.fail(attempt, "broken", "")?;
+        } else {
+            chunk.complete(attempt, &test.facts(PAGE, &[(&name, "")])?)?;
+        }
     }
-    test.finish(&mut chunk)?;
-    assert_eq!(test.frontier(run, SPLIT)?.counts().to_run, 1);
+    let expected = ChunkCounts {
+        accepted: 1,
+        rejected: 2,
+        failed: 1,
+        ..ChunkCounts::default()
+    };
+    assert_eq!(test.finish(&mut chunk)?, expected);
+    assert_eq!(test.current(PAGE)?, [("b".to_owned(), String::new())]);
+
+    // The same run tries `a` and `d` again, because they read something new.
+    let expected = JobCounts {
+        to_run: 2,
+        up_to_date: 1,
+        ..JobCounts::default()
+    };
+    assert_eq!(test.frontier(run, SPLIT)?.counts(), expected);
+    assert_eq!(test.split(run)?, accepted(2));
+    Ok(())
+}
+
+#[test]
+fn only_what_a_job_depends_on_makes_it_run_again() -> TestResult {
+    type Declare = fn(&mut Schema) -> Result<(), DeclarationError>;
+    let by_whole: Declare = |_| Ok(());
+    let by_text: Declare =
+        |schema| schema.invalidate_when_any_of_these_change(CLASSIFY, PAGE_INPUT, &[TEXT]);
+    let by_name: Declare =
+        |schema| schema.invalidate_when_any_of_these_change(CLASSIFY, PAGE_INPUT, &[NAME]);
+    let by_existence: Declare = |schema| schema.invalidate_only_by_existence(CLASSIFY, PAGE_INPUT);
+    for (declare, reruns) in [(by_whole, 1), (by_text, 1), (by_name, 0), (by_existence, 0)] {
+        let mut schema = sample_schema(1)?;
+        declare(&mut schema)?;
+        let mut test = Fixture::with_schema(schema.clone())?;
+        test.record(PDF, &[("a", "")])?;
+        let run = test.start()?;
+        test.split_into(run, &[("a/1", "one"), ("a/2", "two")])?;
+        test.classify(run, "")?;
+        test.end(run)?;
+
+        // The declaration is saved, so opening the database again finds nothing new.
+        test.engine = open(schema, &test.file)?;
+        assert!(!test.engine.needs_migration());
+        test.record(PDF, &[("a", "changed")])?;
+        let run = test.start()?;
+        test.split_into(run, &[("a/1", "changed"), ("a/2", "two")])?;
+        let expected = JobCounts {
+            to_run: reruns,
+            unchanged: 1 - reruns,
+            up_to_date: 1,
+            ..JobCounts::default()
+        };
+        assert_eq!(test.frontier(run, CLASSIFY)?.counts(), expected);
+        test.end(run)?;
+
+        // Only the run that made the new version calls it unchanged.
+        let run = test.start()?;
+        let counts = test.frontier(run, CLASSIFY)?.counts();
+        assert_eq!((counts.unchanged, counts.up_to_date), (0, 2 - reruns));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_retracted_fact_that_returns_the_same_changes_nothing() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.retract(PDF, "a")?;
+    assert_eq!(test.frontier(run, SPLIT)?.counts(), JobCounts::default());
+    test.record(PDF, &[("a", "")])?;
+    assert_eq!(test.frontier(run, SPLIT)?.counts().up_to_date, 1);
+    Ok(())
+}
+
+#[test]
+fn a_file_counts_by_its_content() -> TestResult {
+    let mut schema = sample_schema(1)?;
+    let folder = schema.add_input_folder("scans")?;
+    let file = schema.add_property(
+        PDF,
+        prop(
+            "file",
+            PropertyType::File,
+            Keep::Value,
+            PropertyRole::Optional,
+        ),
+    )?;
+    assert_eq!(folder, FolderId(0));
+    let mut test = Fixture::with_schema(schema)?;
+    let run = test.start()?;
+    for (path, modified_at, content, reruns) in [
+        ("a.pdf", 1, "one", 1),
+        ("moved/a.pdf", 1, "one", 0),
+        ("moved/a.pdf", 2, "one", 0),
+        ("moved/a.pdf", 2, "two", 1),
+    ] {
+        let mut facts = test.facts(PDF, &[("a", "")])?;
+        let meta = FileMeta {
+            size: 3,
+            modified_at: Timestamp(modified_at),
+            hash: Hash::of_bytes(content.as_bytes()),
+        };
+        facts.set(
+            file,
+            Value::File {
+                folder: Some("scans"),
+                path,
+                meta,
+            },
+        )?;
+        let mut changes = ChangeSet::new(test.engine.schema());
+        changes.record(&facts, "")?;
+        test.engine.save(test.partition, &changes, NOW, &NEVER)?;
+        assert_eq!(test.frontier(run, SPLIT)?.counts().to_run, reruns, "{path}");
+        if reruns > 0 {
+            test.split(run)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_projection_must_be_valid_and_is_declared_once() -> TestResult {
+    let mut schema = sample_schema(1)?;
+    let unknown = PropertyId(9);
+    for (rule, input, properties, expected) in [
+        (CLASSIFY, PAGE_INPUT, &[][..], "at least one property"),
+        (
+            CLASSIFY,
+            PAGE_INPUT,
+            &[TEXT, NAME, TEXT],
+            "'text' is given twice",
+        ),
+        (CLASSIFY, PAGE_INPUT, &[unknown], "'page' has no property 9"),
+        (CLASSIFY, InputId(1), &[TEXT], "'classify' has no input 1"),
+        (RuleId(9), PAGE_INPUT, &[TEXT], "unknown rule id: 9"),
+    ] {
+        let actual = message(schema.invalidate_when_any_of_these_change(rule, input, properties));
+        assert!(actual.contains(expected), "{actual}");
+    }
+    let mut reordered = schema.clone();
+    schema.invalidate_when_any_of_these_change(CLASSIFY, PAGE_INPUT, &[TEXT, NAME])?;
+    reordered.invalidate_when_any_of_these_change(CLASSIFY, PAGE_INPUT, &[NAME, TEXT])?;
+    assert_eq!(schema.rules(), reordered.rules());
+    let second = schema.invalidate_when_any_of_these_change(CLASSIFY, PAGE_INPUT, &[TEXT]);
+    assert!(message(second).contains("already declared"));
+    let second = schema.invalidate_only_by_existence(CLASSIFY, PAGE_INPUT);
+    assert!(message(second).contains("already declared"));
     Ok(())
 }
 
@@ -363,12 +547,7 @@ fn a_claim_leaves_out_what_no_longer_must_run() -> TestResult {
     test.record(PDF, &[("a", ""), ("b", "")])?;
     let run = test.start()?;
     let mut frontier = test.frontier(run, SPLIT)?;
-    let mut changes = ChangeSet::new(test.engine.schema());
-    let mut key = FactBatch::new(test.engine.schema());
-    key.add(RowKind::Kind(PDF))?;
-    key.set(NAME, Value::Text("a"))?;
-    changes.retract(&key, "")?;
-    test.engine.save(test.partition, &changes, NOW, &NEVER)?;
+    test.retract(PDF, "a")?;
 
     // The first claim finds only the retracted fact, so it goes on.
     let chunk = test
@@ -613,10 +792,16 @@ fn other_rules_need_a_migration() -> TestResult {
     other_outputs.add_output(SUMMARY, CLASS, Cardinality::Many)?;
     let mut other_inputs = sample_schema(1)?;
     other_inputs.add_anchor(SUMMARY, "Pdf", PDF)?;
+    let mut other_projection = sample_schema(1)?;
+    other_projection.invalidate_only_by_existence(CLASSIFY, PAGE_INPUT)?;
     for (schema, expected) in [
         (more, "rule 'extra' is new"),
         (other_outputs, "rule 'summary' was saved with other outputs"),
         (other_inputs, "rule 'summary' was saved with other inputs"),
+        (
+            other_projection,
+            "rule 'classify' was saved with other inputs",
+        ),
     ] {
         let mut engine = open(schema, &test.file)?;
         assert!(engine.needs_migration());

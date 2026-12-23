@@ -57,11 +57,6 @@ FactsErrorCode facts_call_return_text(FactsCall *call, FactsText value);
 FactsErrorCode facts_call_fail(FactsCall *call, FactsText message);
 typedef void (*FactsHostFunction)(void *context, FactsCall *call);
 
-typedef struct {
-    const FactsPropertyId *items;
-    uint32_t count;
-} FactsPropertyIds;
-
 /* `arguments` are properties of the same kind. The host keeps `context` until the engine closes. */
 typedef struct {
     FactsText name;
@@ -93,14 +88,6 @@ typedef enum {
     FACTS_BLOCKING_POSSIBLE = 1,
     FACTS_BLOCKING_POSSIBLE_WITH_FAILED = 2
 } FactsBlockingMode;
-
-/* Any change to the fact reruns the job, unless one of these two is called. */
-FactsErrorCode facts_input_invalidated_when_any_of_these_change(FactsSchema *schema,
-                                                                FactsInputId input,
-                                                                FactsPropertyIds properties,
-                                                                FactsError *error);
-FactsErrorCode facts_input_invalidated_only_by_existence(FactsSchema *schema, FactsInputId input,
-                                                         FactsError *error);
 
 /* Search conditions, joined by "and". A match on a set compares with the set's key properties. */
 FactsErrorCode facts_input_where_input(FactsSchema *schema, FactsInputId input,

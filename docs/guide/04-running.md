@@ -88,8 +88,9 @@ sequenceDiagram
 While your code runs, no transaction is open.
 
 When the chunk is saved, the engine checks that what each job read is still what it would read now.
-If something changed meanwhile, the result is **rejected**: it is kept in the history, but the job
-stays stale.
+If something that the job [depends on](05-staleness.md) changed meanwhile, the result is
+**rejected**: the attempt is kept in the history, but the job stays stale. The other results of the
+chunk are saved.
 
 ## How an attempt ends
 
@@ -98,12 +99,13 @@ An **attempt** is one try of one job.
 | Ending | When |
 | --- | --- |
 | Accepted | The result was saved and counts |
-| Rejected | What the job read changed while it ran |
+| Rejected | What the job depends on changed while it ran |
 | Failed | The host reported a failure or nothing at all, or a lookup found several facts |
 | Cancelled | The chunk ended early, before this job had a result |
 | Interrupted | The process died |
 
-Only an accepted attempt makes a job up to date. A failed job is tried again once in each later run.
+Only an accepted attempt makes a job up to date. A failed job is tried again once in each later run,
+and in the same run only after something it depends on changed. The same holds for a rejected one.
 Cancelled and interrupted jobs are offered again by later runs.
 
 Saving the attempt before running the job is what makes crashes safe. Without it, a job that

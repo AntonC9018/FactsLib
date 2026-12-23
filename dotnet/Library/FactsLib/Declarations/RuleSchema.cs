@@ -6,7 +6,37 @@ namespace FactsLib;
 internal readonly record struct RuleOutput(KindSchema Kind, FactsCardinality Cardinality);
 
 /// <summary>An input of a rule, whose source is declared.</summary>
-internal sealed record InputSchema(RuleSchema Rule, NativeInputId NativeId, string Name, KindSchema Kind);
+internal sealed class InputSchema(RuleSchema rule, NativeInputId nativeId, string name, KindSchema kind)
+{
+    private Func<IReadOnlyList<PropertySchema>>? _findProperties;
+
+    internal RuleSchema Rule { get; } = rule;
+    internal NativeInputId NativeId { get; } = nativeId;
+    internal string Name { get; } = name;
+    internal KindSchema Kind { get; } = kind;
+
+    /// <summary>
+    /// The properties whose changes make a job run again, once the engine is being opened. Null means the whole
+    /// fact, and an empty list that only its existence counts.
+    /// </summary>
+    internal IReadOnlyList<PropertySchema>? InvalidatingProperties { get; private set; }
+
+    /// <param name="findProperties">
+    /// Called when the engine opens, because a kind can get properties after the rule was declared.
+    /// </param>
+    internal void InvalidateBy(Func<IReadOnlyList<PropertySchema>> findProperties)
+    {
+        Rule.OwnerSchema.ThrowIfFrozen();
+        if (_findProperties is not null)
+        {
+            var message = $"What invalidates input '{Name}' of rule '{Rule.Name}' is already declared.";
+            throw new InvalidOperationException(message);
+        }
+        _findProperties = findProperties;
+    }
+
+    internal void FindInvalidatingProperties() => InvalidatingProperties = _findProperties?.Invoke();
+}
 
 internal sealed class RuleSchema(
     SchemaModel ownerSchema,
@@ -56,7 +86,10 @@ internal sealed class RuleSchema(
         throw new ArgumentException(message);
     }
 
-    /// <summary>Refuses an input without a source. The engine does not know about such an input.</summary>
+    /// <summary>
+    /// Refuses an input without a source, which the engine would not know about, and finds the properties that
+    /// the inputs name.
+    /// </summary>
     internal void Validate()
     {
         foreach (var required in requiredInputs)
@@ -66,6 +99,10 @@ internal sealed class RuleSchema(
                 var message = $"Input '{required}' of rule '{Name}' has no source. Declare it as the anchor of the rule.";
                 throw new InvalidOperationException(message);
             }
+        }
+        foreach (var input in _inputs)
+        {
+            input.FindInvalidatingProperties();
         }
     }
 }

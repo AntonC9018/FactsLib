@@ -84,6 +84,10 @@ impl Chunk {
         }
     }
 
+    pub(crate) fn rule_id(&self) -> RuleId {
+        self.rule
+    }
+
     /// Returns the claimed jobs.
     #[must_use]
     pub fn jobs(&self) -> &[Job] {

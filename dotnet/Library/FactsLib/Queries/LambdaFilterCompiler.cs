@@ -197,6 +197,31 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
+    /// <summary>Finds the property that <paramref name="expr" /> reads from <paramref name="param" />.</summary>
+    internal static bool TryResolveProperty(
+        Expression expr,
+        ParameterExpression param,
+        KindSchema kind,
+        out PropertySchema property) =>
+        TryResolveProperty(expr, param, kind, comparingToNull: false, out property, isFileHash: out _);
+
+    /// <summary>Returns a path such as "Key.Pdf", or null if the expression is not a member of the parameter.</summary>
+    internal static string? GetMemberPath(Expression expr, ParameterExpression param)
+    {
+        var parts = new Stack<string>();
+        var current = UnwrapConvert(expr, comparingToNull: false);
+        while (current is MemberExpression member)
+        {
+            parts.Push(member.Member.Name);
+            current = UnwrapConvert(member.Expression, comparingToNull: false);
+        }
+        if (current != param || parts.Count == 0)
+        {
+            return null;
+        }
+        return string.Join(separator: '.', values: parts);
+    }
+
     private static bool TryResolveProperty(
         Expression expr,
         ParameterExpression param,
@@ -224,39 +249,23 @@ internal static class LambdaFilterCompiler
             }
         }
 
-        var parts = new List<string>();
-        Expression? current = unwrapped;
-        while (current is MemberExpression member)
-        {
-            parts.Add(member.Member.Name);
-            current = UnwrapConvert(member.Expression, comparingToNull: false);
-        }
-        if (current != param || parts.Count == 0)
+        if (GetMemberPath(unwrapped, param) is not { } fullName)
         {
             return false;
         }
-
-        parts.Reverse();
-        var fullName = string.Join(separator: '.', values: parts);
         if (kind.TryGetProperty(fullName, out property) && property.IsClrMapped)
         {
             return true;
         }
 
-        var fileNameParts = parts.Take(parts.Count - 1);
-        if (parts.Count >= 2)
+        const string hashSuffix = ".Hash";
+        if (fullName.EndsWith(hashSuffix, StringComparison.Ordinal)
+            && kind.TryGetProperty(fullName[..^hashSuffix.Length], out property)
+            && property.IsClrMapped
+            && property.Descriptor.Type == FactsType.File)
         {
-            if (parts[^1] == "Hash")
-            {
-                var fileName = string.Join(separator: '.', values: fileNameParts);
-                if (kind.TryGetProperty(fileName, out property)
-                    && property.IsClrMapped
-                    && property.Descriptor.Type == FactsType.File)
-                {
-                    isFileHash = true;
-                    return true;
-                }
-            }
+            isFileHash = true;
+            return true;
         }
 
         return false;

@@ -380,6 +380,36 @@ public sealed class FactsBuilder
                 NativeCall.ThrowIfError(code, in error);
                 EnsureSameId(found: inputId, expected: input.NativeId, what: "input");
             }
+            if (input.InvalidatingProperties is { } properties)
+            {
+                DeclareInvalidation(nativeSchema, input.NativeId, properties);
+            }
+        }
+    }
+
+    private static unsafe void DeclareInvalidation(
+        nint nativeSchema,
+        NativeInputId input,
+        IReadOnlyList<PropertySchema> properties)
+    {
+        FactsErrorCode code;
+        NativeError error;
+        if (properties.Count == 0)
+        {
+            code = NativeMethods.InputInvalidatedOnlyByExistence(nativeSchema, input, out error);
+            NativeCall.ThrowIfError(code, in error);
+            return;
+        }
+        NativePropertyId[] ids = [.. properties.Select(static property => property.NativeId)];
+        fixed (NativePropertyId* items = ids)
+        {
+            var list = new NativePropertyIds
+            {
+                Items = items,
+                Count = (uint) ids.Length,
+            };
+            code = NativeMethods.InputInvalidatedWhenAnyOfTheseChange(nativeSchema, input, list, out error);
+            NativeCall.ThrowIfError(code, in error);
         }
     }
 

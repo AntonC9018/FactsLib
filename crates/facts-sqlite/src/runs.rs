@@ -3,8 +3,8 @@
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FailureKind, InputId, JobId,
-    MadeBy, NewAttempts, PartitionId, Rule, RuleId, RunEnding, RunId, StoredAttempt, StoredJob,
-    StoredRun, Timestamp, VersionId,
+    MadeBy, NewAttempts, Observation, PartitionId, Rule, RuleId, RunEnding, RunId, StoredAttempt,
+    StoredJob, StoredRun, Timestamp, VersionId,
 };
 use rusqlite::{Connection, params};
 
@@ -18,6 +18,7 @@ const RUN_CANCELLED: i64 = 2;
 const ATTEMPT_ACCEPTED: i64 = 1;
 const ATTEMPT_FAILED: i64 = 2;
 const ATTEMPT_CANCELLED: i64 = 3;
+const ATTEMPT_REJECTED: i64 = 4;
 
 pub(crate) fn insert_run(
     conn: &Connection,
@@ -145,8 +146,9 @@ fn select_jobs(rule: &Rule) -> String {
     format!(
         "SELECT j.anchor_id, j.is_damaged, j.version_id,
                 j.attempt_id, j.made_by_rule, j.made_by_anchor_id,
-                a.run_id, a.implementation_version, a.ending, o.version_id
+                m.run_id, a.run_id, a.implementation_version, a.ending, o.version_id, o.projection
          FROM ({anchors}) j
+         LEFT JOIN facts_attempts m ON m.attempt_id = j.attempt_id
          LEFT JOIN facts_attempts a ON a.attempt_id = (
              SELECT MAX(latest.attempt_id) FROM facts_attempts latest
              WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
@@ -166,10 +168,23 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
     }
     let anchor_version = columns.optional_integer("version_id")?.map(VersionId);
     let anchor_made_by = read_made_by(&mut columns)?.map(|made_by| made_by.job);
+    let anchor_made_in = columns.optional_integer("run_id")?.map(RunId);
     let run = columns.optional_integer("run_id")?;
     let implementation_version = columns.optional_integer("implementation_version")?;
     let ending = columns.optional_integer("ending")?;
-    let observed = columns.optional_integer("version_id")?.map(VersionId);
+    let observed = match (
+        columns.optional_integer("version_id")?,
+        columns.optional_hash("projection")?,
+    ) {
+        (Some(version), Some(projection)) => Some(Observation {
+            version: VersionId(version),
+            projection,
+        }),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(damaged("an observation has no version or projection"));
+        }
+    };
     let latest_attempt = match (run, implementation_version) {
         (Some(run), Some(version)) => Some(StoredAttempt {
             run: RunId(run),
@@ -178,7 +193,7 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
                     "an attempt has invalid implementation_version {version}: {err}"
                 ))
             })?,
-            anchor_version: observed,
+            observed,
             accepted: is_accepted(ending)?,
         }),
         (None, None) => None,
@@ -190,6 +205,7 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
         anchor,
         anchor_version,
         anchor_made_by,
+        anchor_made_in,
         latest_attempt,
     })
 }
@@ -197,7 +213,7 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
 fn is_accepted(ending: Option<i64>) -> Result<bool, DatabaseError> {
     match ending {
         Some(ATTEMPT_ACCEPTED) => Ok(true),
-        None | Some(ATTEMPT_FAILED | ATTEMPT_CANCELLED) => Ok(false),
+        None | Some(ATTEMPT_FAILED | ATTEMPT_CANCELLED | ATTEMPT_REJECTED) => Ok(false),
         Some(other) => Err(damaged(format!("an attempt has invalid ending {other}"))),
     }
 }
@@ -222,7 +238,7 @@ pub(crate) fn read_made_by(columns: &mut Columns<'_>) -> Result<Option<MadeBy>, 
     }
 }
 
-/// `anchor` is the input that the versions in `attempts` were read for.
+/// `anchor` is the input that the observations in `attempts` are of.
 pub(crate) fn insert_attempts(
     conn: &Connection,
     attempts: &NewAttempts<'_>,
@@ -237,8 +253,8 @@ pub(crate) fn insert_attempts(
         .map_err(map_sqlite_error)?;
     let mut insert_observation = conn
         .prepare(
-            "INSERT INTO facts_observations (attempt_id, input_position, version_id)
-             VALUES (?1, ?2, ?3)",
+            "INSERT INTO facts_observations (attempt_id, input_position, version_id, projection)
+             VALUES (?1, ?2, ?3, ?4)",
         )
         .map_err(map_sqlite_error)?;
     for attempt in attempts.attempts {
@@ -252,9 +268,14 @@ pub(crate) fn insert_attempts(
                 attempts.started_at.0
             ])
             .map_err(map_sqlite_error)?;
-        if let (Some(input), Some(version)) = (anchor, attempt.anchor_version) {
+        if let (Some(input), Some(observed)) = (anchor, attempt.observed) {
             insert_observation
-                .execute(params![attempt.attempt.0, input.0, version.0])
+                .execute(params![
+                    attempt.attempt.0,
+                    input.0,
+                    observed.version.0,
+                    observed.projection.0
+                ])
                 .map_err(map_sqlite_error)?;
         }
     }
@@ -290,6 +311,7 @@ pub(crate) fn end_attempts(
     for (attempt, ending) in attempts {
         let (code, failure) = match ending {
             AttemptEnding::Accepted => (ATTEMPT_ACCEPTED, None),
+            AttemptEnding::Rejected => (ATTEMPT_REJECTED, None),
             AttemptEnding::Failed(failure) => (ATTEMPT_FAILED, Some(failure)),
             AttemptEnding::Cancelled => (ATTEMPT_CANCELLED, None),
         };

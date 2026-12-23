@@ -68,6 +68,7 @@ pub use query::{
 };
 pub use rules::{
     FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsRuleDeclaration,
+    facts_input_invalidated_only_by_existence, facts_input_invalidated_when_any_of_these_change,
     facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id,
     facts_schema_add_rule,
 };
@@ -88,6 +89,6 @@ pub use sqlite::{
 pub use types::{
     FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER, FactsAttemptId, FactsChanges, FactsFile,
     FactsFileValue, FactsHash, FactsInputId, FactsKeep, FactsKindId, FactsOpenMode,
-    FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsRuleId, FactsRunId,
-    FactsTimestamp, FactsType,
+    FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsPropertyIds, FactsRuleId,
+    FactsRunId, FactsTimestamp, FactsType,
 };

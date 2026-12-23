@@ -1,12 +1,14 @@
 //! Decides what finishing a chunk writes. Pure: the caller reads the stored facts and writes the
 //! versions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::chunk::{EndedJob, Outcome};
 use crate::database::{MadeBy, StoredContent, StoredFact};
 use crate::error::EngineError;
-use crate::runs::{AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobId};
+use crate::runs::{
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobId,
+};
 use crate::save_plan::{DesiredFact, KindPlan, PlannedWrite, check_one_per_key, key_of};
 use crate::schema::{KindId, Schema};
 use crate::validation::fact_kind_of;
@@ -43,13 +45,20 @@ pub(crate) struct ChunkPlan<'a> {
 }
 
 impl<'a> ChunkResults<'a> {
-    pub(crate) fn new(jobs: impl Iterator<Item = EndedJob<'a>>) -> Result<Self, EngineError> {
+    /// `changed` has the jobs that would now read something else than they did.
+    pub(crate) fn new(
+        jobs: impl Iterator<Item = EndedJob<'a>>,
+        changed: &HashSet<AnchorId>,
+    ) -> Result<Self, EngineError> {
         let results = jobs.map(|job| {
             let made_by = MadeBy {
                 job: job.id,
                 attempt: job.attempt,
             };
             let (ending, rows) = match job.outcome {
+                Outcome::Completed(_) if changed.contains(&job.id.anchor) => {
+                    (AttemptEnding::Rejected, Vec::new())
+                }
                 Outcome::Completed(rows) => (AttemptEnding::Accepted, rows),
                 Outcome::Ended(ending) => (ending, Vec::new()),
             };

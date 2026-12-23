@@ -4,6 +4,10 @@ namespace FactsLib.Tests;
 internal enum JobAction
 {
     Complete,
+
+    /// <summary>Change the scan that the job read, then complete. Only for "split".</summary>
+    ChangeAndComplete,
+
     Fail,
     ReportNothing,
 
@@ -27,6 +31,10 @@ internal sealed class RunningModel
 {
     private readonly List<ModelFact<string, Scan>> _scans = [];
     private readonly List<ModelFact<PageKey, ScanPage>> _pages = [];
+
+    /// <summary>What "split" depends on in a scan. "classify" depends on the whole page.</summary>
+    private static object GetProjection(object fact) => fact is Scan scan ? scan.PageCount : fact;
+
     private readonly Dictionary<PageKey, Classification> _classifications = [];
 
     /// <summary>The names of the jobs whose code ran, in order.</summary>
@@ -44,6 +52,17 @@ internal sealed class RunningModel
     internal static string NameOf(Scan scan) => $"split {scan.Path}";
 
     internal static string NameOf(PageKey page) => $"classify {page.Pdf} {page.Number}";
+
+    /// <summary>Changes what "split" depends on every other time.</summary>
+    internal static Scan ChangeScan(Scan scan)
+    {
+        if (scan.Scanner is null)
+        {
+            return new Scan(Path: scan.Path, scan.PageCount, Scanner: "Canon");
+        }
+        var otherCount = (scan.PageCount + 1) % 4;
+        return new Scan(Path: scan.Path, otherCount);
+    }
 
     internal static ScanPage[] SplitScan(Scan scan)
     {
@@ -83,6 +102,11 @@ internal sealed class RunningModel
             version: 1,
             chunkSize: pass.SplitChunkSize,
             getName: static scan => NameOf(scan.Value!),
+            change: static scan =>
+            {
+                var changed = ChangeScan(scan.Value!);
+                scan.Set(changed);
+            },
             save: SaveSplit);
         if (!splitDone || pass.WithoutClassify)
         {
@@ -98,6 +122,7 @@ internal sealed class RunningModel
             version: ClassifyVersion,
             chunkSize: pass.ClassifyChunkSize,
             getName: static page => NameOf(page.Key),
+            change: static _ => { },
             save: SaveClassify);
         return classifyDone;
     }
@@ -113,6 +138,7 @@ internal sealed class RunningModel
         int version,
         int chunkSize,
         Func<ModelFact<TKey, TFact>, string> getName,
+        Action<ModelFact<TKey, TFact>> change,
         Func<ModelFact<TKey, TFact>, bool> save)
         where TKey : notnull
         where TFact : class
@@ -126,6 +152,7 @@ internal sealed class RunningModel
             var stopped = false;
             foreach (var anchor in chunk)
             {
+                var observed = GetProjection(anchor.Value!);
                 var attempt = silentEnding;
                 if (!stopped)
                 {
@@ -133,11 +160,17 @@ internal sealed class RunningModel
                     Ran.Add(name);
                     var action = pass.ChooseAction(name);
                     stopped = action == JobAction.Throw;
-                    attempt = Report(rule, action, () => save(anchor)) ?? silentEnding;
+                    if (action == JobAction.ChangeAndComplete)
+                    {
+                        change(anchor);
+                    }
+                    var current = GetProjection(anchor.Value!);
+                    var isChanged = !current.Equals(observed);
+                    attempt = Report(rule, action, isChanged: isChanged, () => save(anchor)) ?? silentEnding;
                 }
                 Attempts.Add(attempt);
                 var isAccepted = attempt.Ending == SavedEnding.Accepted;
-                anchor.SetTried(run: pass.Run, ruleVersion: version, isAccepted: isAccepted);
+                anchor.SetTried(run: pass.Run, ruleVersion: version, observed, isAccepted: isAccepted);
             }
             if (throws)
             {
@@ -148,12 +181,15 @@ internal sealed class RunningModel
     }
 
     /// <summary>Returns null if the job reports nothing.</summary>
-    private static ModelAttempt? Report(string rule, JobAction action, Func<bool> save)
+    private static ModelAttempt? Report(string rule, JobAction action, bool isChanged, Func<bool> save)
     {
         return action switch
         {
-            JobAction.Complete when save() => new ModelAttempt(rule, SavedEnding.Accepted, Failure: null),
-            JobAction.Complete => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.KeyTaken),
+            JobAction.Complete or JobAction.ChangeAndComplete when isChanged =>
+                new ModelAttempt(rule, SavedEnding.Rejected, Failure: null),
+            JobAction.Complete or JobAction.ChangeAndComplete when save() =>
+                new ModelAttempt(rule, SavedEnding.Accepted, Failure: null),
+            JobAction.Complete or JobAction.ChangeAndComplete => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.KeyTaken),
             JobAction.Fail => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.Host),
             JobAction.ReportNothing or JobAction.Throw => null,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
@@ -205,7 +241,6 @@ internal sealed class RunningModel
         where TKey : notnull
         where TFact : class
     {
-        private int _version;
         private Tried? _latest;
 
         internal TKey Key { get; } = key;
@@ -216,33 +251,35 @@ internal sealed class RunningModel
         /// <summary>The path of the scan whose job output this fact.</summary>
         internal string? MadeBy { get; set; }
 
-        internal void Set(TFact? value)
-        {
-            if (!Equals(Value, value))
-            {
-                Value = value;
-                _version++;
-            }
-        }
+        internal void Set(TFact? value) => Value = value;
 
-        internal void SetTried(int run, int ruleVersion, bool isAccepted) =>
-            _latest = new Tried(Run: run, RuleVersion: ruleVersion, FactVersion: _version, IsAccepted: isAccepted);
+        internal void SetTried(int run, int ruleVersion, object observed, bool isAccepted) =>
+            _latest = new Tried(Run: run, RuleVersion: ruleVersion, observed, IsAccepted: isAccepted);
 
-        internal bool IsStale(int version)
-        {
-            var isUpToDate = _latest is { IsAccepted: true }
-                && _latest.RuleVersion == version
-                && _latest.FactVersion == _version;
-            return Value is not null && !isUpToDate;
-        }
+        internal bool IsStale(int version) => Value is not null && FindSameTry(version) is not { IsAccepted: true };
 
-        /// <summary>Each run tries a job once.</summary>
+        /// <summary>Each run tries a job once, unless something changed since.</summary>
         internal bool MustRun(int version, int run)
         {
-            var wasTried = _latest is { IsAccepted: false } && _latest.Run == run;
-            return IsStale(version) && !wasTried;
+            var isTriedInRun = FindSameTry(version)?.Run == run;
+            return IsStale(version) && !isTriedInRun;
         }
 
-        private sealed record Tried(int Run, int RuleVersion, int FactVersion, bool IsAccepted);
+        /// <summary>Returns the latest try if nothing that the job depends on changed since.</summary>
+        private Tried? FindSameTry(int version)
+        {
+            if (_latest is null || _latest.RuleVersion != version)
+            {
+                return null;
+            }
+            var current = GetProjection(Value!);
+            if (!_latest.Observed.Equals(current))
+            {
+                return null;
+            }
+            return _latest;
+        }
+
+        private sealed record Tried(int Run, int RuleVersion, object Observed, bool IsAccepted);
     }
 }

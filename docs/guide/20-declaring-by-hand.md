@@ -141,15 +141,15 @@ Rule classify = facts.Rule().Producing(classification).Create("classify", versio
 InputId pageInput = classify.Anchor("Page", page).Input;
 
 Rule attribute = facts.Rule().ProducingMany(owner).Create("attribute", version: 1);
-InputId pdfInput = attribute.Anchor("Pdf", pdfKind).DependsOn(path).Input;
+InputId pdfInput = attribute.Anchor("Pdf", pdfKind).InvalidatedWhenAnyOfTheseChange(path).Input;
 InputId pages = attribute.LookupSet("Pages", page)
     .Where(pdf, pdfInput, path)
-    .DependsOn(pdf, number)
+    .InvalidatedWhenAnyOfTheseChange(pdf, number)
     .BlockedIfEmpty()
     .Input;
 InputId classifications = attribute.LookupSet("Classifications", classification)
     .Match(pages)
-    .DependsOn(type, name)
+    .InvalidatedWhenAnyOfTheseChange(type, name)
     .BlockedIfUnmatched()
     .Input;
 ```

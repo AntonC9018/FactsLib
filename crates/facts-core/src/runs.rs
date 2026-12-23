@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use crate::error::EngineError;
 use crate::rules::{Rule, RuleId};
 use crate::schema::{PartitionId, VersionId};
+use crate::value::Hash;
 
 /// Identifies a run in a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,9 +67,19 @@ pub struct AttemptFailure {
 pub enum AttemptEnding {
     /// The result counts, and the job is up to date.
     Accepted,
+    /// What the job read changed while it ran, so its result does not count.
+    Rejected,
     Failed(AttemptFailure),
     /// The chunk ended before the job had a result.
     Cancelled,
+}
+
+/// What an attempt read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Observation {
+    pub version: VersionId,
+    /// The [`hash_projection`](crate::hash_projection) of that version.
+    pub projection: Hash,
 }
 
 /// The latest attempt of a job, read back from storage.
@@ -76,8 +87,8 @@ pub enum AttemptEnding {
 pub struct StoredAttempt {
     pub run: RunId,
     pub implementation_version: u32,
-    /// The version of the anchor fact that it read, or `None` if the rule has no anchor.
-    pub anchor_version: Option<VersionId>,
+    /// What it read of the anchor fact, or `None` if the rule has no anchor.
+    pub observed: Option<Observation>,
     /// Whether it ended as [`AttemptEnding::Accepted`].
     pub accepted: bool,
 }
@@ -90,6 +101,8 @@ pub struct StoredJob {
     pub anchor_version: Option<VersionId>,
     /// The job that output the current version of the anchor fact, if one did.
     pub anchor_made_by: Option<JobId>,
+    /// The run in which it did.
+    pub anchor_made_in: Option<RunId>,
     pub latest_attempt: Option<StoredAttempt>,
 }
 
@@ -98,12 +111,12 @@ pub struct StoredJob {
 pub struct JobCounts {
     /// Can be claimed.
     pub to_run: u32,
-    /// Something they read has a new version from this run, but not in what they depend on. None yet:
-    /// each job depends on its whole anchor fact.
+    /// Something they read has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
     /// Must run, but so must a job above.
     pub blocked: u32,
-    /// Were tried in this run already, without an accepted result.
+    /// Were tried in this run already, without an accepted result, and nothing that they depend on
+    /// changed since.
     pub failed_before: u32,
     pub up_to_date: u32,
 }
@@ -112,7 +125,7 @@ pub struct JobCounts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChunkCounts {
     pub accepted: u32,
-    /// What they read changed while they ran. None yet: such a job is accepted and stays stale.
+    /// What they depend on changed while they ran, so they are still stale.
     pub rejected: u32,
     pub failed: u32,
     pub cancelled: u32,
@@ -124,6 +137,7 @@ impl JobCounts {
             JobState::ToRun => &mut self.to_run,
             JobState::Blocked => &mut self.blocked,
             JobState::TriedInRun => &mut self.failed_before,
+            JobState::Unchanged => &mut self.unchanged,
             JobState::UpToDate => &mut self.up_to_date,
         })
     }
@@ -133,6 +147,7 @@ impl ChunkCounts {
     pub(crate) fn add(&mut self, ending: &AttemptEnding) -> Result<(), EngineError> {
         increment(match ending {
             AttemptEnding::Accepted => &mut self.accepted,
+            AttemptEnding::Rejected => &mut self.rejected,
             AttemptEnding::Failed(_) => &mut self.failed,
             AttemptEnding::Cancelled => &mut self.cancelled,
         })
@@ -151,7 +166,80 @@ pub(crate) enum JobState {
     ToRun,
     Blocked,
     TriedInRun,
+    Unchanged,
     UpToDate,
+}
+
+/// What a job would read now, compared to what its latest attempt read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    SameVersion,
+    /// A new version that is the same in what the job depends on.
+    SameProjection,
+    Changed,
+}
+
+/// A job that was compared to its latest attempt.
+#[derive(Debug)]
+pub(crate) struct ComparedJob {
+    pub(crate) stored: StoredJob,
+    comparison: Comparison,
+}
+
+impl StoredJob {
+    /// Returns the version whose projection [`ComparedJob::new`] needs. Most jobs have none, because
+    /// they read the current version already.
+    pub(crate) fn version_to_compare(&self) -> Option<VersionId> {
+        let observed = self.latest_attempt?.observed?;
+        self.anchor_version
+            .filter(|&current| current != observed.version)
+    }
+}
+
+impl ComparedJob {
+    /// `current` is the projection of [`StoredJob::version_to_compare`].
+    pub(crate) fn new(stored: StoredJob, current: Option<Hash>) -> Self {
+        let observed = stored.latest_attempt.and_then(|attempt| attempt.observed);
+        let comparison = if observed.map(|observed| observed.version) == stored.anchor_version {
+            Comparison::SameVersion
+        } else if current.is_some() && observed.map(|observed| observed.projection) == current {
+            Comparison::SameProjection
+        } else {
+            Comparison::Changed
+        };
+        Self { stored, comparison }
+    }
+
+    /// Whether the latest attempt read something else than the job would read now.
+    pub(crate) fn has_changed(&self) -> bool {
+        self.comparison == Comparison::Changed
+    }
+
+    /// Whether the job can still be claimed, apart from what is above it.
+    pub(crate) fn can_run(&self, run: RunId, rule: &Rule) -> bool {
+        self.is_stale(rule) && !self.was_tried_in(run, rule)
+    }
+
+    fn is_stale(&self, rule: &Rule) -> bool {
+        self.stored
+            .latest_attempt
+            .is_none_or(|attempt| !attempt.accepted || self.is_outdated(attempt, rule))
+    }
+
+    /// Each run tries a job once, unless something changed since. An accepted result does not count.
+    fn was_tried_in(&self, run: RunId, rule: &Rule) -> bool {
+        self.stored.latest_attempt.is_some_and(|attempt| {
+            attempt.run == run && !attempt.accepted && !self.is_outdated(attempt, rule)
+        })
+    }
+
+    fn is_outdated(&self, attempt: StoredAttempt, rule: &Rule) -> bool {
+        attempt.implementation_version != rule.implementation_version || self.has_changed()
+    }
+
+    fn is_unchanged_in(&self, run: RunId) -> bool {
+        self.comparison == Comparison::SameProjection && self.stored.anchor_made_in == Some(run)
+    }
 }
 
 /// The jobs whose results may still change, because they or jobs above them must run.
@@ -161,26 +249,31 @@ pub(crate) struct Unsettled(HashSet<JobId>);
 impl Unsettled {
     /// Adds what is unsettled among `jobs` of `rule`. The jobs of all rules that `rule` depends on
     /// must have been added before.
-    pub(crate) fn add(&mut self, id: RuleId, rule: &Rule, jobs: &[StoredJob]) {
+    pub(crate) fn add(&mut self, id: RuleId, rule: &Rule, jobs: &[ComparedJob]) {
         for job in jobs {
-            if is_stale(rule, job) || self.is_above(job) {
+            if job.is_stale(rule) || self.is_above(job) {
                 self.0.insert(JobId {
                     rule: id,
-                    anchor: job.anchor,
+                    anchor: job.stored.anchor,
                 });
             }
         }
     }
 
-    fn is_above(&self, job: &StoredJob) -> bool {
-        job.anchor_made_by
+    fn is_above(&self, job: &ComparedJob) -> bool {
+        job.stored
+            .anchor_made_by
             .is_some_and(|made_by| self.0.contains(&made_by))
     }
 
-    pub(crate) fn state_of(&self, run: RunId, rule: &Rule, job: &StoredJob) -> JobState {
-        if !is_stale(rule, job) {
-            JobState::UpToDate
-        } else if was_tried_in(run, job) {
+    pub(crate) fn state_of(&self, run: RunId, rule: &Rule, job: &ComparedJob) -> JobState {
+        if !job.is_stale(rule) {
+            if job.is_unchanged_in(run) {
+                JobState::Unchanged
+            } else {
+                JobState::UpToDate
+            }
+        } else if job.was_tried_in(run, rule) {
             JobState::TriedInRun
         } else if self.is_above(job) {
             JobState::Blocked
@@ -188,25 +281,4 @@ impl Unsettled {
             JobState::ToRun
         }
     }
-}
-
-/// Whether the job can still be claimed, apart from what is above it.
-pub(crate) fn can_run(run: RunId, rule: &Rule, job: &StoredJob) -> bool {
-    is_stale(rule, job) && !was_tried_in(run, job)
-}
-
-/// Whether the job must run. Any new version of the anchor fact counts as a change.
-fn is_stale(rule: &Rule, job: &StoredJob) -> bool {
-    job.latest_attempt.is_none_or(|attempt| {
-        !attempt.accepted
-            || attempt.implementation_version != rule.implementation_version
-            || attempt.anchor_version != job.anchor_version
-    })
-}
-
-/// Each run tries a job once. An accepted result does not count, because the anchor fact can change
-/// after it.
-fn was_tried_in(run: RunId, job: &StoredJob) -> bool {
-    job.latest_attempt
-        .is_some_and(|attempt| attempt.run == run && !attempt.accepted)
 }

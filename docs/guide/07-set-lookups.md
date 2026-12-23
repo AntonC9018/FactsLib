@@ -7,14 +7,14 @@ therefore needs every page of the PDF. A **set lookup** gives a job all the fact
 Attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
     .Create("attribute", version: 1);
 Attribute.Anchor(i => i.Pdf)
-    .DependsOn(p => p.Path);
+    .InvalidatedWhenAnyOfTheseChange(p => p.Path);
 Attribute.LookupSet(i => i.Pages)
     .Where((i, p) => p.Key.Pdf == i.Pdf.Path)
-    .DependsOn(p => p.Key)
+    .InvalidatedWhenAnyOfTheseChange(p => p.Key)
     .BlockedIfEmpty();
 Attribute.LookupSet(i => i.Classifications)
     .Match(i => i.Pages)
-    .DependsOn(c => new { c.Type, c.Name })
+    .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
     .BlockedIfUnmatched();
 ```
 

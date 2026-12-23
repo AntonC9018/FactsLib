@@ -60,6 +60,15 @@ impl From<FactsPropertyId> for PropertyId {
     }
 }
 
+/// A list of properties of one kind.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsPropertyIds {
+    /// The first of `count` ids. May be NULL if there are none.
+    pub items: *const FactsPropertyId,
+    pub count: u32,
+}
+
 /// Names a rule of a schema. Rules are numbered from 0 in the order they were added.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

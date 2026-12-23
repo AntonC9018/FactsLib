@@ -651,6 +651,17 @@ typedef struct {
 } FactsInputDeclaration;
 
 /**
+ * A list of properties of one kind.
+ */
+typedef struct {
+  /**
+   * The first of `count` ids. May be NULL if there are none.
+   */
+  const FactsPropertyId *items;
+  uint32_t count;
+} FactsPropertyIds;
+
+/**
  * Handle to an open run. `id == 0` is never valid.
  */
 typedef struct {
@@ -1699,7 +1710,9 @@ FactsErrorCode facts_rule_add_output(FactsSchema *schema,
                                      FactsError *error);
 
 /**
- * @brief Declares an input that the jobs of a rule read.
+ * @brief Declares an input that the jobs of a rule read. A job runs again when anything changes in
+ * what it reads, unless `facts_input_invalidated_when_any_of_these_change` or
+ * `facts_input_invalidated_only_by_existence` is called.
  * @param schema Schema to update.
  * @param rule Rule id.
  * @param declaration The input. Read during the call only.
@@ -1718,6 +1731,42 @@ FactsErrorCode facts_rule_add_input(FactsSchema *schema,
                                     const FactsInputDeclaration *declaration,
                                     FactsInputId *input,
                                     FactsError *error);
+
+/**
+ * @brief Declares that a job runs again only when one of these properties of what it reads for an
+ * input changes. It may read the others, but its result must not depend on them.
+ * @param schema Schema to update.
+ * @param input Input id.
+ * @param properties Properties of the input's kind, at least one. Read during the call only.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` or a property is unknown, there are no
+ * properties, one is given twice, or what invalidates `input` is already declared.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_invalidated_when_any_of_these_change(FactsSchema *schema,
+                                                                FactsInputId input,
+                                                                FactsPropertyIds properties,
+                                                                FactsError *error);
+
+/**
+ * @brief Declares that a job does not run again when what it reads for an input changes, as long as
+ * it exists. The job may read it, but its result must depend on nothing but its key.
+ * @param schema Schema to update.
+ * @param input Input id.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown, or what invalidates it is already
+ * declared.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_invalidated_only_by_existence(FactsSchema *schema,
+                                                         FactsInputId input,
+                                                         FactsError *error);
 
 /**
  * @brief Finds the id of a rule by name.

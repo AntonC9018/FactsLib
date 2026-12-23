@@ -5,9 +5,10 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
+use crate::projection::Projection;
 use crate::rules::RuleId;
 use crate::runs::{
-    AnchorId, AttemptEnding, AttemptId, JobId, RunEnding, RunId, StoredJob, StoredRun,
+    AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob, StoredRun,
 };
 use crate::schema::{FactId, KindId, PartitionId, PropertyId, Schema, VersionId};
 use crate::value::{Fingerprint, Hash, Timestamp};
@@ -71,8 +72,8 @@ pub struct NewVersion<'a> {
 pub struct NewAttempt {
     pub attempt: AttemptId,
     pub anchor: AnchorId,
-    /// The version of the anchor fact that the job reads, or `None` if the rule has no anchor.
-    pub anchor_version: Option<VersionId>,
+    /// What the job reads of the anchor fact, or `None` if the rule has no anchor.
+    pub observed: Option<Observation>,
 }
 
 /// The attempts of one chunk.
@@ -189,6 +190,14 @@ pub trait Database {
         kind: KindId,
         facts: &[FactId],
     ) -> Result<FactBatch, DatabaseError>;
+    /// Returns the [`hash_projection`](crate::hash_projection) of each of these versions, in the same
+    /// order. None of them is retracted.
+    fn projections(
+        &mut self,
+        kind: KindId,
+        projection: &Projection,
+        versions: &[VersionId],
+    ) -> Result<Vec<Hash>, DatabaseError>;
 
     fn insert_run(
         &mut self,

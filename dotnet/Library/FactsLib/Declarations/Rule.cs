@@ -118,9 +118,35 @@ public sealed class Rule : IRule
 /// <summary>The input whose facts decide which jobs a rule has.</summary>
 public sealed class Anchor<TInputs, TFact> where TInputs : notnull where TFact : notnull
 {
+    private readonly InputSchema _schema;
+
     internal Anchor(InputSchema input)
     {
+        _schema = input;
         Input = new InputId<TInputs, TFact>(input);
+    }
+
+    /// <summary>
+    /// Runs a job again only when one of these properties of its fact changes, instead of for any change. The job
+    /// may read the others, but its result must not depend on them.
+    /// </summary>
+    /// <param name="properties">
+    /// Names one property, such as <c>p => p.Path</c>, or several, such as <c>c => new { c.Type, c.Name }</c>.
+    /// A member that consists of several properties, such as a key, stands for all of them.
+    /// </param>
+    public Anchor<TInputs, TFact> InvalidatedWhenAnyOfTheseChange<TProperties>(
+        Expression<Func<TFact, TProperties>> properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        _schema.InvalidateBy(() => PropertySelection.Find(_schema, properties));
+        return this;
+    }
+
+    /// <summary>Does not run a job again when its fact changes, as long as the fact exists.</summary>
+    public Anchor<TInputs, TFact> InvalidatedOnlyByExistence()
+    {
+        _schema.InvalidateBy(static () => []);
+        return this;
     }
 
     /// <summary>Reads the input in a job.</summary>
@@ -130,9 +156,38 @@ public sealed class Anchor<TInputs, TFact> where TInputs : notnull where TFact :
 /// <summary>The input whose facts decide which jobs a rule without classes has.</summary>
 public sealed class Anchor
 {
+    private readonly InputSchema _schema;
+
     internal Anchor(InputSchema input)
     {
+        _schema = input;
         Input = new InputId(input);
+    }
+
+    /// <summary>
+    /// Runs a job again only when one of these properties of its fact changes, instead of for any change. The job
+    /// may read the others, but its result must not depend on them.
+    /// </summary>
+    public Anchor InvalidatedWhenAnyOfTheseChange(params ReadOnlySpan<PropertyId> properties)
+    {
+        if (properties.IsEmpty)
+        {
+            throw new ArgumentException(message: "Name at least one property.", paramName: nameof(properties));
+        }
+        var found = new PropertySchema[properties.Length];
+        for (var i = 0; i < found.Length; i++)
+        {
+            found[i] = PropertySchema.Require(properties[i].Property, _schema.Kind);
+        }
+        _schema.InvalidateBy(() => found);
+        return this;
+    }
+
+    /// <inheritdoc cref="Anchor{TInputs, TFact}.InvalidatedOnlyByExistence" />
+    public Anchor InvalidatedOnlyByExistence()
+    {
+        _schema.InvalidateBy(static () => []);
+        return this;
     }
 
     /// <summary>Reads the input in a job.</summary>

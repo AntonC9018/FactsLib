@@ -1,7 +1,7 @@
 namespace FactsLib.Tests;
 
 [FactKind]
-public sealed record Scan([FactKey] string Path, int PageCount);
+public sealed record Scan([FactKey] string Path, int PageCount, string? Scanner = null);
 
 [FactKind]
 public sealed record ScanPage([FactKey] PageKey Key, string Text);
@@ -22,7 +22,8 @@ internal sealed class ThesisRules
         Split = facts.Rule<SplitInputs>()
             .ProducingMany<ScanPage>()
             .Create("split", version: 1);
-        Split.Anchor(i => i.Pdf);
+        Split.Anchor(i => i.Pdf)
+            .InvalidatedWhenAnyOfTheseChange(p => p.PageCount);
 
         Classify = facts.Rule<ClassifyInputs>()
             .Producing<Classification>()

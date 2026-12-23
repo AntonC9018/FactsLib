@@ -9,6 +9,7 @@ mod chunk_plan;
 mod database;
 mod engine;
 mod error;
+mod projection;
 mod rules;
 mod running;
 mod runs;
@@ -27,11 +28,12 @@ pub use database::{
 };
 pub use engine::Engine;
 pub use error::EngineError;
+pub use projection::{Projection, hash_projection};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
 pub use running::Frontier;
 pub use runs::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
-    RunEnding, RunId, StoredAttempt, StoredJob, StoredRun,
+    Observation, RunEnding, RunId, StoredAttempt, StoredJob, StoredRun,
 };
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, PartitionId, Property, PropertyId,

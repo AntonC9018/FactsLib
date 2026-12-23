@@ -157,20 +157,33 @@ pub(crate) fn read_key(
 ) -> Result<Vec<Fingerprint>, DatabaseError> {
     kind.key_properties()
         .map(|(_, property)| {
-            let name = &property.name;
-            let fingerprint = match (property.property_type, property.keep) {
-                (PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean, _) => {
-                    read_field(columns, property)?.fingerprint
-                }
-                (PropertyType::Text | PropertyType::Bytes, Keep::Hash) => columns
-                    .optional_hash(name)?
-                    .and_then(|hash| Fingerprint::of(Value::Hash(hash))),
-                (PropertyType::Text | PropertyType::Bytes, Keep::Value | Keep::Fingerprint)
-                | (PropertyType::File, _) => read_fingerprint(columns, name)?,
-            };
-            fingerprint.ok_or_else(|| damaged(format!("key property '{name}' is NULL")))
+            read_compared(columns, property)?
+                .ok_or_else(|| damaged(format!("key property '{}' is NULL", property.name)))
         })
         .collect()
+}
+
+/// Reads the [`compared_column`] of `property`.
+///
+/// [`compared_column`]: crate::schema_sql::compared_column
+pub(crate) fn read_compared(
+    columns: &mut Columns<'_>,
+    property: &Property,
+) -> Result<Option<Fingerprint>, DatabaseError> {
+    let name = &property.name;
+    match (property.property_type, property.keep) {
+        (PropertyType::Integer | PropertyType::Timestamp | PropertyType::Boolean, _) => {
+            Ok(read_field(columns, property)?.fingerprint)
+        }
+        (PropertyType::Text | PropertyType::Bytes, Keep::Hash) | (PropertyType::File, _) => {
+            Ok(columns
+                .optional_hash(name)?
+                .and_then(|hash| Fingerprint::of(Value::Hash(hash))))
+        }
+        (PropertyType::Text | PropertyType::Bytes, Keep::Value | Keep::Fingerprint) => {
+            read_fingerprint(columns, name)
+        }
+    }
 }
 
 fn read_fingerprint(

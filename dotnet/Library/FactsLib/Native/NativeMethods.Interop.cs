@@ -57,6 +57,19 @@ internal static unsafe partial class NativeMethods
         out NativeInputId input,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_input_invalidated_when_any_of_these_change")]
+    internal static partial FactsErrorCode InputInvalidatedWhenAnyOfTheseChange(
+        nint schema,
+        NativeInputId input,
+        NativePropertyIds properties,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_invalidated_only_by_existence")]
+    internal static partial FactsErrorCode InputInvalidatedOnlyByExistence(
+        nint schema,
+        NativeInputId input,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_rule_count")]
     internal static partial FactsErrorCode RuleCount(EngineHandle engine, out uint count, out NativeError error);
 
@@ -534,6 +547,13 @@ internal readonly record struct NativeRow(uint RowSet, uint Row);
 internal unsafe struct NativeTexts
 {
     internal NativeText* Items;
+    internal uint Count;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativePropertyIds
+{
+    internal NativePropertyId* Items;
     internal uint Count;
 }
 

@@ -33,17 +33,28 @@ impl FactsTexts {
         self,
         null_message: &'static str,
     ) -> Result<&'a [FactsText], Failure> {
-        if self.count == 0 {
-            return Ok(&[]);
-        }
-        if self.items.is_null() {
-            return Err(Failure::invalid_argument(null_message));
-        }
-        let count = usize::try_from(self.count)
-            .map_err(|err| Failure::internal(format!("a count exceeds usize: {err}")))?;
-        // SAFETY: `items` is not NULL, and the caller guarantees that it is valid for reading.
-        Ok(unsafe { std::slice::from_raw_parts(self.items, count) })
+        // SAFETY: forwarded from caller.
+        unsafe { read_list(self.items, self.count, null_message) }
     }
+}
+
+/// # Safety
+/// If `count > 0`, `items` must be NULL or valid for reading `count` items for `'a`.
+pub(crate) unsafe fn read_list<'a, T>(
+    items: *const T,
+    count: u32,
+    null_message: &'static str,
+) -> Result<&'a [T], Failure> {
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if items.is_null() {
+        return Err(Failure::invalid_argument(null_message));
+    }
+    let count = usize::try_from(count)
+        .map_err(|err| Failure::internal(format!("a count exceeds usize: {err}")))?;
+    // SAFETY: `items` is not NULL, and the caller guarantees that it is valid for reading.
+    Ok(unsafe { std::slice::from_raw_parts(items, count) })
 }
 
 impl From<&'static str> for FactsText {
