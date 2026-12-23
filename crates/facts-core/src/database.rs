@@ -146,7 +146,8 @@ impl Error for DatabaseError {}
 /// A key has the fingerprint of each key property, in the order of the saved schema.
 pub trait Database {
     /// Returns the folder for the engine's own files. It must be the same for everyone who uses this
-    /// data, and on a local disk. Returns `None` if the data dies with this process.
+    /// data, and on a local disk. Returns `None` if nobody else can use
+    /// this data, and it is gone when this engine closes.
     fn engine_folder(&self) -> Option<PathBuf>;
     fn begin(&mut self) -> Result<(), DatabaseError>;
     /// Begins a transaction that only reads. Everything it reads is from the same moment, and others

@@ -18,7 +18,7 @@ pub(crate) enum RunLock {
         #[expect(dead_code, reason = "it only has to stay open")]
         file: File,
     },
-    /// The data dies with this process, so no other one can have a run in it.
+    /// Only this engine can use the data, so only it can have a run in it.
     NotNeeded,
 }
 

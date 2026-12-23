@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -820,6 +821,9 @@ fn a_run_without_a_living_process_is_interrupted() -> TestResult {
     let other = open(sample_schema(1)?, &test.file)?;
     let mut first = std::mem::replace(&mut test.engine, other);
     assert!(matches!(test.start(), Err(EngineError::RunAlreadyOpen(open)) if open == dead));
+    assert!(message(test.end(dead)).contains("does not have run"));
+    let cancelled = test.engine.cancel_run(dead, NOW);
+    assert!(message(cancelled).contains("does not have run"));
     // Other partitions have locks of their own.
     let next_year = open_year(&mut first, 2027)?;
     let other_run = first.start_run(next_year, NOW)?;
@@ -852,6 +856,7 @@ fn a_run_that_could_not_be_cancelled_is_given_up() -> TestResult {
         Err(EngineError::Database(DatabaseError::Busy))
     ));
     other.execute_batch("ROLLBACK")?;
+    assert!(message(test.end(run)).contains("does not have run"));
     test.start()?;
     assert_eq!(
         saved_endings(&test, "facts_runs")?,
@@ -864,11 +869,13 @@ fn a_run_that_could_not_be_cancelled_is_given_up() -> TestResult {
 fn a_lock_file_that_cannot_be_used_is_an_error() -> TestResult {
     let mut test = Fixture::new()?;
     let folder = format!("{}.facts", test.file.path_str()?);
+    let name = Path::new(&folder).file_name().ok_or("no name")?;
+    let name = name.to_string_lossy().into_owned();
     std::fs::write(&folder, "in the way")?;
     let result = test.start();
     std::fs::remove_file(&folder)?;
     assert!(
-        matches!(result, Err(EngineError::EngineFile { path, .. }) if path.starts_with(&folder))
+        matches!(result, Err(EngineError::EngineFile { path, .. }) if path.to_string_lossy().contains(&name))
     );
     assert_eq!(saved_endings(&test, "facts_runs")?, []);
     test.start()?;

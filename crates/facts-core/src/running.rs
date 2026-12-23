@@ -11,7 +11,7 @@ use crate::database::{Database, NewAttempt, NewAttempts};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction, write_versions};
 use crate::error::EngineError;
 use crate::rules::{Rule, RuleId};
-use crate::run_lock::take_run_lock;
+use crate::run_lock::{OpenRuns, take_run_lock};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, ChunkCounts, ComparedJob, JobCounts, JobState, Observation,
     RunEnding, RunId, StoredJob, Unsettled,
@@ -74,8 +74,9 @@ impl<D: Database> Engine<D> {
     /// finished.
     pub fn finish_run(&mut self, run: RunId, at: Timestamp) -> Result<(), EngineError> {
         self.require_migrated()?;
+        let open_runs = &self.open_runs;
         in_transaction(&mut self.database, |database| {
-            require_no_open_chunk(database, run)?;
+            require_no_open_chunk(database, open_runs, run)?;
             Ok(database.end_run(run, RunEnding::Finished, Some(at))?)
         })?;
         self.open_runs.remove(&run);
@@ -86,8 +87,9 @@ impl<D: Database> Engine<D> {
     /// the run is given up anyway, and the next one saves it as interrupted.
     pub fn cancel_run(&mut self, run: RunId, at: Timestamp) -> Result<(), EngineError> {
         self.require_migrated()?;
+        let open_runs = &self.open_runs;
         let cancelled = in_transaction(&mut self.database, |database| {
-            require_open_run(database, run)?;
+            require_open_run(database, open_runs, run)?;
             end_open_attempts(database, run, &AttemptEnding::Cancelled, Some(at))?;
             Ok(database.end_run(run, RunEnding::Cancelled, Some(at))?)
         });
@@ -104,8 +106,9 @@ impl<D: Database> Engine<D> {
     ) -> Result<Frontier, EngineError> {
         self.require_migrated()?;
         let schema = &self.schema;
+        let open_runs = &self.open_runs;
         in_read_transaction(&mut self.database, |database| {
-            let partition = require_no_open_chunk(database, run)?;
+            let partition = require_no_open_chunk(database, open_runs, run)?;
             let declared = require_rule(schema, rule)?;
 
             let mut unsettled = Unsettled::default();
@@ -157,8 +160,9 @@ impl<D: Database> Engine<D> {
         let rule = require_rule(schema, frontier.rule)?;
         let run = frontier.run;
 
+        let open_runs = &self.open_runs;
         let (chunk, left) = in_transaction(&mut self.database, |database| {
-            require_no_open_chunk(database, run)?;
+            require_no_open_chunk(database, open_runs, run)?;
             let mut left = frontier.waiting.len();
             while left > 0 {
                 check_cancelled(cancelled)?;
@@ -207,8 +211,9 @@ impl<D: Database> Engine<D> {
             return Err(ValueError::new("chunk schema does not match engine schema").into());
         }
         let rule = chunk.rule()?;
+        let open_runs = &self.open_runs;
         let counts = in_transaction(&mut self.database, |database| {
-            require_open_run(database, chunk.run)?;
+            require_open_run(database, open_runs, chunk.run)?;
             let changed = changed_jobs(database, chunk, rule)?;
             let mut results = ChunkResults::new(chunk.ended_jobs(cancelled), &changed)?;
             for output in &rule.outputs {
@@ -372,8 +377,12 @@ fn end_open_attempts<D: Database>(
     Ok(database.end_attempts(&open, at)?)
 }
 
-/// Returns the partition of `run`, which must be open.
-fn require_open_run<D: Database>(database: &mut D, run: RunId) -> Result<PartitionId, EngineError> {
+/// Returns the partition of `run`, which must be open in this engine.
+fn require_open_run<D: Database>(
+    database: &mut D,
+    open_runs: &OpenRuns,
+    run: RunId,
+) -> Result<PartitionId, EngineError> {
     let found = database
         .find_run(run)?
         .ok_or_else(|| ValueError::new(format!("there is no run {}", run.0)))?;
@@ -383,15 +392,23 @@ fn require_open_run<D: Database>(database: &mut D, run: RunId) -> Result<Partiti
             run.0
         )));
     }
+    // Another engine may have it open, or this one gave it up because it could not be cancelled.
+    if !open_runs.contains_key(&run) {
+        return Err(EngineError::out_of_order(format!(
+            "this engine does not have run {} open",
+            run.0
+        )));
+    }
     Ok(found.partition)
 }
 
 /// Returns the partition of `run`, which must be open and have no open chunk.
 fn require_no_open_chunk<D: Database>(
     database: &mut D,
+    open_runs: &OpenRuns,
     run: RunId,
 ) -> Result<PartitionId, EngineError> {
-    let partition = require_open_run(database, run)?;
+    let partition = require_open_run(database, open_runs, run)?;
     if !database.open_attempts(run)?.is_empty() {
         return Err(open_chunk(run));
     }

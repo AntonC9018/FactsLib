@@ -113,7 +113,7 @@ impl SqliteDatabase {
 
         Ok(Self {
             conn,
-            engine_folder: engine_folder_of(options.path)?,
+            engine_folder: engine_folder_of(options)?,
             schema: None,
             schema_before_transaction: None,
         })
@@ -134,8 +134,11 @@ impl SqliteDatabase {
 
 /// Returns the folder next to the database, whose name is that of the database and `.facts`. Every way
 /// to write the path of the database gives the same one.
-fn engine_folder_of(path: &str) -> Result<Option<PathBuf>, DatabaseError> {
-    if path == IN_MEMORY {
+fn engine_folder_of(options: &OpenOptions<'_>) -> Result<Option<PathBuf>, DatabaseError> {
+    let path = options.path;
+    // SQLite shares a database of this VFS within the process only if its name starts like this.
+    let is_private_memdb = options.vfs == Some("memdb") && !path.starts_with(['/', '\\']);
+    if path == IN_MEMORY || is_private_memdb {
         return Ok(None);
     }
     // A VFS may keep the database somewhere else, and then there is no file to find.
