@@ -424,7 +424,9 @@ impl FactBatch {
         self.table(kind)?.get(table_row, property)
     }
 
-    pub(crate) fn schema(&self) -> &Arc<Schema> {
+    /// Returns the schema that the rows follow.
+    #[must_use]
+    pub fn schema(&self) -> &Arc<Schema> {
         &self.schema
     }
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::batch::BatchRow;
 use crate::changes::{Action, ChangeCounts, ChangeSet};
-use crate::database::{StoredContent, StoredFact, StoredValue, VersionContent};
+use crate::database::{MadeBy, StoredContent, StoredFact, StoredValue, VersionContent};
 use crate::error::EngineError;
 use crate::schema::{FactId, Kind, KindId, properties_with_ids};
 use crate::validation::{fact_kind_of, rows_in, value_of};
@@ -12,12 +12,13 @@ use crate::value::{Fingerprint, Value};
 
 /// What one fact must be after the save.
 #[derive(Debug)]
-struct DesiredFact<'a> {
-    key: Vec<Fingerprint>,
+pub(crate) struct DesiredFact<'a> {
+    pub(crate) key: Vec<Fingerprint>,
     /// Holds only the key if `retracted`.
-    row: BatchRow<'a>,
-    retracted: bool,
-    note: &'a str,
+    pub(crate) row: BatchRow<'a>,
+    pub(crate) retracted: bool,
+    pub(crate) note: &'a str,
+    pub(crate) made_by: Option<MadeBy>,
 }
 
 /// What the facts of one kind must be after the save.
@@ -77,6 +78,7 @@ pub(crate) fn collect_desired(changes: &ChangeSet) -> Result<Vec<DesiredFacts<'_
                 row,
                 retracted: operation.action == Action::Retract,
                 note: &operation.note,
+                made_by: None,
             });
         }
     }
@@ -92,7 +94,7 @@ fn desired_of_kind<'a, 'b>(
         .ok_or_else(|| EngineError::internal("operation has an unknown kind"))
 }
 
-fn key_of(kind: &Kind, row: BatchRow<'_>) -> Result<Vec<Fingerprint>, EngineError> {
+pub(crate) fn key_of(kind: &Kind, row: BatchRow<'_>) -> Result<Vec<Fingerprint>, EngineError> {
     kind.key_properties()
         .map(|(id, property)| {
             let value = value_of(row, id).map_err(EngineError::internal)?;
@@ -109,6 +111,7 @@ pub(crate) struct PlannedWrite<'a> {
     pub(crate) fact: Option<FactId>,
     pub(crate) content: VersionContent<'a>,
     pub(crate) note: &'a str,
+    pub(crate) made_by: Option<MadeBy>,
 }
 
 /// What a save does to the facts of one kind.
@@ -127,12 +130,18 @@ enum Outcome {
 }
 
 impl<'a> KindPlan<'a> {
-    fn add(
+    /// Plans the change of one fact. `stored` is that fact, if it is stored.
+    pub(crate) fn add(
         &mut self,
         kind: &Kind,
         stored: Option<&StoredFact>,
         desired: &DesiredFact<'a>,
     ) -> Result<(), EngineError> {
+        if stored.is_some_and(|stored| stored.key != desired.key) {
+            return Err(EngineError::internal(
+                "the database returned a fact with a mismatched key",
+            ));
+        }
         let outcome = decide(kind, stored, desired)?;
         self.count(outcome)?;
         if outcome != Outcome::Unchanged {
@@ -144,6 +153,7 @@ impl<'a> KindPlan<'a> {
                     VersionContent::Values(desired.row)
                 },
                 note: desired.note,
+                made_by: desired.made_by,
             });
         }
         Ok(())
@@ -163,26 +173,29 @@ impl<'a> KindPlan<'a> {
     }
 }
 
+/// Checks that `facts_by_key` returned an entry for each key.
+pub(crate) fn check_one_per_key(
+    stored: &[Option<StoredFact>],
+    keys: usize,
+) -> Result<(), EngineError> {
+    if stored.len() != keys {
+        return Err(EngineError::internal(format!(
+            "facts_by_key returned {} entries for {keys} requested keys",
+            stored.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Plans changes of single facts. `stored` has the stored fact, if any, of each row of `desired`.
 pub(crate) fn plan_by_key<'a>(
     kind: &Kind,
     stored: &[Option<StoredFact>],
     desired: &DesiredFacts<'a>,
 ) -> Result<KindPlan<'a>, EngineError> {
-    if stored.len() != desired.facts.len() {
-        return Err(EngineError::internal(format!(
-            "facts_by_key returned {} entries for {} requested keys",
-            stored.len(),
-            desired.facts.len()
-        )));
-    }
+    check_one_per_key(stored, desired.facts.len())?;
     let mut plan = KindPlan::default();
     for (fact, stored) in desired.facts.iter().zip(stored) {
-        if stored.as_ref().is_some_and(|stored| stored.key != fact.key) {
-            return Err(EngineError::internal(
-                "facts_by_key returned a fact with a mismatched key",
-            ));
-        }
         plan.add(kind, stored.as_ref(), fact)?;
     }
     Ok(plan)
@@ -225,6 +238,7 @@ pub(crate) fn plan_rescan<'a>(
                 fact: Some(fact.fact),
                 content: VersionContent::Retraction,
                 note: rescan_note,
+                made_by: None,
             });
         }
     }

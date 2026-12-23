@@ -29,7 +29,7 @@ internal readonly ref struct PropertyCell : IDisposable
     {
         var code = NativeMethods.GetInteger(
             _data,
-            rowSet: 0,
+            rowSet: _page.RowSet,
             property: _property,
             row: _row,
             value: out value,
@@ -42,7 +42,7 @@ internal readonly ref struct PropertyCell : IDisposable
     {
         var code = NativeMethods.GetTimestamp(
             _data,
-            rowSet: 0,
+            rowSet: _page.RowSet,
             property: _property,
             row: _row,
             value: out value,
@@ -62,7 +62,7 @@ internal readonly ref struct PropertyCell : IDisposable
         }
         var code = NativeMethods.GetText(
             _data,
-            rowSet: 0,
+            rowSet: _page.RowSet,
             property: _property,
             row: _row,
             value: out value,
@@ -76,7 +76,7 @@ internal readonly ref struct PropertyCell : IDisposable
     {
         var code = NativeMethods.GetHash(
             _data,
-            rowSet: 0,
+            rowSet: _page.RowSet,
             property: _property,
             row: _row,
             value: out value,
@@ -89,7 +89,7 @@ internal readonly ref struct PropertyCell : IDisposable
     {
         var code = NativeMethods.GetFingerprint(
             _data,
-            rowSet: 0,
+            rowSet: _page.RowSet,
             property: _property,
             row: _row,
             value: out value,
@@ -102,7 +102,7 @@ internal readonly ref struct PropertyCell : IDisposable
     {
         var code = NativeMethods.GetFile(
             _data,
-            rowSet: 0,
+            rowSet: _page.RowSet,
             property: _property,
             row: _row,
             folder: out var folder,

@@ -17,6 +17,7 @@ use crate::handles::{
     FactsCancel, FactsEngine, FactsPartition, FolderRoots, Gate, PARTITIONS, PartitionHandle,
     QUERIES, get_engine, lock, lock_recover,
 };
+use crate::runs::close_runs;
 use crate::schema::FactsSchema;
 use crate::types::{FactsOpenMode, FactsPartitionMode, read_enum, text_as_str};
 
@@ -131,7 +132,7 @@ pub extern "C" fn facts_open(
         // SAFETY: C callers pass initialized options whose texts are valid for the call.
         let options = unsafe { options.read() }?;
         // The engine checks this again, but only after the database file is created.
-        schema.inner.validate_keys_present()?;
+        schema.inner.validate()?;
 
         match facts_sqlite_init::use_bundled() {
             Ok(()) | Err(facts_sqlite_init::UseBundledError::HostChosen) => {}
@@ -143,12 +144,14 @@ pub extern "C" fn facts_open(
         let migrate_flag = u32::from(core_engine.needs_migration());
 
         let handle = Arc::new(EngineHandle {
+            schema: Arc::clone(core_engine.schema()),
             poisoned: AtomicBool::new(false),
             gate: Gate::new(),
             state: Mutex::new(EngineState {
                 engine: Some(core_engine),
                 partitions: Vec::new(),
                 queries: Vec::new(),
+                runs: Vec::new(),
             }),
         });
         let id = lock(&ENGINES)?.insert(handle)?;
@@ -160,9 +163,9 @@ pub extern "C" fn facts_open(
 
 /// @brief Closes an engine and everything that came from it.
 ///
-/// Its partitions and queries become invalid. Using its `FactsData` or its change sets then fails
-/// with `FACTS_ERROR_INVALID_HANDLE`, but the caller still frees them. Its batches can still be
-/// filled.
+/// Its partitions, queries and runs become invalid, and its open runs are cancelled. Using its
+/// `FactsData` or its change sets then fails with `FACTS_ERROR_INVALID_HANDLE`, but the caller still
+/// frees them. Its batches can still be filled.
 ///
 /// Calls that are still running on other threads are a mistake of the host. They are stopped and fail
 /// with `FACTS_ERROR_INVALID_HANDLE`, a stopped save is rolled back, and this waits for all of them. A
@@ -178,6 +181,10 @@ pub extern "C" fn facts_open(
 /// @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The engine is closed anyway.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or already closed.
+/// @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
+/// `data.database`. The engine is closed anyway, as with the next two.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -198,11 +205,12 @@ pub extern "C" fn facts_close(
             .ok_or_else(|| Failure::invalid_handle(CLOSED_ENGINE))?;
         handle.gate.wait_until_idle();
 
-        let (partitions, queries, core_engine) = {
+        let (partitions, queries, ended_runs, core_engine) = {
             let mut state = lock_recover(&handle.state);
             (
                 std::mem::take(&mut state.partitions),
                 std::mem::take(&mut state.queries),
+                close_runs(&handle, &mut state, None),
                 // Closes the database even if something still refers to the handle.
                 state.engine.take(),
             )
@@ -219,7 +227,8 @@ pub extern "C" fn facts_close(
         }
         let _ = lock_recover(&ENGINES).remove(engine.id);
         drop(core_engine);
-        stopped.refuse("Calls were still running when their engine was closed")
+        stopped.refuse("Calls were still running when their engine was closed")?;
+        ended_runs
     })
 }
 
@@ -506,14 +515,18 @@ unsafe fn read_folder_roots(
     Ok(FolderRoots(roots))
 }
 
-/// @brief Closes a partition handle and its queries. Calls that still use them are stopped, as by
-/// `facts_close`.
+/// @brief Closes a partition handle, its queries and its runs, and cancels an open run. Calls that
+/// still use them are stopped, as by `facts_close`.
 /// @param partition Partition handle to close.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_CALLS_RUNNING Calls were still running. The partition is closed anyway.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, closed, or its engine was closed.
+/// @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
+/// `data.database`. The partition is closed anyway, as with the next two.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -537,13 +550,17 @@ pub extern "C" fn facts_partition_close(
             .ok_or_else(|| Failure::invalid_handle(CLOSED_PARTITION))?;
         handle.gate.wait_until_idle();
 
-        let queries: Vec<_> = {
+        let (queries, ended_runs) = {
             let mut state = lock_recover(&handle.engine.state);
             state.partitions.retain(|&id| id != partition.id);
-            state
+            let queries: Vec<_> = state
                 .queries
                 .extract_if(.., |query| query.partition == partition.id)
-                .collect()
+                .collect();
+            (
+                queries,
+                close_runs(&handle.engine, &mut state, Some(partition.id)),
+            )
         };
         for query in queries {
             if let Some(query) = lock_recover(&QUERIES).remove(query.id) {
@@ -551,6 +568,7 @@ pub extern "C" fn facts_partition_close(
             }
         }
         let _ = lock_recover(&PARTITIONS).remove(partition.id);
-        stopped.refuse("Calls were still running when their partition was closed")
+        stopped.refuse("Calls were still running when their partition was closed")?;
+        ended_runs
     })
 }

@@ -1,6 +1,7 @@
 //! End-to-end tests for the C ABI exported by `facts-ffi`.
 
 mod closing;
+mod running;
 
 use std::fs;
 use std::mem::MaybeUninit;

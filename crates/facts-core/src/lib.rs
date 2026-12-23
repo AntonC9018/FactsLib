@@ -4,9 +4,14 @@
 
 mod batch;
 mod changes;
+mod chunk;
+mod chunk_plan;
 mod database;
 mod engine;
 mod error;
+mod rules;
+mod running;
+mod runs;
 mod save_plan;
 mod schema;
 mod schema_difference;
@@ -15,12 +20,19 @@ mod value;
 
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
 pub use changes::{ChangeCounts, ChangeSet};
+pub use chunk::{Chunk, Job};
 pub use database::{
-    Database, DatabaseError, Filter, NewVersion, Page, PartitionMode, StoredContent, StoredFact,
-    StoredValue, VersionContent,
+    Database, DatabaseError, Filter, MadeBy, NewAttempt, NewAttempts, NewVersion, Page,
+    PartitionMode, StoredContent, StoredFact, StoredValue, VersionContent,
 };
 pub use engine::Engine;
 pub use error::EngineError;
+pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
+pub use running::Frontier;
+pub use runs::{
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
+    RunEnding, RunId, StoredAttempt, StoredJob, StoredRun,
+};
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, PartitionId, Property, PropertyId,
     PropertyRole, PropertyType, Schema, VersionId, properties_with_ids,

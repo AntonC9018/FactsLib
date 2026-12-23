@@ -2,7 +2,6 @@
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use facts_core::{ChangeSet, FactBatch, KindId, ValueError};
 
@@ -12,7 +11,7 @@ use crate::guard;
 use crate::handles::{
     CLOSED_PARTITION, FactsCancel, FactsPartition, NO_CANCEL, PartitionHandle, get_partition,
 };
-use crate::types::{FactsChanges, system_time_to_ticks, text_as_str};
+use crate::types::{FactsChanges, now, text_as_str};
 
 /// Pending input fact changes owned by the caller and freed with `facts_change_set_free`.
 pub struct FactsChangeSet {
@@ -48,14 +47,10 @@ pub extern "C" fn facts_change_set_create(
     guard::call(error, || {
         let changes_out = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
         let partition = get_partition(partition)?;
-        partition.run("facts_change_set_create", NO_CANCEL, |stopped| {
-            let schema = {
-                let state = partition.engine.lock_state(stopped)?;
-                Arc::clone(state.engine()?.schema())
-            };
+        partition.run("facts_change_set_create", NO_CANCEL, |_stopped| {
             let created = Box::new(FactsChangeSet {
                 partition: Arc::clone(&partition),
-                inner: ChangeSet::new(&schema),
+                inner: ChangeSet::new(&partition.engine.schema),
                 saved: false,
             });
             changes_out.write(Box::into_raw(created));
@@ -210,7 +205,7 @@ pub extern "C" fn facts_change_set_save(
             if changes.saved {
                 return Err(Failure::already_saved());
             }
-            let recorded_at = system_time_to_ticks(SystemTime::now())?;
+            let recorded_at = now()?;
             let saved_counts = partition.engine.lock_state(stopped)?.engine_mut()?.save(
                 partition.partition_id,
                 &changes.inner,

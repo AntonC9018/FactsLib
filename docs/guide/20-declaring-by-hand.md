@@ -163,7 +163,7 @@ The types of the classes normally say how many facts there are. Here the calls d
 | --- | --- |
 | `Producing<Page>` | `Producing(page)` |
 | `ProducingOptional<Page>` | `ProducingOptional(page)` |
-| `Producing<Page[]>` | `ProducingMany(page)` |
+| `ProducingMany<Page>` | `ProducingMany(page)` |
 | A type with several outputs | Several of these calls |
 | `Lookup(i => i.Submission)` | `Lookup("Submission", submission)` |
 | The same, with a nullable type | `LookupOptional("Supervisor", supervisor)` |

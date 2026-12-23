@@ -1,5 +1,3 @@
-using Microsoft.Data.Sqlite;
-
 namespace FactsLib.Tests;
 
 /// <summary>Disposing something stops the calls on it that the host did not await, and names them.</summary>
@@ -430,18 +428,20 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         changes.Record(NewItem(0));
 
         Task<ChangeCounts> save;
+        ValueTask partitionDisposing;
+        ValueTask engineDisposing;
         using (new BusyThreadPool())
         {
             save = changes.Save(Ct);
             AssertSaveNotAwaited(changes);
 
             // Outer `await using` disposes partition and engine right after ChangeSet.Dispose throws.
-            var partitionDisposing = _partition.DisposeAsync();
-            Assert.True(partitionDisposing.IsCompletedSuccessfully);
-            var engineDisposing = _engine.DisposeAsync();
-            Assert.True(engineDisposing.IsCompletedSuccessfully);
+            partitionDisposing = _partition.DisposeAsync();
+            engineDisposing = _engine.DisposeAsync();
         }
 
+        await partitionDisposing;
+        await engineDisposing;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -458,10 +458,8 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         AssertSaveNotAwaited(changes);
 
         // Without awaiting `save` first, partition and engine must see no running save.
-        var partitionDisposing = _partition.DisposeAsync();
-        Assert.True(partitionDisposing.IsCompletedSuccessfully);
-        var engineDisposing = _engine.DisposeAsync();
-        Assert.True(engineDisposing.IsCompletedSuccessfully);
+        await _partition.DisposeAsync();
+        await _engine.DisposeAsync();
 
         await unlocking;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
@@ -482,8 +480,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         await Task.WhenAny(first, second);
 
         // Whichever returns first, the save must already have left the partition.
-        var partitionDisposing = _partition.DisposeAsync();
-        Assert.True(partitionDisposing.IsCompletedSuccessfully);
+        await _partition.DisposeAsync();
         var errors = await Task.WhenAll(first, second);
         var error = Assert.Single(errors, static error => error is not null);
         Assert.IsType<InvalidOperationException>(error);
@@ -535,8 +532,10 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     {
         internal StubOpenedHandle() => SetHandle(1);
 
-        protected override void CloseInEngine(nint id)
+        protected override Native.FactsErrorCode CloseInEngine(nint id, out Native.NativeError error)
         {
+            error = default;
+            return Native.FactsErrorCode.Ok;
         }
     }
 
@@ -562,26 +561,6 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
                 writeLock.Dispose();
             },
             Ct);
-    }
-
-    /// <summary>Holds the lock that every save needs, like another program that writes to the database.</summary>
-    private sealed class WriteLock : IDisposable
-    {
-        private readonly SqliteConnection _connection;
-        private readonly SqliteTransaction _transaction;
-
-        internal WriteLock(string path)
-        {
-            _connection = new SqliteConnection($"Data Source={path};Pooling=False");
-            _connection.Open();
-            _transaction = _connection.BeginTransaction(deferred: false);
-        }
-
-        public void Dispose()
-        {
-            _transaction.Dispose();
-            _connection.Dispose();
-        }
     }
 
     private Task Dispose(Owner owner)

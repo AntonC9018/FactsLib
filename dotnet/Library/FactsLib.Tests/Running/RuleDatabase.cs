@@ -1,0 +1,204 @@
+using Microsoft.Data.Sqlite;
+
+namespace FactsLib.Tests;
+
+/// <summary>How an attempt ended. The values are those in the database.</summary>
+public enum SavedEnding
+{
+    Accepted = 1,
+    Failed = 2,
+    Cancelled = 3,
+}
+
+/// <summary>Why an attempt failed. The values are those in the database.</summary>
+public enum SavedFailure
+{
+    Host = 1,
+    NoResult = 2,
+    KeyTaken = 3,
+}
+
+/// <summary>What the database says about an attempt.</summary>
+public sealed record SavedAttempt(
+    long Id,
+    long Run,
+    string Rule,
+    SavedEnding? Ending,
+    SavedFailure? Failure,
+    string? Message,
+    string? Details);
+
+/// <summary>A new database with one partition, to run the rules of a test in.</summary>
+internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
+{
+    private readonly TempFolder _temp;
+    private readonly PartitionKey<Year> _years;
+
+    private RuleDatabase(
+        TempFolder temp,
+        PartitionKey<Year> years,
+        TDeclarations declarations,
+        FactsEngine engine,
+        Partition partition)
+    {
+        _temp = temp;
+        _years = years;
+        Declarations = declarations;
+        Engine = engine;
+        Partition = partition;
+    }
+
+    internal TDeclarations Declarations { get; }
+    internal FactsEngine Engine { get; }
+    internal Partition Partition { get; }
+    internal string Path => GetPath(_temp);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static string GetPath(TempFolder temp) => temp.PathOf("rules.db");
+
+    internal static async Task<RuleDatabase<TDeclarations>> Create(
+        Func<FactsBuilder, TDeclarations> declare,
+        TimeSpan? busyTimeout = null)
+    {
+        var temp = new TempFolder();
+        try
+        {
+            return await Open(temp, declare, busyTimeout);
+        }
+        catch
+        {
+            temp.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Closes this database and opens its file with other declarations.</summary>
+    internal async Task<RuleDatabase<TDeclarations>> Reopen(Func<FactsBuilder, TDeclarations> declare)
+    {
+        await Engine.DisposeAsync();
+        return await Open(_temp, declare, busyTimeout: null);
+    }
+
+    private static async Task<RuleDatabase<TDeclarations>> Open(
+        TempFolder temp,
+        Func<FactsBuilder, TDeclarations> declare,
+        TimeSpan? busyTimeout)
+    {
+        var facts = new FactsBuilder();
+        var years = facts.PartitionKey<Year>();
+        var declarations = declare(facts);
+        var options = new DatabaseOptions
+        {
+            Path = GetPath(temp),
+            BusyTimeout = busyTimeout ?? TimeSpan.FromSeconds(30),
+        };
+        var engine = await facts.Open(options, Ct);
+        if (engine.NeedsMigration)
+        {
+            await engine.Migrate(Ct);
+        }
+        var partitionOptions = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        var partition = await engine.OpenPartition(years, new Year(2026), partitionOptions, Ct);
+        return new RuleDatabase<TDeclarations>(temp, years, declarations, engine, partition);
+    }
+
+    internal async Task<Partition> OpenOtherPartition()
+    {
+        var options = new PartitionOptions
+        {
+            Mode = PartitionMode.OpenOrCreate,
+        };
+        return await Engine.OpenPartition(_years, new Year(2027), options, Ct);
+    }
+
+    internal async Task Record<TFact>(params TFact[] items) where TFact : notnull
+    {
+        using var changes = Partition.NewChangeSet();
+        changes.RecordRange(items);
+        await changes.Save(Ct);
+    }
+
+    /// <summary>Goes through all listed rules once, in a run of its own.</summary>
+    internal async Task RunOnce(params RuleCode[] rules)
+    {
+        await using var run = await Partition.StartRun(Ct);
+        await run.ExecuteAll(
+            new ExecuteAllOptions
+            {
+                Rules = rules,
+            },
+            Ct);
+        await run.Finish(Ct);
+    }
+
+    internal async Task<List<TFact>> ReadCurrent<TFact>() where TFact : notnull
+    {
+        return await Partition.QueryAllCurrent<TFact>(Ct)
+            .Select(static fact => fact.GetValue())
+            .ToListAsync(Ct);
+    }
+
+    /// <summary>Reads all attempts, in the order of their ids.</summary>
+    internal List<SavedAttempt> ReadAttempts()
+    {
+        const string sql = """
+            SELECT a.attempt_id, a.run_id, r.name, a.ending, a.error_kind, a.error_message, a.error_details
+            FROM facts_attempts a
+            JOIN facts_rules r ON r.position = a.rule_position
+            ORDER BY a.attempt_id
+            """;
+        return Read(sql, ReadAttempt);
+    }
+
+    private static SavedAttempt ReadAttempt(SqliteDataReader row)
+    {
+        long id = row.GetInt64(0);
+        long run = row.GetInt64(1);
+        string rule = row.GetString(2);
+        SavedEnding? ending = row.IsDBNull(3) ? null : (SavedEnding) row.GetInt32(3);
+        SavedFailure? failure = row.IsDBNull(4) ? null : (SavedFailure) row.GetInt32(4);
+        string? message = row.IsDBNull(5) ? null : row.GetString(5);
+        string? details = row.IsDBNull(6) ? null : row.GetString(6);
+        return new SavedAttempt(
+            Id: id,
+            Run: run,
+            Rule: rule,
+            Ending: ending,
+            Failure: failure,
+            Message: message,
+            Details: details);
+    }
+
+    /// <summary>Whether each run reached its end, in the order they started, or null if it is open.</summary>
+    internal List<bool?> ReadRunsFinished()
+    {
+        return Read<bool?>(
+            "SELECT ending FROM facts_runs ORDER BY run_id",
+            static row => row.IsDBNull(0) ? null : row.GetInt32(0) == 1);
+    }
+
+    private List<T> Read<T>(string sql, Func<SqliteDataReader, T> read)
+    {
+        using var connection = new SqliteConnection($"Data Source={Path};Mode=ReadOnly;Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var rows = new List<T>();
+        while (reader.Read())
+        {
+            rows.Add(read(reader));
+        }
+        return rows;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Engine.DisposeAsync();
+        _temp.Dispose();
+    }
+}

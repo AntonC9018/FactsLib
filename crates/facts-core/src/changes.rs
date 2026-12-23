@@ -4,8 +4,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::batch::{FactBatch, ValueError};
-use crate::schema::{KindId, Schema, is_same_schema};
-use crate::validation::{rows_of, unknown_kind, validate_fact_rows, validate_key_rows};
+use crate::schema::{Kind, KindId, Schema, is_same_schema};
+use crate::validation::{
+    fact_kind_of, rows_of, unknown_kind, validate_fact_rows, validate_key_rows,
+};
 
 /// What to do with the rows of an [`Operation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,7 @@ impl ChangeSet {
     pub fn record(&mut self, facts: &FactBatch, note: &str) -> Result<(), ValueError> {
         self.require_same_schema(facts)?;
         validate_fact_rows(facts, None)?;
+        self.require_recorded_by_host(facts)?;
         self.push(Action::Record, facts, note)
     }
 
@@ -55,6 +58,7 @@ impl ChangeSet {
     pub fn retract(&mut self, keys: &FactBatch, note: &str) -> Result<(), ValueError> {
         self.require_same_schema(keys)?;
         validate_key_rows(keys)?;
+        self.require_recorded_by_host(keys)?;
         self.push(Action::Retract, keys, note)
     }
 
@@ -66,9 +70,8 @@ impl ChangeSet {
         note: &str,
     ) -> Result<(), ValueError> {
         self.require_same_schema(facts)?;
-        if self.schema().kind(kind).is_none() {
-            return Err(unknown_kind(kind));
-        }
+        let kind_schema = self.schema().kind(kind).ok_or_else(|| unknown_kind(kind))?;
+        refuse_derived(self.schema(), kind, kind_schema)?;
         validate_fact_rows(facts, Some(kind))?;
         self.push(Action::Rescan(kind), facts, note)
     }
@@ -87,6 +90,13 @@ impl ChangeSet {
         }
     }
 
+    fn require_recorded_by_host(&self, batch: &FactBatch) -> Result<(), ValueError> {
+        rows_of(batch).try_for_each(|row| {
+            let (kind_id, kind) = fact_kind_of(row)?;
+            refuse_derived(self.schema(), kind_id, kind)
+        })
+    }
+
     fn push(&mut self, action: Action, rows: &FactBatch, note: &str) -> Result<(), ValueError> {
         let start = self.rows.len();
         for row in rows_of(rows) {
@@ -98,6 +108,17 @@ impl ChangeSet {
             note: note.to_owned(),
         });
         Ok(())
+    }
+}
+
+/// A fact kind holds only facts from the host, or only facts that rules output.
+fn refuse_derived(schema: &Schema, kind_id: KindId, kind: &Kind) -> Result<(), ValueError> {
+    match schema.maker_of(kind_id) {
+        Some(rule) => Err(ValueError::new(format!(
+            "kind '{}' cannot be changed by the host, because rule '{}' outputs it",
+            kind.name, rule.name
+        ))),
+        None => Ok(()),
     }
 }
 

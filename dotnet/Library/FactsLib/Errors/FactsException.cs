@@ -36,6 +36,19 @@ public sealed class MigrationRefusedException : FactsException
     }
 }
 
+/// <summary>The partition has a run that is still open, and it can have only one at a time.</summary>
+public sealed class RunAlreadyOpenException : FactsException
+{
+    internal RunAlreadyOpenException(string message, RunId run)
+        : base(message)
+    {
+        Run = run;
+    }
+
+    /// <summary>The run that is open.</summary>
+    public RunId Run { get; }
+}
+
 /// <summary>A SQLite operation failed or the database was busy.</summary>
 public sealed class DatabaseException : FactsException
 {

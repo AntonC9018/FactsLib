@@ -1,0 +1,140 @@
+using System.Collections.Immutable;
+using FactsLib.CodeGeneration.Testing;
+using Microsoft.CodeAnalysis;
+
+namespace FactsLib.SourceGenerator.Tests;
+
+/// <summary>The code for the inputs and outputs of rules.</summary>
+public sealed class RuleGenerationTests
+{
+    private const string Kinds = """
+        using FactsLib;
+
+        [FactKind] public sealed record Pdf([FactKey] string Path);
+        [FactKind] public sealed record Page([FactKey] PageKey Key, string Text);
+        [FactKind] public sealed record Info([FactKey] string Pdf, int PageCount);
+        [FactKind] public readonly record struct Cover([FactKey] string Pdf);
+        public readonly record struct PageKey(string Pdf, int Number);
+
+        """;
+
+    [Fact]
+    public void RulesOfTheGuide_Compile()
+    {
+        const string source = Kinds + """
+            public sealed record SplitInputs(Pdf Pdf);
+            public sealed record SplitOutputs(Info Info, Page[] Pages, Page? First, Cover? Cover);
+            internal sealed record ReadInputs(Page @event);
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts)
+                {
+                    Rule<SplitInputs, SplitOutputs> split = facts.Rule<SplitInputs>()
+                        .Producing<SplitOutputs>()
+                        .Create("split", version: 1);
+                    split.Anchor(i => i.Pdf);
+                    Rule<ReadInputs, Info?> read = facts.Rule<ReadInputs>()
+                        .ProducingOptional<Info>()
+                        .Create("read", version: 1);
+                    Rule<ReadInputs, Cover?> cover = facts.Rule<ReadInputs>()
+                        .ProducingOptional<Cover>()
+                        .Create("cover", version: 1);
+                    RuleCode code = read.RunWith(Read, chunkSize: 10);
+                }
+
+                static Task Split(Chunk<SplitInputs, SplitOutputs> chunk, CancellationToken ct)
+                {
+                    foreach (var job in chunk.Jobs)
+                    {
+                        Accessor<Pdf> pdf = job.Inputs.Pdf;
+                        string path = pdf.Path.GetValue();
+                        job.Complete(new SplitOutputs(new Info(path, 0), [], First: null, Cover: null));
+                    }
+                    return Task.CompletedTask;
+                }
+
+                static Task Read(Chunk<ReadInputs, Info?> chunk, CancellationToken ct)
+                {
+                    foreach (var job in chunk.Jobs)
+                    {
+                        int number = job.Inputs.@event.Key.Number;
+                        job.Complete(number == 1 ? new Info("x", number) : null);
+                    }
+                    return Task.CompletedTask;
+                }
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        Assert.Contains("OutputsShape<global::SplitOutputs>.Register", generated, StringComparison.Ordinal);
+        Assert.Contains("o.AddOne<global::Info>();", generated, StringComparison.Ordinal);
+        Assert.Contains("o.AddMany<global::Page>();", generated, StringComparison.Ordinal);
+        Assert.Contains("o.AddOptional<global::Page>();", generated, StringComparison.Ordinal);
+        Assert.Contains("o.AddOptional<global::Cover>();", generated, StringComparison.Ordinal);
+        Assert.Contains("public global::FactsLib.Accessor<global::Pdf> Pdf", generated, StringComparison.Ordinal);
+        Assert.Contains("internal global::FactsLib.Accessor<global::Page> @event", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InputsOfTwoRules_AreGeneratedOnce()
+    {
+        const string source = Kinds + """
+            public sealed record Inputs(Pdf Pdf);
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts)
+                {
+                    facts.Rule<Inputs>().Producing<Info>().Create("a", version: 1);
+                    facts.Rule<Inputs>().ProducingMany<Page>().Create("b", version: 1);
+                }
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        const string extension = "extension(global::FactsLib.Inputs<global::Inputs> i)";
+        int first = generated.IndexOf(extension, StringComparison.Ordinal);
+        int last = generated.LastIndexOf(extension, StringComparison.Ordinal);
+        Assert.NotEqual(expected: -1, actual: first);
+        Assert.Equal(expected: first, actual: last);
+        // A fact kind is an output by itself, so it needs no code for a type of outputs.
+        Assert.DoesNotContain(expectedSubstring: "OutputsShape", actualString: generated, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("public sealed record Outputs(Info Info, int Count);")]
+    [InlineData("public sealed record Outputs(Page?[] Pages);")]
+    [InlineData("public sealed record Outputs(Page[]? Pages);")]
+    [InlineData("public sealed record Outputs;")]
+    public void OutputsThatAreNotFacts_GetNoCode(string outputs)
+    {
+        var source = $$"""
+            {{Kinds}}
+            {{outputs}}
+            public sealed record Inputs(Pdf Pdf);
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts) => facts.Rule<Inputs>().Producing<Outputs>();
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        Assert.DoesNotContain(expectedSubstring: "OutputsShape", actualString: generated, StringComparison.Ordinal);
+    }
+
+    /// <summary>Returns the generated code, which must compile without errors.</summary>
+    private static string GenerateAndCompile(string source)
+    {
+        GeneratorRunOutput run = CompilationHelper.RunGenerator(source);
+        Assert.Empty(run.GeneratorDiagnostics);
+        ImmutableArray<Diagnostic> diagnostics = run.OutputCompilation.GetDiagnostics(TestContext.Current.CancellationToken);
+        Assert.Empty(CompilationHelper.GetErrors(diagnostics));
+        Assert.NotNull(run.GeneratedSource);
+        return run.GeneratedSource;
+    }
+}

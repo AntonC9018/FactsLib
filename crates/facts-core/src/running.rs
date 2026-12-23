@@ -1,0 +1,287 @@
+//! Running: opening a run, claiming its jobs and saving their results.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use crate::batch::{FactBatch, ValueError};
+use crate::chunk::{Chunk, Job};
+use crate::chunk_plan::ChunkResults;
+use crate::database::{Database, NewAttempt, NewAttempts};
+use crate::engine::{Engine, check_cancelled, in_transaction, write_versions};
+use crate::error::EngineError;
+use crate::rules::{Rule, RuleId};
+use crate::runs::{
+    AnchorId, AttemptEnding, AttemptId, ChunkCounts, JobCounts, JobState, RunEnding, RunId,
+    StoredJob, Unsettled, can_run,
+};
+use crate::schema::{FactId, PartitionId, Schema, is_same_schema};
+use crate::value::Timestamp;
+
+/// The jobs of a rule that must run, as they were when the frontier was opened.
+#[derive(Debug)]
+pub struct Frontier {
+    run: RunId,
+    partition: PartitionId,
+    rule: RuleId,
+    /// The jobs that were not looked at since, last one first.
+    waiting: Vec<AnchorId>,
+    counts: JobCounts,
+}
+
+impl Frontier {
+    /// Returns the rule whose jobs these are.
+    #[must_use]
+    pub fn rule(&self) -> RuleId {
+        self.rule
+    }
+
+    /// Returns how many jobs were in each state when the frontier was opened.
+    #[must_use]
+    pub fn counts(&self) -> JobCounts {
+        self.counts
+    }
+}
+
+impl<D: Database> Engine<D> {
+    /// Starts a run in `partition`. It must have no open run.
+    pub fn start_run(
+        &mut self,
+        partition: PartitionId,
+        at: Timestamp,
+    ) -> Result<RunId, EngineError> {
+        self.require_migrated()?;
+        in_transaction(&mut self.database, |database| {
+            if let Some(open) = database.find_open_run(partition)? {
+                return Err(EngineError::RunAlreadyOpen(open));
+            }
+            let run = RunId(database.take_ids(1)?);
+            database.insert_run(run, partition, at)?;
+            Ok(run)
+        })
+    }
+
+    /// Ends a run. It can only be finished once its last chunk was. Cancelling it cancels the jobs of
+    /// a chunk that is still open.
+    pub fn end_run(
+        &mut self,
+        run: RunId,
+        ending: RunEnding,
+        at: Timestamp,
+    ) -> Result<(), EngineError> {
+        self.require_migrated()?;
+        in_transaction(&mut self.database, |database| {
+            require_open_run(database, run)?;
+            let open: Vec<_> = database
+                .open_attempts(run)?
+                .into_iter()
+                .map(|attempt| (attempt, AttemptEnding::Cancelled))
+                .collect();
+            if ending == RunEnding::Finished && !open.is_empty() {
+                return Err(open_chunk(run));
+            }
+            database.end_attempts(&open, at)?;
+            Ok(database.end_run(run, ending, at)?)
+        })
+    }
+
+    /// Finds the jobs of `rule` that must run.
+    pub fn frontier(
+        &mut self,
+        run: RunId,
+        rule: RuleId,
+        cancelled: &AtomicBool,
+    ) -> Result<Frontier, EngineError> {
+        self.require_migrated()?;
+        let partition = require_open_run(&mut self.database, run)?;
+        let declared = require_rule(&self.schema, rule)?;
+
+        let mut unsettled = Unsettled::default();
+        for id in self.schema.rules_up_to(rule)? {
+            check_cancelled(cancelled)?;
+            if id != rule {
+                let jobs = self.database.jobs(partition, id, None)?;
+                unsettled.add(id, require_rule(&self.schema, id)?, &jobs);
+            }
+        }
+
+        let mut counts = JobCounts::default();
+        let mut waiting = Vec::new();
+        check_cancelled(cancelled)?;
+        for job in self.database.jobs(partition, rule, None)? {
+            let state = unsettled.state_of(run, declared, &job);
+            counts.add(state)?;
+            if state == JobState::ToRun {
+                waiting.push(job.anchor);
+            }
+        }
+        waiting.reverse();
+        Ok(Frontier {
+            run,
+            partition,
+            rule,
+            waiting,
+            counts,
+        })
+    }
+
+    /// Claims the next jobs, at most `max_jobs`, and saves an attempt for each. Leaves out those that
+    /// no longer must run. Returns `None` if there are no more.
+    pub fn claim(
+        &mut self,
+        frontier: &mut Frontier,
+        max_jobs: u32,
+        at: Timestamp,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Chunk>, EngineError> {
+        self.require_migrated()?;
+        if max_jobs == 0 {
+            return Err(ValueError::new("max_jobs must be greater than zero").into());
+        }
+        let max_jobs = usize::try_from(max_jobs).unwrap_or(usize::MAX);
+        let schema = &self.schema;
+        let rule = require_rule(schema, frontier.rule)?;
+        let run = frontier.run;
+
+        let (chunk, left) = in_transaction(&mut self.database, |database| {
+            require_open_run(database, run)?;
+            if !database.open_attempts(run)?.is_empty() {
+                return Err(open_chunk(run));
+            }
+            let mut left = frontier.waiting.len();
+            while left > 0 {
+                check_cancelled(cancelled)?;
+                let start = left.saturating_sub(max_jobs);
+                let anchors: Vec<AnchorId> = frontier
+                    .waiting
+                    .get(start..left)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .copied()
+                    .collect();
+                left = start;
+                let mut jobs = database.jobs(frontier.partition, frontier.rule, Some(&anchors))?;
+                jobs.retain(|job| can_run(run, rule, job));
+                if !jobs.is_empty() {
+                    let chunk = save_claim(database, schema, frontier, rule, &jobs, at)?;
+                    check_cancelled(cancelled)?;
+                    return Ok((Some(chunk), left));
+                }
+            }
+            Ok((None, left))
+        })?;
+        frontier.waiting.truncate(left);
+        Ok(chunk)
+    }
+
+    /// Saves everything that was reported about the jobs of `chunk`. Those without a report are
+    /// cancelled if `cancelled`, and fail otherwise. If this fails, the chunk stays open.
+    pub fn finish_chunk(
+        &mut self,
+        chunk: &mut Chunk,
+        cancelled: bool,
+        at: Timestamp,
+    ) -> Result<ChunkCounts, EngineError> {
+        self.require_migrated()?;
+        chunk.require_open()?;
+        if !is_same_schema(chunk.schema(), &self.schema) {
+            return Err(ValueError::new("chunk schema does not match engine schema").into());
+        }
+        let mut results = ChunkResults::new(chunk.ended_jobs(cancelled))?;
+        let outputs = &chunk.rule()?.outputs;
+        let counts = in_transaction(&mut self.database, |database| {
+            require_open_run(database, chunk.run)?;
+            for output in outputs {
+                let stored = database.facts_by_key(
+                    chunk.partition,
+                    output.kind,
+                    &results.keys(output.kind),
+                )?;
+                results.set_stored(output.kind, stored)?;
+            }
+            let plan = results.plan(chunk.schema())?;
+            // Nothing stops this, so that a cancelled chunk still saves the results it has.
+            let never = AtomicBool::new(false);
+            write_versions(database, chunk.partition, plan.writes, at, &never)?;
+            database.end_attempts(&plan.endings, at)?;
+            Ok(plan.counts)
+        })?;
+        chunk.end();
+        Ok(counts)
+    }
+}
+
+/// Saves an attempt for each of `jobs` and reads their anchor facts.
+fn save_claim<D: Database>(
+    database: &mut D,
+    schema: &Arc<Schema>,
+    frontier: &Frontier,
+    rule: &Rule,
+    stored: &[StoredJob],
+    at: Timestamp,
+) -> Result<Chunk, EngineError> {
+    let count = u32::try_from(stored.len())
+        .map_err(|err| EngineError::internal(format!("too many jobs in a chunk: {err}")))?;
+    let first_id = database.take_ids(count)?;
+    let attempts: Vec<NewAttempt> = (first_id..)
+        .zip(stored)
+        .map(|(id, job)| NewAttempt {
+            attempt: AttemptId(id),
+            anchor: job.anchor,
+            anchor_version: job.anchor_version,
+        })
+        .collect();
+    database.insert_attempts(&NewAttempts {
+        run: frontier.run,
+        rule: frontier.rule,
+        implementation_version: rule.implementation_version,
+        started_at: at,
+        attempts: &attempts,
+    })?;
+
+    let anchors = match rule.anchor() {
+        Some((_, input)) => {
+            let ids: Vec<FactId> = stored.iter().map(|job| FactId(job.anchor.0)).collect();
+            database.facts_by_id(frontier.partition, input.kind, &ids)?
+        }
+        None => FactBatch::new(schema),
+    };
+    let jobs = attempts
+        .iter()
+        .map(|attempt| Job {
+            attempt: attempt.attempt,
+            anchor: attempt.anchor,
+        })
+        .collect();
+    Ok(Chunk::new(
+        frontier.run,
+        frontier.partition,
+        frontier.rule,
+        jobs,
+        anchors,
+    ))
+}
+
+/// Returns the partition of `run`, which must be open.
+fn require_open_run<D: Database>(database: &mut D, run: RunId) -> Result<PartitionId, EngineError> {
+    let found = database
+        .find_run(run)?
+        .ok_or_else(|| ValueError::new(format!("there is no run {}", run.0)))?;
+    if found.ending.is_some() {
+        return Err(EngineError::out_of_order(format!(
+            "run {} has already ended",
+            run.0
+        )));
+    }
+    Ok(found.partition)
+}
+
+fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
+    schema
+        .rule(id)
+        .ok_or_else(|| ValueError::new(format!("unknown rule id: {}", id.0)))
+}
+
+fn open_chunk(run: RunId) -> EngineError {
+    EngineError::out_of_order(format!("run {} still has an open chunk", run.0))
+}

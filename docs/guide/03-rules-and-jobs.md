@@ -32,7 +32,7 @@ class ThesisRules
         facts.Kind<Classification>();
         facts.Kind<PageOwner>();
 
-        Split = facts.Rule<SplitInputs>().Producing<Page[]>()
+        Split = facts.Rule<SplitInputs>().ProducingMany<Page>()
             .Create("split", version: 1);
         Split.Anchor(i => i.Pdf);
 
@@ -40,7 +40,7 @@ class ThesisRules
             .Create("classify", version: 1);
         Classify.Anchor(i => i.Page);
 
-        Attribute = facts.Rule<AttributeInputs>().Producing<PageOwner[]>()
+        Attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
             .Create("attribute", version: 1);
         Attribute.Anchor(i => i.Pdf)
             .DependsOn(p => p.Path);               // chapter 5
@@ -75,6 +75,8 @@ Recording a new page is therefore enough for its job to exist. Nobody lists jobs
 engine knows about jobs that have never run.
 
 - A rule without an anchor has one job for each partition.
+- Every input needs an anchor or a lookup. One without either is an error when the engine opens, so
+  a forgotten `Anchor` cannot turn many jobs into one.
 - Jobs never come from combinations of two kinds. All other inputs are
   [lookups](06-lookups.md).
 - To make jobs from either of two kinds, write two rules that output the same kind.
@@ -90,7 +92,7 @@ The output call says how many facts a job makes:
 | --- | --- |
 | `Producing<Classification>` | Exactly one |
 | `ProducingOptional<Classification>` | One or none |
-| `Producing<Page[]>` | Any number, also none |
+| `ProducingMany<Page>` | Any number, also none |
 
 A rule with several output kinds has a type for them, whose members follow the same pattern:
 

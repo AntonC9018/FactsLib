@@ -19,11 +19,15 @@ the changed property is not one the consumer reads.
 - **Provider comparison with silent rebinding** (`thesis_automation` Model A): rewrites what a job
   read whenever an equal version arrives, costing a write per consumer and destroying the evidence
   when a declaration misses a property the job uses.
+- **Throw when a job reads a property outside its projection**: reading is harmless, such as for a
+  log. Only an output that depends on the property is a mistake.
 
 ## Consequences
 
 - Each observation is checked on its own with its stored search values, never by re-running a chain
   of lookups in order. A property that a later lookup searches with joins the projection of the
   dependency it came from, so this is enough.
+- The engine cannot tell when an output depends on a property outside the projection. Such an output
+  goes out of date unnoticed, so the declaration is the host's responsibility.
 
 Behaviour: [Staleness](../guide/05-staleness.md), [Lookups](../guide/06-lookups.md).

@@ -3,7 +3,9 @@
 use std::mem::MaybeUninit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use facts_core::{FileMeta, Fingerprint, Hash, Keep, PropertyType, Timestamp, Value};
+use facts_core::{
+    AttemptId, FileMeta, Fingerprint, Hash, Keep, PropertyType, RunId, Timestamp, Value,
+};
 
 use crate::error::{FactsText, Failure};
 
@@ -45,6 +47,42 @@ impl From<Timestamp> for FactsTimestamp {
 impl From<FactsTimestamp> for Timestamp {
     fn from(timestamp: FactsTimestamp) -> Self {
         Self(timestamp.ticks)
+    }
+}
+
+/// Names a run in its database.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsRunId {
+    pub id: u64,
+}
+
+impl From<RunId> for FactsRunId {
+    fn from(run: RunId) -> Self {
+        Self {
+            id: run.0.cast_unsigned(),
+        }
+    }
+}
+
+/// Names an attempt in its database.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsAttemptId {
+    pub id: u64,
+}
+
+impl From<AttemptId> for FactsAttemptId {
+    fn from(attempt: AttemptId) -> Self {
+        Self {
+            id: attempt.0.cast_unsigned(),
+        }
+    }
+}
+
+impl From<FactsAttemptId> for AttemptId {
+    fn from(attempt: FactsAttemptId) -> Self {
+        Self(attempt.id.cast_signed())
     }
 }
 
@@ -348,6 +386,11 @@ pub(crate) unsafe fn text_as_fingerprint(value: FactsText) -> Result<Fingerprint
     let bytes = unsafe { text_as_bytes(value, "`value.data` is NULL") }?;
     Fingerprint::from_bytes(bytes)
         .ok_or_else(|| Failure::invalid_argument("Fingerprint length must be at most 32 bytes"))
+}
+
+/// Returns the current time.
+pub(crate) fn now() -> Result<Timestamp, Failure> {
+    system_time_to_ticks(SystemTime::now())
 }
 
 /// Converts a `SystemTime` to 100 ns ticks since 1970-01-01T00:00:00Z.

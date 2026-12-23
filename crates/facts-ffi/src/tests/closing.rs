@@ -77,7 +77,7 @@ impl Database {
 }
 
 /// The code of a call, and the detail of its error.
-fn outcome(
+pub(super) fn outcome(
     call: impl FnOnce(Option<&mut MaybeUninit<FactsError>>) -> FactsErrorCode,
 ) -> (FactsErrorCode, String) {
     let mut err = MaybeUninit::uninit();
@@ -90,15 +90,15 @@ fn outcome(
     (code, detail)
 }
 
-fn close(engine: FactsEngine) -> (FactsErrorCode, String) {
+pub(super) fn close(engine: FactsEngine) -> (FactsErrorCode, String) {
     outcome(|error| facts_close(engine, error))
 }
 
-fn calls_running(names: &str) -> (FactsErrorCode, String) {
+pub(super) fn calls_running(names: &str) -> (FactsErrorCode, String) {
     (FactsErrorCode::FactsErrorCallsRunning, names.to_owned())
 }
 
-fn wait_until(condition: impl Fn() -> bool) {
+pub(super) fn wait_until(condition: impl Fn() -> bool) {
     let start = Instant::now();
     while !condition() {
         assert!(start.elapsed() < Duration::from_secs(30), "waited too long");
@@ -107,14 +107,14 @@ fn wait_until(condition: impl Fn() -> bool) {
 }
 
 /// Works like a long call that checks often whether it must stop.
-fn run_until_stopped(stopped: &AtomicBool) -> Result<(), Failure> {
+pub(super) fn run_until_stopped(stopped: &AtomicBool) -> Result<(), Failure> {
     wait_until(|| stopped.load(Ordering::Acquire));
     Err(Failure::cancelled())
 }
 
 /// Runs `close` once `gate` has let `running` in, and returns the outcome of `close` and the code of
 /// `running`.
-fn close_while_running(
+pub(super) fn close_while_running(
     gate: &Gate,
     running: impl FnOnce() -> Result<(), Failure> + Send,
     close: impl FnOnce() -> (FactsErrorCode, String),

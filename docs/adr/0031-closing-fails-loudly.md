@@ -38,8 +38,9 @@ flag.
   written.
 - In C#, disposing throws. If another exception is already leaving the `await using` block, this one
   replaces it.
-- The same holds for whatever has calls of its own: engines, partitions, change sets, queries and
-  hashers. A call also counts for everything that the thing it is made on was opened from.
+- The same holds for whatever has calls of its own: engines, partitions, change sets, queries, runs,
+  frontiers, chunks and hashers. A call also counts for everything that the thing it is made on was
+  opened from.
 - Only whole calls are counted, such as a save or the fetch of a page. Filling a batch is not
   checked at all. Recording it is checked once per batch.
 - Closing frees no memory that the host can still read. A page of results is freed by its owner, in
@@ -48,6 +49,7 @@ flag.
 - Calls look whether they must stop between steps. A migration is one step, so closing waits until
   it has finished. A call that waits for another program's lock on the database stops only once it
   gets the lock, or the busy timeout has passed.
-- Runs, chunks and jobs will follow the same two rules.
+- Closing a run also cancels it, unless it was finished. If the database is too busy for that, the
+  run is closed anyway, and closing returns that error.
 
 Behaviour: [The C interface](../guide/21-c-interface.md), [Queries](../guide/11-queries.md).

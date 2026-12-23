@@ -27,7 +27,9 @@ await using (var run = await year.StartRun(ct))
 ```
 
 - The order in which rules are listed does not matter.
-- Leaving out a rule that has work is an error before anything runs.
+- Every declared rule must be listed, even if it has no work yet. Leaving one out is an error before
+  anything runs. To run only [some rules](13-running-part-of-the-work.md), list the others in
+  `WithoutRules`.
 - The chunk size has no default: it says how much work a crash may cost. Changing it makes nothing
   stale.
 - Your function is not called for a rule without work, so it can create expensive services.

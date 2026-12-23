@@ -1,0 +1,626 @@
+//! Runs, claims and results.
+
+use std::error::Error;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use facts_core::{
+    AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError, Engine,
+    EngineError, FactBatch, Frontier, JobCounts, Keep, KindId, PartitionId, PartitionMode,
+    PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, Schema, Timestamp,
+    Value,
+};
+use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
+use facts_test_support::{TempDbFile, init_sqlite, prop};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const NOW: Timestamp = Timestamp(1);
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+const PDF: KindId = KindId(0);
+const PAGE: KindId = KindId(1);
+const CLASS: KindId = KindId(2);
+const REPORT: KindId = KindId(3);
+
+const CLASSIFY: RuleId = RuleId(0);
+const SPLIT: RuleId = RuleId(1);
+const SUMMARY: RuleId = RuleId(2);
+
+const NAME: PropertyId = PropertyId(0);
+const TEXT: PropertyId = PropertyId(1);
+
+/// `split` makes pages of each PDF, and `classify` one class of each page. `summary` has no anchor.
+fn sample_schema(classify_version: u32) -> Result<Schema, Box<dyn Error>> {
+    let mut schema = Schema::default();
+    for name in ["pdf", "page", "class", "report"] {
+        let kind = schema.add_kind(name)?;
+        schema.add_property(
+            kind,
+            prop("name", PropertyType::Text, Keep::Value, PropertyRole::Key),
+        )?;
+        schema.add_property(
+            kind,
+            prop(
+                "text",
+                PropertyType::Text,
+                Keep::Value,
+                PropertyRole::Required,
+            ),
+        )?;
+    }
+    schema.add_partition_property(prop(
+        "year",
+        PropertyType::Integer,
+        Keep::Value,
+        PropertyRole::Key,
+    ))?;
+    let classify = schema.add_rule("classify", classify_version)?;
+    schema.add_output(classify, CLASS, Cardinality::One)?;
+    schema.add_anchor(classify, "Page", PAGE)?;
+    let split = schema.add_rule("split", 1)?;
+    schema.add_output(split, PAGE, Cardinality::Many)?;
+    schema.add_anchor(split, "Pdf", PDF)?;
+    let summary = schema.add_rule("summary", 1)?;
+    schema.add_output(summary, REPORT, Cardinality::Optional)?;
+    Ok(schema)
+}
+
+struct Fixture {
+    engine: Engine<SqliteDatabase>,
+    partition: PartitionId,
+    file: TempDbFile,
+}
+
+fn open_database(file: &TempDbFile) -> Result<SqliteDatabase, Box<dyn Error>> {
+    init_sqlite()?;
+    Ok(SqliteDatabase::open(&OpenOptions {
+        path: file.path_str()?,
+        password: "",
+        vfs: None,
+        mode: OpenMode::OpenOrCreate,
+        busy_timeout: Duration::from_millis(50),
+    })?)
+}
+
+fn open(schema: Schema, file: &TempDbFile) -> Result<Engine<SqliteDatabase>, Box<dyn Error>> {
+    Ok(Engine::open(open_database(file)?, Arc::new(schema))?)
+}
+
+impl Fixture {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let file = TempDbFile::new("running");
+        let mut engine = open(sample_schema(1)?, &file)?;
+        engine.migrate()?;
+        let partition = open_year(&mut engine, 2026)?;
+        Ok(Self {
+            engine,
+            partition,
+            file,
+        })
+    }
+
+    fn facts(&self, kind: KindId, facts: &[(&str, &str)]) -> Result<FactBatch, Box<dyn Error>> {
+        let mut batch = FactBatch::new(self.engine.schema());
+        add_facts(&mut batch, kind, facts)?;
+        Ok(batch)
+    }
+
+    fn record(&mut self, kind: KindId, facts: &[(&str, &str)]) -> TestResult {
+        let mut changes = ChangeSet::new(self.engine.schema());
+        changes.record(&self.facts(kind, facts)?, "")?;
+        self.engine.save(self.partition, &changes, NOW, &NEVER)?;
+        Ok(())
+    }
+
+    fn start(&mut self) -> Result<RunId, EngineError> {
+        self.engine.start_run(self.partition, NOW)
+    }
+
+    fn frontier(&mut self, run: RunId, rule: RuleId) -> Result<Frontier, EngineError> {
+        self.engine.frontier(run, rule, &NEVER)
+    }
+
+    /// Claims all jobs of a rule, or `None` if there are none.
+    fn claim(&mut self, run: RunId, rule: RuleId) -> Result<Option<Chunk>, EngineError> {
+        let mut frontier = self.frontier(run, rule)?;
+        self.engine.claim(&mut frontier, 100, NOW, &NEVER)
+    }
+
+    fn require_claim(&mut self, run: RunId, rule: RuleId) -> Result<Chunk, Box<dyn Error>> {
+        self.claim(run, rule)?.ok_or_else(|| "no jobs".into())
+    }
+
+    fn finish(&mut self, chunk: &mut Chunk) -> Result<ChunkCounts, EngineError> {
+        self.engine.finish_chunk(chunk, false, NOW)
+    }
+
+    /// Splits each PDF into two pages, whose names start with that of the PDF.
+    fn split(&mut self, run: RunId) -> Result<ChunkCounts, Box<dyn Error>> {
+        let mut chunk = self.require_claim(run, SPLIT)?;
+        for (name, attempt) in named_attempts(&chunk)? {
+            let pages = self.facts(
+                PAGE,
+                &[(&format!("{name}/1"), "one"), (&format!("{name}/2"), "two")],
+            )?;
+            chunk.complete(attempt, &pages)?;
+        }
+        Ok(self.finish(&mut chunk)?)
+    }
+
+    /// Gives each page a class with its own name.
+    fn classify(&mut self, run: RunId, text: &str) -> Result<ChunkCounts, Box<dyn Error>> {
+        let mut chunk = self.require_claim(run, CLASSIFY)?;
+        for (name, attempt) in named_attempts(&chunk)? {
+            chunk.complete(attempt, &self.facts(CLASS, &[(&name, text)])?)?;
+        }
+        Ok(self.finish(&mut chunk)?)
+    }
+
+    fn end(&mut self, run: RunId) -> TestResult {
+        Ok(self.engine.end_run(run, RunEnding::Finished, NOW)?)
+    }
+
+    /// The names and texts of all current facts of a kind.
+    fn current(&mut self, kind: KindId) -> Result<Vec<(String, String)>, Box<dyn Error>> {
+        let page = self
+            .engine
+            .current_page(self.partition, kind, None, None, 100, &NEVER)?;
+        (0..page.facts.len())
+            .map(|row| Ok((text(&page.facts, row, NAME)?, text(&page.facts, row, TEXT)?)))
+            .collect()
+    }
+}
+
+fn open_year(
+    engine: &mut Engine<SqliteDatabase>,
+    year: i64,
+) -> Result<PartitionId, Box<dyn Error>> {
+    let mut key = FactBatch::new(engine.schema());
+    key.add(RowKind::PartitionKey)?;
+    key.set(PropertyId(0), Value::Integer(year))?;
+    Ok(engine.open_partition(&key, PartitionMode::OpenOrCreate)?)
+}
+
+fn add_facts(batch: &mut FactBatch, kind: KindId, facts: &[(&str, &str)]) -> TestResult {
+    for (name, text) in facts {
+        batch.add(RowKind::Kind(kind))?;
+        batch.set(NAME, Value::Text(name))?;
+        batch.set(TEXT, Value::Text(text))?;
+    }
+    Ok(())
+}
+
+fn text(facts: &FactBatch, row: usize, property: PropertyId) -> Result<String, Box<dyn Error>> {
+    match facts.get(row, property) {
+        Some(Value::Text(text)) => Ok(text.to_owned()),
+        other => Err(format!("expected a text, got {other:?}").into()),
+    }
+}
+
+/// The attempts of a chunk with the names of their anchor facts.
+fn named_attempts(chunk: &Chunk) -> Result<Vec<(String, AttemptId)>, Box<dyn Error>> {
+    assert_eq!(chunk.anchors().len(), chunk.jobs().len());
+    (0..)
+        .zip(chunk.jobs())
+        .map(|(row, job)| Ok((text(chunk.anchors(), row, NAME)?, job.attempt)))
+        .collect()
+}
+
+fn accepted(accepted: u32) -> ChunkCounts {
+    ChunkCounts {
+        accepted,
+        ..ChunkCounts::default()
+    }
+}
+
+fn message<T>(result: Result<T, impl ToString>) -> String {
+    result.err().map(|err| err.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn rules_run_once_from_the_top_down() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    assert_eq!(
+        test.engine.schema().rules_in_order()?,
+        [SPLIT, CLASSIFY, SUMMARY]
+    );
+
+    assert_eq!(test.split(run)?, accepted(2));
+    assert_eq!(test.classify(run, "title")?, accepted(4));
+    assert!(test.claim(run, SPLIT)?.is_none());
+    assert!(test.claim(run, CLASSIFY)?.is_none());
+    test.end(run)?;
+
+    let expected: Vec<_> = ["a/1", "a/2", "b/1", "b/2"]
+        .map(|name| (name.to_owned(), "title".to_owned()))
+        .into();
+    assert_eq!(test.current(CLASS)?, expected);
+
+    // Nothing is left for a later run, also after opening the database again.
+    test.engine = open(sample_schema(1)?, &test.file)?;
+    let run = test.start()?;
+    let counts = test.frontier(run, CLASSIFY)?.counts();
+    let expected = JobCounts {
+        up_to_date: 4,
+        ..JobCounts::default()
+    };
+    assert_eq!(counts, expected);
+    Ok(())
+}
+
+#[test]
+fn a_frontier_is_claimed_in_chunks_of_the_wanted_size() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", ""), ("c", "")])?;
+    let run = test.start()?;
+    let mut frontier = test.frontier(run, SPLIT)?;
+    assert_eq!(frontier.counts().to_run, 3);
+
+    let mut names = Vec::new();
+    while let Some(mut chunk) = test.engine.claim(&mut frontier, 2, NOW, &NEVER)? {
+        let chunk_names = named_attempts(&chunk)?;
+        for (_, attempt) in &chunk_names {
+            chunk.complete(*attempt, &test.facts(PAGE, &[])?)?;
+        }
+        test.finish(&mut chunk)?;
+        names.push(
+            chunk_names
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(names, [vec!["a", "b"], vec!["c"]]);
+    assert!(message(test.engine.claim(&mut frontier, 0, NOW, &NEVER)).contains("max_jobs"));
+    Ok(())
+}
+
+#[test]
+fn a_rule_without_an_anchor_has_one_job_in_each_partition() -> TestResult {
+    let mut test = Fixture::new()?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SUMMARY)?;
+    assert_eq!(chunk.jobs().len(), 1);
+    assert!(chunk.anchors().is_empty());
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    chunk.complete(attempt, &test.facts(REPORT, &[("all", "")])?)?;
+    assert_eq!(test.finish(&mut chunk)?, accepted(1));
+    assert!(test.claim(run, SUMMARY)?.is_none());
+
+    let other = open_year(&mut test.engine, 2027)?;
+    let other_run = test.engine.start_run(other, NOW)?;
+    assert!(test.claim(other_run, SUMMARY)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_job_waits_for_the_jobs_above_it() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "old"), ("b", "old")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.end(run)?;
+
+    // Both pages of `a` are unclassified, but its PDF changed since they were made.
+    test.record(PDF, &[("a", "new")])?;
+    let run = test.start()?;
+    let counts = test.frontier(run, CLASSIFY)?.counts();
+    let expected = JobCounts {
+        to_run: 2,
+        blocked: 2,
+        ..JobCounts::default()
+    };
+    assert_eq!(counts, expected);
+    test.split(run)?;
+    assert_eq!(test.frontier(run, CLASSIFY)?.counts().to_run, 4);
+    Ok(())
+}
+
+#[test]
+fn a_job_runs_again_after_its_anchor_or_its_version_changed() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.classify(run, "old")?;
+    test.end(run)?;
+
+    test.record(PDF, &[("a", "changed"), ("b", "")])?;
+    test.engine = open(sample_schema(2)?, &test.file)?;
+    assert!(!test.engine.needs_migration());
+    let run = test.start()?;
+    let to_split = test.frontier(run, SPLIT)?.counts();
+    assert_eq!((to_split.to_run, to_split.up_to_date), (1, 1));
+    // The new pages are the same as the old ones, so only the new version makes `classify` run.
+    test.split(run)?;
+    assert_eq!(test.classify(run, "new")?, accepted(4));
+    assert_eq!(test.frontier(run, CLASSIFY)?.counts().up_to_date, 4);
+    Ok(())
+}
+
+#[test]
+fn a_change_during_a_chunk_leaves_the_job_stale() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "old")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    test.record(PDF, &[("a", "new")])?;
+    for (_, attempt) in named_attempts(&chunk)? {
+        chunk.complete(attempt, &test.facts(PAGE, &[])?)?;
+    }
+    test.finish(&mut chunk)?;
+    assert_eq!(test.frontier(run, SPLIT)?.counts().to_run, 1);
+    Ok(())
+}
+
+#[test]
+fn a_claim_leaves_out_what_no_longer_must_run() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    let mut frontier = test.frontier(run, SPLIT)?;
+    let mut changes = ChangeSet::new(test.engine.schema());
+    let mut key = FactBatch::new(test.engine.schema());
+    key.add(RowKind::Kind(PDF))?;
+    key.set(NAME, Value::Text("a"))?;
+    changes.retract(&key, "")?;
+    test.engine.save(test.partition, &changes, NOW, &NEVER)?;
+
+    // The first claim finds only the retracted fact, so it goes on.
+    let chunk = test
+        .engine
+        .claim(&mut frontier, 1, NOW, &NEVER)?
+        .ok_or("no jobs")?;
+    let names: Vec<_> = named_attempts(&chunk)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["b"]);
+    Ok(())
+}
+
+#[test]
+fn a_failed_job_is_tried_once_in_each_run() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    let (_, attempt) = named_attempts(&chunk)?.into_iter().next().ok_or("no job")?;
+    chunk.fail(attempt, "unreadable", "page 3")?;
+    // The other job reports nothing, which is a failure too.
+    let expected = ChunkCounts {
+        failed: 2,
+        ..ChunkCounts::default()
+    };
+    assert_eq!(test.finish(&mut chunk)?, expected);
+    assert!(test.claim(run, SPLIT)?.is_none());
+    assert_eq!(test.frontier(run, SPLIT)?.counts().failed_before, 2);
+    test.end(run)?;
+
+    let run = test.start()?;
+    assert_eq!(test.split(run)?, accepted(2));
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_chunk_saves_the_results_it_has() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    let (_, attempt) = named_attempts(&chunk)?.into_iter().next().ok_or("no job")?;
+    chunk.complete(attempt, &test.facts(PAGE, &[("a/1", "")])?)?;
+    let counts = test.engine.finish_chunk(&mut chunk, true, NOW)?;
+    let expected = ChunkCounts {
+        accepted: 1,
+        cancelled: 1,
+        ..ChunkCounts::default()
+    };
+    assert_eq!(counts, expected);
+    assert_eq!(test.current(PAGE)?.len(), 1);
+
+    // Only a later run offers the cancelled job.
+    assert!(test.claim(run, SPLIT)?.is_none());
+    test.engine.end_run(run, RunEnding::Cancelled, NOW)?;
+    let run = test.start()?;
+    assert_eq!(test.require_claim(run, SPLIT)?.jobs().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn wrong_results_are_refused_and_change_nothing() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    let mut chunk = test.require_claim(run, CLASSIFY)?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+
+    let mut incomplete = FactBatch::new(test.engine.schema());
+    incomplete.add(RowKind::Kind(CLASS))?;
+    incomplete.set(NAME, Value::Text("a"))?;
+    let duplicate = test.facts(CLASS, &[("a", "1"), ("a", "2")])?;
+    for (facts, expected) in [
+        (test.facts(CLASS, &[])?, "exactly one"),
+        (test.facts(CLASS, &[("a", ""), ("b", "")])?, "exactly one"),
+        (duplicate, "same key"),
+        (
+            test.facts(PAGE, &[("a", "")])?,
+            "does not output kind 'page'",
+        ),
+        (incomplete, "missing Required property 'text'"),
+    ] {
+        let actual = message(chunk.complete(attempt, &facts));
+        assert!(actual.contains(expected), "{actual}");
+    }
+
+    let good = test.facts(CLASS, &[("a", "")])?;
+    assert!(message(chunk.complete(AttemptId(9999), &good)).contains("not in this chunk"));
+    chunk.complete(attempt, &good)?;
+    assert!(message(chunk.complete(attempt, &good)).contains("already has"));
+    assert!(message(chunk.fail(attempt, "late", "")).contains("already has"));
+    test.finish(&mut chunk)?;
+    assert!(message(chunk.fail(attempt, "late", "")).contains("already ended"));
+    assert!(message(test.finish(&mut chunk)).contains("already ended"));
+    Ok(())
+}
+
+#[test]
+fn a_fact_that_another_job_outputs_fails_the_whole_result() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        chunk.complete(
+            attempt,
+            &test.facts(PAGE, &[(&name, ""), ("shared", &name)])?,
+        )?;
+    }
+    let expected = ChunkCounts {
+        accepted: 1,
+        failed: 1,
+        ..ChunkCounts::default()
+    };
+    assert_eq!(test.finish(&mut chunk)?, expected);
+    test.end(run)?;
+
+    // It also fails in a later run, when the fact is already stored.
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        assert_eq!(name, "b");
+        chunk.complete(attempt, &test.facts(PAGE, &[("shared", "b")])?)?;
+    }
+    assert_eq!(test.finish(&mut chunk)?.failed, 1);
+    let pages = [("a", ""), ("shared", "a")].map(|(name, text)| (name.to_owned(), text.to_owned()));
+    assert_eq!(test.current(PAGE)?, pages);
+    Ok(())
+}
+
+#[test]
+fn a_chunk_that_could_not_be_saved_stays_open() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (_, attempt) in named_attempts(&chunk)? {
+        chunk.complete(attempt, &test.facts(PAGE, &[("a/1", "")])?)?;
+    }
+
+    let mut other = open_database(&test.file)?;
+    other.begin()?;
+    let result = test.finish(&mut chunk);
+    assert!(matches!(
+        result,
+        Err(EngineError::Database(DatabaseError::Busy))
+    ));
+    other.roll_back()?;
+    assert_eq!(test.finish(&mut chunk)?, accepted(1));
+    Ok(())
+}
+
+#[test]
+fn a_partition_has_one_open_run_with_one_open_chunk() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    assert!(matches!(test.start(), Err(EngineError::RunAlreadyOpen(open)) if open == run));
+
+    let mut frontier = test.frontier(run, SPLIT)?;
+    let mut chunk = test
+        .engine
+        .claim(&mut frontier, 1, NOW, &NEVER)?
+        .ok_or("no jobs")?;
+    let second = test.engine.claim(&mut frontier, 1, NOW, &NEVER);
+    assert!(message(second).contains("open chunk"));
+    assert!(message(test.end(run)).contains("open chunk"));
+
+    // Cancelling the run ends the chunk too.
+    test.engine.end_run(run, RunEnding::Cancelled, NOW)?;
+    assert!(message(test.finish(&mut chunk)).contains("already ended"));
+    assert!(message(test.frontier(run, SPLIT)).contains("already ended"));
+    assert!(message(test.end(run)).contains("already ended"));
+    let run = test.start()?;
+    assert_eq!(test.frontier(run, SPLIT)?.counts().to_run, 2);
+    Ok(())
+}
+
+#[test]
+fn the_host_cannot_change_a_kind_that_a_rule_outputs() -> TestResult {
+    let test = Fixture::new()?;
+    let mut changes = ChangeSet::new(test.engine.schema());
+    let pages = test.facts(PAGE, &[("a", "")])?;
+    let mut key = FactBatch::new(test.engine.schema());
+    key.add(RowKind::Kind(PAGE))?;
+    key.set(NAME, Value::Text("a"))?;
+    for result in [
+        changes.record(&pages, ""),
+        changes.rescan(PAGE, &pages, ""),
+        changes.retract(&key, ""),
+    ] {
+        assert!(message(result).contains("rule 'split' outputs it"));
+    }
+    Ok(())
+}
+
+#[test]
+fn rules_are_checked_when_declared_and_when_opening() -> TestResult {
+    let mut schema = sample_schema(1)?;
+    assert!(message(schema.add_rule("split", 1)).contains("duplicate rule"));
+    assert!(message(schema.add_rule("", 1)).contains("must not be empty"));
+    assert!(message(schema.add_rule("new", 0)).contains("at least 1"));
+    let twice = schema.add_output(SPLIT, PAGE, Cardinality::One);
+    assert!(message(twice).contains("outputs kind 'page' twice"));
+    let unknown = schema.add_output(SPLIT, KindId(99), Cardinality::One);
+    assert!(message(unknown).contains("unknown kind"));
+    let unknown = schema.add_output(RuleId(99), PAGE, Cardinality::One);
+    assert!(message(unknown).contains("unknown rule"));
+    let second = schema.add_anchor(SPLIT, "Other", PDF);
+    assert!(message(second).contains("already has the anchor 'Pdf'"));
+
+    let mut without_output = schema.clone();
+    without_output.add_rule("useless", 1)?;
+    assert!(message(without_output.validate()).contains("'useless' outputs no fact kind"));
+
+    // Not part of the cycle, but it waits for it.
+    let after = schema.add_rule("after", 1)?;
+    schema.add_output(after, REPORT, Cardinality::Many)?;
+    schema.add_anchor(after, "Class", CLASS)?;
+    let back = schema.add_rule("back", 1)?;
+    schema.add_output(back, PDF, Cardinality::One)?;
+    schema.add_anchor(back, "Class", CLASS)?;
+    let cycle = message(schema.validate());
+    assert!(cycle.contains("depends on itself"), "{cycle}");
+    for name in ["'split'", "'classify'", "'back'"] {
+        assert!(cycle.contains(name), "{cycle}");
+    }
+    assert!(!cycle.contains("'after'"), "{cycle}");
+    Ok(())
+}
+
+#[test]
+fn other_rules_need_a_migration() -> TestResult {
+    let test = Fixture::new()?;
+    let mut more = sample_schema(1)?;
+    let rule = more.add_rule("extra", 1)?;
+    more.add_output(rule, REPORT, Cardinality::Many)?;
+    let mut other_outputs = sample_schema(1)?;
+    other_outputs.add_output(SUMMARY, CLASS, Cardinality::Many)?;
+    let mut other_inputs = sample_schema(1)?;
+    other_inputs.add_anchor(SUMMARY, "Pdf", PDF)?;
+    for (schema, expected) in [
+        (more, "rule 'extra' is new"),
+        (other_outputs, "rule 'summary' was saved with other outputs"),
+        (other_inputs, "rule 'summary' was saved with other inputs"),
+    ] {
+        let mut engine = open(schema, &test.file)?;
+        assert!(engine.needs_migration());
+        assert!(message(engine.migrate()).contains(expected));
+    }
+    Ok(())
+}

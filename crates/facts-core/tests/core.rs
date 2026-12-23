@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use facts_core::{
-    ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch, FactId,
-    Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId, NewVersion, Page, PartitionId,
-    PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema, StoredFact, Timestamp,
-    Value, VersionContent, VersionId,
+    AnchorId, AttemptEnding, AttemptId, ChangeCounts, ChangeSet, Database, DatabaseError, Engine,
+    EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId,
+    NewAttempts, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
+    PropertyType, RowKind, RuleId, RunEnding, RunId, Schema, StoredFact, StoredJob, StoredRun,
+    Timestamp, Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -209,6 +210,66 @@ impl Database for TestDb {
         }
         self.database
             .current_page(partition, kind, filter, after, max_rows, cancelled)
+    }
+
+    fn facts_by_id(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<FactBatch, DatabaseError> {
+        self.database.facts_by_id(partition, kind, facts)
+    }
+
+    fn insert_run(
+        &mut self,
+        run: RunId,
+        partition: PartitionId,
+        started_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        self.database.insert_run(run, partition, started_at)
+    }
+
+    fn end_run(
+        &mut self,
+        run: RunId,
+        ending: RunEnding,
+        ended_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        self.database.end_run(run, ending, ended_at)
+    }
+
+    fn find_run(&mut self, run: RunId) -> Result<Option<StoredRun>, DatabaseError> {
+        self.database.find_run(run)
+    }
+
+    fn find_open_run(&mut self, partition: PartitionId) -> Result<Option<RunId>, DatabaseError> {
+        self.database.find_open_run(partition)
+    }
+
+    fn jobs(
+        &mut self,
+        partition: PartitionId,
+        rule: RuleId,
+        anchors: Option<&[AnchorId]>,
+    ) -> Result<Vec<StoredJob>, DatabaseError> {
+        self.database.jobs(partition, rule, anchors)
+    }
+
+    fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError> {
+        self.database.insert_attempts(attempts)
+    }
+
+    fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError> {
+        self.database.open_attempts(run)
+    }
+
+    fn end_attempts(
+        &mut self,
+        attempts: &[(AttemptId, AttemptEnding)],
+        ended_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        self.database.end_attempts(attempts, ended_at)
     }
 }
 

@@ -7,6 +7,7 @@ use facts_core::{DatabaseError, DeclarationError, EngineError, ValueError};
 use facts_sqlite_init::SqliteTooOld;
 
 use crate::sqlite::FactsSqliteVersion;
+use crate::types::FactsRunId;
 
 /// UTF-8 with a length and no terminating zero.
 #[repr(C)]
@@ -46,6 +47,8 @@ pub enum FactsErrorCode {
     /// Calls were still running when what they use was closed. It is closed anyway. `detail` names
     /// the calls, such as `facts_change_set_save`.
     FactsErrorCallsRunning = 0x0001_0007,
+    /// The call does not fit what happened before, such as a second result for a job.
+    FactsErrorOutOfOrder = 0x0001_0008,
     /// The process already uses another copy of SQLite.
     FactsErrorSqliteAlreadyChosen = 0x0002_0001,
     /// The requested partition does not exist.
@@ -54,6 +57,8 @@ pub enum FactsErrorCode {
     FactsErrorPartitionExists = 0x0002_0003,
     /// The saved schema cannot be migrated automatically to the requested schema.
     FactsErrorMigrationRefused = 0x0002_0004,
+    /// The partition already has an open run. Sets `data.run_already_open`.
+    FactsErrorRunAlreadyOpen = 0x0002_0005,
     /// Sets `data.sqlite_too_old`.
     FactsErrorSqliteTooOld = 0x0003_0001,
     /// A SQLite operation failed. Sets `data.database`.
@@ -88,12 +93,21 @@ pub struct FactsDatabaseError {
     pub sqlite_error_code: i32,
 }
 
+/// Set for `FACTS_ERROR_RUN_ALREADY_OPEN`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsRunAlreadyOpen {
+    /// The run that is open.
+    pub run: FactsRunId,
+}
+
 /// The code that the function returned tells which member is set. Most errors set none.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union FactsErrorData {
     pub sqlite_too_old: FactsSqliteTooOld,
     pub database: FactsDatabaseError,
+    pub run_already_open: FactsRunAlreadyOpen,
     /// Room for later errors.
     pub reserved: [u64; 8],
 }
@@ -307,6 +321,11 @@ impl From<EngineError> for Failure {
         match error {
             EngineError::Declaration(err) => err.into(),
             EngineError::Value(err) => err.into(),
+            EngineError::OutOfOrder(problem) => Self::with_detail(
+                FactsErrorCode::FactsErrorOutOfOrder,
+                "The call is out of order",
+                problem,
+            ),
             EngineError::NeedsMigration => Self::new(
                 FactsErrorCode::FactsErrorNeedsMigration,
                 "The database needs migration",
@@ -324,6 +343,15 @@ impl From<EngineError> for Failure {
                 FactsErrorCode::FactsErrorPartitionExists,
                 "The partition already exists",
             ),
+            EngineError::RunAlreadyOpen(run) => Self {
+                data: FactsErrorData {
+                    run_already_open: FactsRunAlreadyOpen { run: run.into() },
+                },
+                ..Self::new(
+                    FactsErrorCode::FactsErrorRunAlreadyOpen,
+                    "The partition already has an open run",
+                )
+            },
             EngineError::Cancelled => Self::cancelled(),
             EngineError::Database(err) => err.into(),
             // The caller handles the original error. The other one goes first, since a long detail is

@@ -185,6 +185,120 @@ public static class FactTypeReader
             Leaves: keyLeaves.AsEquatableArray());
     }
 
+    /// <summary>Reads the type of a rule's inputs, or returns null if no code can be generated for it.</summary>
+    public static InputsModel? AnalyzeInputs(ITypeSymbol type, Compilation compilation)
+    {
+        if (type is not INamedTypeSymbol named || !TypeClassification.IsNestedCompositeCandidate(named))
+        {
+            return null;
+        }
+
+        var members = ImmutableArray.CreateBuilder<InputMemberModel>();
+        foreach (MemberCandidate member in GetSavedMembers(named))
+        {
+            // The others are found with lookups, or not supported. The library reports those when the engine opens.
+            if (member.IsOptional || !TypeClassification.IsNestedCompositeCandidate(member.Type))
+            {
+                continue;
+            }
+
+            string factTypeName = TypeClassification.GetGlobalTypeName(member.Type);
+            bool isPublic = member.IsPublic && TypeClassification.IsEffectivelyPublic(member.Type);
+            members.Add(new InputMemberModel(
+                Name: member.Name,
+                GlobalTypeName: factTypeName,
+                IsPublic: isPublic));
+        }
+
+        if (members.Count == 0)
+        {
+            return null;
+        }
+
+        string globalTypeName = TypeClassification.GetGlobalTypeName(named);
+        string ns = TypeClassification.GetNamespace(named);
+        AccessorExtension extension = FindExtension(
+            named,
+            $"global::FactsLib.Inputs<{globalTypeName}>",
+            compilation);
+        return new InputsModel(
+            GlobalTypeName: globalTypeName,
+            Namespace: ns,
+            Extension: extension,
+            Members: members.ToImmutable().AsEquatableArray());
+    }
+
+    /// <summary>Reads the type of a rule's outputs, or returns null unless each of its members is facts.</summary>
+    public static OutputsModel? AnalyzeOutputs(ITypeSymbol type, Compilation compilation)
+    {
+        if (type is not INamedTypeSymbol named || !TypeClassification.IsNestedCompositeCandidate(named))
+        {
+            return null;
+        }
+
+        if (TypeClassification.HasAttribute(named, MetadataNames.FactKindAttribute))
+        {
+            return null;
+        }
+
+        var members = ImmutableArray.CreateBuilder<OutputMemberModel>();
+        foreach (MemberCandidate member in GetSavedMembers(named))
+        {
+            if (ReadOutput(member) is not { } output)
+            {
+                return null;
+            }
+
+            members.Add(output);
+        }
+
+        if (members.Count == 0)
+        {
+            return null;
+        }
+
+        string shortName = TypeClassification.SanitizeIdentifier(named.Name);
+        string globalTypeName = TypeClassification.GetGlobalTypeName(named);
+        return new OutputsModel(
+            ShortName: shortName,
+            GlobalTypeName: globalTypeName,
+            IsReferenceType: named.IsReferenceType,
+            Members: members.ToImmutable().AsEquatableArray());
+    }
+
+    /// <summary>Returns null unless the member is a fact, a nullable fact or an array of facts.</summary>
+    private static OutputMemberModel? ReadOutput(MemberCandidate member)
+    {
+        UnwrappedType fact = TypeClassification.UnwrapNullableType(member.Type);
+        OutputCount count = fact.IsOptional ? OutputCount.Optional : OutputCount.One;
+        if (member.Type is IArrayTypeSymbol { IsSZArray: true } array)
+        {
+            bool isArrayOptional = fact.IsOptional;
+            fact = TypeClassification.UnwrapNullableType(array.ElementType);
+            if (isArrayOptional || fact.IsOptional)
+            {
+                return null;
+            }
+
+            count = OutputCount.Many;
+        }
+
+        if (!TypeClassification.IsNestedCompositeCandidate(fact.Underlying))
+        {
+            return null;
+        }
+
+        string factTypeName = TypeClassification.GetGlobalTypeName(fact.Underlying);
+        return new OutputMemberModel(Name: member.Name, GlobalTypeName: factTypeName, Count: count);
+    }
+
+    /// <summary>The members that the constructor or an initializer sets, so not the computed ones.</summary>
+    private static List<MemberCandidate> GetSavedMembers(INamedTypeSymbol type)
+    {
+        SelectBestConstructor(type, out List<MemberCandidate> members, out _, out _);
+        return members;
+    }
+
     private readonly record struct MemberFlags(bool IsInPlace, bool IsOptional, int LeafStartIndex);
 
     private sealed class MemberCandidate
@@ -544,7 +658,7 @@ public static class FactTypeReader
         string shortName = TypeClassification.SanitizeIdentifier(type.Name);
         string globalTypeName = TypeClassification.GetGlobalTypeName(type);
         string ns = TypeClassification.GetNamespace(type);
-        AccessorExtension extension = FindAccessorExtension(type, compilation);
+        AccessorExtension extension = FindExtension(type, globalTypeName, compilation);
 
         var result = new ObjectModel(
             ShortName: shortName,
@@ -561,28 +675,33 @@ public static class FactTypeReader
     }
 
     /// <summary>
-    /// Both the project of a type and one that uses it can generate its accessor properties. The
-    /// user's code compiles only if it sees one of them.
+    /// Both the project of a type and one that uses it can generate its properties. The user's code
+    /// compiles only if it sees one of them.
     /// </summary>
-    private static AccessorExtension FindAccessorExtension(INamedTypeSymbol type, Compilation compilation)
+    /// <param name="type">Its project owns the properties.</param>
+    /// <param name="extendedTypeName">What the properties extend, which names the class.</param>
+    /// <param name="compilation">The project to generate code for.</param>
+    private static AccessorExtension FindExtension(
+        INamedTypeSymbol type,
+        string extendedTypeName,
+        Compilation compilation)
     {
-        string globalTypeName = TypeClassification.GetGlobalTypeName(type);
         if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
         {
             return new AccessorExtension(
-                OwnerKey: globalTypeName,
+                OwnerKey: extendedTypeName,
                 IsPublic: TypeClassification.IsEffectivelyPublic(type),
                 IsInReference: false);
         }
 
-        string className = AccessorExtension.BuildClassName(globalTypeName);
+        string className = AccessorExtension.BuildClassName(extendedTypeName);
         string ns = TypeClassification.GetNamespace(type);
         string metadataName = ns.Length == 0 ? className : $"{ns}.{className}";
         bool isInReference = compilation
             .GetTypesByMetadataName(metadataName)
             .Any(found => compilation.IsSymbolAccessibleWithin(symbol: found, within: compilation.Assembly));
         return new AccessorExtension(
-            OwnerKey: $"{globalTypeName}@{compilation.AssemblyName}",
+            OwnerKey: $"{extendedTypeName}@{compilation.AssemblyName}",
             IsPublic: false,
             IsInReference: isInReference);
     }

@@ -52,6 +52,23 @@ public sealed class Partition : IAsyncDisposable
         return _handle;
     }
 
+    /// <summary>Starts a run, which is one pass over the work. A partition has at most one open run.</summary>
+    /// <exception cref="RunAlreadyOpenException">The partition has an open run. The exception names it.</exception>
+    public async Task<Run> StartRun(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return await Calls.Run(
+                nameof(StartRun),
+                () =>
+                {
+                    var code = NativeMethods.RunStart(_handle, out var run, out var id, out var error);
+                    NativeCall.ThrowIfError(code, in error);
+                    return new Run(run, id, this);
+                },
+                ct)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>Creates a new in-memory change set for this partition.</summary>
     public ChangeSet NewChangeSet()
     {
@@ -314,13 +331,16 @@ public sealed class Partition : IAsyncDisposable
             return null;
         }
 
-        return new DataPage(data, kind, _engine.Calls);
+        return new DataPage(new NativeData(data, _engine.Calls), rowSet: 0, kind);
     }
 
-    /// <summary>Closes this partition and any queries opened from it. Their results stay readable.</summary>
+    /// <summary>
+    /// Closes this partition and what was opened from it. An open run is cancelled. Results of queries stay readable.
+    /// </summary>
     /// <exception cref="InvalidOperationException">
     /// A call on the partition, or on something that came from it, was not awaited. It was stopped, and the
     /// partition is closed. A save changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
+    /// <exception cref="DatabaseException">An open run could not be cancelled. The partition is closed anyway.</exception>
     public ValueTask DisposeAsync() => Calls.Close();
 }

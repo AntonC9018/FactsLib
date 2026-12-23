@@ -25,37 +25,6 @@ extern "C" {
 
 #define FACTS_ALL_KINDS UINT32_MAX
 
-/* Handles and saved ids are structs, so that mixing them up does not compile. Positions, such as
- * rows and properties, are plain integers.
- *
- * Handles: id 0 is never valid, and using a closed one is an error, not a crash. */
-typedef struct { uint64_t id; } FactsRun;
-typedef struct { uint64_t id; } FactsFrontier;
-typedef struct { uint64_t id; } FactsChunk;
-
-/* Ids saved in the database. Queries return them as integers. */
-typedef struct { uint64_t id; } FactsRunId;
-typedef struct { uint64_t id; } FactsAttemptId;
-
-/* Objects the caller frees. */
-typedef struct FactsOptions FactsOptions; /* what a frontier or jobs query returns */
-
-/* The other visible structs. */
-typedef struct { uint32_t to_run, unchanged, blocked, failed_before, up_to_date; } FactsJobCounts;
-typedef struct { uint32_t accepted, rejected, failed, cancelled; } FactsChunkCounts;
-
-/* ---- Reading facts ---- */
-
-/* The data of a claimed chunk. Jobs are numbered from 0. */
-FactsErrorCode facts_job_count(const FactsData *data, uint32_t *count);
-FactsErrorCode facts_job_attempt(const FactsData *data, uint32_t job, FactsAttemptId *attempt,
-                                 FactsText *folder);
-/* How many facts the job reads for an input: 0 or 1 unless it is a set. */
-FactsErrorCode facts_input_count(const FactsData *data, uint32_t job, uint32_t input,
-                                 uint32_t *count);
-FactsErrorCode facts_input_row(const FactsData *data, uint32_t job, uint32_t input, uint32_t index,
-                               uint32_t *row_set, uint32_t *row);
-
 /* ---- Passing facts or keys in ---- */
 
 /* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
@@ -90,8 +59,11 @@ FactsErrorCode facts_schema_add_computed(FactsSchema *schema, uint32_t kind, Fac
                                          FactsHostFunction function, void *context,
                                          uint32_t *property, FactsError *error);
 
-typedef enum { FACTS_ANCHOR = 1, FACTS_LOOKUP = 2, FACTS_LOOKUP_SET = 3 } FactsInputRole;
-typedef enum { FACTS_ONE = 1, FACTS_OPTIONAL = 2, FACTS_MANY = 3 } FactsCardinality;
+/* Two more of the FactsInputRole. Until they are implemented, the engine refuses them like any
+ * unknown role. */
+#define FACTS_LOOKUP 2
+#define FACTS_LOOKUP_SET 3
+
 typedef enum { FACTS_PICK_GREATEST = 1, FACTS_PICK_LEAST = 2 } FactsPick;
 
 typedef enum {
@@ -105,16 +77,6 @@ typedef enum {
     FACTS_BLOCKING_POSSIBLE = 1,
     FACTS_BLOCKING_POSSIBLE_WITH_FAILED = 2
 } FactsBlockingMode;
-
-/* A rule without an anchor has one job per partition. */
-FactsErrorCode facts_schema_add_rule(FactsSchema *schema, FactsText name,
-                                     uint32_t implementation_version, uint32_t *rule,
-                                     FactsError *error);
-FactsErrorCode facts_rule_add_output(FactsSchema *schema, uint32_t rule, uint32_t kind,
-                                     FactsCardinality cardinality, FactsError *error);
-FactsErrorCode facts_rule_add_input(FactsSchema *schema, uint32_t rule, FactsText name,
-                                    uint32_t kind, FactsInputRole role, uint32_t *input,
-                                    FactsError *error);
 
 /* An input reads the whole fact unless one of these two is called. */
 FactsErrorCode facts_input_reads_only(FactsSchema *schema, uint32_t rule, uint32_t input,
@@ -149,13 +111,6 @@ FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, uint32_t rule, uin
 /* Planned for #76: FactsOpenOptions gets the member `uint64_t shuffle_seed` after `busy_timeout_ms`.
  * 0 gives sets in an arbitrary order, any other seed in the same order each time, for tests. */
 
-/* For tools and hosts without a generator. */
-FactsErrorCode facts_rule_id(FactsEngine engine, FactsText name, uint32_t *rule, FactsError *error);
-/* The rule at a position in dependency order. */
-FactsErrorCode facts_rule_count(FactsEngine engine, uint32_t *count, FactsError *error);
-FactsErrorCode facts_rule_at(FactsEngine engine, uint32_t position, uint32_t *rule,
-                             FactsError *error);
-
 /* ---- Change sets: manual entries and rerun requests ---- */
 
 FactsErrorCode facts_change_set_add_manual_entries(FactsChangeSet *changes, const FactsBatch *facts,
@@ -185,29 +140,6 @@ FactsErrorCode facts_options_set_failed_jobs(FactsOptions *options, FactsFailedJ
 FactsErrorCode facts_options_set_blocking_mode(FactsOptions *options, FactsBlockingMode mode);
 FactsErrorCode facts_options_include_blocked(FactsOptions *options);
 void facts_options_free(FactsOptions *options);
-
-FactsErrorCode facts_run_start(FactsPartition partition, FactsRun *run, FactsError *error);
-FactsErrorCode facts_run_finish(FactsRun run, FactsError *error);
-/* Without facts_run_finish first, the run counts as cancelled. */
-FactsErrorCode facts_run_close(FactsRun run, FactsError *error);
-
-FactsErrorCode facts_frontier_open(FactsRun run, uint32_t rule, const FactsOptions *options,
-                                   FactsFrontier *frontier, FactsJobCounts *counts,
-                                   FactsError *error);
-/* `chunk` is 0 and `data` NULL when no work is left. */
-FactsErrorCode facts_frontier_claim(FactsFrontier frontier, uint32_t max_jobs, FactsChunk *chunk,
-                                    FactsData **data, FactsError *error);
-FactsErrorCode facts_frontier_close(FactsFrontier frontier, FactsError *error);
-
-/* A job's whole result: facts of any of the rule's output kinds. The first result or failure
- * recorded for a job is final. */
-FactsErrorCode facts_complete(FactsChunk chunk, FactsAttemptId attempt, const FactsBatch *facts,
-                              FactsError *error);
-FactsErrorCode facts_fail(FactsChunk chunk, FactsAttemptId attempt, FactsText message,
-                          FactsText details, FactsError *error);
-/* Saves everything recorded. Jobs without a result are cancelled if `cancelled`, else failed. */
-FactsErrorCode facts_chunk_finish(FactsChunk chunk, uint32_t cancelled, FactsChunkCounts *counts,
-                                  FactsError *error);
 
 /* ---- Files ---- */
 

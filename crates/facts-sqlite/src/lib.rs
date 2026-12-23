@@ -6,6 +6,7 @@ mod columns;
 mod encoding;
 mod error;
 mod filter;
+mod runs;
 mod schema_sql;
 
 use std::sync::Arc;
@@ -13,9 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use facts_core::{
-    Database, DatabaseError, FactBatch, FactId, Filter, Fingerprint, Kind, KindId, NewVersion,
-    Page, PartitionId, PropertyRole, RowKind, Schema, StoredContent, StoredFact, Value,
-    VersionContent, properties_with_ids,
+    AnchorId, AttemptEnding, AttemptId, Database, DatabaseError, FactBatch, FactId, Filter,
+    Fingerprint, JobId, Kind, KindId, NewAttempts, NewVersion, Page, PartitionId, PropertyRole,
+    RowKind, RuleId, RunEnding, RunId, Schema, StoredContent, StoredFact, StoredJob, StoredRun,
+    Timestamp, Value, VersionContent, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
@@ -349,6 +351,7 @@ impl Database for SqliteDatabase {
                 retracted: matches!(version.content, VersionContent::Retraction),
                 note: version.note,
                 recorded_at: version.recorded_at.0,
+                made_by: version.made_by,
             };
             let is_new_fact = meta.fact_id == meta.version_id;
             let (key, fields) = match version.content {
@@ -451,12 +454,7 @@ impl Database for SqliteDatabase {
                 if version.retracted {
                     return Err(internal("the query returned a retracted fact"));
                 }
-                facts.add(RowKind::Kind(kind_id)).map_err(internal)?;
-                for ((id, _), field) in properties_with_ids(&kind.properties).zip(&version.fields) {
-                    facts
-                        .set(id, field.value)
-                        .map_err(|err| damaged(format!("invalid stored value: {err}")))?;
-                }
+                add_version(&mut facts, kind_id, kind, &version)?;
                 last_fact = Some(version.fact);
                 Ok(())
             },
@@ -465,6 +463,109 @@ impl Database for SqliteDatabase {
         check_cancelled(cancelled)?;
         Ok(Page { facts, next_after })
     }
+
+    fn facts_by_id(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        ids: &[FactId],
+    ) -> Result<FactBatch, DatabaseError> {
+        let kind = self.require_kind(kind_id)?;
+        let mut facts = FactBatch::new(self.require_schema()?);
+        let sql = format!("{} AND f.fact_id = ?2", select_facts(kind_id, kind)?);
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        for id in ids {
+            let count_before = facts.len();
+            for_each_row(&mut statement, params![partition.0, id.0], |mut columns| {
+                let version = read_current_version(&mut columns, partition, kind)?;
+                if version.retracted {
+                    return Err(internal(format!("fact {} has no current version", id.0)));
+                }
+                add_version(&mut facts, kind_id, kind, &version)
+            })?;
+            if facts.len() == count_before {
+                return Err(internal(format!("there is no fact {}", id.0)));
+            }
+        }
+        Ok(facts)
+    }
+
+    fn insert_run(
+        &mut self,
+        run: RunId,
+        partition: PartitionId,
+        started_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        runs::insert_run(&self.conn, run, partition, started_at)
+    }
+
+    fn end_run(
+        &mut self,
+        run: RunId,
+        ending: RunEnding,
+        ended_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        runs::end_run(&self.conn, run, ending, ended_at)
+    }
+
+    fn find_run(&mut self, run: RunId) -> Result<Option<StoredRun>, DatabaseError> {
+        runs::find_run(&self.conn, run)
+    }
+
+    fn find_open_run(&mut self, partition: PartitionId) -> Result<Option<RunId>, DatabaseError> {
+        runs::find_open_run(&self.conn, partition)
+    }
+
+    fn jobs(
+        &mut self,
+        partition: PartitionId,
+        rule: RuleId,
+        anchors: Option<&[AnchorId]>,
+    ) -> Result<Vec<StoredJob>, DatabaseError> {
+        let declared = self
+            .require_schema()?
+            .rule(rule)
+            .ok_or_else(|| internal(format!("unknown rule id: {}", rule.0)))?;
+        runs::read_jobs(&self.conn, partition, rule, declared, anchors)
+    }
+
+    fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError> {
+        let anchor = self
+            .require_schema()?
+            .rule(attempts.rule)
+            .ok_or_else(|| internal(format!("unknown rule id: {}", attempts.rule.0)))?
+            .anchor()
+            .map(|(input, _)| input);
+        runs::insert_attempts(&self.conn, attempts, anchor)
+    }
+
+    fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError> {
+        runs::open_attempts(&self.conn, run)
+    }
+
+    fn end_attempts(
+        &mut self,
+        attempts: &[(AttemptId, AttemptEnding)],
+        ended_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        runs::end_attempts(&self.conn, attempts, ended_at)
+    }
+}
+
+/// Appends the values of a version that is not retracted.
+fn add_version(
+    facts: &mut FactBatch,
+    kind_id: KindId,
+    kind: &Kind,
+    version: &CurrentVersion<'_>,
+) -> Result<(), DatabaseError> {
+    facts.add(RowKind::Kind(kind_id)).map_err(internal)?;
+    for ((id, _), field) in properties_with_ids(&kind.properties).zip(&version.fields) {
+        facts
+            .set(id, field.value)
+            .map_err(|err| damaged(format!("invalid stored value: {err}")))?;
+    }
+    Ok(())
 }
 
 /// Selects the facts of partition `?1` with their current versions, in the columns that
@@ -537,6 +638,9 @@ fn version_params(
         SqlValue::Integer(i64::from(meta.retracted)),
         SqlValue::Text(meta.note.to_owned()),
         SqlValue::Integer(meta.recorded_at),
+        optional_integer(meta.made_by.map(|made_by| made_by.attempt.0)),
+        optional_integer(meta.made_by.map(|made_by| i64::from(made_by.job.rule.0))),
+        optional_integer(meta.made_by.map(|made_by| made_by.job.anchor.0)),
         SqlValue::Blob(integrity.0.to_vec()),
     ];
     for ((id, property), field) in properties_with_ids(&kind.properties).zip(fields) {
@@ -545,9 +649,14 @@ fn version_params(
     Ok(sql_params)
 }
 
+fn optional_integer(value: Option<i64>) -> SqlValue {
+    value.map_or(SqlValue::Null, SqlValue::Integer)
+}
+
 /// A fact and the content of its current version.
 struct CurrentVersion<'a> {
     fact: FactId,
+    made_by: Option<JobId>,
     key: Vec<Fingerprint>,
     retracted: bool,
     /// One for each property. All are missing if the fact is retracted.
@@ -559,6 +668,7 @@ impl CurrentVersion<'_> {
         StoredFact {
             fact: self.fact,
             key: self.key,
+            made_by: self.made_by,
             content: if self.retracted {
                 StoredContent::Retracted
             } else {
@@ -603,6 +713,7 @@ fn read_current_version<'a>(
         },
         note: columns.text("note")?,
         recorded_at: columns.integer("recorded_at")?,
+        made_by: runs::read_made_by(columns)?,
     };
     let integrity = columns.hash("integrity")?;
     let fields = kind
@@ -651,6 +762,7 @@ fn read_current_version<'a>(
 
     Ok(CurrentVersion {
         fact: FactId(fact_id),
+        made_by: meta.made_by.map(|made_by| made_by.job),
         key,
         retracted: meta.retracted,
         fields,

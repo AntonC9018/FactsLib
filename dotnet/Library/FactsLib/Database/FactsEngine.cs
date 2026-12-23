@@ -9,15 +9,19 @@ public sealed class FactsEngine : IAsyncDisposable
     private readonly EngineHandle _handle;
     private bool _needsMigration;
 
-    internal FactsEngine(EngineHandle handle, SchemaModel schema, bool needsMigration)
+    internal FactsEngine(EngineHandle handle, SchemaModel schema, bool needsMigration, RuleSchema[] ruleOrder)
     {
         _handle = handle;
         Calls = new RunningCalls(owner: "engine", handle);
         Schema = schema;
         _needsMigration = needsMigration;
+        RuleOrder = ruleOrder;
     }
 
     internal SchemaModel Schema { get; }
+
+    /// <summary>All declared rules, each after those it depends on.</summary>
+    internal IReadOnlyList<RuleSchema> RuleOrder { get; }
 
     internal RunningCalls Calls { get; }
 

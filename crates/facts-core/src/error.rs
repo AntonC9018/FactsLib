@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::batch::ValueError;
 use crate::database::DatabaseError;
+use crate::runs::RunId;
 use crate::schema::DeclarationError;
 
 /// An error returned by [`Engine`](crate::Engine) operations.
@@ -12,11 +13,15 @@ use crate::schema::DeclarationError;
 pub enum EngineError {
     Declaration(DeclarationError),
     Value(ValueError),
+    /// The call does not fit what happened before, such as a second result for a job.
+    OutOfOrder(String),
     NeedsMigration,
     /// The saved schema differs from the declared one, as described.
     MigrationRefused(String),
     PartitionNotFound,
     PartitionExists,
+    /// The partition has this run, which has not ended.
+    RunAlreadyOpen(RunId),
     Cancelled,
     Database(DatabaseError),
     /// The operation failed with `cause`, and then undoing its transaction failed too.
@@ -32,6 +37,10 @@ impl EngineError {
     pub(crate) fn internal(problem: impl fmt::Display) -> Self {
         Self::Internal(problem.to_string())
     }
+
+    pub(crate) fn out_of_order(problem: impl fmt::Display) -> Self {
+        Self::OutOfOrder(problem.to_string())
+    }
 }
 
 impl fmt::Display for EngineError {
@@ -39,10 +48,14 @@ impl fmt::Display for EngineError {
         match self {
             Self::Declaration(err) => fmt::Display::fmt(err, f),
             Self::Value(err) => fmt::Display::fmt(err, f),
+            Self::OutOfOrder(problem) => f.write_str(problem),
             Self::NeedsMigration => f.write_str("database needs migration"),
             Self::MigrationRefused(difference) => write!(f, "migration refused: {difference}"),
             Self::PartitionNotFound => f.write_str("partition not found"),
             Self::PartitionExists => f.write_str("partition already exists"),
+            Self::RunAlreadyOpen(run) => {
+                write!(f, "run {} is still open in this partition", run.0)
+            }
             Self::Cancelled => f.write_str("operation was cancelled"),
             Self::Database(err) => fmt::Display::fmt(err, f),
             Self::RollBackFailed { cause, roll_back } => {
@@ -60,10 +73,12 @@ impl Error for EngineError {
             Self::Value(err) => Some(err),
             Self::Database(err) => Some(err),
             Self::RollBackFailed { cause, .. } => Some(cause),
-            Self::NeedsMigration
+            Self::OutOfOrder(_)
+            | Self::NeedsMigration
             | Self::MigrationRefused(_)
             | Self::PartitionNotFound
             | Self::PartitionExists
+            | Self::RunAlreadyOpen(_)
             | Self::Cancelled
             | Self::Internal(_) => None,
         }

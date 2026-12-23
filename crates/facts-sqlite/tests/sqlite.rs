@@ -1068,18 +1068,28 @@ fn tampering_triggers_damaged_error() -> TestResult {
     let simple = open_simple_schema()?;
     let cancel = AtomicBool::new(false);
 
-    // Tamper with property value.
-    let (temp, part) = seed_simple_db("tamper_val", &simple)?;
-    Connection::open(temp.path_str()?)?
-        .execute("UPDATE facts_k0_versions SET p1 = 'hacked'", [])?;
-    let mut engine = Engine::open(
-        open_database(temp.path_str()?, OpenMode::OpenExisting)?,
-        simple.schema.clone(),
-    )?;
-    assert!(matches!(
-        engine.current_page(part, simple.kind, None, None, 10, &cancel),
-        Err(EngineError::Database(DatabaseError::Damaged { .. }))
-    ));
+    // Tamper with a property value, and with the job that made the fact.
+    for (name, change) in [
+        ("tamper_val", "p1 = 'hacked'"),
+        ("tamper_job", "made_by_rule = 0"),
+        (
+            "tamper_whole_job",
+            "attempt_id = 1, made_by_rule = 0, made_by_anchor_id = 1",
+        ),
+    ] {
+        let (temp, part) = seed_simple_db(name, &simple)?;
+        let conn = Connection::open(temp.path_str()?)?;
+        conn.pragma_update(None, "foreign_keys", false)?;
+        conn.execute(&format!("UPDATE facts_k0_versions SET {change}"), [])?;
+        let mut engine = Engine::open(
+            open_database(temp.path_str()?, OpenMode::OpenExisting)?,
+            simple.schema.clone(),
+        )?;
+        assert!(matches!(
+            engine.current_page(part, simple.kind, None, None, 10, &cancel),
+            Err(EngineError::Database(DatabaseError::Damaged { .. }))
+        ));
+    }
 
     // Tamper with integrity hash.
     let (temp, part) = seed_simple_db("tamper_hash", &simple)?;
@@ -1230,6 +1240,9 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
                  retracted INTEGER,
                  note TEXT NOT NULL,
                  recorded_at INTEGER NOT NULL,
+                 attempt_id INTEGER,
+                 made_by_rule INTEGER,
+                 made_by_anchor_id INTEGER,
                  integrity BLOB NOT NULL,
                  p0 INTEGER,
                  p1 TEXT,

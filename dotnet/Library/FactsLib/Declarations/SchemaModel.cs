@@ -9,12 +9,15 @@ internal sealed class SchemaModel
     private readonly List<KindSchema> _kinds = [];
     private readonly Dictionary<string, KindSchema> _kindsByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Type, KindSchema> _kindsByType = [];
+    private readonly List<RuleSchema> _rules = [];
+    private readonly Dictionary<string, RuleSchema> _rulesByName = new(StringComparer.Ordinal);
     private readonly Lock _finalizeGate = new();
     private volatile bool _frozen;
     private bool _finalized;
 
     internal IReadOnlyList<InputFolder> InputFolders => _inputFolders;
     internal IReadOnlyList<KindSchema> Kinds => _kinds;
+    internal IReadOnlyList<RuleSchema> Rules => _rules;
     internal KindSchema? PartitionKey { get; private set; }
 
     internal void Freeze() => _frozen = true;
@@ -147,6 +150,45 @@ internal sealed class SchemaModel
         }
     }
 
+    /// <param name="name">The saved name of the rule.</param>
+    /// <param name="version">The version of the host's code.</param>
+    /// <param name="outputs">The kinds that the jobs of the rule output.</param>
+    /// <param name="requiredInputs">The names of the inputs that must be declared before the engine opens.</param>
+    internal RuleSchema AddRule(
+        string name,
+        int version,
+        IReadOnlyList<RuleOutput> outputs,
+        IReadOnlyList<string> requiredInputs)
+    {
+        ThrowIfFrozen();
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(version);
+        if (_rulesByName.ContainsKey(name))
+        {
+            var message = $"Rule '{name}' is already declared.";
+            throw new InvalidOperationException(message);
+        }
+        var rule = new RuleSchema(
+            this,
+            nativeId: (uint) _rules.Count,
+            name,
+            version,
+            outputs,
+            requiredInputs);
+        _rules.Add(rule);
+        _rulesByName.Add(name, rule);
+        return rule;
+    }
+
+    internal void EnsureRuleOwned(RuleSchema rule, string paramName)
+    {
+        if (!ReferenceEquals(objA: rule.OwnerSchema, objB: this))
+        {
+            var message = $"Rule '{rule.Name}' does not belong to this engine.";
+            throw new ArgumentException(message: message, paramName: paramName);
+        }
+    }
+
     internal void FinalizeAndValidate()
     {
         lock (_finalizeGate)
@@ -158,6 +200,10 @@ internal sealed class SchemaModel
             foreach (var kind in _kinds)
             {
                 kind.FinalizeAndValidate();
+            }
+            foreach (var rule in _rules)
+            {
+                rule.Validate();
             }
             _finalized = true;
         }

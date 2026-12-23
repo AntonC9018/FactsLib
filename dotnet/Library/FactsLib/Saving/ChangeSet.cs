@@ -46,62 +46,58 @@ public sealed class ChangeSet : IDisposable
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(fact);
-        Change(
-            Operation.Record,
-            fact,
-            note,
-            static (changes, item) => changes.AddObject(changes._schema.RequireKindByType(typeof(TFact)), item));
+        Change(Operation.Record, fact, note, static (batch, item) => batch.AddObject(item));
     }
 
     /// <summary>Records a fact with optional extra properties.</summary>
     public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull
     {
-        Change(Operation.Record, fact, note, static (changes, item) => changes.AddFact(item));
+        Change(Operation.Record, fact, note, static (batch, item) => batch.AddFact(item));
     }
 
     /// <summary>Records an untyped fact.</summary>
     public void Record(Fact fact, string? note = null)
     {
-        Change(Operation.Record, fact, note, static (changes, item) => changes.AddFact(item));
+        Change(Operation.Record, fact, note, static (batch, item) => batch.AddFact(item));
     }
 
     /// <summary>Records multiple facts.</summary>
     public void RecordRange<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        Change(Operation.Record, facts, note, static (changes, items) => changes.AddObjects(items));
+        Change(Operation.Record, facts, note, static (batch, items) => batch.AddObjects(items));
     }
 
     /// <summary>Records multiple facts with optional extra properties.</summary>
     public void RecordRange<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        Change(Operation.Record, facts, note, static (changes, items) => changes.AddFacts(items));
+        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Records multiple untyped facts.</summary>
     public void RecordRange(IEnumerable<Fact> facts, string? note = null)
     {
         ArgumentNullException.ThrowIfNull(facts);
-        Change(Operation.Record, facts, note, static (changes, items) => changes.AddFacts(items));
+        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Records multiple facts from a span.</summary>
     public void RecordRange<TFact>(ReadOnlySpan<TFact> facts, string? note = null) where TFact : notnull
     {
-        Change(Operation.Record, facts, note, static (changes, items) => changes.AddObjects(items));
+        Change(Operation.Record, facts, note, static (batch, items) => batch.AddObjects(items));
     }
 
     /// <summary>Records multiple facts with optional extra properties from a span.</summary>
     public void RecordRange<TFact>(ReadOnlySpan<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
-        Change(Operation.Record, facts, note, static (changes, items) => changes.AddFacts(items));
+        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Records multiple untyped facts from a span.</summary>
     public void RecordRange(ReadOnlySpan<Fact> facts, string? note = null)
     {
-        Change(Operation.Record, facts, note, static (changes, items) => changes.AddFacts(items));
+        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" />.</summary>
@@ -112,7 +108,7 @@ public sealed class ChangeSet : IDisposable
             facts,
             note,
             static changes => changes._schema.RequireKindByType(typeof(TFact)),
-            static (changes, items) => changes.AddObjects(items));
+            static (batch, items) => batch.AddObjects(items));
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" />.</summary>
@@ -123,7 +119,7 @@ public sealed class ChangeSet : IDisposable
             facts,
             note,
             static changes => changes._schema.RequireKindByType(typeof(TFact)),
-            static (changes, items) => changes.AddFacts(items));
+            static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Replaces all current input facts of <paramref name="kind" />.</summary>
@@ -134,7 +130,7 @@ public sealed class ChangeSet : IDisposable
             facts,
             note,
             changes => changes._schema.RequireOwned(kind),
-            static (changes, items) => changes.AddFacts(items));
+            static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" /> from a span.</summary>
@@ -144,7 +140,7 @@ public sealed class ChangeSet : IDisposable
             facts,
             note,
             static changes => changes._schema.RequireKindByType(typeof(TFact)),
-            static (changes, items) => changes.AddObjects(items));
+            static (batch, items) => batch.AddObjects(items));
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" /> from a span.</summary>
@@ -154,7 +150,7 @@ public sealed class ChangeSet : IDisposable
             facts,
             note,
             static changes => changes._schema.RequireKindByType(typeof(TFact)),
-            static (changes, items) => changes.AddFacts(items));
+            static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Replaces all current input facts of <paramref name="kind" /> from a span.</summary>
@@ -164,26 +160,26 @@ public sealed class ChangeSet : IDisposable
             facts,
             note,
             changes => changes._schema.RequireOwned(kind),
-            static (changes, items) => changes.AddFacts(items));
+            static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Retracts the fact identified by <paramref name="key" />.</summary>
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey
     {
-        Change(Operation.Retract, key, note, static (changes, item) => changes.AddKey(item));
+        Change(Operation.Retract, key, note, static (batch, item) => batch.AddKey(item));
     }
 
     /// <summary>Retracts the facts identified by <paramref name="keys" />.</summary>
     public void RetractRange<TKey>(IEnumerable<TKey> keys, string? note = null) where TKey : IFactKey
     {
         ArgumentNullException.ThrowIfNull(keys);
-        Change(Operation.Retract, keys, note, static (changes, items) => changes.AddKeys(items));
+        Change(Operation.Retract, keys, note, static (batch, items) => batch.AddKeys(items));
     }
 
     /// <summary>Retracts the facts identified by <paramref name="keys" />.</summary>
     public void RetractRange<TKey>(ReadOnlySpan<TKey> keys, string? note = null) where TKey : IFactKey
     {
-        Change(Operation.Retract, keys, note, static (changes, items) => changes.AddKeys(items));
+        Change(Operation.Retract, keys, note, static (batch, items) => batch.AddKeys(items));
     }
 
     /// <summary>Saves all pending changes in one transaction.</summary>
@@ -273,7 +269,7 @@ public sealed class ChangeSet : IDisposable
         }
     }
 
-    private delegate void BatchWriter<TItems>(ChangeSet changes, TItems items)
+    private delegate void BatchWriter<TItems>(FactBatch batch, TItems items)
         where TItems : allows ref struct;
 
     private enum Operation
@@ -299,7 +295,7 @@ public sealed class ChangeSet : IDisposable
     {
         using var running = Begin(method);
         NativeMethods.BatchClear(_batch);
-        write(this, items);
+        write(new FactBatch(_batch, _schema), items);
         Commit(operation, note);
     }
 
@@ -313,7 +309,7 @@ public sealed class ChangeSet : IDisposable
         using var running = Begin(nameof(Rescan));
         var kind = requireKind(this);
         NativeMethods.BatchClear(_batch);
-        write(this, items);
+        write(new FactBatch(_batch, _schema), items);
         Commit(Operation.Rescan, note, rescanKindId: kind.NativeId);
     }
 
@@ -364,85 +360,6 @@ public sealed class ChangeSet : IDisposable
         _batch = 0;
         NativeMethods.ChangeSetFree(_handle);
         _handle = 0;
-    }
-
-    private void AddObjects<TFact>(IEnumerable<TFact> facts) where TFact : notnull
-    {
-        var kind = _schema.RequireKindByType(typeof(TFact));
-        var target = new BatchRowTarget(_batch, kind);
-        foreach (var fact in facts)
-        {
-            AddObject(kind, fact, target);
-        }
-    }
-
-    private void AddObjects<TFact>(ReadOnlySpan<TFact> facts) where TFact : notnull
-    {
-        var kind = _schema.RequireKindByType(typeof(TFact));
-        var target = new BatchRowTarget(_batch, kind);
-        foreach (var fact in facts)
-        {
-            AddObject(kind, fact, target);
-        }
-    }
-
-    private void AddObject<TFact>(KindSchema kind, TFact fact) where TFact : notnull =>
-        AddObject(kind, fact, new BatchRowTarget(_batch, kind));
-
-    private void AddObject<TFact>(KindSchema kind, TFact fact, BatchRowTarget target) where TFact : notnull
-    {
-        ArgumentNullException.ThrowIfNull(fact);
-        var code = NativeMethods.BatchAdd(_batch, kind.NativeId, out var error);
-        NativeCall.ThrowIfError(code, in error);
-        kind.WriteObject(fact, target);
-    }
-
-    private void AddFacts<TFact>(IEnumerable<TFact> facts) where TFact : struct, IBufferedFact
-    {
-        foreach (var fact in facts)
-        {
-            AddFact(fact);
-        }
-    }
-
-    private void AddFacts<TFact>(ReadOnlySpan<TFact> facts) where TFact : struct, IBufferedFact
-    {
-        foreach (var fact in facts)
-        {
-            AddFact(fact);
-        }
-    }
-
-    private void AddFact<TFact>(TFact fact) where TFact : struct, IBufferedFact
-    {
-        var buffer = fact.RequireBuffer();
-        _schema.EnsureKindOwned(buffer.Kind);
-        buffer.WriteFactToBatch(_batch);
-    }
-
-    private void AddKeys<TKey>(IEnumerable<TKey> keys) where TKey : IFactKey
-    {
-        foreach (var key in keys)
-        {
-            AddKey(key);
-        }
-    }
-
-    private void AddKeys<TKey>(ReadOnlySpan<TKey> keys) where TKey : IFactKey
-    {
-        foreach (var key in keys)
-        {
-            AddKey(key);
-        }
-    }
-
-    private void AddKey<TKey>(TKey key) where TKey : IFactKey
-    {
-        if (key is null)
-        {
-            throw new ArgumentNullException(nameof(key));
-        }
-        key.WriteToBatch(_schema, _batch);
     }
 
     private unsafe void Commit(Operation operation, string? note, uint rescanKindId = 0)

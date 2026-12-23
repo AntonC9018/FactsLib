@@ -1,11 +1,9 @@
 //! Batch builder functions for passing facts and keys into the engine.
 
 use std::mem::MaybeUninit;
-use std::sync::Arc;
 
 use facts_core::{
-    FactBatch, Hash, KindId, PropertyId, PropertyType, RowKind, Schema, Timestamp, Value,
-    ValueError,
+    FactBatch, Hash, KindId, PropertyId, PropertyType, RowKind, Timestamp, Value, ValueError,
 };
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -19,7 +17,6 @@ use crate::types::{
 /// Facts or partition keys built by the caller and freed with `facts_batch_free`.
 pub struct FactsBatch {
     pub(crate) inner: FactBatch,
-    schema: Arc<Schema>,
 }
 
 impl std::fmt::Debug for FactsBatch {
@@ -28,7 +25,7 @@ impl std::fmt::Debug for FactsBatch {
     }
 }
 
-/// @brief Creates an empty batch using the schema of `engine`.
+/// @brief Creates an empty batch using the schema of `engine`. This does not wait for the database.
 /// @param engine Open engine handle.
 /// @param[out] batch Receives the new batch pointer. Caller frees it with `facts_batch_free`.
 /// @param[out] error Set on failure. Must not be NULL.
@@ -46,11 +43,9 @@ pub extern "C" fn facts_batch_create(
     guard::call(error, || {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         let engine = get_engine(engine)?;
-        engine.run("facts_batch_create", |stopped| {
-            let schema = Arc::clone(engine.lock_state(stopped)?.engine()?.schema());
+        engine.run("facts_batch_create", |_stopped| {
             let created = Box::new(FactsBatch {
-                inner: FactBatch::new(&schema),
-                schema,
+                inner: FactBatch::new(&engine.schema),
             });
             batch.write(Box::into_raw(created));
             Ok(())
@@ -235,7 +230,7 @@ pub extern "C" fn facts_batch_set_file(
                     "`folder` is not valid UTF-8",
                 )
             }?;
-            let declared = batch.schema.input_folders();
+            let declared = batch.inner.schema().input_folders();
             if !declared.iter().any(|folder| folder == name) {
                 return Err(Failure::invalid_value(format!(
                     "undeclared input folder '{name}'"
@@ -314,8 +309,12 @@ fn last_row_property_type(batch: &FactsBatch, property: u32) -> Result<PropertyT
         .ok_or_else(|| Failure::invalid_argument("Batch has no rows"))?;
     let id = PropertyId(property);
     let found = match row_kind {
-        RowKind::PartitionKey => batch.schema.partition_properties().get(id.index()),
-        RowKind::Kind(kind) => batch.schema.kind(kind).and_then(|kind| kind.property(id)),
+        RowKind::PartitionKey => batch.inner.schema().partition_properties().get(id.index()),
+        RowKind::Kind(kind) => batch
+            .inner
+            .schema()
+            .kind(kind)
+            .and_then(|kind| kind.property(id)),
     }
     .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))?;
     Ok(found.property_type)
