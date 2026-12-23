@@ -38,7 +38,7 @@ public sealed class ClaimedChunk<TInputs, TOutput> : Chunk<TInputs, TOutput>, IA
 
     /// <summary>
     /// Ends the chunk. If saving fails, this does not throw, so that an exception that ended the chunk is not lost.
-    /// Instead, the run then refuses everything else.
+    /// Instead, the run then refuses everything else, and disposing it throws unless one of its calls did.
     /// </summary>
     /// <exception cref="InvalidOperationException"><see cref="Finish" /> was not awaited.</exception>
     public ValueTask DisposeAsync() => State.DisposeAsync();

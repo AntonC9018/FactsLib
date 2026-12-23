@@ -22,6 +22,8 @@ public sealed class Run : IAsyncDisposable
     private readonly IReadOnlyList<RuleSchema> _ruleOrder;
     /// <summary>The last claimed chunk, until it has ended.</summary>
     private volatile ChunkState? _openChunk;
+    /// <summary>Whether the host was told that the results of the last chunk could not be saved.</summary>
+    private volatile bool _lossReported;
 
     internal Run(RunHandle handle, RunId id, Partition partition)
     {
@@ -169,16 +171,19 @@ public sealed class Run : IAsyncDisposable
     {
         if (_openChunk?.SaveError is { } error)
         {
-            throw new InvalidOperationException(
-                "The results of the last chunk could not be saved when it was disposed.",
-                error);
+            _lossReported = true;
+            throw NewLossException(error);
         }
     }
+
+    private static InvalidOperationException NewLossException(Exception error) =>
+        new("The results of the last chunk could not be saved when it was disposed.", error);
 
     /// <summary>Closes the run, and cancels it if it was not finished.</summary>
     /// <exception cref="InvalidOperationException">
     /// A call on the run, or on something that came from it, was not awaited, or a chunk was not disposed. The run is
-    /// closed anyway, but results that were not saved are lost.
+    /// closed anyway, but results that were not saved are lost. Also thrown if the results of the last chunk could not
+    /// be saved when it was disposed, and no other call reported it.
     /// </exception>
     /// <exception cref="DatabaseException">
     /// The database could not be changed. The run stays open there, so the partition refuses to start another.
@@ -188,9 +193,17 @@ public sealed class Run : IAsyncDisposable
         await Calls.Close()
             .ConfigureAwait(false);
         var forgotten = Interlocked.Exchange(location1: ref _openChunk, value: null);
-        if (forgotten is { SaveError: null })
+        if (forgotten is null)
+        {
+            return;
+        }
+        if (forgotten.SaveError is not { } error)
         {
             throw new InvalidOperationException("A chunk was still open when its run was disposed. Its results are lost.");
+        }
+        if (!_lossReported)
+        {
+            throw NewLossException(error);
         }
     }
 }

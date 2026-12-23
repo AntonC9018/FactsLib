@@ -165,6 +165,25 @@ public sealed class ChunkTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DisposingARunReportsLostResultsThatNoCallReported()
+    {
+        var chunk = await Claim();
+        chunk.Jobs[0].Complete([Page("ada.pdf")]);
+        using (new WriteLock(_database.Path))
+        {
+            await chunk.DisposeAsync();
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () => await _run.DisposeAsync());
+
+        Assert.Equal(
+            expected: "The results of the last chunk could not be saved when it was disposed.",
+            actual: error.Message);
+        Assert.IsType<DatabaseException>(error.InnerException);
+        await _run.DisposeAsync();
+    }
+
+    [Fact]
     public async Task DisposingARunReportsAForgottenChunk()
     {
         var chunk = await Claim();
