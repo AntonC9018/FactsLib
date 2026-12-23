@@ -8,7 +8,7 @@ theses.db
 theses.db.facts/
     files/attempts/<attempt>/...
     manual/<kind>/<version>/...
-    run locks, one for each partition
+    locks/<partition>                   held while a run of the partition is open
 ```
 
 ## Tables

@@ -14,11 +14,13 @@ use crate::schema_sql::{kind_facts_table, kind_versions_table};
 
 const RUN_FINISHED: i64 = 1;
 const RUN_CANCELLED: i64 = 2;
+const RUN_INTERRUPTED: i64 = 3;
 
 const ATTEMPT_ACCEPTED: i64 = 1;
 const ATTEMPT_FAILED: i64 = 2;
 const ATTEMPT_CANCELLED: i64 = 3;
 const ATTEMPT_REJECTED: i64 = 4;
+const ATTEMPT_INTERRUPTED: i64 = 5;
 
 pub(crate) fn insert_run(
     conn: &Connection,
@@ -37,16 +39,17 @@ pub(crate) fn end_run(
     conn: &Connection,
     run: RunId,
     ending: RunEnding,
-    ended_at: Timestamp,
+    ended_at: Option<Timestamp>,
 ) -> Result<(), DatabaseError> {
     let ending = match ending {
         RunEnding::Finished => RUN_FINISHED,
         RunEnding::Cancelled => RUN_CANCELLED,
+        RunEnding::Interrupted => RUN_INTERRUPTED,
     };
     let updated = conn
         .execute(
             "UPDATE facts_runs SET ended_at = ?2, ending = ?3 WHERE run_id = ?1 AND ending IS NULL",
-            params![run.0, ended_at.0, ending],
+            params![run.0, ended_at.map(|at| at.0), ending],
         )
         .map_err(map_sqlite_error)?;
     require_one(updated, "run", run.0)
@@ -64,6 +67,7 @@ pub(crate) fn find_run(conn: &Connection, run: RunId) -> Result<Option<StoredRun
                     None => None,
                     Some(RUN_FINISHED) => Some(RunEnding::Finished),
                     Some(RUN_CANCELLED) => Some(RunEnding::Cancelled),
+                    Some(RUN_INTERRUPTED) => Some(RunEnding::Interrupted),
                     Some(other) => {
                         return Err(damaged(format!("run {} has invalid ending {other}", run.0)));
                     }
@@ -237,7 +241,10 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
 fn is_accepted(ending: Option<i64>) -> Result<bool, DatabaseError> {
     match ending {
         Some(ATTEMPT_ACCEPTED) => Ok(true),
-        None | Some(ATTEMPT_FAILED | ATTEMPT_CANCELLED | ATTEMPT_REJECTED) => Ok(false),
+        None
+        | Some(ATTEMPT_FAILED | ATTEMPT_CANCELLED | ATTEMPT_REJECTED | ATTEMPT_INTERRUPTED) => {
+            Ok(false)
+        }
         Some(other) => Err(damaged(format!("an attempt has invalid ending {other}"))),
     }
 }
@@ -323,7 +330,7 @@ pub(crate) fn open_attempts(
 pub(crate) fn end_attempts(
     conn: &Connection,
     attempts: &[(AttemptId, AttemptEnding)],
-    ended_at: Timestamp,
+    ended_at: Option<Timestamp>,
 ) -> Result<(), DatabaseError> {
     let mut statement = conn
         .prepare(
@@ -338,11 +345,12 @@ pub(crate) fn end_attempts(
             AttemptEnding::Rejected => (ATTEMPT_REJECTED, None),
             AttemptEnding::Failed(failure) => (ATTEMPT_FAILED, Some(failure)),
             AttemptEnding::Cancelled => (ATTEMPT_CANCELLED, None),
+            AttemptEnding::Interrupted => (ATTEMPT_INTERRUPTED, None),
         };
         let updated = statement
             .execute(params![
                 attempt.0,
-                ended_at.0,
+                ended_at.map(|at| at.0),
                 code,
                 failure.map(|failure| encode_failure_kind(failure.kind)),
                 failure.map(|failure: &AttemptFailure| failure.message.as_str()),

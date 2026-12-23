@@ -123,8 +123,9 @@ A **run** is one pass over the work, and every claim belongs to one.
 - `Finish` means the pass reached its end, even if jobs failed. Leaving the `await using` without it
   means the run was cancelled.
 - An open run holds a lock file that the operating system releases when the process dies. A run
-  without an end whose lock is free was therefore interrupted. The database must be on a local
-  disk.
+  without an end whose lock is free was therefore interrupted. The next `StartRun` saves that, and
+  offers its jobs again. The database must be on a local disk.
+- `StartRun` throws an `EngineFileException` if it cannot use the lock file.
 - Reading never needs a run.
 
 ## Logging

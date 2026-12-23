@@ -130,6 +130,11 @@ enum FactsErrorCode
    */
   FACTS_ERROR_INPUT_FILE = 0x00030005,
   /**
+   * A file in the engine's own folder, next to the database, could not be used. `detail` holds the
+   * path.
+   */
+  FACTS_ERROR_ENGINE_FILE = 0x00030006,
+  /**
    * The operation was cancelled.
    */
   FACTS_ERROR_CANCELLED = 0x00050001,
@@ -1242,7 +1247,8 @@ FactsErrorCode facts_open(const FactsOpenOptions *options,
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or already closed.
  * @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
- * `data.database`. The engine is closed anyway, as with the next two.
+ * `data.database`. The engine is closed anyway, as with the next two, and the next run saves that one as
+ * interrupted.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1376,12 +1382,15 @@ FactsErrorCode facts_partition_open(FactsEngine engine,
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, closed, or its engine was closed.
  * @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
- * `data.database`. The partition is closed anyway, as with the next two.
+ * `data.database`. The partition is closed anyway, as with the next two, and the next run saves that one
+ * as interrupted.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_partition_close(FactsPartition partition, FactsError *error);
+FACTS_MUST_USE
+FactsErrorCode facts_partition_close(FactsPartition partition,
+                                     FactsError *error);
 
 /**
  * @brief Reads metadata and computes the hash of a file inside a configured input folder.
@@ -1825,7 +1834,8 @@ FactsErrorCode facts_rule_at(FactsEngine engine,
                              FactsError *error);
 
 /**
- * @brief Starts a run in a partition. A partition has at most one open run.
+ * @brief Starts a run in a partition. A partition has at most one open run. If the process of that one
+ * died, it is saved as interrupted, and its jobs can be claimed again.
  * @param partition Open partition handle.
  * @param[out] run Receives the new run handle. Close it with `facts_run_close`.
  * @param[out] id Receives the id of the run in the database.
@@ -1836,6 +1846,8 @@ FactsErrorCode facts_rule_at(FactsEngine engine,
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
  * `data.run_already_open`.
+ * @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
+ * path.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
@@ -1873,7 +1885,8 @@ FACTS_MUST_USE FactsErrorCode facts_run_finish(FactsRun run, FactsError *error);
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `run` is invalid, closed, or a parent was closed.
  * @retval FACTS_ERROR_DATABASE The run could not be cancelled, because of a SQLite error. Sets
- * `data.database`. The handle is closed anyway, as with the next two.
+ * `data.database`. The handle is closed anyway, as with the next two, and the next run saves this one as
+ * interrupted.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.

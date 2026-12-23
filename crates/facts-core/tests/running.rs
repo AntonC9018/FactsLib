@@ -1,6 +1,10 @@
 //! Runs, claims and results.
 
 use std::error::Error;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -9,7 +13,7 @@ use facts_core::{
     AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError,
     DeclarationError, Engine, EngineError, FactBatch, FileMeta, FolderId, Frontier, Hash, InputId,
     JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
-    RowKind, RuleId, RunEnding, RunId, Schema, Timestamp, Value,
+    RowKind, RuleId, RunId, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -187,7 +191,7 @@ impl Fixture {
     }
 
     fn end(&mut self, run: RunId) -> TestResult {
-        Ok(self.engine.end_run(run, RunEnding::Finished, NOW)?)
+        Ok(self.engine.finish_run(run, NOW)?)
     }
 
     /// The names and texts of all current facts of a kind.
@@ -670,7 +674,7 @@ fn a_cancelled_chunk_saves_the_results_it_has() -> TestResult {
 
     // Only a later run offers the cancelled job.
     assert!(test.claim(run, SPLIT)?.is_none());
-    test.engine.end_run(run, RunEnding::Cancelled, NOW)?;
+    test.engine.cancel_run(run, NOW)?;
     let run = test.start()?;
     assert_eq!(test.require_claim(run, SPLIT)?.jobs().len(), 1);
     Ok(())
@@ -787,13 +791,201 @@ fn a_partition_has_one_open_run_with_one_open_chunk() -> TestResult {
     assert!(message(test.end(run)).contains("open chunk"));
 
     // Cancelling the run ends the chunk too.
-    test.engine.end_run(run, RunEnding::Cancelled, NOW)?;
+    test.engine.cancel_run(run, NOW)?;
     assert!(message(test.finish(&mut chunk)).contains("already ended"));
     assert!(message(test.frontier(run, SPLIT)).contains("already ended"));
     assert!(message(test.end(run)).contains("already ended"));
     let run = test.start()?;
     assert_eq!(test.frontier(run, SPLIT)?.counts().to_run, 2);
     Ok(())
+}
+
+/// The ending of a run or an attempt, as saved, and whether it has an end time.
+type SavedEnding = (Option<i64>, bool);
+
+/// The endings of all runs or attempts.
+fn saved_endings(test: &Fixture, table: &str) -> Result<Vec<SavedEnding>, Box<dyn Error>> {
+    let conn = Connection::open(test.file.path_str()?)?;
+    let sql = format!("SELECT ending, ended_at IS NOT NULL FROM {table} ORDER BY 1, 2");
+    let mut statement = conn.prepare(&sql)?;
+    let endings = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(endings.collect::<Result<_, _>>()?)
+}
+
+#[test]
+fn a_run_without_a_living_process_is_interrupted() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let dead = test.start()?;
+    let _chunk = test.require_claim(dead, SPLIT)?;
+
+    let other = open(sample_schema(1)?, &test.file)?;
+    let mut first = std::mem::replace(&mut test.engine, other);
+    assert!(matches!(test.start(), Err(EngineError::RunAlreadyOpen(open)) if open == dead));
+    assert!(message(test.end(dead)).contains("does not have run"));
+    let cancelled = test.engine.cancel_run(dead, NOW);
+    assert!(message(cancelled).contains("does not have run"));
+    // Other partitions have locks of their own.
+    let next_year = open_year(&mut first, 2027)?;
+    let other_run = first.start_run(next_year, NOW)?;
+    first.finish_run(other_run, NOW)?;
+
+    // Dropping an engine releases its locks and saves nothing, just like the end of its process.
+    drop(first);
+    let run = test.start()?;
+    assert_eq!(
+        saved_endings(&test, "facts_runs")?,
+        [(None, false), (Some(1), true), (Some(3), false)]
+    );
+    assert_eq!(
+        saved_endings(&test, "facts_attempts")?,
+        [(Some(5), false), (Some(5), false)]
+    );
+    assert!(message(test.frontier(dead, SPLIT)).contains("already ended"));
+    assert_eq!(test.split(run)?, accepted(2));
+    test.end(run)
+}
+
+#[test]
+fn a_start_waits_for_the_lock_of_a_run_that_just_ended() -> TestResult {
+    let mut test = Fixture::new()?;
+    let run = test.start()?;
+    test.end(run)?;
+    let path = format!("{}.facts/locks/{}", test.file.path_str()?, test.partition.0);
+    let lock = File::open(path)?;
+    lock.lock()?;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(lock);
+        });
+        test.start()
+    })?;
+    Ok(())
+}
+
+#[test]
+fn a_run_that_could_not_be_cancelled_is_given_up() -> TestResult {
+    let mut test = Fixture::new()?;
+    let run = test.start()?;
+    let other = Connection::open(test.file.path_str()?)?;
+    other.execute_batch("BEGIN IMMEDIATE")?;
+    assert!(matches!(
+        test.engine.cancel_run(run, NOW),
+        Err(EngineError::Database(DatabaseError::Busy))
+    ));
+    other.execute_batch("ROLLBACK")?;
+    assert!(message(test.end(run)).contains("does not have run"));
+    test.start()?;
+    assert_eq!(
+        saved_endings(&test, "facts_runs")?,
+        [(None, false), (Some(3), false)]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_lock_file_that_cannot_be_used_is_an_error() -> TestResult {
+    let mut test = Fixture::new()?;
+    let folder = format!("{}.facts", test.file.path_str()?);
+    let name = Path::new(&folder).file_name().ok_or("no name")?;
+    let name = name.to_string_lossy().into_owned();
+    std::fs::write(&folder, "in the way")?;
+    let result = test.start();
+    std::fs::remove_file(&folder)?;
+    assert!(
+        matches!(result, Err(EngineError::EngineFile { path, .. }) if path.to_string_lossy().contains(&name))
+    );
+    assert_eq!(saved_endings(&test, "facts_runs")?, []);
+    test.start()?;
+    Ok(())
+}
+
+#[test]
+fn a_database_in_memory_needs_no_lock() -> TestResult {
+    init_sqlite()?;
+    let database = SqliteDatabase::open(&OpenOptions {
+        path: ":memory:",
+        password: "",
+        vfs: None,
+        mode: OpenMode::OpenOrCreate,
+        busy_timeout: Duration::ZERO,
+    })?;
+    assert_eq!(database.engine_folder(), None);
+    let mut engine = Engine::open(database, Arc::new(sample_schema(1)?))?;
+    engine.migrate()?;
+    let year = open_year(&mut engine, 2026)?;
+    let run = engine.start_run(year, NOW)?;
+    let second = engine.start_run(year, NOW);
+    assert!(matches!(second, Err(EngineError::RunAlreadyOpen(open)) if open == run));
+    engine.cancel_run(run, NOW)?;
+    engine.start_run(year, NOW)?;
+    Ok(())
+}
+
+const CHILD_DATABASE: &str = "FACTS_TEST_DATABASE_OF_KILLED_PROCESS";
+const CHILD_IS_READY: &str = "claimed a chunk";
+
+/// Runs only in the process that the next test starts. It claims a chunk and then waits to be killed.
+#[test]
+#[ignore = "the test of a killed process starts it"]
+#[expect(clippy::print_stdout, reason = "the other process waits for this line")]
+fn claim_and_wait_to_be_killed() -> TestResult {
+    init_sqlite()?;
+    let path = std::env::var(CHILD_DATABASE)?;
+    let database = SqliteDatabase::open(&OpenOptions {
+        path: &path,
+        password: "",
+        vfs: None,
+        mode: OpenMode::OpenExisting,
+        busy_timeout: Duration::from_secs(5),
+    })?;
+    let mut engine = Engine::open(database, Arc::new(sample_schema(1)?))?;
+    let year = open_year(&mut engine, 2026)?;
+    let run = engine.start_run(year, NOW)?;
+    let mut frontier = engine.frontier(run, SPLIT, &NEVER)?;
+    let _chunk = engine
+        .claim(&mut frontier, 1, NOW, &NEVER)?
+        .ok_or("no jobs")?;
+    println!("{CHILD_IS_READY}");
+    std::thread::sleep(Duration::from_mins(1));
+    Err("nobody killed this process".into())
+}
+
+#[test]
+fn the_next_run_carries_on_after_a_process_was_killed() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([
+            "claim_and_wait_to_be_killed",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(CHILD_DATABASE, test.file.path_str()?)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let output = child.stdout.take().ok_or("no output")?;
+    let is_ready = BufReader::new(output)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains(CHILD_IS_READY));
+    let while_alive = test.start();
+    let killed = child.kill();
+    child.wait()?;
+    assert!(is_ready);
+    killed?;
+    assert!(matches!(while_alive, Err(EngineError::RunAlreadyOpen(_))));
+
+    let run = test.start()?;
+    assert_eq!(
+        saved_endings(&test, "facts_runs")?,
+        [(None, false), (Some(3), false)]
+    );
+    assert_eq!(saved_endings(&test, "facts_attempts")?, [(Some(5), false)]);
+    assert_eq!(test.split(run)?, accepted(2));
+    test.end(run)
 }
 
 #[test]

@@ -55,6 +55,11 @@ impl TempDbFile {
     }
 
     fn cleanup(&self) {
+        let mut engine_folder = self.path.as_os_str().to_os_string();
+        engine_folder.push(".facts");
+        if std::fs::remove_dir_all(engine_folder).is_err() {
+            // It exists only if the test started a run.
+        }
         for suffix in ["", "-wal", "-shm"] {
             let mut full = self.path.as_os_str().to_os_string();
             full.push(suffix);

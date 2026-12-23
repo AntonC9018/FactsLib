@@ -4,7 +4,7 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Chunk, ChunkCounts, JobCounts, RunEnding};
+use facts_core::{Chunk, ChunkCounts, JobCounts};
 
 use crate::batch::FactsBatch;
 use crate::data::FactsData;
@@ -75,7 +75,8 @@ impl From<ChunkCounts> for FactsChunkCounts {
     }
 }
 
-/// @brief Starts a run in a partition. A partition has at most one open run.
+/// @brief Starts a run in a partition. A partition has at most one open run. If the process of that one
+/// died, it is saved as interrupted, and its jobs can be claimed again.
 /// @param partition Open partition handle.
 /// @param[out] run Receives the new run handle. Close it with `facts_run_close`.
 /// @param[out] id Receives the id of the run in the database.
@@ -86,6 +87,8 @@ impl From<ChunkCounts> for FactsChunkCounts {
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
 /// `data.run_already_open`.
+/// @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
+/// path.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
@@ -145,9 +148,7 @@ pub extern "C" fn facts_run_finish(
         let handle = get_run(run)?;
         handle.run("facts_run_finish", NO_CANCEL, |stopped| {
             let mut state = handle.partition.engine.lock_state(stopped)?;
-            state
-                .engine_mut()?
-                .end_run(handle.run_id, RunEnding::Finished, now()?)?;
+            state.engine_mut()?.finish_run(handle.run_id, now()?)?;
             lock(&handle.state)?.finished = true;
             Ok(())
         })
@@ -163,7 +164,8 @@ pub extern "C" fn facts_run_finish(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `run` is invalid, closed, or a parent was closed.
 /// @retval FACTS_ERROR_DATABASE The run could not be cancelled, because of a SQLite error. Sets
-/// `data.database`. The handle is closed anyway, as with the next two.
+/// `data.database`. The handle is closed anyway, as with the next two, and the next run saves this one as
+/// interrupted.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -236,15 +238,17 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
     if let Some(chunk) = children.chunk {
         let _ = lock_recover(&CHUNKS).remove(chunk);
     }
-    // After a panic nothing is known about the engine, so the database stays as it is, as after a
-    // crash of the whole program.
-    if children.finished || engine.poisoned.load(Ordering::Acquire) {
+    // After a panic nothing is known about the engine. So it is dropped, which releases the locks of
+    // its runs and leaves the database as after a crash of the whole program.
+    if engine.poisoned.load(Ordering::Acquire) {
+        state.engine = None;
+        return Ok(());
+    }
+    if children.finished {
         return Ok(());
     }
     guard::call_engine(engine, || {
-        state
-            .engine_mut()?
-            .end_run(run.run_id, RunEnding::Cancelled, now()?)?;
+        state.engine_mut()?.cancel_run(run.run_id, now()?)?;
         Ok(())
     })
 }

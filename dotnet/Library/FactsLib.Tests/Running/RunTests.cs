@@ -43,7 +43,7 @@ public sealed class RunTests
         }
 
         Assert.Equal(expected: 3, actual: (await database.ReadCurrent<Classification>()).Count);
-        Assert.Equal(expected: [true], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Finished], actual: database.ReadRuns());
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class RunTests
 
         var error = await Assert.ThrowsAsync<ObjectDisposedException>(() => run.Finish(Ct));
         Assert.Equal(expected: "The run was disposed.", actual: error.Message);
-        Assert.Equal(expected: [false], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Cancelled], actual: database.ReadRuns());
     }
 
     [Fact]
@@ -121,7 +121,55 @@ public sealed class RunTests
         {
             await Assert.ThrowsAsync<DatabaseException>(async () => await run.DisposeAsync());
         }
-        Assert.Equal(expected: [null], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [null], actual: database.ReadRuns());
+
+        await using var next = await database.Partition.StartRun(Ct);
+        Assert.Equal(expected: [SavedRunEnding.Interrupted, null], actual: database.ReadRuns());
+    }
+
+    [Fact]
+    public async Task TheNextRunOffersTheJobsOfAnInterruptedOneAgain()
+    {
+        var database = await ThesisRules.CreateDatabase();
+        try
+        {
+            await database.Record(new Scan("ion.pdf", PageCount: 1));
+            string copy;
+            await using (var run = await database.Partition.StartRun(Ct))
+            {
+                await using var frontier = await run.Frontier(database.Declarations.Split, Ct);
+                await using var chunk = await frontier.Claim(maxJobs: 1, Ct);
+                copy = database.CopyAsAfterCrash();
+            }
+
+            database = await database.OpenCopy(copy, static facts => new ThesisRules(facts));
+            var rules = database.Declarations;
+            await database.RunOnce(
+                rules.Split.RunWith(ThesisJobs.Split, chunkSize: 1),
+                rules.Classify.RunWith(ThesisJobs.Classify, chunkSize: 1));
+            var endings = database.ReadAttempts()
+                .Select(static attempt => attempt.Ending);
+            Assert.Equal(
+                expected: [SavedEnding.Interrupted, SavedEnding.Accepted, SavedEnding.Accepted],
+                actual: endings);
+        }
+        finally
+        {
+            await database.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ALockFileThatCannotBeUsedIsNamed()
+    {
+        await using var database = await ThesisRules.CreateDatabase();
+        var folder = $"{database.Path}.facts";
+        await File.WriteAllTextAsync(folder, "in the way", Ct);
+        var error = await Assert.ThrowsAsync<EngineFileException>(() => database.Partition.StartRun(Ct));
+        Assert.Contains("rules.db.facts", error.Path, StringComparison.Ordinal);
+
+        File.Delete(folder);
+        await using var run = await database.Partition.StartRun(Ct);
     }
 
     [Fact]
@@ -161,6 +209,6 @@ public sealed class RunTests
         await Assert.ThrowsAsync<ObjectDisposedException>(() => pass);
         var attempt = Assert.Single(database.ReadAttempts());
         Assert.Equal(expected: SavedEnding.Cancelled, actual: attempt.Ending);
-        Assert.Equal(expected: [false], actual: database.ReadRunsFinished());
+        Assert.Equal(expected: [SavedRunEnding.Cancelled], actual: database.ReadRuns());
     }
 }

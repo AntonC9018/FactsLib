@@ -7,9 +7,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use facts_core::{
-    ChangeCounts, ChangeSet, DatabaseError, Engine, EngineError, FactBatch, Filter, Fingerprint,
-    Hash, Keep, KindId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, Schema,
-    Timestamp, Value,
+    ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch, Filter,
+    Fingerprint, Hash, Keep, KindId, PartitionMode, PropertyId, PropertyRole, PropertyType,
+    RowKind, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -289,6 +289,13 @@ fn open_uses_the_given_vfs() -> TestResult {
     engine.migrate()?;
 
     assert!(!Path::new(path).exists());
+
+    // Without a slash, only its own connection can use the database.
+    let private = OpenOptions {
+        path: "private.db",
+        ..options
+    };
+    assert_eq!(SqliteDatabase::open(&private)?.engine_folder(), None);
     Ok(())
 }
 

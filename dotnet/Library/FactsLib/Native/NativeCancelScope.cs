@@ -104,6 +104,9 @@ internal static class NativeCall
             FactsErrorCode.InputFile => new InputFileException(
                 message: "Could not read input file.",
                 path: string.Empty),
+            FactsErrorCode.EngineFile => new EngineFileException(
+                message: "A file of the engine could not be used.",
+                path: string.Empty),
             FactsErrorCode.Cancelled => new OperationCanceledException("The operation was cancelled."),
             FactsErrorCode.Internal => new EngineBugException("A bug in the engine."),
             _ => new UnknownErrorCodeException("Unknown error from the engine.", (uint) code),

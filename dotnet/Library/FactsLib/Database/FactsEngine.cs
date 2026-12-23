@@ -211,12 +211,16 @@ public sealed class FactsEngine : IAsyncDisposable
     }
 
     /// <summary>
-    /// Closes this engine and everything that came from it, including query results. Values copied with
-    /// <c>GetValue()</c> keep working.
+    /// Closes this engine and everything that came from it, including query results. Open runs are cancelled. Values
+    /// copied with <c>GetValue()</c> keep working.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// A call on the engine, or on something that came from it, was not awaited. It was stopped, and the engine
     /// is closed. A save changed nothing, unless it was already committing. Its task tells which.
+    /// </exception>
+    /// <exception cref="DatabaseException">
+    /// An open run could not be cancelled. The engine is closed anyway, and the run counts as interrupted once
+    /// another one starts.
     /// </exception>
     public ValueTask DisposeAsync() => Calls.Close();
 }

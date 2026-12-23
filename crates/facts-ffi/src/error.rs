@@ -116,6 +116,9 @@ pub enum FactsErrorCode {
     FactsErrorDamagedData = 0x0003_0004,
     /// An input file could not be read. `detail` holds the path.
     FactsErrorInputFile = 0x0003_0005,
+    /// A file in the engine's own folder, next to the database, could not be used. `detail` holds the
+    /// path.
+    FactsErrorEngineFile = 0x0003_0006,
     /// The operation was cancelled.
     FactsErrorCancelled = 0x0005_0001,
     /// A bug in the engine.
@@ -399,6 +402,11 @@ impl From<EngineError> for Failure {
                     "The partition already has an open run",
                 )
             },
+            EngineError::EngineFile { path, message: _ } => Self::with_detail(
+                FactsErrorCode::FactsErrorEngineFile,
+                "A file of the engine could not be used",
+                path.display().to_string(),
+            ),
             EngineError::Cancelled => Self::cancelled(),
             EngineError::Database(err) => err.into(),
             // The caller handles the original error. The other one goes first, since a long detail is

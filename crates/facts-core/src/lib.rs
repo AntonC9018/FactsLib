@@ -11,6 +11,7 @@ mod engine;
 mod error;
 mod projection;
 mod rules;
+mod run_lock;
 mod running;
 mod runs;
 mod save_plan;

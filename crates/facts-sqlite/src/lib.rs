@@ -9,6 +9,8 @@ mod filter;
 mod runs;
 mod schema_sql;
 
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -59,10 +61,13 @@ pub struct OpenOptions<'a> {
     pub busy_timeout: Duration,
 }
 
+const IN_MEMORY: &str = ":memory:";
+
 /// SQLite implementation of [`facts_core::Database`].
 #[derive(Debug)]
 pub struct SqliteDatabase {
     conn: Connection,
+    engine_folder: Option<PathBuf>,
     /// The saved schema, once it was read or created.
     schema: Option<Arc<Schema>>,
     /// What a roll back sets `schema` to.
@@ -102,13 +107,14 @@ impl SqliteDatabase {
         conn.busy_timeout(busy_timeout).map_err(map_sqlite_error)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(map_sqlite_error)?;
-        if options.path != ":memory:" {
+        if options.path != IN_MEMORY {
             conn.execute_batch("PRAGMA journal_mode = WAL;")
                 .map_err(map_sqlite_error)?;
         }
 
         Ok(Self {
             conn,
+            engine_folder: engine_folder_of(options)?,
             schema: None,
             schema_before_transaction: None,
         })
@@ -125,6 +131,30 @@ impl SqliteDatabase {
             .kind(id)
             .ok_or_else(|| internal(format!("unknown kind id: {}", id.0)))
     }
+}
+
+/// Returns the folder next to the database, whose name is that of the database and `.facts`. Every way
+/// to write the path of the database gives the same one.
+fn engine_folder_of(options: &OpenOptions<'_>) -> Result<Option<PathBuf>, DatabaseError> {
+    let path = options.path;
+    // SQLite shares a database of this VFS within the process only if its name starts like this.
+    let is_private_memdb = options.vfs == Some("memdb") && !path.starts_with(['/', '\\']);
+    if path == IN_MEMORY || is_private_memdb {
+        return Ok(None);
+    }
+    let mut folder = std::fs::canonicalize(path)
+        .or_else(|error| {
+            // A VFS may keep the database somewhere else. Then there is only its name.
+            if error.kind() == ErrorKind::NotFound && options.vfs.is_some() {
+                std::path::absolute(path)
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|error| refused(&format!("the path cannot be resolved: {error}")))?
+        .into_os_string();
+    folder.push(".facts");
+    Ok(Some(folder.into()))
 }
 
 /// Rounds a busy timeout up to whole milliseconds, or refuses one that SQLite cannot hold.
@@ -190,6 +220,10 @@ impl SqliteDatabase {
 }
 
 impl Database for SqliteDatabase {
+    fn engine_folder(&self) -> Option<PathBuf> {
+        self.engine_folder.clone()
+    }
+
     fn begin(&mut self) -> Result<(), DatabaseError> {
         self.begin_with("BEGIN IMMEDIATE")
     }
@@ -548,7 +582,7 @@ impl Database for SqliteDatabase {
         &mut self,
         run: RunId,
         ending: RunEnding,
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError> {
         runs::end_run(&self.conn, run, ending, ended_at)
     }
@@ -591,7 +625,7 @@ impl Database for SqliteDatabase {
     fn end_attempts(
         &mut self,
         attempts: &[(AttemptId, AttemptEnding)],
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError> {
         runs::end_attempts(&self.conn, attempts, ended_at)
     }

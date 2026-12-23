@@ -29,6 +29,7 @@ internal enum FactsErrorCode : uint
     DatabaseBusy = 0x00030003,
     DamagedData = 0x00030004,
     InputFile = 0x00030005,
+    EngineFile = 0x00030006,
     Cancelled = 0x00050001,
     Internal = 0x00FF0001,
 }
@@ -73,6 +74,7 @@ internal struct NativeError
             FactsErrorCode.DatabaseBusy => new DatabaseException(message, sqliteErrorCode: 0),
             FactsErrorCode.DamagedData => new DamagedDataException(message),
             FactsErrorCode.InputFile => new InputFileException(message: message, path: GetDetail()),
+            FactsErrorCode.EngineFile => new EngineFileException(message: message, path: GetDetail()),
             FactsErrorCode.Cancelled => new OperationCanceledException(message),
             FactsErrorCode.Internal => new EngineBugException(message),
             _ => new UnknownErrorCodeException(message, (uint) code),

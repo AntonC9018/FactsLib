@@ -184,7 +184,8 @@ pub extern "C" fn facts_open(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or already closed.
 /// @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
-/// `data.database`. The engine is closed anyway, as with the next two.
+/// `data.database`. The engine is closed anyway, as with the next two, and the next run saves that one as
+/// interrupted.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -515,7 +516,8 @@ unsafe fn read_folder_roots(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, closed, or its engine was closed.
 /// @retval FACTS_ERROR_DATABASE A run could not be cancelled, because of a SQLite error. Sets
-/// `data.database`. The partition is closed anyway, as with the next two.
+/// `data.database`. The partition is closed anyway, as with the next two, and the next run saves that one
+/// as interrupted.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.

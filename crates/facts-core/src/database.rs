@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
@@ -144,6 +145,10 @@ impl Error for DatabaseError {}
 ///
 /// A key has the fingerprint of each key property, in the order of the saved schema.
 pub trait Database {
+    /// Returns the folder for the engine's own files. It must be the same for everyone who uses this
+    /// data, and on a local disk. Returns `None` if nobody else can use
+    /// this data, and it is gone when this engine closes.
+    fn engine_folder(&self) -> Option<PathBuf>;
     fn begin(&mut self) -> Result<(), DatabaseError>;
     /// Begins a transaction that only reads. Everything it reads is from the same moment, and others
     /// can write meanwhile.
@@ -209,11 +214,12 @@ pub trait Database {
         partition: PartitionId,
         started_at: Timestamp,
     ) -> Result<(), DatabaseError>;
+    /// `ended_at` is `None` if nobody knows it.
     fn end_run(
         &mut self,
         run: RunId,
         ending: RunEnding,
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError>;
     fn find_run(&mut self, run: RunId) -> Result<Option<StoredRun>, DatabaseError>;
     /// Returns the run of `partition` that has not ended, if there is one.
@@ -230,9 +236,10 @@ pub trait Database {
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError>;
     /// Returns the attempts of `run` that have not ended.
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError>;
+    /// `ended_at` is `None` if nobody knows it.
     fn end_attempts(
         &mut self,
         attempts: &[(AttemptId, AttemptEnding)],
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError>;
 }

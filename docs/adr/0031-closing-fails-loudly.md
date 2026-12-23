@@ -50,6 +50,6 @@ flag.
   it has finished. A call that waits for another program's lock on the database stops only once it
   gets the lock, or the busy timeout has passed.
 - Closing a run also cancels it, unless it was finished. If the database is too busy for that, the
-  run is closed anyway, and closing returns that error.
+  run is closed anyway, and closing returns that error. The next run then saves it as interrupted.
 
 Behaviour: [The C interface](../guide/21-c-interface.md), [Queries](../guide/11-queries.md).
