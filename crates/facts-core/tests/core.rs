@@ -166,6 +166,17 @@ impl Database for TestDb {
         Ok(facts)
     }
 
+    fn facts_output_by(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        rule: RuleId,
+        anchors: &[AnchorId],
+    ) -> Result<Vec<StoredFact>, DatabaseError> {
+        self.database
+            .facts_output_by(partition, kind, rule, anchors)
+    }
+
     fn facts_of_kind(
         &mut self,
         partition: PartitionId,

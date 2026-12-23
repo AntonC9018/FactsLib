@@ -223,6 +223,13 @@ impl<D: Database> Engine<D> {
                     &results.keys(output.kind),
                 )?;
                 results.set_stored(output.kind, stored)?;
+                let previous = database.facts_output_by(
+                    chunk.partition,
+                    output.kind,
+                    chunk.rule_id(),
+                    &results.accepted_anchors(),
+                )?;
+                results.add_previous(output.kind, previous)?;
             }
             let plan = results.plan(chunk.schema())?;
             // Nothing stops this, so that a cancelled chunk still saves the results it has.
@@ -284,7 +291,7 @@ fn projections<D: Database>(
 }
 
 /// Returns the jobs of `chunk` that would now read something else than they did, or that no longer
-/// exist because their anchor facts were retracted.
+/// exist because their anchor facts are no longer current.
 fn changed_jobs<D: Database>(
     database: &mut D,
     chunk: &Chunk,

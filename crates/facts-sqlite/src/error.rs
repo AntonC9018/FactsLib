@@ -49,3 +49,11 @@ pub(crate) fn map_sqlite_error(error: rusqlite::Error) -> DatabaseError {
         }
     }
 }
+
+/// An error for options or declarations that cannot be used, found before SQLite was called.
+pub(crate) fn refused(message: &str) -> DatabaseError {
+    DatabaseError::Failed {
+        code: 0,
+        message: message.to_owned(),
+    }
+}

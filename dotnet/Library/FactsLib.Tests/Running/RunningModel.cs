@@ -59,9 +59,18 @@ internal sealed class RunningModel
 
     internal int ClassifyVersion { get; set; } = 1;
 
-    internal IEnumerable<ScanPage> Pages => _pages.Select(static page => page.Value!);
+    internal IEnumerable<ScanPage> Pages => CurrentPages.Select(static page => page.Value!);
 
-    internal IEnumerable<Classification> Classifications => _classifications.Values;
+    internal IEnumerable<Classification> Classifications
+    {
+        get
+        {
+            return CurrentPages.Select(page => _classifications.GetValueOrDefault(page.Key))
+                .OfType<Classification>();
+        }
+    }
+
+    private IEnumerable<ModelFact<PageKey, ScanPage>> CurrentPages => _pages.Where(IsCurrent);
 
     internal static string NameOf(Scan scan) => $"split {scan.Path}";
 
@@ -145,8 +154,9 @@ internal sealed class RunningModel
             return splitDone;
         }
 
-        var classifies = _pages.FindAll(page =>
-            page.MustRun(version: ClassifyVersion, run: pass.Run) && !IsBlocked(page));
+        var classifies = CurrentPages
+            .Where(page => page.MustRun(version: ClassifyVersion, run: pass.Run) && !IsBlocked(page))
+            .ToList();
         var classifyDone = ExecuteRule(
             pass,
             classifies,
@@ -159,7 +169,11 @@ internal sealed class RunningModel
         return classifyDone;
     }
 
-    /// <summary>A page waits for the scan it is from, unless that scan was retracted.</summary>
+    /// <summary>A page needs the scan that it is from.</summary>
+    private bool IsCurrent(ModelFact<PageKey, ScanPage> page) =>
+        page.Value is not null && _scans.Exists(scan => scan.Key == page.MadeBy && scan.Value is not null);
+
+    /// <summary>A page waits for the scan it is from.</summary>
     private bool IsBlocked(ModelFact<PageKey, ScanPage> page) =>
         _scans.Exists(scan => scan.Key == page.MadeBy && scan.IsStale(version: 1));
 
@@ -252,15 +266,22 @@ internal sealed class RunningModel
         };
     }
 
-    /// <summary>Returns false if another scan already output one of the pages.</summary>
+    /// <summary>
+    /// Returns false if another scan already output one of the pages, even if that scan was retracted since.
+    /// </summary>
     private bool SaveSplit(ModelFact<string, Scan> scan)
     {
         var pages = SplitScan(scan.Value!);
         var keys = pages.Select(static page => page.Key)
             .ToHashSet();
-        if (_pages.Exists(other => keys.Contains(other.Key) && other.MadeBy != scan.Key))
+        var ofOthers = _pages.Where(page => page.Value is not null && page.MadeBy != scan.Key);
+        if (ofOthers.Any(page => keys.Contains(page.Key)))
         {
             return false;
+        }
+        foreach (var leftOut in _pages.Where(page => page.MadeBy == scan.Key && !keys.Contains(page.Key)))
+        {
+            leftOut.Set(null);
         }
         foreach (var page in pages)
         {

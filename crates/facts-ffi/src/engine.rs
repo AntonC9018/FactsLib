@@ -242,7 +242,8 @@ pub extern "C" fn facts_close(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
 /// @retval FACTS_ERROR_MIGRATION_REFUSED Saved schema differs from the requested schema.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred, or a kind takes too many steps to follow up
+/// to its input facts. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored schema metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.

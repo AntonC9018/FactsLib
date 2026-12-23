@@ -109,7 +109,8 @@ pub enum FactsErrorCode {
     FactsErrorRunAlreadyOpen = 0x0002_0005,
     /// Sets `data.sqlite_too_old`.
     FactsErrorSqliteTooOld = 0x0003_0001,
-    /// A SQLite operation failed. Sets `data.database`.
+    /// A SQLite operation failed, or SQLite cannot be used with these options or declarations. Sets
+    /// `data.database`.
     FactsErrorDatabase = 0x0003_0002,
     /// The database was busy or locked past the busy timeout.
     FactsErrorDatabaseBusy = 0x0003_0003,
@@ -140,7 +141,8 @@ pub struct FactsSqliteTooOld {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsDatabaseError {
-    /// SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`.
+    /// SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`. It is 0 if the
+    /// engine refused options or declarations before calling SQLite.
     pub sqlite_error_code: i32,
 }
 

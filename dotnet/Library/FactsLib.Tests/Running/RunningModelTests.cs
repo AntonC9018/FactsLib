@@ -230,7 +230,9 @@ public sealed class RunningModelTests
 
         var pages = await database.ReadCurrent<ScanPage>();
         Assert.Equal(expected: model.Pages.ToHashSet(), actual: pages.ToHashSet());
+        Assert.Equal(expected: pages, actual: database.ReadPagesInView());
         var classifications = await database.ReadCurrent<Classification>();
         Assert.Equal(expected: model.Classifications.ToHashSet(), actual: classifications.ToHashSet());
+        Assert.Equal(expected: classifications.Select(static c => c.Page), actual: database.ReadClassifiedPagesInView());
     }
 }

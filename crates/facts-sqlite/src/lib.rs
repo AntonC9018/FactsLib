@@ -6,6 +6,7 @@ mod columns;
 mod encoding;
 mod error;
 mod filter;
+mod orphans;
 mod runs;
 mod schema_sql;
 
@@ -29,8 +30,9 @@ use crate::encoding::{
     Field, VersionMeta, fields_of_row, hash_version, key_of_fields, key_params, push_field_params,
     push_key_params, read_field, read_key,
 };
-use crate::error::{damaged, internal, map_sqlite_error};
+use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
+use crate::orphans::{check_maker, not_orphaned};
 use crate::schema_sql::{
     ColumnSpec, compared_columns, kind_facts_table, kind_versions_table, version_columns,
 };
@@ -175,14 +177,6 @@ fn busy_timeout_for_sqlite(timeout: Duration) -> Result<Duration, DatabaseError>
     Ok(Duration::from_millis(rounded))
 }
 
-/// An error for options that cannot be used, found before SQLite was called.
-fn refused(message: &str) -> DatabaseError {
-    DatabaseError::Failed {
-        code: 0,
-        message: message.to_owned(),
-    }
-}
-
 impl SqliteDatabase {
     fn begin_with(&mut self, sql: &str) -> Result<(), DatabaseError> {
         self.conn.execute_batch(sql).map_err(map_sqlite_error)?;
@@ -198,13 +192,14 @@ impl SqliteDatabase {
         ids: &[FactId],
         mut read: impl FnMut(&CurrentVersion<'_>) -> Result<(), DatabaseError>,
     ) -> Result<(), DatabaseError> {
+        let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
         let sql = format!("{} AND f.fact_id = ?2", select_facts(kind_id, kind)?);
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         for id in ids {
             let mut is_found = false;
             for_each_row(&mut statement, params![partition.0, id.0], |mut columns| {
-                let version = read_current_version(&mut columns, partition, kind)?;
+                let version = read_current_version(&mut columns, partition, schema, kind_id)?;
                 if version.retracted {
                     return Err(internal(format!("fact {} has no current version", id.0)));
                 }
@@ -331,6 +326,7 @@ impl Database for SqliteDatabase {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
+        let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
         let key_props: Vec<_> = kind
             .key_properties()
@@ -350,7 +346,10 @@ impl Database for SqliteDatabase {
                 push_key_params(&key_props, key, &mut params)?;
                 let mut found =
                     read_rows(&mut statement, params_from_iter(&params), |mut columns| {
-                        Ok(read_current_version(&mut columns, partition, kind)?.into_stored_fact())
+                        Ok(
+                            read_current_version(&mut columns, partition, schema, kind_id)?
+                                .into_stored_fact(),
+                        )
                     })?;
                 if found.len() > 1 {
                     return Err(damaged(format!(
@@ -368,11 +367,37 @@ impl Database for SqliteDatabase {
         partition: PartitionId,
         kind_id: KindId,
     ) -> Result<Vec<StoredFact>, DatabaseError> {
+        let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
         let sql = format!("{} ORDER BY f.fact_id ASC", select_facts(kind_id, kind)?);
         query(&self.conn, &sql, params![partition.0], |mut columns| {
-            Ok(read_current_version(&mut columns, partition, kind)?.into_stored_fact())
+            Ok(read_current_version(&mut columns, partition, schema, kind_id)?.into_stored_fact())
         })
+    }
+
+    fn facts_output_by(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        rule: RuleId,
+        anchors: &[AnchorId],
+    ) -> Result<Vec<StoredFact>, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(kind_id)?;
+        let sql = select_facts_output_by(kind_id, kind)?;
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        let mut facts = Vec::new();
+        for anchor in anchors {
+            facts.extend(read_rows(
+                &mut statement,
+                params![partition.0, rule.0, anchor.0],
+                |mut columns| {
+                    let version = read_current_version(&mut columns, partition, schema, kind_id)?;
+                    Ok(version.into_stored_fact())
+                },
+            )?);
+        }
+        Ok(facts)
     }
 
     fn insert_versions(
@@ -481,6 +506,7 @@ impl Database for SqliteDatabase {
         cancelled: &AtomicBool,
     ) -> Result<Page, DatabaseError> {
         check_cancelled(cancelled)?;
+        let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
         let max_rows_usize = usize::try_from(max_rows).map_err(internal)?;
 
@@ -496,18 +522,19 @@ impl Database for SqliteDatabase {
             Some(filter) => format!(" AND {}", compile_filter(kind, filter, &mut sql_params)?),
             None => String::new(),
         };
+        let not_orphaned = not_orphaned(schema, kind_id, "v");
         // One more row tells whether there is another page.
         sql_params.push(SqlValue::Integer(i64::from(max_rows).saturating_add(1)));
         // Facts without a valid version stay in the result, so that reading them reports damage.
         let sql = format!(
             "{}{after}
-             AND (v.version_id IS NULL OR (v.retracted IS NOT 1{filter}))
+             AND (v.version_id IS NULL OR (v.retracted IS NOT 1{filter}{not_orphaned}))
              ORDER BY f.fact_id ASC LIMIT ?{}",
             select_facts(kind_id, kind)?,
             sql_params.len()
         );
 
-        let mut facts = FactBatch::new(self.require_schema()?);
+        let mut facts = FactBatch::new(schema);
         let mut last_fact: Option<FactId> = None;
         let mut next_after: Option<FactId> = None;
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
@@ -520,7 +547,7 @@ impl Database for SqliteDatabase {
                     next_after = last_fact;
                     return Ok(());
                 }
-                let version = read_current_version(&mut columns, partition, kind)?;
+                let version = read_current_version(&mut columns, partition, schema, kind_id)?;
                 if version.retracted {
                     return Err(internal("the query returned a retracted fact"));
                 }
@@ -601,11 +628,11 @@ impl Database for SqliteDatabase {
         rule: RuleId,
         anchors: Option<&[AnchorId]>,
     ) -> Result<Vec<StoredJob>, DatabaseError> {
-        let declared = self
-            .require_schema()?
+        let schema = self.require_schema()?;
+        let declared = schema
             .rule(rule)
             .ok_or_else(|| internal(format!("unknown rule id: {}", rule.0)))?;
-        runs::read_jobs(&self.conn, partition, rule, declared, anchors)
+        runs::read_jobs(&self.conn, partition, schema, rule, declared, anchors)
     }
 
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError> {
@@ -665,6 +692,20 @@ fn select_facts(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseError> {
          LEFT JOIN {} v ON v.version_id = f.current_version_id
          WHERE f.partition_id = ?1",
         kind_facts_table(kind_id),
+        kind_versions_table(kind_id)
+    ))
+}
+
+/// Selects like [`select_facts`], but only facts that rule `?2` output for anchor `?3` and that are not
+/// retracted.
+fn select_facts_output_by(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseError> {
+    // Without the subquery, SQLite reads the whole partition instead of using the index by job.
+    Ok(format!(
+        "{} AND f.fact_id IN (
+             SELECT fact_id FROM {} WHERE made_by_rule = ?2 AND made_by_anchor_id = ?3
+         )
+         AND v.made_by_rule = ?2 AND v.made_by_anchor_id = ?3 AND v.retracted IS NOT 1",
+        select_facts(kind_id, kind)?,
         kind_versions_table(kind_id)
     ))
 }
@@ -773,8 +814,12 @@ impl CurrentVersion<'_> {
 fn read_current_version<'a>(
     columns: &mut Columns<'a>,
     partition: PartitionId,
-    kind: &Kind,
+    schema: &Schema,
+    kind_id: KindId,
 ) -> Result<CurrentVersion<'a>, DatabaseError> {
+    let kind = schema
+        .kind(kind_id)
+        .ok_or_else(|| internal(format!("unknown kind id: {}", kind_id.0)))?;
     let fact_id = columns.integer("fact_id")?;
     let key = read_key(columns, kind)?;
     if columns.integer("version_id IS NULL")? != 0 {
@@ -846,6 +891,10 @@ fn read_current_version<'a>(
         )));
     }
 
+    if let Some(made_by) = meta.made_by {
+        check_maker(schema, kind_id, fact_id, made_by.job.rule)?;
+    }
+
     Ok(CurrentVersion {
         fact: FactId(fact_id),
         made_by: meta.made_by.map(|made_by| made_by.job),
@@ -864,7 +913,41 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
 
 #[cfg(test)]
 mod tests {
+    use facts_core::{Keep, PropertyType};
+
     use super::*;
+
+    #[test]
+    fn the_outputs_of_a_job_are_found_by_index() -> Result<(), Box<dyn std::error::Error>> {
+        facts_test_support::init_sqlite()?;
+        let mut schema = Schema::default();
+        let kind_id = schema.add_kind("page")?;
+        let key = facts_test_support::prop(
+            "number",
+            PropertyType::Integer,
+            Keep::Value,
+            PropertyRole::Key,
+        );
+        schema.add_property(kind_id, key)?;
+        let kind = schema.kind(kind_id).ok_or("no kind")?;
+        let conn = Connection::open_in_memory()?;
+        schema_sql::create_tables(&conn, &schema)?;
+
+        let sql = select_facts_output_by(kind_id, kind)?;
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+            .query_map(params![1, 0, 1], |row| row.get("detail"))?
+            .collect::<Result<_, _>>()?;
+        let plan = plan.join(" | ");
+        assert!(
+            plan.contains("COVERING INDEX facts_idx_k0_versions_job"),
+            "{plan}"
+        );
+        // This would read the whole partition.
+        assert!(!plan.contains("(partition_id=?)"), "{plan}");
+        assert!(!plan.contains("SCAN"), "{plan}");
+        Ok(())
+    }
 
     #[test]
     fn busy_timeout_rounds_up_to_whole_milliseconds() -> Result<(), Box<dyn std::error::Error>> {

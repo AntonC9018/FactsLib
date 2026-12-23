@@ -114,7 +114,8 @@ enum FactsErrorCode
    */
   FACTS_ERROR_SQLITE_TOO_OLD = 0x00030001,
   /**
-   * A SQLite operation failed. Sets `data.database`.
+   * A SQLite operation failed, or SQLite cannot be used with these options or declarations. Sets
+   * `data.database`.
    */
   FACTS_ERROR_DATABASE = 0x00030002,
   /**
@@ -400,7 +401,8 @@ typedef struct {
  */
 typedef struct {
   /**
-   * SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`.
+   * SQLite's extended result code, such as 787 for `SQLITE_CONSTRAINT_FOREIGNKEY`. It is 0 if the
+   * engine refused options or declarations before calling SQLite.
    */
   int32_t sqlite_error_code;
 } FactsDatabaseError;
@@ -1277,7 +1279,8 @@ FactsErrorCode facts_close(FactsEngine engine,
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
  * @retval FACTS_ERROR_MIGRATION_REFUSED Saved schema differs from the requested schema.
- * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred, or a kind takes too many steps to follow up
+ * to its input facts. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored schema metadata is damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.

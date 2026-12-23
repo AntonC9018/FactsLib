@@ -114,7 +114,8 @@ pub enum PartitionMode {
 #[derive(Debug)]
 pub enum DatabaseError {
     Busy,
-    /// The database reported an error with its own `code`, or refused the options with code 0.
+    /// The database reported an error with its own `code`, or refused the options or the
+    /// declarations with code 0.
     Failed {
         code: i32,
         message: String,
@@ -144,6 +145,10 @@ impl Error for DatabaseError {}
 /// Storage backend used by [`crate::Engine`].
 ///
 /// A key has the fingerprint of each key property, in the order of the saved schema.
+///
+/// A fact is current if its current version is not retracted and the job that output it, if one did,
+/// is not orphaned: a rule still outputs its kind, and the job's anchor fact is current too. This is
+/// worked out on every read.
 pub trait Database {
     /// Returns the folder for the engine's own files. It must be the same for everyone who uses this
     /// data, and on a local disk. Returns `None` if nobody else can use
@@ -176,6 +181,15 @@ pub trait Database {
         partition: PartitionId,
         kind: KindId,
     ) -> Result<Vec<StoredFact>, DatabaseError>;
+    /// Returns the facts of `kind` that are not retracted and whose current version was output by one of
+    /// these jobs of `rule`.
+    fn facts_output_by(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        rule: RuleId,
+        anchors: &[AnchorId],
+    ) -> Result<Vec<StoredFact>, DatabaseError>;
     fn insert_versions(
         &mut self,
         partition: PartitionId,
@@ -199,7 +213,7 @@ pub trait Database {
         facts: &[FactId],
     ) -> Result<FactBatch, DatabaseError>;
     /// Returns the [`hash_projection`](crate::hash_projection) of the current version of each of these
-    /// facts, in the same order. None of them is retracted.
+    /// facts, in the same order. All of them are current.
     fn projections(
         &mut self,
         partition: PartitionId,
@@ -226,7 +240,7 @@ pub trait Database {
     fn find_open_run(&mut self, partition: PartitionId) -> Result<Option<RunId>, DatabaseError>;
 
     /// Returns the jobs of `rule` in the order of their anchors, or only those of `anchors` that
-    /// exist.
+    /// exist. Orphaned jobs are left out.
     fn jobs(
         &mut self,
         partition: PartitionId,
