@@ -6,9 +6,9 @@ use std::time::Duration;
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, ChangeCounts, ChangeSet, Database, DatabaseError, Engine,
     EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId,
-    NewAttempts, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
-    PropertyType, RowKind, RuleId, RunEnding, RunId, Schema, StoredFact, StoredJob, StoredRun,
-    Timestamp, Value, VersionContent, VersionId,
+    NewAttempts, NewVersion, Page, PartitionId, PartitionMode, Projection, PropertyId,
+    PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, Schema, StoredFact, StoredJob,
+    StoredRun, Timestamp, Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -90,6 +90,10 @@ impl TestDb {
 impl Database for TestDb {
     fn begin(&mut self) -> Result<(), DatabaseError> {
         self.database.begin()
+    }
+
+    fn begin_read(&mut self) -> Result<(), DatabaseError> {
+        self.database.begin_read()
     }
 
     fn commit(&mut self) -> Result<(), DatabaseError> {
@@ -219,6 +223,17 @@ impl Database for TestDb {
         facts: &[FactId],
     ) -> Result<FactBatch, DatabaseError> {
         self.database.facts_by_id(partition, kind, facts)
+    }
+
+    fn projections(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        projection: &Projection,
+        facts: &[FactId],
+    ) -> Result<Vec<Hash>, DatabaseError> {
+        self.database
+            .projections(partition, kind, projection, facts)
     }
 
     fn insert_run(

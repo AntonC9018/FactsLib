@@ -15,6 +15,7 @@ use crate::handles::{
 };
 use crate::rules::{
     FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsRuleDeclaration,
+    facts_input_invalidated_only_by_existence, facts_input_invalidated_when_any_of_these_change,
     facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id,
     facts_schema_add_rule,
 };
@@ -23,7 +24,7 @@ use crate::runs::{
     facts_fail, facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
     facts_run_finish, facts_run_start,
 };
-use crate::types::{FactsAttemptId, FactsInputId, FactsRuleId, FactsRunId};
+use crate::types::{FactsAttemptId, FactsInputId, FactsPropertyIds, FactsRuleId, FactsRunId};
 
 const PAGE: FactsKindId = FactsKindId { number: 0 };
 const CLASS: FactsKindId = FactsKindId { number: 1 };
@@ -99,6 +100,68 @@ fn build_schema() -> *mut FactsSchema {
     });
     assert_eq!(input, PAGE_INPUT);
     pointer
+}
+
+/// Calls `facts_input_invalidated_when_any_of_these_change`.
+fn invalidated_by(
+    schema: *mut FactsSchema,
+    input: FactsInputId,
+    items: &[FactsPropertyId],
+) -> (FactsErrorCode, String) {
+    let properties = FactsPropertyIds {
+        items: items.as_ptr(),
+        count: u32::try_from(items.len()).expect("few properties"),
+    };
+    // SAFETY: `properties` points to `items`.
+    outcome(|error| unsafe {
+        facts_input_invalidated_when_any_of_these_change(
+            Some(as_mut(schema)),
+            input,
+            properties,
+            error,
+        )
+    })
+}
+
+#[test]
+fn what_invalidates_an_input_is_declared_once() {
+    let schema = build_schema();
+    let null = FactsPropertyIds {
+        items: null(),
+        count: 1,
+    };
+    // SAFETY: NULL is refused before it is read.
+    let result = outcome(|error| unsafe {
+        facts_input_invalidated_when_any_of_these_change(
+            Some(as_mut(schema)),
+            PAGE_INPUT,
+            null,
+            error,
+        )
+    });
+    assert_eq!(result.0, FactsErrorCode::FactsErrorInvalidArgument);
+    let other_input = FactsInputId {
+        rule: SUMMARY,
+        number: 0,
+    };
+    let unknown = FactsPropertyId { number: 9 };
+    for (input, properties, detail) in [
+        (PAGE_INPUT, &[][..], "at least one property"),
+        (PAGE_INPUT, &[unknown], "no property 9"),
+        (PAGE_INPUT, &[TEXT, TEXT], "given twice"),
+        (other_input, &[TEXT], "'summary' has no input 0"),
+    ] {
+        let result = invalidated_by(schema, input, properties);
+        assert_eq!(result.0, FactsErrorCode::FactsErrorInvalidDeclaration);
+        assert!(result.1.contains(detail), "{}", result.1);
+    }
+
+    assert_eq!(invalidated_by(schema, PAGE_INPUT, &[TEXT]), OK);
+    let again = outcome(|error| {
+        facts_input_invalidated_only_by_existence(Some(as_mut(schema)), PAGE_INPUT, error)
+    });
+    assert_eq!(again.0, FactsErrorCode::FactsErrorInvalidDeclaration);
+    free_schema(schema);
 }
 
 /// An open partition with two pages.

@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Database, DatabaseError, FactBatch, FactId, Filter,
-    Fingerprint, JobId, Kind, KindId, NewAttempts, NewVersion, Page, PartitionId, PropertyRole,
-    RowKind, RuleId, RunEnding, RunId, Schema, StoredContent, StoredFact, StoredJob, StoredRun,
-    Timestamp, Value, VersionContent, properties_with_ids,
+    Fingerprint, Hash, JobId, Kind, KindId, NewAttempts, NewVersion, Page, PartitionId, Projection,
+    PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId, Schema, StoredContent, StoredFact,
+    StoredJob, StoredRun, Timestamp, Value, VersionContent, hash_projection, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
@@ -30,7 +30,7 @@ use crate::encoding::{
 use crate::error::{damaged, internal, map_sqlite_error};
 use crate::filter::compile_filter;
 use crate::schema_sql::{
-    ColumnSpec, key_columns, kind_facts_table, kind_versions_table, version_columns,
+    ColumnSpec, compared_columns, kind_facts_table, kind_versions_table, version_columns,
 };
 
 /// Controls whether opening a SQLite database creates a missing file.
@@ -153,13 +153,49 @@ fn refused(message: &str) -> DatabaseError {
     }
 }
 
-impl Database for SqliteDatabase {
-    fn begin(&mut self) -> Result<(), DatabaseError> {
-        self.conn
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(map_sqlite_error)?;
+impl SqliteDatabase {
+    fn begin_with(&mut self, sql: &str) -> Result<(), DatabaseError> {
+        self.conn.execute_batch(sql).map_err(map_sqlite_error)?;
         self.schema_before_transaction.clone_from(&self.schema);
         Ok(())
+    }
+
+    /// Reads the current version of each of these facts, in the same order. Each must have one.
+    fn read_by_id(
+        &self,
+        partition: PartitionId,
+        kind_id: KindId,
+        ids: &[FactId],
+        mut read: impl FnMut(&CurrentVersion<'_>) -> Result<(), DatabaseError>,
+    ) -> Result<(), DatabaseError> {
+        let kind = self.require_kind(kind_id)?;
+        let sql = format!("{} AND f.fact_id = ?2", select_facts(kind_id, kind)?);
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        for id in ids {
+            let mut is_found = false;
+            for_each_row(&mut statement, params![partition.0, id.0], |mut columns| {
+                let version = read_current_version(&mut columns, partition, kind)?;
+                if version.retracted {
+                    return Err(internal(format!("fact {} has no current version", id.0)));
+                }
+                is_found = true;
+                read(&version)
+            })?;
+            if !is_found {
+                return Err(internal(format!("there is no fact {}", id.0)));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Database for SqliteDatabase {
+    fn begin(&mut self) -> Result<(), DatabaseError> {
+        self.begin_with("BEGIN IMMEDIATE")
+    }
+
+    fn begin_read(&mut self) -> Result<(), DatabaseError> {
+        self.begin_with("BEGIN DEFERRED")
     }
 
     fn commit(&mut self) -> Result<(), DatabaseError> {
@@ -203,7 +239,7 @@ impl Database for SqliteDatabase {
         key: &[Fingerprint],
     ) -> Result<Option<PartitionId>, DatabaseError> {
         let properties = self.require_schema()?.partition_properties();
-        let columns = key_columns(properties_with_ids(properties))?;
+        let columns = compared_columns(properties_with_ids(properties))?;
         let ids = query(
             &self.conn,
             &format!(
@@ -227,7 +263,7 @@ impl Database for SqliteDatabase {
         key: &[Fingerprint],
     ) -> Result<(), DatabaseError> {
         let properties = self.require_schema()?.partition_properties();
-        let columns = key_columns(properties_with_ids(properties))?;
+        let columns = compared_columns(properties_with_ids(properties))?;
         let mut params = vec![SqlValue::Integer(id.0)];
         params.extend(key_params(properties_with_ids(properties), key)?);
         execute(
@@ -269,7 +305,7 @@ impl Database for SqliteDatabase {
         let sql = format!(
             "{}{}",
             select_facts(kind_id, kind)?,
-            key_condition("f", &key_columns(kind.key_properties())?, 2)
+            key_condition("f", &compared_columns(kind.key_properties())?, 2)
         );
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         let mut params = Vec::with_capacity(key_props.len().saturating_add(1));
@@ -316,7 +352,7 @@ impl Database for SqliteDatabase {
         }
         let kind = self.require_kind(kind_id)?;
         let facts_table = kind_facts_table(kind_id);
-        let key_cols = key_columns(kind.key_properties())?;
+        let key_cols = compared_columns(kind.key_properties())?;
         let key_props: Vec<_> = kind
             .key_properties()
             .map(|(_, property)| property)
@@ -472,22 +508,31 @@ impl Database for SqliteDatabase {
     ) -> Result<FactBatch, DatabaseError> {
         let kind = self.require_kind(kind_id)?;
         let mut facts = FactBatch::new(self.require_schema()?);
-        let sql = format!("{} AND f.fact_id = ?2", select_facts(kind_id, kind)?);
-        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
-        for id in ids {
-            let count_before = facts.len();
-            for_each_row(&mut statement, params![partition.0, id.0], |mut columns| {
-                let version = read_current_version(&mut columns, partition, kind)?;
-                if version.retracted {
-                    return Err(internal(format!("fact {} has no current version", id.0)));
-                }
-                add_version(&mut facts, kind_id, kind, &version)
-            })?;
-            if facts.len() == count_before {
-                return Err(internal(format!("there is no fact {}", id.0)));
-            }
-        }
+        self.read_by_id(partition, kind_id, ids, |version| {
+            add_version(&mut facts, kind_id, kind, version)
+        })?;
         Ok(facts)
+    }
+
+    fn projections(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        projection: &Projection,
+        facts: &[FactId],
+    ) -> Result<Vec<Hash>, DatabaseError> {
+        let kind = self.require_kind(kind_id)?;
+        let properties = projection.properties(kind);
+        let mut hashes = Vec::with_capacity(facts.len());
+        self.read_by_id(partition, kind_id, facts, |version| {
+            let values = properties
+                .iter()
+                .map(|&(id, property)| Ok((property, version.field(id)?.fingerprint)))
+                .collect::<Result<Vec<_>, DatabaseError>>()?;
+            hashes.push(hash_projection(values));
+            Ok(())
+        })?;
+        Ok(hashes)
     }
 
     fn insert_run(
@@ -578,7 +623,7 @@ fn select_facts(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseError> {
             .collect();
         names.join(", ")
     };
-    let key = list("f", &key_columns(kind.key_properties())?);
+    let key = list("f", &compared_columns(kind.key_properties())?);
     let columns = list("v", &version_columns(kind)?);
     Ok(format!(
         "SELECT f.fact_id, {key}, v.version_id IS NULL, {columns}
@@ -664,6 +709,13 @@ struct CurrentVersion<'a> {
 }
 
 impl CurrentVersion<'_> {
+    fn field(&self, id: PropertyId) -> Result<&Field<'_>, DatabaseError> {
+        usize::try_from(id.0)
+            .ok()
+            .and_then(|index| self.fields.get(index))
+            .ok_or_else(|| internal(format!("unknown property id: {}", id.0)))
+    }
+
     fn into_stored_fact(self) -> StoredFact {
         StoredFact {
             fact: self.fact,

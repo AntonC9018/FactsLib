@@ -651,6 +651,17 @@ typedef struct {
 } FactsInputDeclaration;
 
 /**
+ * A list of properties of one kind.
+ */
+typedef struct {
+  /**
+   * The first of `count` ids. May be NULL if there are none.
+   */
+  const FactsPropertyId *items;
+  uint32_t count;
+} FactsPropertyIds;
+
+/**
  * Handle to an open run. `id == 0` is never valid.
  */
 typedef struct {
@@ -673,7 +684,7 @@ typedef struct {
    */
   uint32_t to_run;
   /**
-   * Read something that changed, but not what they depend on. Always 0 for now.
+   * Read something that has a new version from this run, but nothing that they depend on changed.
    */
   uint32_t unchanged;
   /**
@@ -681,7 +692,8 @@ typedef struct {
    */
   uint32_t blocked;
   /**
-   * Were tried in this run already.
+   * Were tried in this run already, without an accepted result, and nothing that they depend on
+   * changed since.
    */
   uint32_t failed_before;
   uint32_t up_to_date;
@@ -700,7 +712,8 @@ typedef struct {
 typedef struct {
   uint32_t accepted;
   /**
-   * Read something that changed meanwhile. Always 0 for now.
+   * Depend on something that changed while they ran. Their results were not saved. A new frontier has
+   * them again, unless they were retracted or what they depend on changed back.
    */
   uint32_t rejected;
   uint32_t failed;
@@ -1699,7 +1712,9 @@ FactsErrorCode facts_rule_add_output(FactsSchema *schema,
                                      FactsError *error);
 
 /**
- * @brief Declares an input that the jobs of a rule read.
+ * @brief Declares an input that the jobs of a rule read. A job runs again when anything changes in
+ * what it reads, unless `facts_input_invalidated_when_any_of_these_change` or
+ * `facts_input_invalidated_only_by_existence` is called.
  * @param schema Schema to update.
  * @param rule Rule id.
  * @param declaration The input. Read during the call only.
@@ -1718,6 +1733,46 @@ FactsErrorCode facts_rule_add_input(FactsSchema *schema,
                                     const FactsInputDeclaration *declaration,
                                     FactsInputId *input,
                                     FactsError *error);
+
+/**
+ * @brief Declares that a job runs again only when one of these properties of what it reads for an
+ * input changes. It may read the others, but its result must not depend on them.
+ * @param schema Schema to update.
+ * @param input Input id.
+ * @param properties Properties of the input's kind, at least one. Read during the call only.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` or a property is unknown, there are no
+ * properties, one is given twice, or what invalidates `input` is already declared.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ *
+ * # Safety
+ * If `properties.count > 0`, `properties.items` must be NULL or point to `properties.count` readable
+ * ids.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_invalidated_when_any_of_these_change(FactsSchema *schema,
+                                                                FactsInputId input,
+                                                                FactsPropertyIds properties,
+                                                                FactsError *error);
+
+/**
+ * @brief Declares that a job does not run again when what it reads for an input changes, as long as
+ * it exists. The job may read it, but its result must depend on nothing but its key.
+ * @param schema Schema to update.
+ * @param input Input id.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown, or what invalidates it is already
+ * declared.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_invalidated_only_by_existence(FactsSchema *schema,
+                                                         FactsInputId input,
+                                                         FactsError *error);
 
 /**
  * @brief Finds the id of a rule by name.
@@ -1828,7 +1883,7 @@ FactsErrorCode facts_run_close(FactsRun run,
                                FactsError *error);
 
 /**
- * @brief Finds the jobs of a rule that must run now.
+ * @brief Finds the jobs of a rule that must run now. The last chunk of the run must have ended.
  * @param run Open run handle.
  * @param rule Rule id.
  * @param options Must be NULL: there are no options yet.
@@ -1839,7 +1894,7 @@ FactsErrorCode facts_run_close(FactsRun run,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` is not.
  * @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown.
- * @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished, or still has an open chunk.
  * @retval FACTS_ERROR_INVALID_HANDLE `run` or `cancel` is invalid, or `run` or a parent was closed.
  * @retval FACTS_ERROR_CANCELLED The call was cancelled.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
@@ -1943,8 +1998,9 @@ FactsErrorCode facts_fail(FactsChunk chunk,
                           FactsError *error);
 
 /**
- * @brief Saves everything that was recorded about the jobs of a chunk, and closes its handle. If this
- * fails, nothing was saved and the chunk stays open, so that the host can try again.
+ * @brief Saves what was recorded about the jobs of a chunk, except the results of rejected jobs, and
+ * closes its handle. If this fails, nothing was saved and the chunk stays open, so that the host can
+ * try again.
  * @param chunk Open chunk handle.
  * @param cancelled Whether jobs without a result or failure count as cancelled. If false, they fail.
  * @param[out] counts Receives how many jobs ended in each way.

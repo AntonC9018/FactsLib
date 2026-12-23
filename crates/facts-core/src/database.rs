@@ -5,9 +5,10 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
+use crate::projection::Projection;
 use crate::rules::RuleId;
 use crate::runs::{
-    AnchorId, AttemptEnding, AttemptId, JobId, RunEnding, RunId, StoredJob, StoredRun,
+    AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob, StoredRun,
 };
 use crate::schema::{FactId, KindId, PartitionId, PropertyId, Schema, VersionId};
 use crate::value::{Fingerprint, Hash, Timestamp};
@@ -71,8 +72,8 @@ pub struct NewVersion<'a> {
 pub struct NewAttempt {
     pub attempt: AttemptId,
     pub anchor: AnchorId,
-    /// The version of the anchor fact that the job reads, or `None` if the rule has no anchor.
-    pub anchor_version: Option<VersionId>,
+    /// What the job reads of the anchor fact, or `None` if the rule has no anchor.
+    pub observed: Option<Observation>,
 }
 
 /// The attempts of one chunk.
@@ -144,6 +145,9 @@ impl Error for DatabaseError {}
 /// A key has the fingerprint of each key property, in the order of the saved schema.
 pub trait Database {
     fn begin(&mut self) -> Result<(), DatabaseError>;
+    /// Begins a transaction that only reads. Everything it reads is from the same moment, and others
+    /// can write meanwhile.
+    fn begin_read(&mut self) -> Result<(), DatabaseError>;
     fn commit(&mut self) -> Result<(), DatabaseError>;
     fn roll_back(&mut self) -> Result<(), DatabaseError>;
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError>;
@@ -189,6 +193,15 @@ pub trait Database {
         kind: KindId,
         facts: &[FactId],
     ) -> Result<FactBatch, DatabaseError>;
+    /// Returns the [`hash_projection`](crate::hash_projection) of the current version of each of these
+    /// facts, in the same order. None of them is retracted.
+    fn projections(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        projection: &Projection,
+        facts: &[FactId],
+    ) -> Result<Vec<Hash>, DatabaseError>;
 
     fn insert_run(
         &mut self,

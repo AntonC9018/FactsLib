@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use facts_core::{
-    Cardinality, DatabaseError, InputRole, Keep, Kind, KindId, Property, PropertyId, PropertyRole,
-    PropertyType, RuleId, Schema, properties_with_ids,
+    Cardinality, DatabaseError, InputId, InputRole, Keep, Kind, KindId, Projection, Property,
+    PropertyId, PropertyRole, PropertyType, RuleId, Schema, properties_with_ids,
 };
 use rusqlite::{Connection, params};
 
@@ -15,11 +15,15 @@ const FORMAT_VERSION: i64 = 1;
 const SCHEMA_VERSION: i64 = 1;
 const DECLARATION_VERSION: i64 = 1;
 
+const WHOLE_FACT: i64 = 1;
+const PROPERTIES: i64 = 2;
+const EXISTENCE: i64 = 3;
+
 /// The name, type and position in the primary key (0 if not in it) of a column.
 pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
 /// The tables whose columns do not depend on the declarations.
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 11] = [
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 12] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
@@ -84,6 +88,15 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 11] = [
             ("name", "TEXT", 0),
             ("kind_position", "INTEGER", 0),
             ("role", "INTEGER", 0),
+            ("projection", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_rule_input_properties",
+        &[
+            ("rule_position", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("property_position", "INTEGER", 3),
         ],
     ),
     (
@@ -118,6 +131,7 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 11] = [
             ("attempt_id", "INTEGER", 1),
             ("input_position", "INTEGER", 2),
             ("version_id", "INTEGER", 3),
+            ("projection", "BLOB", 0),
         ],
     ),
 ];
@@ -234,8 +248,8 @@ pub(crate) fn compared_column(
         .ok_or_else(|| internal(format!("property '{}' has no column", property.name)))
 }
 
-/// The columns that store a key. They are named as in the versions table.
-pub(crate) fn key_columns<'a>(
+/// The [`compared_column`] of each property. A facts table has those of the key, under the same names.
+pub(crate) fn compared_columns<'a>(
     key_properties: impl Iterator<Item = (PropertyId, &'a Property)>,
 ) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
     key_properties
@@ -245,7 +259,7 @@ pub(crate) fn key_columns<'a>(
 
 fn partition_columns(schema: &Schema) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
     let mut columns = vec![("partition_id".to_owned(), "INTEGER", 1)];
-    columns.extend(key_columns(properties_with_ids(
+    columns.extend(compared_columns(properties_with_ids(
         schema.partition_properties(),
     ))?);
     Ok(columns)
@@ -256,12 +270,12 @@ fn fact_columns(kind: &Kind) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
         ("fact_id".to_owned(), "INTEGER", 1),
         ("partition_id".to_owned(), "INTEGER", 0),
     ];
-    columns.extend(key_columns(kind.key_properties())?);
+    columns.extend(compared_columns(kind.key_properties())?);
     columns.push(("current_version_id".to_owned(), "INTEGER", 0));
     Ok(columns)
 }
 
-fn names(columns: &[ColumnSpec<String>]) -> impl Iterator<Item = &str> {
+pub(crate) fn names(columns: &[ColumnSpec<String>]) -> impl Iterator<Item = &str> {
     columns.iter().map(|(name, _, _)| name.as_str())
 }
 
@@ -348,8 +362,15 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              name TEXT NOT NULL,
              kind_position INTEGER NOT NULL,
              role INTEGER NOT NULL,
+             projection INTEGER NOT NULL,
              PRIMARY KEY (rule_position, position),
              UNIQUE (rule_position, name)
+         );
+         CREATE TABLE facts_rule_input_properties (
+             rule_position INTEGER NOT NULL,
+             input_position INTEGER NOT NULL,
+             property_position INTEGER NOT NULL,
+             PRIMARY KEY (rule_position, input_position, property_position)
          );",
     )
     .map_err(map_sqlite_error)?;
@@ -395,6 +416,7 @@ fn create_run_tables(conn: &Connection) -> Result<(), DatabaseError> {
              attempt_id INTEGER NOT NULL REFERENCES facts_attempts(attempt_id),
              input_position INTEGER NOT NULL,
              version_id INTEGER NOT NULL,
+             projection BLOB NOT NULL,
              PRIMARY KEY (attempt_id, input_position, version_id)
          ) WITHOUT ROWID;",
     )
@@ -478,25 +500,37 @@ fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError>
             )?;
         }
         for (position, input) in (0_i64..).zip(&rule.inputs) {
+            let (projection, properties) = encode_projection(&input.projection);
             execute(
                 conn,
-                "INSERT INTO facts_rule_inputs (rule_position, position, name, kind_position, role)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO facts_rule_inputs
+                 (rule_position, position, name, kind_position, role, projection)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     rule_id.0,
                     position,
                     input.name,
                     input.kind.0,
-                    encode_input_role(input.role)
+                    encode_input_role(input.role),
+                    projection
                 ],
             )?;
+            for property in properties {
+                execute(
+                    conn,
+                    "INSERT INTO facts_rule_input_properties
+                     (rule_position, input_position, property_position)
+                     VALUES (?1, ?2, ?3)",
+                    params![rule_id.0, position, property.0],
+                )?;
+            }
         }
     }
     Ok(())
 }
 
 fn create_partitions_table(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError> {
-    let key = key_columns(properties_with_ids(schema.partition_properties()))?;
+    let key = compared_columns(properties_with_ids(schema.partition_properties()))?;
     let table_sql = format!(
         "CREATE TABLE {PARTITIONS_TABLE} (partition_id INTEGER PRIMARY KEY{})",
         definitions(&key, " NOT NULL")
@@ -549,7 +583,7 @@ fn create_kind_tables(
 
     let property_definitions = definitions(&kind_columns(kind)?, "");
     let current_view_sql = kind_current_view_sql(kind_id);
-    let key = key_columns(kind.key_properties())?;
+    let key = compared_columns(kind.key_properties())?;
     let key_definitions = definitions(&key, " NOT NULL");
     let key_names = names(&key).collect::<Vec<_>>().join(", ");
 
@@ -733,7 +767,7 @@ fn verify_structure(
         verify_table_columns(conn, &current_view, &view_columns)?;
         verify_view_sql(conn, &current_view, &kind_current_view_sql(kind_id))?;
 
-        let key = key_columns(kind.key_properties())?;
+        let key = compared_columns(kind.key_properties())?;
         let mut unique_columns = vec!["partition_id"];
         unique_columns.extend(names(&key));
         for (table, index, unique, columns) in [
@@ -1058,7 +1092,7 @@ fn load_rule_outputs(conn: &Connection, schema: &mut Schema) -> Result<(), Datab
 fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), DatabaseError> {
     query(
         conn,
-        "SELECT rule_position, position, name, kind_position, role
+        "SELECT rule_position, position, name, kind_position, role, projection
          FROM facts_rule_inputs
          ORDER BY rule_position ASC, position ASC",
         [],
@@ -1071,10 +1105,72 @@ fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), Databa
             let added = match decode_input_role(columns.integer("facts_rule_inputs.role")?)? {
                 InputRole::Anchor => schema.add_anchor(rule, name, kind),
             };
-            added.map_err(|err| damaged(format!("invalid saved input: {err}")))
+            let invalid = |err| damaged(format!("invalid saved input: {err}"));
+            let input = added.map_err(invalid)?;
+            match columns.integer("facts_rule_inputs.projection")? {
+                WHOLE_FACT => Ok(()),
+                PROPERTIES => {
+                    let properties = load_projected_properties(conn, rule, input)?;
+                    schema
+                        .invalidate_when_any_of_these_change(rule, input, &properties)
+                        .map_err(invalid)
+                }
+                EXISTENCE => schema
+                    .invalidate_only_by_existence(rule, input)
+                    .map_err(invalid),
+                other => Err(damaged(format!("an input has invalid projection {other}"))),
+            }
         },
     )?;
-    Ok(())
+    refuse_stray_projected_properties(conn)
+}
+
+/// Only inputs that are invalidated by some properties may have rows for them.
+fn refuse_stray_projected_properties(conn: &Connection) -> Result<(), DatabaseError> {
+    let stray = query(
+        conn,
+        "SELECT p.rule_position, p.input_position
+         FROM facts_rule_input_properties p
+         LEFT JOIN facts_rule_inputs i
+             ON i.rule_position = p.rule_position AND i.position = p.input_position
+         WHERE i.projection IS NOT ?1
+         LIMIT 1",
+        params![PROPERTIES],
+        |mut columns| {
+            Ok((
+                columns.integer("rule_position")?,
+                columns.integer("input_position")?,
+            ))
+        },
+    )?;
+    match stray.first() {
+        None => Ok(()),
+        Some((rule, input)) => Err(damaged(format!(
+            "input {input} of rule {rule} has properties that it does not declare"
+        ))),
+    }
+}
+
+fn load_projected_properties(
+    conn: &Connection,
+    rule: RuleId,
+    input: InputId,
+) -> Result<Vec<PropertyId>, DatabaseError> {
+    query(
+        conn,
+        "SELECT property_position
+         FROM facts_rule_input_properties
+         WHERE rule_position = ?1 AND input_position = ?2
+         ORDER BY property_position ASC",
+        params![rule.0, input.0],
+        |mut columns| {
+            let position = read_id(
+                &mut columns,
+                "facts_rule_input_properties.property_position",
+            )?;
+            Ok(PropertyId(position))
+        },
+    )
 }
 
 /// Reads the position of another declaration.
@@ -1191,6 +1287,14 @@ fn decode_cardinality(code: i64) -> Result<Cardinality, DatabaseError> {
         1 => Ok(Cardinality::Optional),
         2 => Ok(Cardinality::Many),
         _ => Err(damaged(format!("unknown cardinality code: {code}"))),
+    }
+}
+
+fn encode_projection(projection: &Projection) -> (i64, &[PropertyId]) {
+    match projection {
+        Projection::WholeFact => (WHOLE_FACT, &[]),
+        Projection::Properties(properties) => (PROPERTIES, properties),
+        Projection::Existence => (EXISTENCE, &[]),
     }
 }
 

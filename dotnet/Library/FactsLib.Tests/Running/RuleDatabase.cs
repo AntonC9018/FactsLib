@@ -8,6 +8,7 @@ public enum SavedEnding
     Accepted = 1,
     Failed = 2,
     Cancelled = 3,
+    Rejected = 4,
 }
 
 /// <summary>Why an attempt failed. The values are those in the database.</summary>

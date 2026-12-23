@@ -10,18 +10,26 @@ By default a job depends on the whole fact. An input can name the properties tha
 ```csharp
 Attribute.LookupSet(i => i.Classifications)
     .Match(i => i.Pages)
-    .DependsOn(c => new { c.Type, c.Name })
+    .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
     .BlockedIfUnmatched();
 ```
 
-These properties are the **projection**. If `Classification` also had a `Confidence`, a change to it
-would not make `attribute` run again.
+These properties are the **projection**. A member that consists of several properties, such as a
+key, stands for all of them. If `Classification` also had a `Confidence`, a change to it would not
+make `attribute` run again.
 
 A job can still read the other properties, for example to log them. But its result must not depend
 on them, since it would go out of date when they change. The engine cannot detect this mistake. The
 result may always depend on the key, and on properties that a later lookup searches with.
 
-An input can also depend only on whether the fact exists.
+An input can also depend only on whether the fact exists:
+
+```csharp
+Notify.Anchor(i => i.Pdf).InvalidatedOnlyByExistence();
+```
+
+A file counts by its content, so moving it or changing its time makes no job run again. But if its
+path is the key, a moved file is [another fact](09-files.md) with jobs of its own.
 
 ## What is saved
 
@@ -53,6 +61,9 @@ graph LR
    date.
 
 The observation still names version 6, the one the job really read. It is not changed.
+
+Hashes are compared only when the current version is not the one that the job read. So a fact
+without a new version costs almost nothing to check.
 
 ## Why a job is stale
 

@@ -11,6 +11,7 @@ blake3.workspace = true
 [dev-dependencies]
 facts-sqlite.workspace = true
 facts-test-support.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

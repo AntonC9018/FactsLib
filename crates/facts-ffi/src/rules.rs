@@ -2,14 +2,15 @@
 
 use std::mem::MaybeUninit;
 
-use facts_core::{Cardinality, Schema};
+use facts_core::{Cardinality, InputId, PropertyId, Schema};
 
-use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
+use crate::error::{FactsError, FactsErrorCode, FactsText, Failure, read_list};
 use crate::guard;
 use crate::handles::{FactsEngine, get_engine};
 use crate::schema::FactsSchema;
 use crate::types::{
-    FactsInputId, FactsKindId, FactsRuleId, read_declared_name, read_enum, text_as_str,
+    FactsInputId, FactsKindId, FactsPropertyIds, FactsRuleId, read_declared_name, read_enum,
+    text_as_str,
 };
 
 /// How many facts of a kind a job outputs.
@@ -155,7 +156,9 @@ pub extern "C" fn facts_rule_add_output(
     })
 }
 
-/// @brief Declares an input that the jobs of a rule read.
+/// @brief Declares an input that the jobs of a rule read. A job runs again when anything changes in
+/// what it reads, unless `facts_input_invalidated_when_any_of_these_change` or
+/// `facts_input_invalidated_only_by_existence` is called.
 /// @param schema Schema to update.
 /// @param rule Rule id.
 /// @param declaration The input. Read during the call only.
@@ -192,6 +195,75 @@ pub extern "C" fn facts_rule_add_input(
             }
         };
         input.write(FactsInputId { rule, number: id.0 });
+        Ok(())
+    })
+}
+
+/// @brief Declares that a job runs again only when one of these properties of what it reads for an
+/// input changes. It may read the others, but its result must not depend on them.
+/// @param schema Schema to update.
+/// @param input Input id.
+/// @param properties Properties of the input's kind, at least one. Read during the call only.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_DECLARATION `input` or a property is unknown, there are no
+/// properties, one is given twice, or what invalidates `input` is already declared.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+///
+/// # Safety
+/// If `properties.count > 0`, `properties.items` must be NULL or point to `properties.count` readable
+/// ids.
+#[must_use]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facts_input_invalidated_when_any_of_these_change(
+    schema: Option<&mut FactsSchema>,
+    input: FactsInputId,
+    properties: FactsPropertyIds,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
+        // SAFETY: forwarded from caller.
+        let properties = unsafe {
+            read_list(
+                properties.items,
+                properties.count,
+                "`properties.items` is NULL",
+            )
+        }?;
+        let properties: Vec<PropertyId> = properties.iter().map(|&id| id.into()).collect();
+        schema.inner.invalidate_when_any_of_these_change(
+            input.rule.into(),
+            InputId(input.number),
+            &properties,
+        )?;
+        Ok(())
+    })
+}
+
+/// @brief Declares that a job does not run again when what it reads for an input changes, as long as
+/// it exists. The job may read it, but its result must depend on nothing but its key.
+/// @param schema Schema to update.
+/// @param input Input id.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown, or what invalidates it is already
+/// declared.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_input_invalidated_only_by_existence(
+    schema: Option<&mut FactsSchema>,
+    input: FactsInputId,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
+        schema
+            .inner
+            .invalidate_only_by_existence(input.rule.into(), InputId(input.number))?;
         Ok(())
     })
 }

@@ -68,6 +68,7 @@ dependencies = [
  "blake3",
  "facts-sqlite",
  "facts-test-support",
+ "rusqlite",
 ]
 
 [[package]]

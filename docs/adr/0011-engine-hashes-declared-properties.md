@@ -8,7 +8,7 @@ Each fact kind declares typed properties (integer, timestamp, string, bytes, boo
 from ADR 0016). The host passes a fact version's property values to the engine, which keeps one
 fingerprint per property: the value's bytes when shorter than 32 bytes, otherwise their
 BLAKE3-256 hash. The fingerprint depends on the value alone, so equal values compare equal across
-fact kinds; the projection's hash mixes in each property's identity with its fingerprint.
+fact kinds; the projection's hash mixes in each property's name with its fingerprint.
 Observations keep the projection hash they saw, so staleness is one fixed-size equality test and
 never needs old values. Fingerprints are kept for each version, so a projection declared later
 needs no re-recording.

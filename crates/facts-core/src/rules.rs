@@ -1,6 +1,7 @@
 //! Declarations of rules, and the order that their fact kinds put them in.
 
-use crate::schema::{DeclarationError, KindId, Schema, next_id};
+use crate::projection::Projection;
+use crate::schema::{DeclarationError, KindId, PropertyId, Schema, next_id};
 
 /// Identifies a rule within a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -9,6 +10,15 @@ pub struct RuleId(pub u32);
 /// Identifies an input within a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InputId(pub u32);
+
+impl InputId {
+    /// The position of the input in its rule. An id too large for this platform gives a position that
+    /// no input has.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
 
 impl RuleId {
     /// The position of the rule in its schema. An id too large for this platform gives a position
@@ -47,6 +57,7 @@ pub struct Input {
     pub name: String,
     pub kind: KindId,
     pub role: InputRole,
+    pub projection: Projection,
 }
 
 /// A declared rule.
@@ -145,8 +156,51 @@ impl Schema {
             name: name.to_owned(),
             kind,
             role: InputRole::Anchor,
+            projection: Projection::WholeFact,
         });
         Ok(InputId(id))
+    }
+
+    /// Declares that a job runs again only when one of these properties of what it reads changes.
+    /// Without this, any change makes it run again.
+    pub fn invalidate_when_any_of_these_change(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        properties: &[PropertyId],
+    ) -> Result<(), DeclarationError> {
+        let kind_id = self.require_input_mut(rule, input)?.kind;
+        let kind = self
+            .kind(kind_id)
+            .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind_id.0)))?;
+        let projection = Projection::of_properties(kind, properties)?;
+        self.set_projection(rule, input, projection)
+    }
+
+    /// Declares that a job does not run again when what it reads changes, as long as it exists.
+    pub fn invalidate_only_by_existence(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+    ) -> Result<(), DeclarationError> {
+        self.set_projection(rule, input, Projection::Existence)
+    }
+
+    fn set_projection(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        projection: Projection,
+    ) -> Result<(), DeclarationError> {
+        let input = self.require_input_mut(rule, input)?;
+        if input.projection != Projection::WholeFact {
+            return Err(DeclarationError::new(format!(
+                "what invalidates the input '{}' is already declared",
+                input.name
+            )));
+        }
+        input.projection = projection;
+        Ok(())
     }
 
     /// Returns all declared rules in declaration order.
@@ -234,6 +288,17 @@ impl Schema {
         self.rules
             .get_mut(rule.index())
             .ok_or_else(|| DeclarationError::new(format!("unknown rule id: {}", rule.0)))
+    }
+
+    fn require_input_mut(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+    ) -> Result<&mut Input, DeclarationError> {
+        let rule = self.require_rule_mut(rule)?;
+        rule.inputs.get_mut(input.index()).ok_or_else(|| {
+            DeclarationError::new(format!("rule '{}' has no input {}", rule.name, input.0))
+        })
     }
 }
 

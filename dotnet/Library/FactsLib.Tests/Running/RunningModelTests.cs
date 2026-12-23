@@ -32,7 +32,8 @@ public sealed class RunningModelTests
                     case < 4:
                         var path = Pick(random);
                         var pageCount = random.Next(4);
-                        var scan = new Scan(path, pageCount);
+                        var scanner = random.Next(2) == 0 ? null : "Canon";
+                        var scan = new Scan(Path: path, pageCount, Scanner: scanner);
                         model.Record(scan);
                         await database.Record(scan);
                         break;
@@ -60,7 +61,7 @@ public sealed class RunningModelTests
         // Otherwise the model would not say much.
         var endings = model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure))
             .Distinct();
-        Assert.Equal(expected: 5, actual: endings.Count());
+        Assert.Equal(expected: 6, actual: endings.Count());
     }
 
     private static string Pick(Random random) => Paths[random.Next(Paths.Length)];
@@ -96,7 +97,7 @@ public sealed class RunningModelTests
                 ChooseAction: name => ChooseAction(actionSeed, name));
             var reachesEnd = model.Execute(pass);
 
-            var options = GetOptions(database.Declarations, pass, ran);
+            var options = GetOptions(database, pass, ran);
             if (reachesEnd)
             {
                 await run.ExecuteAll(options, Ct);
@@ -118,23 +119,31 @@ public sealed class RunningModelTests
             0 => JobAction.Throw,
             1 or 2 => JobAction.Fail,
             3 or 4 => JobAction.ReportNothing,
+            5 or 6 or 7 => JobAction.ChangeAndComplete,
             _ => JobAction.Complete,
         };
     }
 
-    private static ExecuteAllOptions GetOptions(ThesisRules rules, ModelPass pass, List<string> ran)
+    private static ExecuteAllOptions GetOptions(
+        RuleDatabase<ThesisRules> database,
+        ModelPass pass,
+        List<string> ran)
     {
+        var rules = database.Declarations;
         var split = rules.Split.RunWith(
-            (chunk, _) =>
+            async (chunk, _) =>
             {
                 foreach (var job in chunk.Jobs)
                 {
                     var scan = job.Inputs.Pdf.GetValue();
                     var name = RunningModel.NameOf(scan);
                     var pages = RunningModel.SplitScan(scan);
+                    if (pass.ChooseAction(name) == JobAction.ChangeAndComplete)
+                    {
+                        await database.Record(RunningModel.ChangeScan(scan));
+                    }
                     Do(job, name, pages);
                 }
-                return Task.CompletedTask;
             },
             pass.SplitChunkSize);
         var classify = rules.Classify.RunWith(
@@ -161,7 +170,7 @@ public sealed class RunningModelTests
             ran.Add(name);
             switch (pass.ChooseAction(name))
             {
-                case JobAction.Complete:
+                case JobAction.Complete or JobAction.ChangeAndComplete:
                     job.Complete(output);
                     break;
                 case JobAction.Fail:
