@@ -681,7 +681,10 @@ fn a_later_job_of_a_chunk_can_output_what_an_earlier_one_left_out() -> TestResul
     assert_eq!(test.finish(&mut chunk)?, accepted(2));
     assert_eq!(test.names(PAGE)?, ["moved"]);
 
-    // It now belongs to the second job.
+    // It now belongs to the second job, whatever the first one outputs next.
+    test.record(PDF, &[("a", "newer")])?;
+    test.split_into(run, &[])?;
+    assert_eq!(test.names(PAGE)?, ["moved"]);
     test.retract(PDF, "a")?;
     assert_eq!(test.names(PAGE)?, ["moved"]);
     test.retract(PDF, "b")?;
@@ -842,6 +845,7 @@ fn damage_to_what_jobs_read_is_found() -> TestResult {
         "UPDATE facts_k1_versions SET attempt_id = 999999",
         // `classify` does not output pages.
         "UPDATE facts_k1_versions SET made_by_rule = 0",
+        "UPDATE facts_k1_versions SET made_by_anchor_id = NULL",
         "DELETE FROM facts_observations",
         "INSERT INTO facts_observations
          SELECT attempt_id, input_position, 999999, projection FROM facts_observations",

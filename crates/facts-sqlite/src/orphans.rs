@@ -31,12 +31,22 @@ pub(crate) fn check_maker(
     )))
 }
 
-/// Returns conditions, each after an `AND`, that a version of `kind` in the table `version` meets unless
-/// the job that output it is orphaned. There are none for an input fact.
+/// Returns a condition, after an `AND`, that a version of `kind` in the table `version` meets unless the
+/// job that output it is orphaned. It is empty for an input fact.
 ///
-/// They follow the anchors up to an input fact. A version that is missing or has an invalid flag on
-/// the way does not count as retracted, so that nothing disappears because of damage.
+/// It follows the anchors up to an input fact. Only a retraction that is found hides a version. If
+/// the way there is damaged, the version stays, so that nothing disappears because of damage.
 pub(crate) fn not_orphaned(schema: &Schema, kind: KindId, version: &str) -> String {
+    let ways = ways_to_be_orphaned(schema, kind, version);
+    if ways.is_empty() {
+        return String::new();
+    }
+    format!(" AND NOT ({})", ways.join(" OR "))
+}
+
+/// Returns conditions of which a version meets one if the job that output it is orphaned. They are
+/// never NULL.
+fn ways_to_be_orphaned(schema: &Schema, kind: KindId, version: &str) -> Vec<String> {
     // Rules with the same anchor kind share a condition.
     let mut rules_by_anchor: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for (rule_id, rule) in schema.rules_with_ids() {
@@ -51,17 +61,20 @@ pub(crate) fn not_orphaned(schema: &Schema, kind: KindId, version: &str) -> Stri
     let above = format!("{version}_v");
     let condition = |(anchor, rules): (u32, Vec<String>)| {
         let anchor = KindId(anchor);
+        let mut ways = vec![format!("{above}.retracted IS 1")];
+        ways.extend(ways_to_be_orphaned(schema, anchor, &above));
         format!(
-            " AND ({version}.made_by_rule IS NULL OR {version}.made_by_rule NOT IN ({}) OR EXISTS (
+            "EXISTS (
                  SELECT 1 FROM {} {fact}
-                 LEFT JOIN {} {above} ON {above}.version_id = {fact}.current_version_id
-                 WHERE {fact}.fact_id = {version}.made_by_anchor_id
-                     AND {above}.retracted IS NOT 1{}
-             ))",
-            rules.join(", "),
+                 JOIN {} {above} ON {above}.version_id = {fact}.current_version_id
+                 WHERE {version}.made_by_rule IN ({})
+                     AND {fact}.fact_id = {version}.made_by_anchor_id
+                     AND ({})
+             )",
             kind_facts_table(anchor),
             kind_versions_table(anchor),
-            not_orphaned(schema, anchor, &above),
+            rules.join(", "),
+            ways.join(" OR "),
         )
     };
     rules_by_anchor.into_iter().map(condition).collect()
@@ -174,6 +187,10 @@ mod tests {
         let error = create_tables(&Connection::open_in_memory()?, &chain(100, &[1, 2])?)
             .err()
             .ok_or("nothing was refused")?;
+        assert!(
+            matches!(error, DatabaseError::Failed { code: 0, .. }),
+            "{error}"
+        );
         assert!(error.to_string().contains("too many ways"), "{error}");
         Ok(())
     }
