@@ -5,8 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use facts_core::{
-    Filter, Fingerprint, Keep, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema,
-    Value,
+    Filter, Fingerprint, Keep, KindId, Property, PropertyRole, PropertyType, Schema, Value,
 };
 
 use crate::data::FactsData;
@@ -17,7 +16,10 @@ use crate::handles::{
     PartitionChild, QUERIES, QueryHandle, QueryState, get_engine, get_partition, get_query, lock,
     lock_recover,
 };
-use crate::types::{FactsHash, FactsTimestamp, integer_value, text_as_fingerprint, text_value};
+use crate::types::{
+    FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, integer_value, text_as_fingerprint,
+    text_value,
+};
 
 /// SQLite refuses expressions nested more than 1000 deep, and each condition can add a level. The
 /// limit also keeps code that recurses through a filter from overflowing the stack.
@@ -43,14 +45,14 @@ impl std::fmt::Debug for FactsFilter {
 }
 
 impl FactsFilter {
-    fn property(&self, property: u32) -> Result<&Property, Failure> {
+    fn property(&self, property: FactsPropertyId) -> Result<&Property, Failure> {
         self.schema
             .kind(self.kind)
-            .and_then(|kind| kind.property(PropertyId(property)))
+            .and_then(|kind| kind.property(property.into()))
             .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))
     }
 
-    fn push_equals(&mut self, property: u32, value: Value<'_>) -> Result<(), Failure> {
+    fn push_equals(&mut self, property: FactsPropertyId, value: Value<'_>) -> Result<(), Failure> {
         if self.condition_count == MAX_CONDITIONS {
             return Err(Failure::invalid_argument(
                 "A filter can have at most 900 conditions",
@@ -59,14 +61,14 @@ impl FactsFilter {
         self.condition_count = self.condition_count.saturating_add(1);
         // The fingerprint is `None` only for a missing value, which is how a filter finds those.
         self.stack
-            .push(Filter::Equals(PropertyId(property), Fingerprint::of(value)));
+            .push(Filter::Equals(property.into(), Fingerprint::of(value)));
         Ok(())
     }
 }
 
 /// @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900 conditions.
 /// @param engine Open engine handle.
-/// @param kind Fact kind number to filter.
+/// @param kind Fact kind id to filter.
 /// @param[out] filter Receives the new filter pointer. Caller frees it with `facts_filter_free`.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -77,7 +79,7 @@ impl FactsFilter {
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_create(
     engine: FactsEngine,
-    kind: u32,
+    kind: FactsKindId,
     filter: Option<&mut MaybeUninit<*mut FactsFilter>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -88,14 +90,14 @@ pub extern "C" fn facts_filter_create(
             let schema = {
                 let state = engine.lock_state(stopped)?;
                 let core_engine = state.engine()?;
-                if core_engine.schema().kind(KindId(kind)).is_none() {
+                if core_engine.schema().kind(kind.into()).is_none() {
                     return Err(Failure::invalid_argument("`kind` is out of range"));
                 }
                 Arc::clone(core_engine.schema())
             };
             let created = Box::new(FactsFilter {
                 schema,
-                kind: KindId(kind),
+                kind: kind.into(),
                 stack: Vec::new(),
                 condition_count: 0,
             });
@@ -107,7 +109,7 @@ pub extern "C" fn facts_filter_create(
 
 /// @brief Pushes an equality condition for an integer or boolean property onto `filter`.
 /// @param filter Filter to update.
-/// @param property Property number.
+/// @param property Property id.
 /// @param value Integer value, or 0 or 1 for a boolean property.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -117,7 +119,7 @@ pub extern "C" fn facts_filter_create(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_integer(
     filter: Option<&mut FactsFilter>,
-    property: u32,
+    property: FactsPropertyId,
     value: i64,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -130,7 +132,7 @@ pub extern "C" fn facts_filter_integer(
 
 /// @brief Pushes an equality condition for a timestamp property onto `filter`.
 /// @param filter Filter to update.
-/// @param property Property number.
+/// @param property Property id.
 /// @param value Timestamp value.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -140,7 +142,7 @@ pub extern "C" fn facts_filter_integer(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_timestamp(
     filter: Option<&mut FactsFilter>,
-    property: u32,
+    property: FactsPropertyId,
     value: FactsTimestamp,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -159,7 +161,7 @@ pub extern "C" fn facts_filter_timestamp(
 
 /// @brief Pushes an equality condition for a text or bytes property onto `filter`.
 /// @param filter Filter to update.
-/// @param property Property number.
+/// @param property Property id.
 /// @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -170,7 +172,7 @@ pub extern "C" fn facts_filter_timestamp(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_text(
     filter: Option<&mut FactsFilter>,
-    property: u32,
+    property: FactsPropertyId,
     value: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -191,7 +193,7 @@ pub extern "C" fn facts_filter_text(
 
 /// @brief Pushes an equality condition for a hash or file property onto `filter`.
 /// @param filter Filter to update.
-/// @param property Property number.
+/// @param property Property id.
 /// @param value Hash to compare against.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -201,7 +203,7 @@ pub extern "C" fn facts_filter_text(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_hash(
     filter: Option<&mut FactsFilter>,
-    property: u32,
+    property: FactsPropertyId,
     value: Option<&FactsHash>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -222,7 +224,7 @@ pub extern "C" fn facts_filter_hash(
 
 /// @brief Pushes an equality condition for a fingerprint or value text/bytes property onto `filter`.
 /// @param filter Filter to update.
-/// @param property Property number.
+/// @param property Property id.
 /// @param value Fingerprint bytes (at most 32 bytes).
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -233,7 +235,7 @@ pub extern "C" fn facts_filter_hash(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_fingerprint(
     filter: Option<&mut FactsFilter>,
-    property: u32,
+    property: FactsPropertyId,
     value: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -257,7 +259,7 @@ pub extern "C" fn facts_filter_fingerprint(
 
 /// @brief Pushes a condition matching rows where an optional `property` is missing.
 /// @param filter Filter to update.
-/// @param property Property number of an optional property.
+/// @param property Property id of an optional property.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property, or too
@@ -267,7 +269,7 @@ pub extern "C" fn facts_filter_fingerprint(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_filter_missing(
     filter: Option<&mut FactsFilter>,
-    property: u32,
+    property: FactsPropertyId,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -345,7 +347,7 @@ pub unsafe extern "C" fn facts_filter_free(filter: *mut FactsFilter) {
 
 /// @brief Opens a cursor over current facts of `kind` in `partition`.
 /// @param partition Open partition handle.
-/// @param kind Fact kind number to query.
+/// @param kind Fact kind id to query.
 /// @param filter Optional filter built for `kind` on the same engine, or NULL.
 /// @param[out] query Receives the opened query handle.
 /// @param[out] error Set on failure. Must not be NULL.
@@ -358,7 +360,7 @@ pub unsafe extern "C" fn facts_filter_free(filter: *mut FactsFilter) {
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_query_current(
     partition: FactsPartition,
-    kind: u32,
+    kind: FactsKindId,
     filter: Option<&FactsFilter>,
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
@@ -368,7 +370,7 @@ pub extern "C" fn facts_query_current(
         let partition_handle_id = partition.id;
         let partition = get_partition(partition)?;
         partition.run("facts_query_current", NO_CANCEL, |stopped| {
-            let kind_id = KindId(kind);
+            let kind_id = KindId::from(kind);
 
             // Stays locked until the query is in both lists.
             let mut state = partition.engine.lock_state(stopped)?;

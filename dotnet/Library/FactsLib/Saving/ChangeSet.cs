@@ -362,7 +362,7 @@ public sealed class ChangeSet : IDisposable
         _handle = 0;
     }
 
-    private unsafe void Commit(Operation operation, string? note, uint rescanKindId = 0)
+    private unsafe void Commit(Operation operation, string? note, NativeKindId rescanKindId = default)
     {
         lock (_gate)
         {

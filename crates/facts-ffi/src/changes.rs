@@ -3,7 +3,7 @@
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 
-use facts_core::{ChangeSet, FactBatch, KindId, ValueError};
+use facts_core::{ChangeSet, FactBatch, ValueError};
 
 use crate::batch::FactsBatch;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -11,7 +11,7 @@ use crate::guard;
 use crate::handles::{
     CLOSED_PARTITION, FactsCancel, FactsPartition, NO_CANCEL, PartitionHandle, get_partition,
 };
-use crate::types::{FactsChanges, now, text_as_str};
+use crate::types::{FactsChanges, FactsKindId, now, text_as_str};
 
 /// Pending input fact changes owned by the caller and freed with `facts_change_set_free`.
 pub struct FactsChangeSet {
@@ -160,7 +160,7 @@ pub extern "C" fn facts_change_set_retract(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_change_set_rescan(
     changes: Option<&mut FactsChangeSet>,
-    kind: u32,
+    kind: FactsKindId,
     facts: Option<&FactsBatch>,
     note: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
@@ -170,7 +170,7 @@ pub extern "C" fn facts_change_set_rescan(
         ("`facts` is NULL", facts),
         note,
         error,
-        |changes, facts, note| changes.rescan(KindId(kind), facts, note),
+        |changes, facts, note| changes.rescan(kind.into(), facts, note),
     )
 }
 

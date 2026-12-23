@@ -4,7 +4,7 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Chunk, ChunkCounts, JobCounts, RuleId, RunEnding};
+use facts_core::{Chunk, ChunkCounts, JobCounts, RunEnding};
 
 use crate::batch::FactsBatch;
 use crate::data::FactsData;
@@ -16,7 +16,7 @@ use crate::handles::{
     Gate, NO_CANCEL, PartitionChild, RUNS, RunHandle, RunState, get_chunk, get_frontier,
     get_partition, get_run, lock, lock_recover,
 };
-use crate::types::{FactsAttemptId, FactsRunId, now, text_as_str};
+use crate::types::{FactsAttemptId, FactsRuleId, FactsRunId, now, text_as_str};
 
 /// Which jobs `facts_frontier_open` returns. There are no such options yet, so it can only be NULL.
 #[derive(Debug)]
@@ -249,7 +249,7 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
 
 /// @brief Finds the jobs of a rule that must run now.
 /// @param run Open run handle.
-/// @param rule Rule number.
+/// @param rule Rule id.
 /// @param options Must be NULL: there are no options yet.
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
 /// @param[out] frontier Receives the new frontier handle. Close it with `facts_frontier_close`.
@@ -269,7 +269,7 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_frontier_open(
     run: FactsRun,
-    rule: u32,
+    rule: FactsRuleId,
     options: *const FactsOptions,
     cancel: FactsCancel,
     frontier: Option<&mut MaybeUninit<FactsFrontier>>,
@@ -290,7 +290,7 @@ pub extern "C" fn facts_frontier_open(
             let mut state = handle.partition.engine.lock_state(stopped)?;
             let frontier = state
                 .engine_mut()?
-                .frontier(handle.run_id, RuleId(rule), stopped)?;
+                .frontier(handle.run_id, rule.into(), stopped)?;
             let counts = frontier.counts();
 
             let id = lock(&FRONTIERS)?.insert(Arc::new(FrontierHandle {
@@ -357,7 +357,7 @@ pub extern "C" fn facts_frontier_claim(
                 .ok_or_else(|| Failure::internal("a claimed rule is unknown".to_owned()))?;
             let data = Box::new(FactsData::from_chunk(
                 &chunk,
-                rule,
+                (frontier.rule(), rule),
                 partition.folder_roots.clone(),
                 Arc::clone(&partition.engine),
             )?);
@@ -489,7 +489,7 @@ pub extern "C" fn facts_fail(
 /// @brief Saves everything that was recorded about the jobs of a chunk, and closes its handle. If this
 /// fails, nothing was saved and the chunk stays open, so that the host can try again.
 /// @param chunk Open chunk handle.
-/// @param cancelled Whether jobs without a result or failure count as cancelled. If 0, they fail.
+/// @param cancelled Whether jobs without a result or failure count as cancelled. If false, they fail.
 /// @param[out] counts Receives how many jobs ended in each way.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -503,7 +503,7 @@ pub extern "C" fn facts_fail(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_chunk_finish(
     chunk: FactsChunk,
-    cancelled: u32,
+    cancelled: bool,
     counts: Option<&mut MaybeUninit<FactsChunkCounts>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -517,7 +517,7 @@ pub extern "C" fn facts_chunk_finish(
                 .engine
                 .lock_state(stopped)?
                 .engine_mut()?
-                .finish_chunk(require_chunk(state)?, cancelled != 0, now()?)?;
+                .finish_chunk(require_chunk(state)?, cancelled, now()?)?;
             *state = None;
             lock(&run.state)?.chunk = None;
             let _ = lock(&CHUNKS)?.remove(chunk.id);

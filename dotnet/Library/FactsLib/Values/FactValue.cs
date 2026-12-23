@@ -62,7 +62,7 @@ internal readonly struct FactValue
 
     internal static FactValue FromFile(FileContent file) => new(FactValueKind.File, file: file);
 
-    internal void WriteToBatch(nint batch, uint property)
+    internal void WriteToBatch(nint batch, NativePropertyId property)
     {
         if (_kind != FactValueKind.Missing)
         {

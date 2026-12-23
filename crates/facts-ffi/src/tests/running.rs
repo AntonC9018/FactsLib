@@ -14,24 +14,31 @@ use crate::handles::{
     FactsChunk, FactsFrontier, FactsRun, get_chunk, get_engine, get_frontier, get_run,
 };
 use crate::rules::{
-    FactsCardinality, FactsInputRole, facts_rule_add_input, facts_rule_add_output, facts_rule_at,
-    facts_rule_count, facts_rule_id, facts_schema_add_rule,
+    FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsRuleDeclaration,
+    facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id,
+    facts_schema_add_rule,
 };
 use crate::runs::{
     FactsChunkCounts, FactsJobCounts, FactsOptions, close_runs, facts_chunk_finish, facts_complete,
     facts_fail, facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
     facts_run_finish, facts_run_start,
 };
-use crate::types::{FactsAttemptId, FactsRunId};
+use crate::types::{FactsAttemptId, FactsInputId, FactsRuleId, FactsRunId};
 
-const PAGE: u32 = 0;
-const CLASS: u32 = 1;
-const REPORT: u32 = 2;
-const NAME: u32 = 0;
-const TEXT: u32 = 1;
+const PAGE: FactsKindId = FactsKindId { number: 0 };
+const CLASS: FactsKindId = FactsKindId { number: 1 };
+const REPORT: FactsKindId = FactsKindId { number: 2 };
+const NAME: FactsPropertyId = FactsPropertyId { number: 0 };
+const TEXT: FactsPropertyId = FactsPropertyId { number: 1 };
 
-const SUMMARY: u32 = 0;
-const CLASSIFY: u32 = 1;
+const SUMMARY: FactsRuleId = FactsRuleId { number: 0 };
+const CLASSIFY: FactsRuleId = FactsRuleId { number: 1 };
+
+/// What `classify` reads.
+const PAGE_INPUT: FactsInputId = FactsInputId {
+    rule: CLASSIFY,
+    number: 0,
+};
 
 const OK: (FactsErrorCode, String) = (FactsErrorCode::FactsOk, String::new());
 
@@ -47,6 +54,21 @@ fn read<T>(
     assume_init(value)
 }
 
+fn rule_named(name: &str) -> FactsRuleDeclaration {
+    FactsRuleDeclaration {
+        name: txt(name),
+        implementation_version: 1,
+    }
+}
+
+fn page_input(role: MaybeUninit<FactsInputRole>) -> FactsInputDeclaration {
+    FactsInputDeclaration {
+        name: txt("Page"),
+        kind: PAGE,
+        role,
+    }
+}
+
 /// `summary` outputs a report for the whole partition, and `classify` a class for each page.
 fn build_schema() -> *mut FactsSchema {
     let pointer = read(|schema, error| facts_schema_create(schema, error));
@@ -58,7 +80,9 @@ fn build_schema() -> *mut FactsSchema {
         add_prop(schema, kind, "text", FactsType::FactsText, value, 0);
     }
     for (rule, output) in [("summary", REPORT), ("classify", CLASS)] {
-        let rule = read(|id, error| facts_schema_add_rule(Some(schema), txt(rule), 1, id, error));
+        let rule = read(|id, error| {
+            facts_schema_add_rule(Some(schema), Some(&rule_named(rule)), id, error)
+        });
         let one = MaybeUninit::new(FactsCardinality::FactsOne);
         let added = outcome(|error| facts_rule_add_output(Some(schema), rule, output, one, error));
         assert_eq!(added, OK);
@@ -68,14 +92,12 @@ fn build_schema() -> *mut FactsSchema {
         facts_rule_add_input(
             Some(schema),
             CLASSIFY,
-            txt("Page"),
-            PAGE,
-            anchor,
+            Some(&page_input(anchor)),
             input,
             error,
         )
     });
-    assert_eq!(input, 0);
+    assert_eq!(input, PAGE_INPUT);
     pointer
 }
 
@@ -128,7 +150,7 @@ impl Host {
         free_change_set(changes);
     }
 
-    fn batch(&self, kind: u32, facts: &[(&str, &str)]) -> *mut FactsBatch {
+    fn batch(&self, kind: FactsKindId, facts: &[(&str, &str)]) -> *mut FactsBatch {
         let pointer = read(|batch, error| facts_batch_create(self.engine, batch, error));
         let batch = as_mut(pointer);
         for (name, text) in facts {
@@ -152,7 +174,7 @@ impl Host {
         &self,
         chunk: FactsChunk,
         attempt: FactsAttemptId,
-        kind: u32,
+        kind: FactsKindId,
         name: &str,
     ) -> (FactsErrorCode, String) {
         let facts = self.batch(kind, &[(name, "")]);
@@ -186,8 +208,7 @@ fn open_only_partition(engine: FactsEngine) -> FactsPartition {
                 engine,
                 Some(as_ref(key)),
                 MaybeUninit::new(FactsPartitionMode::FactsPartitionOpenOrCreate),
-                null(),
-                0,
+                NO_FOLDERS,
                 partition,
                 error,
             )
@@ -197,7 +218,7 @@ fn open_only_partition(engine: FactsEngine) -> FactsPartition {
     partition
 }
 
-fn open_frontier(run: FactsRun, rule: u32) -> (FactsFrontier, FactsJobCounts) {
+fn open_frontier(run: FactsRun, rule: FactsRuleId) -> (FactsFrontier, FactsJobCounts) {
     let mut counts = poisoned_uninit();
     let frontier = read(|frontier, error| {
         facts_frontier_open(
@@ -222,13 +243,13 @@ fn claim(frontier: FactsFrontier, max_jobs: u32) -> (FactsChunk, *mut FactsData)
 }
 
 /// Claims all jobs of a rule.
-fn claim_all(run: FactsRun, rule: u32) -> (FactsChunk, *mut FactsData) {
+fn claim_all(run: FactsRun, rule: FactsRuleId) -> (FactsChunk, *mut FactsData) {
     let (frontier, _) = open_frontier(run, rule);
     claim(frontier, 100)
 }
 
 fn finish(chunk: FactsChunk) -> FactsChunkCounts {
-    read(|counts, error| facts_chunk_finish(chunk, 0, counts, error))
+    read(|counts, error| facts_chunk_finish(chunk, false, counts, error))
 }
 
 fn read_code<T>(call: impl FnOnce(Option<&mut MaybeUninit<T>>) -> FactsErrorCode) -> T {
@@ -248,21 +269,14 @@ fn attempt_of(data: *const FactsData, job: u32) -> FactsAttemptId {
 /// The name of the page that a job of `classify` reads.
 fn page_of(data: *const FactsData, job: u32) -> String {
     let data = Some(as_ref(data));
-    assert_eq!(read_code(|count| facts_input_count(data, job, 0, count)), 1);
-    let mut row = poisoned_uninit();
-    let row_set = read_code(|row_set| facts_input_row(data, job, 0, 0, row_set, Some(&mut row)));
+    assert_eq!(
+        read_code(|count| facts_input_count(data, job, PAGE_INPUT, count)),
+        1
+    );
+    let row = read_code(|row| facts_input_row(data, job, PAGE_INPUT, 0, row));
     let mut present = poisoned_uninit();
-    let name = read_code(|name| {
-        facts_get_text(
-            data,
-            row_set,
-            NAME,
-            assume_init(row),
-            name,
-            Some(&mut present),
-        )
-    });
-    assert_eq!(assume_init(present), 1);
+    let name = read_code(|name| facts_get_text(data, row, NAME, name, Some(&mut present)));
+    assert!(assume_init(present));
     read_text(name).to_owned()
 }
 
@@ -350,7 +364,14 @@ fn the_getters_of_jobs_check_their_numbers() {
     let (chunk, data) = claim_all(run, SUMMARY);
     let facts = Some(as_ref(data));
     let mut number = poisoned_uninit();
-    assert_eq!(facts_input_count(facts, 0, 0, Some(&mut number)), invalid);
+    let input = FactsInputId {
+        rule: SUMMARY,
+        number: 0,
+    };
+    assert_eq!(
+        facts_input_count(facts, 0, input, Some(&mut number)),
+        invalid
+    );
     assert_eq!(facts_row_count(facts, 0, Some(&mut number)), invalid);
     let attempt = attempt_of(data, 0);
     assert_eq!(host.complete(chunk, attempt, REPORT, "all"), OK);
@@ -360,19 +381,24 @@ fn the_getters_of_jobs_check_their_numbers() {
     let (_, data) = claim_all(run, CLASSIFY);
     let facts = Some(as_ref(data));
     assert_eq!(page_of(data, 1), "b");
-    assert_eq!(facts_input_count(facts, 2, 0, Some(&mut number)), invalid);
-    assert_eq!(facts_input_count(facts, 0, 1, Some(&mut number)), invalid);
-    let mut other = poisoned_uninit();
-    for (job, input, index) in [(2, 0, 0), (0, 1, 0), (0, 0, 1)] {
-        let code = facts_input_row(
-            facts,
-            job,
-            input,
-            index,
-            Some(&mut number),
-            Some(&mut other),
-        );
+    let unknown = FactsInputId {
+        rule: CLASSIFY,
+        number: 1,
+    };
+    // `input` is of `summary`. An input with that number exists, but in `classify`.
+    for (job, input, index) in [
+        (2, PAGE_INPUT, 0),
+        (0, unknown, 0),
+        (0, input, 0),
+        (0, PAGE_INPUT, 1),
+    ] {
+        let mut row = poisoned_uninit();
+        let code = facts_input_row(facts, job, input, index, Some(&mut row));
         assert_eq!(code, invalid);
+        if index == 0 {
+            let code = facts_input_count(facts, job, input, Some(&mut number));
+            assert_eq!(code, invalid);
+        }
     }
     assert_eq!(facts_job_count(facts, None), invalid);
     free_data(data);
@@ -389,7 +415,7 @@ fn rules_are_found_by_name_and_in_order() {
     );
     let found = read(|rule, error| facts_rule_id(engine, txt("classify"), rule, error));
     assert_eq!(found, CLASSIFY);
-    let order: Vec<u32> = (0..2)
+    let order: Vec<FactsRuleId> = (0..2)
         .map(|position| read(|rule, error| facts_rule_at(engine, position, rule, error)))
         .collect();
     assert_eq!(order, [SUMMARY, CLASSIFY]);
@@ -403,7 +429,12 @@ fn rules_are_found_by_name_and_in_order() {
     let schema = as_mut(host.schema);
     let declaration = FactsErrorCode::FactsErrorInvalidDeclaration;
     let duplicate = outcome(|error| {
-        facts_schema_add_rule(Some(schema), txt("classify"), 1, Some(&mut rule), error)
+        facts_schema_add_rule(
+            Some(schema),
+            Some(&rule_named("classify")),
+            Some(&mut rule),
+            error,
+        )
     });
     assert_eq!(duplicate.0, declaration);
     let one = MaybeUninit::new(FactsCardinality::FactsOne);
@@ -420,10 +451,8 @@ fn rules_are_found_by_name_and_in_order() {
             facts_rule_add_input(
                 Some(schema),
                 SUMMARY,
-                txt("Page"),
-                PAGE,
-                lookup,
-                Some(&mut rule),
+                Some(&page_input(lookup)),
+                Some(&mut poisoned_uninit()),
                 error,
             )
         });
@@ -449,7 +478,7 @@ fn failures_and_cancelled_jobs_are_counted() {
     let other = attempt_of(data, 1);
     invalid_value(&host.complete(chunk, other, REPORT, "b"), "does not output");
 
-    let counts = read(|counts, error| facts_chunk_finish(chunk, 1, counts, error));
+    let counts = read(|counts, error| facts_chunk_finish(chunk, true, counts, error));
     assert_eq!((counts.failed, counts.cancelled), (1, 1));
     free_data(data);
     host.delete();

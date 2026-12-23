@@ -39,7 +39,7 @@ pub use changes::{
     facts_change_set_rescan, facts_change_set_retract, facts_change_set_save,
 };
 pub use data::{
-    FactsData, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
+    FactsData, FactsRow, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_input_count, facts_input_row,
     facts_job_attempt, facts_job_count, facts_row_count,
 };
@@ -50,7 +50,7 @@ pub use engine::{
 };
 pub use error::{
     FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
-    FactsRunAlreadyOpen, FactsSqliteTooOld, FactsText,
+    FactsRunAlreadyOpen, FactsSqliteTooOld, FactsText, FactsTexts,
 };
 pub use files::{
     facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
@@ -67,8 +67,9 @@ pub use query::{
     facts_query_current, facts_query_next,
 };
 pub use rules::{
-    FactsCardinality, FactsInputRole, facts_rule_add_input, facts_rule_add_output, facts_rule_at,
-    facts_rule_count, facts_rule_id, facts_schema_add_rule,
+    FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsRuleDeclaration,
+    facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id,
+    facts_schema_add_rule,
 };
 pub use runs::{
     FactsChunkCounts, FactsJobCounts, FactsOptions, facts_chunk_finish, facts_complete, facts_fail,
@@ -76,8 +77,8 @@ pub use runs::{
     facts_run_finish, facts_run_start,
 };
 pub use schema::{
-    FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind, facts_schema_add_property,
-    facts_schema_create, facts_schema_free,
+    FactsPropertyDeclaration, FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind,
+    facts_schema_add_property, facts_schema_create, facts_schema_free,
 };
 pub use sqlite::{
     FACTS_SQLITE_VERSION_MAJOR_SHIFT, FACTS_SQLITE_VERSION_MINOR_SHIFT,
@@ -85,6 +86,8 @@ pub use sqlite::{
     facts_use_bundled_sqlite, sqlite3_facts_init,
 };
 pub use types::{
-    FACTS_PARTITION_KEY, FactsAttemptId, FactsChanges, FactsFile, FactsHash, FactsKeep,
-    FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsRunId, FactsTimestamp, FactsType,
+    FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER, FactsAttemptId, FactsChanges, FactsFile,
+    FactsFileValue, FactsHash, FactsInputId, FactsKeep, FactsKindId, FactsOpenMode,
+    FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsRuleId, FactsRunId,
+    FactsTimestamp, FactsType,
 };

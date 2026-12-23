@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using System.Text.Unicode;
 using FactsLib.Generated;
+using FactsLib.Native;
 
 namespace FactsLib;
 
@@ -18,10 +19,10 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
 {
     internal KindSchema Kind => Page.KindSchema;
 
-    internal PropertyCell GetCell(uint property, bool isFilePath = false) =>
+    internal PropertyCell GetCell(NativePropertyId property, bool isFilePath = false) =>
         new(Page, row: Row, property: property, isFilePath);
 
-    internal T Read<T>(uint property, bool isFilePath = false) where T : notnull
+    internal T Read<T>(NativePropertyId property, bool isFilePath = false) where T : notnull
     {
         var codec = PropertyCodec<T>.Required;
         using var cell = GetCell(property, isFilePath);
@@ -29,7 +30,7 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
         return value;
     }
 
-    internal T? ReadOptionalStruct<T>(uint property) where T : struct
+    internal T? ReadOptionalStruct<T>(NativePropertyId property) where T : struct
     {
         var codec = PropertyCodec<T>.Required;
         using var cell = GetCell(property);
@@ -41,7 +42,7 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
         return value;
     }
 
-    internal T? ReadOptionalClass<T>(uint property) where T : class
+    internal T? ReadOptionalClass<T>(NativePropertyId property) where T : class
     {
         var codec = PropertyCodec<T>.Required;
         using var cell = GetCell(property);
@@ -87,10 +88,10 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
 {
     private readonly DataPage? _page;
     private readonly uint _row;
-    private readonly uint _property;
+    private readonly NativePropertyId _property;
     private readonly AccessorKind _kind;
 
-    internal Accessor(DataPage page, uint row, uint property, AccessorKind kind)
+    internal Accessor(DataPage page, uint row, NativePropertyId property, AccessorKind kind)
     {
         _page = page;
         _row = row;
@@ -244,7 +245,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         return null;
     }
 
-    private uint GetPropertyAt(int position) => checked(_property + (uint) position);
+    private NativePropertyId GetPropertyAt(int position) => new(checked(_property.Number + (uint) position));
 
     /// <inheritdoc />
     public override string ToString()

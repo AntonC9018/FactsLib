@@ -2,13 +2,15 @@
 
 use std::mem::MaybeUninit;
 
-use facts_core::{Cardinality, KindId, RuleId, Schema};
+use facts_core::{Cardinality, Schema};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{FactsEngine, get_engine};
 use crate::schema::FactsSchema;
-use crate::types::{read_enum, text_as_str};
+use crate::types::{
+    FactsInputId, FactsKindId, FactsRuleId, read_declared_name, read_enum, text_as_str,
+};
 
 /// How many facts of a kind a job outputs.
 #[repr(u32)]
@@ -64,34 +66,59 @@ impl TryFrom<u32> for FactsInputRole {
     }
 }
 
+/// A rule to declare.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsRuleDeclaration {
+    /// Name as UTF-8.
+    pub name: FactsText,
+    /// Version of the host's code for the jobs, at least 1. All jobs run again when it differs from
+    /// the version that they ran with.
+    pub implementation_version: u32,
+}
+
+/// An input to declare.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsInputDeclaration {
+    /// Name as UTF-8.
+    pub name: FactsText,
+    /// The kind of the facts that the jobs read.
+    pub kind: FactsKindId,
+    /// How a job finds the facts. A rule has at most one anchor.
+    pub role: MaybeUninit<FactsInputRole>,
+}
+
 /// @brief Declares a rule on `schema`. It has one job for each fact of its anchor, or one job per
 /// partition if it gets no anchor. It needs at least one output.
 /// @param schema Schema to update.
-/// @param name Rule name as UTF-8.
-/// @param implementation_version Version of the host's code for the jobs, at least 1. All jobs run
-/// again when it differs from the version that they ran with.
-/// @param[out] rule Receives the rule number assigned in declaration order.
+/// @param declaration The rule. Read during the call only.
+/// @param[out] rule Receives the id of the rule.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `name` is empty or already declared, or
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or the name is invalid UTF-8.
+/// @retval FACTS_ERROR_INVALID_DECLARATION The name is empty or already declared, or
 /// `implementation_version` is 0.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_schema_add_rule(
     schema: Option<&mut FactsSchema>,
-    name: FactsText,
-    implementation_version: u32,
-    rule: Option<&mut MaybeUninit<u32>>,
+    declaration: Option<&FactsRuleDeclaration>,
+    rule: Option<&mut MaybeUninit<FactsRuleId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         let rule = rule.ok_or_else(|| Failure::invalid_argument("`rule` is NULL"))?;
+        let declaration =
+            declaration.ok_or_else(|| Failure::invalid_argument("`declaration` is NULL"))?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let name = unsafe { read_name(name) }?;
-        rule.write(schema.inner.add_rule(name, implementation_version)?.0);
+        let name = unsafe { read_declared_name(declaration.name) }?;
+        let id = schema
+            .inner
+            .add_rule(name, declaration.implementation_version)?;
+        rule.write(id.into());
         Ok(())
     })
 }
@@ -99,8 +126,8 @@ pub extern "C" fn facts_schema_add_rule(
 /// @brief Declares a fact kind that the jobs of a rule output. The host can no longer record facts of
 /// that kind itself.
 /// @param schema Schema to update.
-/// @param rule Rule number.
-/// @param kind Kind number.
+/// @param rule Rule id.
+/// @param kind Kind id.
 /// @param cardinality How many facts of the kind each job outputs.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -112,8 +139,8 @@ pub extern "C" fn facts_schema_add_rule(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_rule_add_output(
     schema: Option<&mut FactsSchema>,
-    rule: u32,
-    kind: u32,
+    rule: FactsRuleId,
+    kind: FactsKindId,
     cardinality: MaybeUninit<FactsCardinality>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -123,61 +150,56 @@ pub extern "C" fn facts_rule_add_output(
         let cardinality = unsafe { read_enum(&cardinality) }?;
         schema
             .inner
-            .add_output(RuleId(rule), KindId(kind), cardinality.into())?;
+            .add_output(rule.into(), kind.into(), cardinality.into())?;
         Ok(())
     })
 }
 
 /// @brief Declares an input that the jobs of a rule read.
 /// @param schema Schema to update.
-/// @param rule Rule number.
-/// @param name Input name as UTF-8.
-/// @param kind Kind number.
-/// @param role How a job finds the facts of the input. A rule has at most one anchor.
-/// @param[out] input Receives the input number, counted for each rule in declaration order.
+/// @param rule Rule id.
+/// @param declaration The input. Read during the call only.
+/// @param[out] input Receives the id of the input.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `name` is invalid UTF-8, or `role` is
-/// unknown.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `rule` or `kind` is unknown, `name` is empty, or the rule
-/// already has an anchor.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, the name is invalid UTF-8, or the role
+/// is unknown.
+/// @retval FACTS_ERROR_INVALID_DECLARATION The rule or the kind is unknown, the name is empty, or
+/// the rule already has an anchor.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[expect(
-    clippy::similar_names,
-    reason = "`rule` and `role` are what C callers know them as"
-)]
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_rule_add_input(
     schema: Option<&mut FactsSchema>,
-    rule: u32,
-    name: FactsText,
-    kind: u32,
-    role: MaybeUninit<FactsInputRole>,
-    input: Option<&mut MaybeUninit<u32>>,
+    rule: FactsRuleId,
+    declaration: Option<&FactsInputDeclaration>,
+    input: Option<&mut MaybeUninit<FactsInputId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         let input = input.ok_or_else(|| Failure::invalid_argument("`input` is NULL"))?;
-        // SAFETY: C callers pass a number.
-        let role = unsafe { read_enum(&role) }?;
+        let declaration =
+            declaration.ok_or_else(|| Failure::invalid_argument("`declaration` is NULL"))?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let name = unsafe { read_name(name) }?;
-        let id = match role {
+        let name = unsafe { read_declared_name(declaration.name) }?;
+        // SAFETY: C callers pass a number.
+        let id = match unsafe { read_enum(&declaration.role) }? {
             FactsInputRole::FactsAnchor => {
-                schema.inner.add_anchor(RuleId(rule), name, KindId(kind))?
+                schema
+                    .inner
+                    .add_anchor(rule.into(), name, declaration.kind.into())?
             }
         };
-        input.write(id.0);
+        input.write(FactsInputId { rule, number: id.0 });
         Ok(())
     })
 }
 
-/// @brief Finds the number of a rule by name.
+/// @brief Finds the id of a rule by name.
 /// @param engine Open engine handle.
 /// @param name Rule name as UTF-8.
-/// @param[out] rule Receives the rule number.
+/// @param[out] rule Receives the rule id.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `name` is invalid UTF-8 or unknown.
@@ -188,7 +210,7 @@ pub extern "C" fn facts_rule_add_input(
 pub extern "C" fn facts_rule_id(
     engine: FactsEngine,
     name: FactsText,
-    rule: Option<&mut MaybeUninit<u32>>,
+    rule: Option<&mut MaybeUninit<FactsRuleId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -200,7 +222,7 @@ pub extern "C" fn facts_rule_id(
                 .rule_id(name)
                 .ok_or_else(|| Failure::invalid_argument("Unknown rule name"))
         })?;
-        rule.write(id.0);
+        rule.write(id.into());
         Ok(())
     })
 }
@@ -235,7 +257,7 @@ pub extern "C" fn facts_rule_count(
 /// what it reads.
 /// @param engine Open engine handle.
 /// @param position Position, less than `facts_rule_count`.
-/// @param[out] rule Receives the rule number.
+/// @param[out] rule Receives the rule id.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `position` is out of range.
@@ -246,7 +268,7 @@ pub extern "C" fn facts_rule_count(
 pub extern "C" fn facts_rule_at(
     engine: FactsEngine,
     position: u32,
-    rule: Option<&mut MaybeUninit<u32>>,
+    rule: Option<&mut MaybeUninit<FactsRuleId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -258,7 +280,7 @@ pub extern "C" fn facts_rule_at(
                 .and_then(|index| rules.get(index).copied())
                 .ok_or_else(|| Failure::invalid_argument("`position` is out of range"))
         })?;
-        rule.write(id.0);
+        rule.write(id.into());
         Ok(())
     })
 }

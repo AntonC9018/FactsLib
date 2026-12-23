@@ -6,20 +6,20 @@ namespace FactsLib;
 internal readonly unsafe struct PropertySink
 {
     private readonly nint _handle;
-    private readonly uint _property;
+    private readonly NativePropertyId _property;
     private readonly bool _isFilter;
 
-    private PropertySink(nint handle, uint property, bool isFilter)
+    private PropertySink(nint handle, NativePropertyId property, bool isFilter)
     {
         _handle = handle;
         _property = property;
         _isFilter = isFilter;
     }
 
-    internal static PropertySink ForBatch(nint batch, uint property) =>
+    internal static PropertySink ForBatch(nint batch, NativePropertyId property) =>
         new(batch, property, isFilter: false);
 
-    internal static PropertySink ForFilter(nint filter, uint property) =>
+    internal static PropertySink ForFilter(nint filter, NativePropertyId property) =>
         new(filter, property, isFilter: true);
 
     internal void SetInteger(long value)

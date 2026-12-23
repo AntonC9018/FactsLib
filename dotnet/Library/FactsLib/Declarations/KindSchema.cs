@@ -13,7 +13,7 @@ internal sealed class KindSchema
 
     internal KindSchema(
         SchemaModel ownerSchema,
-        uint nativeId,
+        NativeKindId nativeId,
         string name,
         Type? clrType,
         object? shape,
@@ -32,7 +32,7 @@ internal sealed class KindSchema
     internal Type? ClrType { get; }
     internal object? Shape { get; }
     internal bool IsPartitionKey { get; }
-    internal uint NativeId { get; }
+    internal NativeKindId NativeId { get; }
     internal IReadOnlyList<PropertySchema> Properties => _properties;
     internal int[] KeyPropertyIndices => _keyPropertyIndices;
 
@@ -61,15 +61,15 @@ internal sealed class KindSchema
 
     internal ReadOnlySpan<PropertySchema> AllProperties => CollectionsMarshal.AsSpan(_properties);
 
-    internal ReadOnlySpan<PropertySchema> GetPropertyRange(uint start, int count)
+    internal ReadOnlySpan<PropertySchema> GetPropertyRange(NativePropertyId start, int count)
     {
-        var end = (long) start + count;
+        var end = (long) start.Number + count;
         if (end > _properties.Count)
         {
-            var message = $"Property range [{start}..{end}) is out of range for kind '{Name}'.";
+            var message = $"Property range [{start.Number}..{end}) is out of range for kind '{Name}'.";
             throw new EngineBugException(message);
         }
-        return AllProperties.Slice(start: (int) start, length: count);
+        return AllProperties.Slice(start: (int) start.Number, length: count);
     }
 
     /// <summary>Adds a property declared by the host.</summary>
@@ -176,12 +176,12 @@ internal sealed class PropertySchema
         ClrType = clrType;
         Codec = codec;
         Flags = flags;
-        NativeId = (uint) index;
+        NativeId = new NativePropertyId((uint) index);
     }
 
     internal KindSchema Kind { get; }
     internal int Index { get; }
-    internal uint NativeId { get; }
+    internal NativePropertyId NativeId { get; }
     internal string Name { get; }
     internal Type ClrType { get; }
     internal PropertyCodec Codec { get; }

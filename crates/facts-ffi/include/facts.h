@@ -14,6 +14,13 @@
 #define FACTS_MUST_USE
 #endif
 
+/* Used as the kind of a partition key in schema declarations and batches. */
+#ifdef __cplusplus
+#define FACTS_PARTITION_KEY (FactsKindId{FACTS_PARTITION_KEY_NUMBER})
+#else
+#define FACTS_PARTITION_KEY ((FactsKindId){FACTS_PARTITION_KEY_NUMBER})
+#endif
+
 /**
  * How many bytes of `FactsError.detail` there are.
  */
@@ -37,9 +44,9 @@
 #define FACTS_SQLITE_VERSION_PART_MASK 0x3FF
 
 /**
- * Used as the kind of a partition key in schema declarations and batches.
+ * The number of `FACTS_PARTITION_KEY`.
  */
-#define FACTS_PARTITION_KEY (UINT32_MAX - 1)
+#define FACTS_PARTITION_KEY_NUMBER (UINT32_MAX - 1)
 
 /**
  * The result of every function that can fail. Bits 16 to 23 are the category, and 0xFF there means
@@ -322,7 +329,7 @@ typedef struct FactsChangeSet FactsChangeSet;
  * `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
  *
  * It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
- * getters find a value by row set, property and row. A page of current facts has only row set 0,
+ * getters find a value by its row and property. A page of current facts has only row set 0,
  * whose rows are the facts. The data of a claimed chunk has the facts that its jobs read:
  * `facts_input_row` tells where they are.
  */
@@ -442,6 +449,21 @@ typedef struct {
 } FactsError;
 
 /**
+ * Names a fact kind of a schema. Kinds are numbered from 0 in the order they were added.
+ */
+typedef struct {
+  uint32_t number;
+} FactsKindId;
+
+/**
+ * Names a property of a kind or of the partition key. The properties of each are numbered from 0 in
+ * the order they were added.
+ */
+typedef struct {
+  uint32_t number;
+} FactsPropertyId;
+
+/**
  * A point in time: 100 ns ticks since 1970 UTC.
  */
 typedef struct {
@@ -496,6 +518,55 @@ typedef struct {
 } FactsAttemptId;
 
 /**
+ * Names a rule of a schema. Rules are numbered from 0 in the order they were added.
+ */
+typedef struct {
+  uint32_t number;
+} FactsRuleId;
+
+/**
+ * Names an input of a rule. The inputs of each rule are numbered from 0 in the order they were
+ * added.
+ */
+typedef struct {
+  FactsRuleId rule;
+  uint32_t number;
+} FactsInputId;
+
+/**
+ * Where a row is in a `FactsData`.
+ */
+typedef struct {
+  /**
+   * Number of the row set, see `FactsData`.
+   */
+  uint32_t row_set;
+  /**
+   * Number of the row within the row set, from 0.
+   */
+  uint32_t row;
+} FactsRow;
+
+/**
+ * The value of a file property.
+ */
+typedef struct {
+  /**
+   * Name of the input folder, or empty for a file that a job wrote.
+   */
+  FactsText folder;
+  /**
+   * Path within the folder.
+   */
+  FactsText path;
+  /**
+   * Path on disk, or empty if the folder is not configured.
+   */
+  FactsText full_path;
+  FactsFile file;
+} FactsFileValue;
+
+/**
  * The database that `facts_open` opens, and how. Only `path` must be set: the others can be zero.
  */
 typedef struct {
@@ -522,6 +593,17 @@ typedef struct {
 } FactsOpenOptions;
 
 /**
+ * A list of texts.
+ */
+typedef struct {
+  /**
+   * The first of `count` texts. May be NULL if there are none.
+   */
+  const FactsText *items;
+  uint32_t count;
+} FactsTexts;
+
+/**
  * Handle to a streaming hasher. `id == 0` is never valid.
  */
 typedef struct {
@@ -534,6 +616,39 @@ typedef struct {
 typedef struct {
   uint64_t id;
 } FactsQuery;
+
+/**
+ * A rule to declare.
+ */
+typedef struct {
+  /**
+   * Name as UTF-8.
+   */
+  FactsText name;
+  /**
+   * Version of the host's code for the jobs, at least 1. All jobs run again when it differs from
+   * the version that they ran with.
+   */
+  uint32_t implementation_version;
+} FactsRuleDeclaration;
+
+/**
+ * An input to declare.
+ */
+typedef struct {
+  /**
+   * Name as UTF-8.
+   */
+  FactsText name;
+  /**
+   * The kind of the facts that the jobs read.
+   */
+  FactsKindId kind;
+  /**
+   * How a job finds the facts. A rule has at most one anchor.
+   */
+  FactsInputRole role;
+} FactsInputDeclaration;
 
 /**
  * Handle to an open run. `id == 0` is never valid.
@@ -592,6 +707,22 @@ typedef struct {
   uint32_t cancelled;
 } FactsChunkCounts;
 
+/**
+ * A property to declare.
+ */
+typedef struct {
+  /**
+   * Name as UTF-8.
+   */
+  FactsText name;
+  FactsType type;
+  FactsKeep keep;
+  /**
+   * Bitwise combination of `FactsPropertyFlags`.
+   */
+  uint32_t flags;
+} FactsPropertyDeclaration;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -614,18 +745,21 @@ FactsErrorCode facts_batch_create(FactsEngine engine,
 /**
  * @brief Starts a new row in `batch`. Properties not set remain missing.
  * @param batch Batch to append a row to.
- * @param kind Fact kind number, or `FACTS_PARTITION_KEY`.
+ * @param kind Fact kind id, or `FACTS_PARTITION_KEY`.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `kind` does not exist in the schema.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
-FACTS_MUST_USE FactsErrorCode facts_batch_add(FactsBatch *batch, uint32_t kind, FactsError *error);
+FACTS_MUST_USE
+FactsErrorCode facts_batch_add(FactsBatch *batch,
+                               FactsKindId kind,
+                               FactsError *error);
 
 /**
  * @brief Sets an integer or boolean property on the last row of `batch`.
  * @param batch Batch to update.
- * @param property Property number on the current row's kind.
+ * @param property Property id on the current row's kind.
  * @param value Integer value, or 0 or 1 for a boolean property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -634,14 +768,14 @@ FACTS_MUST_USE FactsErrorCode facts_batch_add(FactsBatch *batch, uint32_t kind, 
  */
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_integer(FactsBatch *batch,
-                                       uint32_t property,
+                                       FactsPropertyId property,
                                        int64_t value,
                                        FactsError *error);
 
 /**
  * @brief Sets a timestamp property on the last row of `batch`.
  * @param batch Batch to update.
- * @param property Property number on the current row's kind.
+ * @param property Property id on the current row's kind.
  * @param value Timestamp in 100 ns ticks since 1970 UTC.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -650,14 +784,14 @@ FactsErrorCode facts_batch_set_integer(FactsBatch *batch,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_timestamp(FactsBatch *batch,
-                                         uint32_t property,
+                                         FactsPropertyId property,
                                          FactsTimestamp value,
                                          FactsError *error);
 
 /**
  * @brief Sets a text or bytes property on the last row of `batch`.
  * @param batch Batch to update.
- * @param property Property number on the current row's kind.
+ * @param property Property id on the current row's kind.
  * @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -666,14 +800,14 @@ FactsErrorCode facts_batch_set_timestamp(FactsBatch *batch,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_text(FactsBatch *batch,
-                                    uint32_t property,
+                                    FactsPropertyId property,
                                     FactsText value,
                                     FactsError *error);
 
 /**
  * @brief Sets a hash property on the last row of `batch`.
  * @param batch Batch to update.
- * @param property Property number on the current row's kind.
+ * @param property Property id on the current row's kind.
  * @param value Hash value to copy into the batch.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -682,14 +816,14 @@ FactsErrorCode facts_batch_set_text(FactsBatch *batch,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_hash(FactsBatch *batch,
-                                    uint32_t property,
+                                    FactsPropertyId property,
                                     const FactsHash *value,
                                     FactsError *error);
 
 /**
  * @brief Sets a fingerprint property on the last row of `batch`.
  * @param batch Batch to update.
- * @param property Property number on the current row's kind.
+ * @param property Property id on the current row's kind.
  * @param value Fingerprint bytes (at most 32 bytes).
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -698,14 +832,14 @@ FactsErrorCode facts_batch_set_hash(FactsBatch *batch,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_fingerprint(FactsBatch *batch,
-                                           uint32_t property,
+                                           FactsPropertyId property,
                                            FactsText value,
                                            FactsError *error);
 
 /**
  * @brief Sets a file property on the last row of `batch`.
  * @param batch Batch to update.
- * @param property Property number on the current row's kind.
+ * @param property Property id on the current row's kind.
  * @param folder Declared input folder name, or empty for a file written by a job.
  * @param path File path relative to `folder`.
  * @param file File size, modification time, and hash.
@@ -717,7 +851,7 @@ FactsErrorCode facts_batch_set_fingerprint(FactsBatch *batch,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_batch_set_file(FactsBatch *batch,
-                                    uint32_t property,
+                                    FactsPropertyId property,
                                     FactsText folder,
                                     FactsText path,
                                     const FactsFile *file,
@@ -807,7 +941,7 @@ FactsErrorCode facts_change_set_retract(FactsChangeSet *changes,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_change_set_rescan(FactsChangeSet *changes,
-                                       uint32_t kind,
+                                       FactsKindId kind,
                                        const FactsBatch *facts,
                                        FactsText note,
                                        FactsError *error);
@@ -893,176 +1027,153 @@ FactsErrorCode facts_job_attempt(const FactsData *data,
  * @brief Counts the facts that a job reads for an input.
  * @param data Data returned by `facts_frontier_claim`.
  * @param job Job number.
- * @param input Input number.
+ * @param input Input id.
  * @param[out] count Receives the number of facts. It is 1 for the anchor.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
- * `job` or `input` is out of range.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
+ * `job` or `input` is out of range, or `input` is of another rule.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_input_count(const FactsData *data,
                                  uint32_t job,
-                                 uint32_t input,
+                                 FactsInputId input,
                                  uint32_t *count);
 
 /**
  * @brief Finds a fact that a job reads for an input, to read its values with the other getters.
  * @param data Data returned by `facts_frontier_claim`.
  * @param job Job number.
- * @param input Input number.
+ * @param input Input id.
  * @param index Which of the facts of `facts_input_count`.
- * @param[out] row_set Receives the row set number.
- * @param[out] row Receives the row number.
+ * @param[out] row Receives where the fact is.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
- * `job`, `input` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
+ * `job`, `input` or `index` is out of range, or `input` is of another rule.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_input_row(const FactsData *data,
                                uint32_t job,
-                               uint32_t input,
+                               FactsInputId input,
                                uint32_t index,
-                               uint32_t *row_set,
-                               uint32_t *row);
+                               FactsRow *row);
 
 /**
  * @brief Reads an integer or boolean value from `data`.
  * @param data Result data returned by a query.
- * @param row_set Number of the row set, see `FactsData`.
- * @param property Property number.
- * @param row Row index.
+ * @param row Where the row is.
+ * @param property Property id.
  * @param[out] value Receives the integer value, or 0 or 1 for a boolean. Left as it was if the value is missing.
- * @param[out] present Receives 1 if present, 0 if missing.
+ * @param[out] present Receives whether the fact has a value for the property.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_integer(const FactsData *data,
-                                 uint32_t row_set,
-                                 uint32_t property,
-                                 uint32_t row,
+                                 FactsRow row,
+                                 FactsPropertyId property,
                                  int64_t *value,
-                                 uint32_t *present);
+                                 bool *present);
 
 /**
  * @brief Reads a timestamp value from `data`.
  * @param data Result data returned by a query.
- * @param row_set Number of the row set, see `FactsData`.
- * @param property Property number.
- * @param row Row index.
+ * @param row Where the row is.
+ * @param property Property id.
  * @param[out] value Receives the timestamp value. Left as it was if the value is missing.
- * @param[out] present Receives 1 if present, 0 if missing.
+ * @param[out] present Receives whether the fact has a value for the property.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_timestamp(const FactsData *data,
-                                   uint32_t row_set,
-                                   uint32_t property,
-                                   uint32_t row,
+                                   FactsRow row,
+                                   FactsPropertyId property,
                                    FactsTimestamp *value,
-                                   uint32_t *present);
+                                   bool *present);
 
 /**
  * @brief Reads a text or bytes value from `data`. The returned slice stays valid until `data` is freed.
  * @param data Result data returned by a query.
- * @param row_set Number of the row set, see `FactsData`.
- * @param property Property number.
- * @param row Row index.
+ * @param row Where the row is.
+ * @param property Property id.
  * @param[out] value Receives the text or bytes slice. Left as it was if the value is missing.
- * @param[out] present Receives 1 if present, 0 if missing.
+ * @param[out] present Receives whether the fact has a value for the property.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_text(const FactsData *data,
-                              uint32_t row_set,
-                              uint32_t property,
-                              uint32_t row,
+                              FactsRow row,
+                              FactsPropertyId property,
                               FactsText *value,
-                              uint32_t *present);
+                              bool *present);
 
 /**
  * @brief Reads a hash value from `data`.
  * @param data Result data returned by a query.
- * @param row_set Number of the row set, see `FactsData`.
- * @param property Property number.
- * @param row Row index.
+ * @param row Where the row is.
+ * @param property Property id.
  * @param[out] value Receives the hash. Left as it was if the value is missing.
- * @param[out] present Receives 1 if present, 0 if missing.
+ * @param[out] present Receives whether the fact has a value for the property.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_hash(const FactsData *data,
-                              uint32_t row_set,
-                              uint32_t property,
-                              uint32_t row,
+                              FactsRow row,
+                              FactsPropertyId property,
                               FactsHash *value,
-                              uint32_t *present);
+                              bool *present);
 
 /**
  * @brief Reads a fingerprint value from `data`. The returned slice stays valid until `data` is freed.
  * @param data Result data returned by a query.
- * @param row_set Number of the row set, see `FactsData`.
- * @param property Property number.
- * @param row Row index.
+ * @param row Where the row is.
+ * @param property Property id.
  * @param[out] value Receives the fingerprint bytes. Left as it was if the value is missing.
- * @param[out] present Receives 1 if present, 0 if missing.
+ * @param[out] present Receives whether the fact has a value for the property.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_fingerprint(const FactsData *data,
-                                     uint32_t row_set,
-                                     uint32_t property,
-                                     uint32_t row,
+                                     FactsRow row,
+                                     FactsPropertyId property,
                                      FactsText *value,
-                                     uint32_t *present);
+                                     bool *present);
 
 /**
- * @brief Reads a file value from `data`. Returned text slices stay valid until `data` is freed.
- *
- * If the value is missing, only `present` is set, and the other outputs are left as they were.
- *
+ * @brief Reads a file value from `data`. Its texts stay valid until `data` is freed.
  * @param data Result data returned by a query.
- * @param row_set Number of the row set, see `FactsData`.
- * @param property Property number.
- * @param row Row index.
- * @param[out] folder Receives the input folder name, or empty for a job-written file.
- * @param[out] path Receives the relative path within the folder.
- * @param[out] full_path Receives the resolved path on disk, or empty if unconfigured.
- * @param[out] file Receives the file size, modification time, and hash.
- * @param[out] present Receives 1 if present, 0 if missing.
+ * @param row Where the row is.
+ * @param property Property id.
+ * @param[out] value Receives the file. Left as it was if the value is missing.
+ * @param[out] present Receives whether the fact has a value for the property.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
  * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_get_file(const FactsData *data,
-                              uint32_t row_set,
-                              uint32_t property,
-                              uint32_t row,
-                              FactsText *folder,
-                              FactsText *path,
-                              FactsText *full_path,
-                              FactsFile *file,
-                              uint32_t *present);
+                              FactsRow row,
+                              FactsPropertyId property,
+                              FactsFileValue *value,
+                              bool *present);
 
 /**
  * @brief Frees result data returned by a query. Passing NULL does nothing.
@@ -1078,7 +1189,7 @@ void facts_data_free(FactsData *data);
  * @param options The database and how to open it. Read during the call only.
  * @param schema Declared schema for this engine. Copied during the call.
  * @param[out] engine Receives the opened engine handle.
- * @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
+ * @param[out] needs_migrate Receives whether `facts_migrate` must be called before use.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` has an invalid value.
@@ -1093,7 +1204,7 @@ FACTS_MUST_USE
 FactsErrorCode facts_open(const FactsOpenOptions *options,
                           const FactsSchema *schema,
                           FactsEngine *engine,
-                          uint32_t *needs_migrate,
+                          bool *needs_migrate,
                           FactsError *error);
 
 /**
@@ -1143,10 +1254,10 @@ FactsErrorCode facts_close(FactsEngine engine,
 FACTS_MUST_USE FactsErrorCode facts_migrate(FactsEngine engine, FactsError *error);
 
 /**
- * @brief Looks up a fact kind number by name.
+ * @brief Looks up a fact kind id by name.
  * @param engine Open engine handle.
  * @param name Fact kind name as UTF-8.
- * @param[out] kind Receives the kind number.
+ * @param[out] kind Receives the kind id.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, or unknown kind name.
@@ -1156,15 +1267,15 @@ FACTS_MUST_USE FactsErrorCode facts_migrate(FactsEngine engine, FactsError *erro
 FACTS_MUST_USE
 FactsErrorCode facts_kind_id(FactsEngine engine,
                              FactsText name,
-                             uint32_t *kind,
+                             FactsKindId *kind,
                              FactsError *error);
 
 /**
- * @brief Looks up a property number on a fact kind by name.
+ * @brief Looks up a property id on a fact kind by name.
  * @param engine Open engine handle.
- * @param kind Fact kind number.
+ * @param kind Fact kind id.
  * @param name Property name as UTF-8.
- * @param[out] property Receives the property number.
+ * @param[out] property Receives the property id.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, kind, or property name.
@@ -1173,9 +1284,9 @@ FactsErrorCode facts_kind_id(FactsEngine engine,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_property_id(FactsEngine engine,
-                                 uint32_t kind,
+                                 FactsKindId kind,
                                  FactsText name,
-                                 uint32_t *property,
+                                 FactsPropertyId *property,
                                  FactsError *error);
 
 /**
@@ -1215,8 +1326,8 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
  * @param engine Open engine handle.
  * @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
  * @param mode Whether the partition must exist, be new, or either.
- * @param folders Input folder root paths in schema order. Empty entries mark unconfigured folders.
- * @param folder_count Number of entries in `folders`. Must match the schema's input folder count.
+ * @param folders Root paths of all input folders of the schema, in its order. Empty ones are not
+ * configured.
  * @param[out] partition Receives the opened partition handle.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1232,14 +1343,13 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  *
  * # Safety
- * If `folder_count > 0`, `folders` must point to `folder_count` readable `FactsText` values.
+ * If `folders.count > 0`, `folders.items` must point to `folders.count` readable `FactsText` values.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_partition_open(FactsEngine engine,
                                     const FactsBatch *key,
                                     FactsPartitionMode mode,
-                                    const FactsText *folders,
-                                    uint32_t folder_count,
+                                    FactsTexts folders,
                                     FactsPartition *partition,
                                     FactsError *error);
 
@@ -1265,7 +1375,7 @@ FACTS_MUST_USE FactsErrorCode facts_partition_close(FactsPartition partition, Fa
  * @param partition Open partition handle.
  * @param folder Declared input folder name as UTF-8.
  * @param path Relative file path inside `folder` as UTF-8.
- * @param always_hash Must be 1. 0, to reuse the hash of an unchanged file, is not supported yet.
+ * @param always_hash Must be true. False, to reuse the hash of an unchanged file, is not supported yet.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] file Receives the file size, modification time, and hash.
  * @param[out] error Set on failure. Must not be NULL.
@@ -1281,7 +1391,7 @@ FACTS_MUST_USE
 FactsErrorCode facts_input_file(FactsPartition partition,
                                 FactsText folder,
                                 FactsText path,
-                                uint32_t always_hash,
+                                bool always_hash,
                                 FactsCancel cancel,
                                 FactsFile *file,
                                 FactsError *error);
@@ -1351,7 +1461,7 @@ FACTS_MUST_USE FactsErrorCode facts_hasher_close(FactsHasher hasher, FactsError 
 /**
  * @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900 conditions.
  * @param engine Open engine handle.
- * @param kind Fact kind number to filter.
+ * @param kind Fact kind id to filter.
  * @param[out] filter Receives the new filter pointer. Caller frees it with `facts_filter_free`.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1361,14 +1471,14 @@ FACTS_MUST_USE FactsErrorCode facts_hasher_close(FactsHasher hasher, FactsError 
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_create(FactsEngine engine,
-                                   uint32_t kind,
+                                   FactsKindId kind,
                                    FactsFilter **filter,
                                    FactsError *error);
 
 /**
  * @brief Pushes an equality condition for an integer or boolean property onto `filter`.
  * @param filter Filter to update.
- * @param property Property number.
+ * @param property Property id.
  * @param value Integer value, or 0 or 1 for a boolean property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1377,14 +1487,14 @@ FactsErrorCode facts_filter_create(FactsEngine engine,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_integer(FactsFilter *filter,
-                                    uint32_t property,
+                                    FactsPropertyId property,
                                     int64_t value,
                                     FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a timestamp property onto `filter`.
  * @param filter Filter to update.
- * @param property Property number.
+ * @param property Property id.
  * @param value Timestamp value.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1393,14 +1503,14 @@ FactsErrorCode facts_filter_integer(FactsFilter *filter,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_timestamp(FactsFilter *filter,
-                                      uint32_t property,
+                                      FactsPropertyId property,
                                       FactsTimestamp value,
                                       FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a text or bytes property onto `filter`.
  * @param filter Filter to update.
- * @param property Property number.
+ * @param property Property id.
  * @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1410,14 +1520,14 @@ FactsErrorCode facts_filter_timestamp(FactsFilter *filter,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_text(FactsFilter *filter,
-                                 uint32_t property,
+                                 FactsPropertyId property,
                                  FactsText value,
                                  FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a hash or file property onto `filter`.
  * @param filter Filter to update.
- * @param property Property number.
+ * @param property Property id.
  * @param value Hash to compare against.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1426,14 +1536,14 @@ FactsErrorCode facts_filter_text(FactsFilter *filter,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_hash(FactsFilter *filter,
-                                 uint32_t property,
+                                 FactsPropertyId property,
                                  const FactsHash *value,
                                  FactsError *error);
 
 /**
  * @brief Pushes an equality condition for a fingerprint or value text/bytes property onto `filter`.
  * @param filter Filter to update.
- * @param property Property number.
+ * @param property Property id.
  * @param value Fingerprint bytes (at most 32 bytes).
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1443,14 +1553,14 @@ FactsErrorCode facts_filter_hash(FactsFilter *filter,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_fingerprint(FactsFilter *filter,
-                                        uint32_t property,
+                                        FactsPropertyId property,
                                         FactsText value,
                                         FactsError *error);
 
 /**
  * @brief Pushes a condition matching rows where an optional `property` is missing.
  * @param filter Filter to update.
- * @param property Property number of an optional property.
+ * @param property Property id of an optional property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or non-optional property, or too
@@ -1459,7 +1569,7 @@ FactsErrorCode facts_filter_fingerprint(FactsFilter *filter,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_filter_missing(FactsFilter *filter,
-                                    uint32_t property,
+                                    FactsPropertyId property,
                                     FactsError *error);
 
 /**
@@ -1494,7 +1604,7 @@ void facts_filter_free(FactsFilter *filter);
 /**
  * @brief Opens a cursor over current facts of `kind` in `partition`.
  * @param partition Open partition handle.
- * @param kind Fact kind number to query.
+ * @param kind Fact kind id to query.
  * @param filter Optional filter built for `kind` on the same engine, or NULL.
  * @param[out] query Receives the opened query handle.
  * @param[out] error Set on failure. Must not be NULL.
@@ -1506,7 +1616,7 @@ void facts_filter_free(FactsFilter *filter);
  */
 FACTS_MUST_USE
 FactsErrorCode facts_query_current(FactsPartition partition,
-                                   uint32_t kind,
+                                   FactsKindId kind,
                                    const FactsFilter *filter,
                                    FactsQuery *query,
                                    FactsError *error);
@@ -1552,30 +1662,27 @@ FACTS_MUST_USE FactsErrorCode facts_query_close(FactsQuery query, FactsError *er
  * @brief Declares a rule on `schema`. It has one job for each fact of its anchor, or one job per
  * partition if it gets no anchor. It needs at least one output.
  * @param schema Schema to update.
- * @param name Rule name as UTF-8.
- * @param implementation_version Version of the host's code for the jobs, at least 1. All jobs run
- * again when it differs from the version that they ran with.
- * @param[out] rule Receives the rule number assigned in declaration order.
+ * @param declaration The rule. Read during the call only.
+ * @param[out] rule Receives the id of the rule.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
- * @retval FACTS_ERROR_INVALID_DECLARATION `name` is empty or already declared, or
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or the name is invalid UTF-8.
+ * @retval FACTS_ERROR_INVALID_DECLARATION The name is empty or already declared, or
  * `implementation_version` is 0.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_schema_add_rule(FactsSchema *schema,
-                                     FactsText name,
-                                     uint32_t implementation_version,
-                                     uint32_t *rule,
+                                     const FactsRuleDeclaration *declaration,
+                                     FactsRuleId *rule,
                                      FactsError *error);
 
 /**
  * @brief Declares a fact kind that the jobs of a rule output. The host can no longer record facts of
  * that kind itself.
  * @param schema Schema to update.
- * @param rule Rule number.
- * @param kind Kind number.
+ * @param rule Rule id.
+ * @param kind Kind id.
  * @param cardinality How many facts of the kind each job outputs.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1586,41 +1693,37 @@ FactsErrorCode facts_schema_add_rule(FactsSchema *schema,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_rule_add_output(FactsSchema *schema,
-                                     uint32_t rule,
-                                     uint32_t kind,
+                                     FactsRuleId rule,
+                                     FactsKindId kind,
                                      FactsCardinality cardinality,
                                      FactsError *error);
 
 /**
  * @brief Declares an input that the jobs of a rule read.
  * @param schema Schema to update.
- * @param rule Rule number.
- * @param name Input name as UTF-8.
- * @param kind Kind number.
- * @param role How a job finds the facts of the input. A rule has at most one anchor.
- * @param[out] input Receives the input number, counted for each rule in declaration order.
+ * @param rule Rule id.
+ * @param declaration The input. Read during the call only.
+ * @param[out] input Receives the id of the input.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `name` is invalid UTF-8, or `role` is
- * unknown.
- * @retval FACTS_ERROR_INVALID_DECLARATION `rule` or `kind` is unknown, `name` is empty, or the rule
- * already has an anchor.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, the name is invalid UTF-8, or the role
+ * is unknown.
+ * @retval FACTS_ERROR_INVALID_DECLARATION The rule or the kind is unknown, the name is empty, or
+ * the rule already has an anchor.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_rule_add_input(FactsSchema *schema,
-                                    uint32_t rule,
-                                    FactsText name,
-                                    uint32_t kind,
-                                    FactsInputRole role,
-                                    uint32_t *input,
+                                    FactsRuleId rule,
+                                    const FactsInputDeclaration *declaration,
+                                    FactsInputId *input,
                                     FactsError *error);
 
 /**
- * @brief Finds the number of a rule by name.
+ * @brief Finds the id of a rule by name.
  * @param engine Open engine handle.
  * @param name Rule name as UTF-8.
- * @param[out] rule Receives the rule number.
+ * @param[out] rule Receives the rule id.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `name` is invalid UTF-8 or unknown.
@@ -1630,7 +1733,7 @@ FactsErrorCode facts_rule_add_input(FactsSchema *schema,
 FACTS_MUST_USE
 FactsErrorCode facts_rule_id(FactsEngine engine,
                              FactsText name,
-                             uint32_t *rule,
+                             FactsRuleId *rule,
                              FactsError *error);
 
 /**
@@ -1653,7 +1756,7 @@ FactsErrorCode facts_rule_count(FactsEngine engine,
  * what it reads.
  * @param engine Open engine handle.
  * @param position Position, less than `facts_rule_count`.
- * @param[out] rule Receives the rule number.
+ * @param[out] rule Receives the rule id.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `position` is out of range.
@@ -1663,7 +1766,7 @@ FactsErrorCode facts_rule_count(FactsEngine engine,
 FACTS_MUST_USE
 FactsErrorCode facts_rule_at(FactsEngine engine,
                              uint32_t position,
-                             uint32_t *rule,
+                             FactsRuleId *rule,
                              FactsError *error);
 
 /**
@@ -1727,7 +1830,7 @@ FactsErrorCode facts_run_close(FactsRun run,
 /**
  * @brief Finds the jobs of a rule that must run now.
  * @param run Open run handle.
- * @param rule Rule number.
+ * @param rule Rule id.
  * @param options Must be NULL: there are no options yet.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] frontier Receives the new frontier handle. Close it with `facts_frontier_close`.
@@ -1746,7 +1849,7 @@ FactsErrorCode facts_run_close(FactsRun run,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_frontier_open(FactsRun run,
-                                   uint32_t rule,
+                                   FactsRuleId rule,
                                    const FactsOptions *options,
                                    FactsCancel cancel,
                                    FactsFrontier *frontier,
@@ -1843,7 +1946,7 @@ FactsErrorCode facts_fail(FactsChunk chunk,
  * @brief Saves everything that was recorded about the jobs of a chunk, and closes its handle. If this
  * fails, nothing was saved and the chunk stays open, so that the host can try again.
  * @param chunk Open chunk handle.
- * @param cancelled Whether jobs without a result or failure count as cancelled. If 0, they fail.
+ * @param cancelled Whether jobs without a result or failure count as cancelled. If false, they fail.
  * @param[out] counts Receives how many jobs ended in each way.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -1856,7 +1959,7 @@ FactsErrorCode facts_fail(FactsChunk chunk,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_chunk_finish(FactsChunk chunk,
-                                  uint32_t cancelled,
+                                  bool cancelled,
                                   FactsChunkCounts *counts,
                                   FactsError *error);
 
@@ -1898,7 +2001,7 @@ FactsErrorCode facts_schema_add_input_folder(FactsSchema *schema,
  * @brief Declares a fact kind on `schema`.
  * @param schema Schema to update.
  * @param name Fact kind name as UTF-8.
- * @param[out] kind Receives the kind number assigned in declaration order.
+ * @param[out] kind Receives the id of the kind.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
@@ -1908,32 +2011,27 @@ FactsErrorCode facts_schema_add_input_folder(FactsSchema *schema,
 FACTS_MUST_USE
 FactsErrorCode facts_schema_add_kind(FactsSchema *schema,
                                      FactsText name,
-                                     uint32_t *kind,
+                                     FactsKindId *kind,
                                      FactsError *error);
 
 /**
  * @brief Declares a property on a fact kind, or on the partition key when `kind` is `FACTS_PARTITION_KEY`.
  * @param schema Schema to update.
- * @param kind Kind number, or `FACTS_PARTITION_KEY`.
- * @param name Property name as UTF-8.
- * @param type Logical value type.
- * @param keep Storage mode for the property.
- * @param flags Bitwise combination of `FactsPropertyFlags`.
- * @param[out] property Receives the property number assigned in declaration order.
+ * @param kind Kind id, or `FACTS_PARTITION_KEY`.
+ * @param declaration The property. Read during the call only.
+ * @param[out] property Receives the id of the property.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `name` is invalid UTF-8, or `type`/`keep` is unknown.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `declaration` has invalid UTF-8 or an
+ * unknown `type` or `keep`.
  * @retval FACTS_ERROR_INVALID_DECLARATION The property declaration or flags are invalid.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_schema_add_property(FactsSchema *schema,
-                                         uint32_t kind,
-                                         FactsText name,
-                                         FactsType type,
-                                         FactsKeep keep,
-                                         uint32_t flags,
-                                         uint32_t *property,
+                                         FactsKindId kind,
+                                         const FactsPropertyDeclaration *declaration,
+                                         FactsPropertyId *property,
                                          FactsError *error);
 
 /**

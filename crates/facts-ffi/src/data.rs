@@ -6,13 +6,16 @@ use std::sync::{Arc, OnceLock};
 
 use facts_core::{
     AttemptId, Chunk, FactBatch, Fingerprint, InputRole, Keep, KindId, Property, PropertyId,
-    PropertyType, Rule, Value,
+    PropertyType, Rule, RuleId, Value,
 };
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{EngineHandle, FolderLookup, FolderRoots};
-use crate::types::{FactsAttemptId, FactsFile, FactsHash, FactsTimestamp, bytes_to_facts_text};
+use crate::types::{
+    FactsAttemptId, FactsFileValue, FactsHash, FactsInputId, FactsPropertyId, FactsTimestamp,
+    bytes_to_facts_text,
+};
 
 /// Immutable result of a query, owned by the caller and freed with `facts_data_free`.
 ///
@@ -20,13 +23,13 @@ use crate::types::{FactsAttemptId, FactsFile, FactsHash, FactsTimestamp, bytes_t
 /// `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
 ///
 /// It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
-/// getters find a value by row set, property and row. A page of current facts has only row set 0,
+/// getters find a value by its row and property. A page of current facts has only row set 0,
 /// whose rows are the facts. The data of a claimed chunk has the facts that its jobs read:
 /// `facts_input_row` tells where they are.
 pub struct FactsData {
     row_sets: Vec<RowSet>,
     /// The claimed jobs, if this is the data of a chunk.
-    jobs: Option<Vec<ClaimedJob>>,
+    jobs: Option<ClaimedJobs>,
     folder_roots: FolderRoots,
     engine: Arc<EngineHandle>,
 }
@@ -65,14 +68,23 @@ impl RowSet {
 struct ClaimedJob {
     attempt: AttemptId,
     /// One for each input of the rule.
-    inputs: Vec<InputRow>,
+    inputs: Vec<FactsRow>,
 }
 
-/// The fact that a job reads for an input.
-#[derive(Clone, Copy)]
-struct InputRow {
-    row_set: u32,
-    row: u32,
+/// The jobs of a chunk, which are all of one rule.
+struct ClaimedJobs {
+    rule: RuleId,
+    jobs: Vec<ClaimedJob>,
+}
+
+/// Where a row is in a `FactsData`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsRow {
+    /// Number of the row set, see `FactsData`.
+    pub row_set: u32,
+    /// Number of the row within the row set, from 0.
+    pub row: u32,
 }
 
 /// Values that are made on the first read, one cell for each row. A cell never changes or moves once
@@ -99,14 +111,6 @@ impl std::fmt::Debug for FactsData {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("FactsData").finish_non_exhaustive()
     }
-}
-
-/// Where a value is in a [`FactsData`].
-#[derive(Clone, Copy)]
-struct Place {
-    row_set: u32,
-    property: u32,
-    row: u32,
 }
 
 /// A value of a [`FactsData`] that is not missing.
@@ -136,7 +140,7 @@ impl FactsData {
     /// `rule` is the one whose jobs `chunk` has.
     pub(crate) fn from_chunk(
         chunk: &Chunk,
-        rule: &Rule,
+        (rule_id, rule): (RuleId, &Rule),
         folder_roots: FolderRoots,
         engine: Arc<EngineHandle>,
     ) -> Result<Self, Failure> {
@@ -154,13 +158,16 @@ impl FactsData {
                 attempt: job.attempt,
                 inputs: (0..)
                     .zip(&row_sets)
-                    .map(|(row_set, _)| InputRow { row_set, row })
+                    .map(|(row_set, _)| FactsRow { row_set, row })
                     .collect(),
             })
             .collect();
         Ok(Self {
             row_sets,
-            jobs: Some(jobs),
+            jobs: Some(ClaimedJobs {
+                rule: rule_id,
+                jobs,
+            }),
             folder_roots,
             engine,
         })
@@ -182,24 +189,27 @@ impl FactsData {
             .ok_or_else(|| Failure::invalid_argument("`row_set` is out of range"))
     }
 
-    fn require_jobs(&self) -> Result<&[ClaimedJob], Failure> {
+    fn require_jobs(&self) -> Result<&ClaimedJobs, Failure> {
         self.require_open()?;
         self.jobs
-            .as_deref()
+            .as_ref()
             .ok_or_else(|| Failure::invalid_argument("`data` is not of a claimed chunk"))
     }
 
     fn require_job(&self, job: u32) -> Result<&ClaimedJob, Failure> {
-        let jobs = self.require_jobs()?;
+        let jobs = &self.require_jobs()?.jobs;
         usize::try_from(job)
             .ok()
             .and_then(|index| jobs.get(index))
             .ok_or_else(|| Failure::invalid_argument("`job` is out of range"))
     }
 
-    fn require_input(&self, job: u32, input: u32) -> Result<InputRow, Failure> {
+    fn require_input(&self, job: u32, input: FactsInputId) -> Result<FactsRow, Failure> {
+        if self.require_jobs()?.rule != input.rule.into() {
+            return Err(Failure::invalid_argument("`input` is of another rule"));
+        }
         let inputs = &self.require_job(job)?.inputs;
-        usize::try_from(input)
+        usize::try_from(input.number)
             .ok()
             .and_then(|index| inputs.get(index).copied())
             .ok_or_else(|| Failure::invalid_argument("`input` is out of range"))
@@ -208,16 +218,17 @@ impl FactsData {
     /// Returns `None` if the value is missing. Fails if the getter does not read such properties.
     fn cell(
         &self,
-        place: Place,
+        row: FactsRow,
+        property: FactsPropertyId,
         reads: impl FnOnce(&Property) -> bool,
         wrong_type: &'static str,
     ) -> Result<Option<Cell<'_>>, Failure> {
-        let row_set = self.require_row_set(place.row_set)?;
-        let id = PropertyId(place.property);
+        let row_set = self.require_row_set(row.row_set)?;
+        let id = PropertyId::from(property);
         let property = row_set
             .property(id)
             .ok_or_else(|| Failure::invalid_argument("`property` is out of range"))?;
-        let row = usize::try_from(place.row).unwrap_or(usize::MAX);
+        let row = usize::try_from(row.row).unwrap_or(usize::MAX);
         let value = row_set
             .facts
             .get(row, id)
@@ -270,9 +281,9 @@ impl<'a> Cell<'a> {
 /// that a property for which `reads` returns true can have.
 fn get<T>(
     data: Option<&FactsData>,
-    place: Place,
+    (row, property): (FactsRow, FactsPropertyId),
     value: Option<&mut MaybeUninit<T>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    present: Option<&mut MaybeUninit<bool>>,
     (reads, wrong_type): (impl FnOnce(&Property) -> bool, &'static str),
     convert: impl FnOnce(&Cell<'_>) -> Option<T>,
 ) -> FactsErrorCode {
@@ -282,11 +293,11 @@ fn get<T>(
         let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
         data.require_open()?;
         guard::call_engine(&data.engine, || {
-            let cell = data.cell(place, reads, wrong_type)?;
+            let cell = data.cell(row, property, reads, wrong_type)?;
             if let Some(cell) = &cell {
                 value.write(convert(cell).ok_or_else(unexpected_value)?);
             }
-            present.write(u32::from(cell.is_some()));
+            present.write(cell.is_some());
             Ok(())
         })
     })
@@ -361,7 +372,7 @@ pub extern "C" fn facts_job_count(
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     get_position(data, count, "`count` is NULL", |data| {
-        count_of(data.require_jobs()?)
+        count_of(&data.require_jobs()?.jobs)
     })
 }
 
@@ -395,11 +406,11 @@ pub extern "C" fn facts_job_attempt(
 /// @brief Counts the facts that a job reads for an input.
 /// @param data Data returned by `facts_frontier_claim`.
 /// @param job Job number.
-/// @param input Input number.
+/// @param input Input id.
 /// @param[out] count Receives the number of facts. It is 1 for the anchor.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
-/// `job` or `input` is out of range.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
+/// `job` or `input` is out of range, or `input` is of another rule.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -407,7 +418,7 @@ pub extern "C" fn facts_job_attempt(
 pub extern "C" fn facts_input_count(
     data: Option<&FactsData>,
     job: u32,
-    input: u32,
+    input: FactsInputId,
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     get_position(data, count, "`count` is NULL", |data| {
@@ -418,13 +429,12 @@ pub extern "C" fn facts_input_count(
 /// @brief Finds a fact that a job reads for an input, to read its values with the other getters.
 /// @param data Data returned by `facts_frontier_claim`.
 /// @param job Job number.
-/// @param input Input number.
+/// @param input Input id.
 /// @param index Which of the facts of `facts_input_count`.
-/// @param[out] row_set Receives the row set number.
-/// @param[out] row Receives the row number.
+/// @param[out] row Receives where the fact is.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
-/// `job`, `input` or `index` is out of range.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
+/// `job`, `input` or `index` is out of range, or `input` is of another rule.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -432,48 +442,38 @@ pub extern "C" fn facts_input_count(
 pub extern "C" fn facts_input_row(
     data: Option<&FactsData>,
     job: u32,
-    input: u32,
+    input: FactsInputId,
     index: u32,
-    row_set: Option<&mut MaybeUninit<u32>>,
-    row: Option<&mut MaybeUninit<u32>>,
+    row: Option<&mut MaybeUninit<FactsRow>>,
 ) -> FactsErrorCode {
-    get_position(data, row_set, "`row_set` is NULL", |data| {
-        let row = row.ok_or_else(|| Failure::invalid_argument("`row` is NULL"))?;
+    get_position(data, row, "`row` is NULL", |data| {
         let found = data.require_input(job, input)?;
         if index != 0 {
             return Err(Failure::invalid_argument("`index` is out of range"));
         }
-        row.write(found.row);
-        Ok(found.row_set)
+        Ok(found)
     })
 }
 
 /// @brief Reads an integer or boolean value from `data`.
 /// @param data Result data returned by a query.
-/// @param row_set Number of the row set, see `FactsData`.
-/// @param property Property number.
-/// @param row Row index.
+/// @param row Where the row is.
+/// @param property Property id.
 /// @param[out] value Receives the integer value, or 0 or 1 for a boolean. Left as it was if the value is missing.
-/// @param[out] present Receives 1 if present, 0 if missing.
+/// @param[out] present Receives whether the fact has a value for the property.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_integer(
     data: Option<&FactsData>,
-    row_set: u32,
-    property: u32,
-    row: u32,
+    row: FactsRow,
+    property: FactsPropertyId,
     value: Option<&mut MaybeUninit<i64>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    present: Option<&mut MaybeUninit<bool>>,
 ) -> FactsErrorCode {
-    let place = Place {
-        row_set,
-        property,
-        row,
-    };
     let reads = |property: &Property| {
         matches!(
             property.property_type,
@@ -482,7 +482,7 @@ pub extern "C" fn facts_get_integer(
     };
     get(
         data,
-        place,
+        (row, property),
         value,
         present,
         (reads, "Property is not an integer or boolean"),
@@ -501,34 +501,27 @@ pub extern "C" fn facts_get_integer(
 
 /// @brief Reads a timestamp value from `data`.
 /// @param data Result data returned by a query.
-/// @param row_set Number of the row set, see `FactsData`.
-/// @param property Property number.
-/// @param row Row index.
+/// @param row Where the row is.
+/// @param property Property id.
 /// @param[out] value Receives the timestamp value. Left as it was if the value is missing.
-/// @param[out] present Receives 1 if present, 0 if missing.
+/// @param[out] present Receives whether the fact has a value for the property.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_timestamp(
     data: Option<&FactsData>,
-    row_set: u32,
-    property: u32,
-    row: u32,
+    row: FactsRow,
+    property: FactsPropertyId,
     value: Option<&mut MaybeUninit<FactsTimestamp>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    present: Option<&mut MaybeUninit<bool>>,
 ) -> FactsErrorCode {
-    let place = Place {
-        row_set,
-        property,
-        row,
-    };
     let reads = |property: &Property| property.property_type == PropertyType::Timestamp;
     get(
         data,
-        place,
+        (row, property),
         value,
         present,
         (reads, "Property is not a timestamp"),
@@ -544,30 +537,23 @@ pub extern "C" fn facts_get_timestamp(
 
 /// @brief Reads a text or bytes value from `data`. The returned slice stays valid until `data` is freed.
 /// @param data Result data returned by a query.
-/// @param row_set Number of the row set, see `FactsData`.
-/// @param property Property number.
-/// @param row Row index.
+/// @param row Where the row is.
+/// @param property Property id.
 /// @param[out] value Receives the text or bytes slice. Left as it was if the value is missing.
-/// @param[out] present Receives 1 if present, 0 if missing.
+/// @param[out] present Receives whether the fact has a value for the property.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_text(
     data: Option<&FactsData>,
-    row_set: u32,
-    property: u32,
-    row: u32,
+    row: FactsRow,
+    property: FactsPropertyId,
     value: Option<&mut MaybeUninit<FactsText>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    present: Option<&mut MaybeUninit<bool>>,
 ) -> FactsErrorCode {
-    let place = Place {
-        row_set,
-        property,
-        row,
-    };
     let reads = |property: &Property| {
         property.keep == Keep::Value
             && matches!(
@@ -577,7 +563,7 @@ pub extern "C" fn facts_get_text(
     };
     get(
         data,
-        place,
+        (row, property),
         value,
         present,
         (reads, "Property is not a text or bytes value"),
@@ -596,34 +582,27 @@ pub extern "C" fn facts_get_text(
 
 /// @brief Reads a hash value from `data`.
 /// @param data Result data returned by a query.
-/// @param row_set Number of the row set, see `FactsData`.
-/// @param property Property number.
-/// @param row Row index.
+/// @param row Where the row is.
+/// @param property Property id.
 /// @param[out] value Receives the hash. Left as it was if the value is missing.
-/// @param[out] present Receives 1 if present, 0 if missing.
+/// @param[out] present Receives whether the fact has a value for the property.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_hash(
     data: Option<&FactsData>,
-    row_set: u32,
-    property: u32,
-    row: u32,
+    row: FactsRow,
+    property: FactsPropertyId,
     value: Option<&mut MaybeUninit<FactsHash>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    present: Option<&mut MaybeUninit<bool>>,
 ) -> FactsErrorCode {
-    let place = Place {
-        row_set,
-        property,
-        row,
-    };
     let reads = |property: &Property| property.keep == Keep::Hash;
     get(
         data,
-        place,
+        (row, property),
         value,
         present,
         (reads, "Property is not a hash"),
@@ -639,34 +618,27 @@ pub extern "C" fn facts_get_hash(
 
 /// @brief Reads a fingerprint value from `data`. The returned slice stays valid until `data` is freed.
 /// @param data Result data returned by a query.
-/// @param row_set Number of the row set, see `FactsData`.
-/// @param property Property number.
-/// @param row Row index.
+/// @param row Where the row is.
+/// @param property Property id.
 /// @param[out] value Receives the fingerprint bytes. Left as it was if the value is missing.
-/// @param[out] present Receives 1 if present, 0 if missing.
+/// @param[out] present Receives whether the fact has a value for the property.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_fingerprint(
     data: Option<&FactsData>,
-    row_set: u32,
-    property: u32,
-    row: u32,
+    row: FactsRow,
+    property: FactsPropertyId,
     value: Option<&mut MaybeUninit<FactsText>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    present: Option<&mut MaybeUninit<bool>>,
 ) -> FactsErrorCode {
-    let place = Place {
-        row_set,
-        property,
-        row,
-    };
     let reads = |property: &Property| property.keep == Keep::Fingerprint;
     get(
         data,
-        place,
+        (row, property),
         value,
         present,
         (reads, "Property is not a fingerprint"),
@@ -679,67 +651,45 @@ pub extern "C" fn facts_get_fingerprint(
     )
 }
 
-/// @brief Reads a file value from `data`. Returned text slices stay valid until `data` is freed.
-///
-/// If the value is missing, only `present` is set, and the other outputs are left as they were.
-///
+/// @brief Reads a file value from `data`. Its texts stay valid until `data` is freed.
 /// @param data Result data returned by a query.
-/// @param row_set Number of the row set, see `FactsData`.
-/// @param property Property number.
-/// @param row Row index.
-/// @param[out] folder Receives the input folder name, or empty for a job-written file.
-/// @param[out] path Receives the relative path within the folder.
-/// @param[out] full_path Receives the resolved path on disk, or empty if unconfigured.
-/// @param[out] file Receives the file size, modification time, and hash.
-/// @param[out] present Receives 1 if present, 0 if missing.
+/// @param row Where the row is.
+/// @param property Property id.
+/// @param[out] value Receives the file. Left as it was if the value is missing.
+/// @param[out] present Receives whether the fact has a value for the property.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row set, property, row, or type.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, or type.
 /// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_file(
     data: Option<&FactsData>,
-    row_set: u32,
-    property: u32,
-    row: u32,
-    folder: Option<&mut MaybeUninit<FactsText>>,
-    path: Option<&mut MaybeUninit<FactsText>>,
-    full_path: Option<&mut MaybeUninit<FactsText>>,
-    file: Option<&mut MaybeUninit<FactsFile>>,
-    present: Option<&mut MaybeUninit<u32>>,
+    row: FactsRow,
+    property: FactsPropertyId,
+    value: Option<&mut MaybeUninit<FactsFileValue>>,
+    present: Option<&mut MaybeUninit<bool>>,
 ) -> FactsErrorCode {
-    let place = Place {
-        row_set,
-        property,
-        row,
-    };
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let folder_out = folder.ok_or_else(|| Failure::invalid_argument("`folder` is NULL"))?;
-        let path_out = path.ok_or_else(|| Failure::invalid_argument("`path` is NULL"))?;
-        let full_path_out =
-            full_path.ok_or_else(|| Failure::invalid_argument("`full_path` is NULL"))?;
-        let file_out = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
-        let present = present.ok_or_else(|| Failure::invalid_argument("`present` is NULL"))?;
-        data.require_open()?;
-        guard::call_engine(&data.engine, || {
-            let reads = |property: &Property| property.property_type == PropertyType::File;
-            let cell = data.cell(place, reads, "Property is not a file")?;
-            if let Some(cell) = &cell {
-                let Value::File { folder, path, meta } = cell.value else {
-                    return Err(unexpected_value());
-                };
-                let full_path = cell.full_path(folder, path).ok_or_else(unexpected_value)?;
-                folder_out.write(bytes_to_facts_text(folder.unwrap_or("").as_bytes()));
-                path_out.write(bytes_to_facts_text(path.as_bytes()));
-                full_path_out.write(bytes_to_facts_text(full_path.as_bytes()));
-                file_out.write(meta.into());
-            }
-            present.write(u32::from(cell.is_some()));
-            Ok(())
-        })
-    })
+    let reads = |property: &Property| property.property_type == PropertyType::File;
+    get(
+        data,
+        (row, property),
+        value,
+        present,
+        (reads, "Property is not a file"),
+        |cell| {
+            let Value::File { folder, path, meta } = cell.value else {
+                return None;
+            };
+            let full_path = cell.full_path(folder, path)?;
+            Some(FactsFileValue {
+                folder: bytes_to_facts_text(folder.unwrap_or("").as_bytes()),
+                path: bytes_to_facts_text(path.as_bytes()),
+                full_path: bytes_to_facts_text(full_path.as_bytes()),
+                file: meta.into(),
+            })
+        },
+    )
 }
 
 /// @brief Frees result data returned by a query. Passing NULL does nothing.

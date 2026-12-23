@@ -39,6 +39,12 @@ for standard in c11 c17 c23; do
   cc -x c -std=$standard -Wall -Wextra -Werror -pedantic-errors -fsyntax-only $header
 done
 c++ -x c++ -std=c++17 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only $header
+# The compilers above do not look into macros that nothing uses.
+partition_key='#include "facts.h"
+FactsKindId partition_key(void);
+FactsKindId partition_key(void) { return FACTS_PARTITION_KEY; }'
+cc -x c -std=c11 -pedantic-errors -fsyntax-only -I "$(dirname $header)" - <<< "$partition_key"
+c++ -x c++ -std=c++17 -pedantic-errors -fsyntax-only -I "$(dirname $header)" - <<< "$partition_key"
 clang -x c -std=c11 -ffreestanding -Wdocumentation -Werror -fsyntax-only $header
 
 # To update the licenses: build/notices/notices.py > dotnet/Library/FactsLib/THIRD-PARTY-NOTICES.txt

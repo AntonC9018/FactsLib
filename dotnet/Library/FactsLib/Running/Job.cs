@@ -123,7 +123,7 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
     internal Accessor<TFact> GetInput<TFact>(InputId input) where TFact : notnull
     {
         var row = GetInputRow(input);
-        return new Accessor<TFact>(row.Page, row: row.Row, property: 0, AccessorKind.Fact);
+        return new Accessor<TFact>(row.Page, row: row.Row, property: default, AccessorKind.Fact);
     }
 
     internal void Complete<TResult>(TResult result, ChunkState.ResultWriter<TResult> write)
