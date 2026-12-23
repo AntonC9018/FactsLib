@@ -219,7 +219,8 @@ internal static class LambdaFilterCompiler
         while (current is MemberExpression member)
         {
             var declaringType = member.Member.DeclaringType!;
-            var isNullableValue = Nullable.GetUnderlyingType(declaringType) is not null;
+            var isNullableValue = member.Member.Name == nameof(Nullable<int>.Value)
+                && Nullable.GetUnderlyingType(declaringType) is not null;
             if (!isNullableValue || !skipNullableValue)
             {
                 parts.Push(member.Member.Name);

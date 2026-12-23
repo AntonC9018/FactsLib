@@ -101,6 +101,8 @@ public sealed class StalenessTests
         var error = await OpenWrongly(static anchor => anchor.InvalidatedWhenAnyOfTheseChange(c => c.Name!.Length));
         Assert.Contains("'c.Name.Length' is not a property of", error.Message, StringComparison.Ordinal);
         Assert.Contains("input 'Classification' of rule 'title'", error.Message, StringComparison.Ordinal);
+        error = await OpenWrongly(static anchor => anchor.InvalidatedWhenAnyOfTheseChange(c => c.Count.HasValue));
+        Assert.Contains("'c.Count.HasValue' is not a property of", error.Message, StringComparison.Ordinal);
         error = await OpenWrongly(static anchor => anchor.InvalidatedWhenAnyOfTheseChange(c => c));
         Assert.Contains("'c' is not a property of", error.Message, StringComparison.Ordinal);
         error = await OpenWrongly(static anchor => anchor.InvalidatedWhenAnyOfTheseChange(c => new { }));
