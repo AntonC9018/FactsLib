@@ -49,7 +49,10 @@ public sealed class RunAlreadyOpenException : FactsException
     public RunId Run { get; }
 }
 
-/// <summary>A SQLite operation failed or the database was busy.</summary>
+/// <summary>
+/// A SQLite operation failed, the database was busy, or it cannot be used with these options or
+/// declarations.
+/// </summary>
 public sealed class DatabaseException : FactsException
 {
     internal DatabaseException(string message, int sqliteErrorCode)
