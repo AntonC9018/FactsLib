@@ -199,8 +199,8 @@ rebinds them.
 
 **Projection**:
 The properties of a fact whose changes make a consumer stale, such as an extraction's student name
-and thesis title but not its orientation. The consumer cannot read other properties, except the key
-and those a later lookup searches with.
+and thesis title but not its orientation. The consumer may read other properties, but its output must
+not depend on them, except on the key and those a later lookup searches with.
 _Avoid_: effective input, view, field set
 
 ### Staleness

@@ -15,9 +15,11 @@ Attribute.LookupSet(i => i.Classifications)
 ```
 
 These properties are the **projection**. If `Classification` also had a `Confidence`, a change to it
-would not make `attribute` run again. Reading any other property is an error, since the engine would
-not notice when it changes. Only the key, and properties that a later lookup searches with, can
-always be read.
+would not make `attribute` run again.
+
+A job can still read the other properties, for example to log them. But its result must not depend
+on them, since it would go out of date when they change. The engine cannot detect this mistake. The
+result may always depend on the key, and on properties that a later lookup searches with.
 
 An input can also depend only on whether the fact exists.
 
