@@ -27,7 +27,13 @@ await run.ExecuteAll(new ExecuteAllOptions
 - Downstream, it includes jobs that never ran but would read one of the facts.
 - It works in the same way for queries about jobs. A rescan takes none.
 
-A pass can also be limited to some rules.
+A pass can also be limited to some rules. The others are listed in `WithoutRules`, so that none is
+forgotten:
+
+```csharp
+Rules = [rules.Split.RunWith(ThesisJobs.Split, chunkSize: 10)],
+WithoutRules = [rules.Classify, rules.Attribute],
+```
 
 ## A loop of your own
 

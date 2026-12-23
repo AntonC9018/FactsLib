@@ -22,9 +22,14 @@ leaves them out.
   failure. Catching all of them marks 2,000 scans as failed when the OCR service is down.
 - **List the potentially affected jobs when the pass starts**: would also show skipped jobs
   further down, but needs an extra query and a second list.
+- **Refuse a rule without a function only if it has work when the pass starts**: a rule often gets
+  its work during the pass, such as from pages that an earlier rule just made. It would then be
+  forgotten without an error.
 
 ## Consequences
 
+- Every declared rule needs a function or has to be left out by name, so adding a rule breaks the
+  calls that do not mention it.
 - `ExecuteAll` uses only public calls, so the plain loop stays available for an unusual order.
 - The closure is evaluated again for each rule, so it covers jobs that appeared during the pass.
 - The chunk size has no default: only the host knows how slow its code is, and a crash loses up to
