@@ -1,6 +1,7 @@
 //! The error that C callers see.
 
 use std::fmt;
+use std::io;
 use std::mem::MaybeUninit;
 
 use facts_core::{DatabaseError, DeclarationError, EngineError, ValueError};
@@ -114,10 +115,10 @@ pub enum FactsErrorCode {
     FactsErrorDatabaseBusy = 0x0003_0003,
     /// Stored database contents failed integrity or format checks.
     FactsErrorDamagedData = 0x0003_0004,
-    /// An input file could not be read. `detail` holds the path.
+    /// An input file could not be read. `detail` holds the path. Sets `data.file`.
     FactsErrorInputFile = 0x0003_0005,
     /// A file in the engine's own folder, next to the database, could not be used. `detail` holds the
-    /// path.
+    /// path. Sets `data.file`.
     FactsErrorEngineFile = 0x0003_0006,
     /// The operation was cancelled.
     FactsErrorCancelled = 0x0005_0001,
@@ -151,6 +152,15 @@ pub struct FactsRunAlreadyOpen {
     pub run: FactsRunId,
 }
 
+/// Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsFileError {
+    /// The operating system's error code: `errno` on Linux, `GetLastError()` on Windows. 0 if the
+    /// operating system reported none, such as for an input file that changed while it was read.
+    pub os_error_code: i32,
+}
+
 /// The code that the function returned tells which member is set. Most errors set none.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -158,12 +168,21 @@ pub union FactsErrorData {
     pub sqlite_too_old: FactsSqliteTooOld,
     pub database: FactsDatabaseError,
     pub run_already_open: FactsRunAlreadyOpen,
+    pub file: FactsFileError,
     /// Room for later errors.
     pub reserved: [u64; 8],
 }
 
 impl FactsErrorData {
     const NONE: Self = Self { reserved: [0; 8] };
+
+    fn file(cause: &io::Error) -> Self {
+        Self {
+            file: FactsFileError {
+                os_error_code: cause.raw_os_error().unwrap_or(0),
+            },
+        }
+    }
 }
 
 impl fmt::Debug for FactsErrorData {
@@ -258,12 +277,20 @@ impl Failure {
         )
     }
 
-    pub(crate) fn input_file(path: String) -> Self {
+    /// The engine itself refuses the input file.
+    pub(crate) fn refused_input_file(path: &str) -> Self {
         Self::with_detail(
             FactsErrorCode::FactsErrorInputFile,
             "Could not read input file",
-            path,
+            path.to_owned(),
         )
+    }
+
+    pub(crate) fn unreadable_input_file(path: &str, cause: &io::Error) -> Self {
+        Self {
+            data: FactsErrorData::file(cause),
+            ..Self::refused_input_file(path)
+        }
     }
 
     pub(crate) fn cancelled() -> Self {
@@ -402,11 +429,14 @@ impl From<EngineError> for Failure {
                     "The partition already has an open run",
                 )
             },
-            EngineError::EngineFile { path, message: _ } => Self::with_detail(
-                FactsErrorCode::FactsErrorEngineFile,
-                "A file of the engine could not be used",
-                path.display().to_string(),
-            ),
+            EngineError::EngineFile { path, cause } => Self {
+                data: FactsErrorData::file(&cause),
+                ..Self::with_detail(
+                    FactsErrorCode::FactsErrorEngineFile,
+                    "A file of the engine could not be used",
+                    path.display().to_string(),
+                )
+            },
             EngineError::Cancelled => Self::cancelled(),
             EngineError::Database(err) => err.into(),
             // The caller handles the original error. The other one goes first, since a long detail is

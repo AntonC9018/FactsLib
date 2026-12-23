@@ -48,9 +48,9 @@ pub(crate) fn take_run_lock(
     // The file is never deleted: another process could then lock a new one at the same time.
     let folder = engine_folder.join("locks");
     let path = folder.join(partition.0.to_string());
-    let failed = |error: io::Error| EngineError::EngineFile {
+    let failed = |cause: io::Error| EngineError::EngineFile {
         path: path.clone(),
-        message: error.to_string(),
+        cause,
     };
     create_dir_all(&folder).map_err(failed)?;
     let file = OpenOptions::new()

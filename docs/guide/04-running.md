@@ -125,7 +125,8 @@ A **run** is one pass over the work, and every claim belongs to one.
 - An open run holds a lock file that the operating system releases when the process dies. A run
   without an end whose lock is free was therefore interrupted. The next `StartRun` saves that, and
   offers its jobs again. The database must be on a local disk.
-- `StartRun` throws an `EngineFileException` if it cannot use the lock file.
+- `StartRun` throws an `EngineFileException` if it cannot use the lock file. Its `OsErrorCode` says
+  why.
 - Reading never needs a run.
 
 ## Logging

@@ -779,6 +779,23 @@ fn reopen_with_different_schema_refuses_migration() {
     remove_dir_quietly(&dir);
 }
 
+/// The operating system's code of a call that fails with `FactsErrorInputFile`.
+fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i32 {
+    let mut err = MaybeUninit::uninit();
+    let code = facts_input_file(
+        partition,
+        txt(folder),
+        txt(path),
+        true,
+        NO_CANCEL,
+        Some(&mut MaybeUninit::uninit()),
+        Some(&mut err),
+    );
+    assert_eq!(code, FactsErrorCode::FactsErrorInputFile);
+    // SAFETY: this code sets `file`.
+    unsafe { assume_init(err).data.file }.os_error_code
+}
+
 fn call_input_file_err(
     partition: FactsPartition,
     folder: &str,
@@ -867,10 +884,9 @@ fn input_file_hashing_traversal_and_cancel() {
         call_input_file_err(partition, "docs", "missing.txt", NO_CANCEL);
     assert_eq!(missing_code, FactsErrorCode::FactsErrorInputFile);
     assert!(missing_detail.contains("missing.txt"));
-    assert_eq!(
-        call_input_file_err(partition, "extra", "a.txt", NO_CANCEL).0,
-        FactsErrorCode::FactsErrorInputFile
-    );
+    // "File not found" is 2 on both Linux and Windows.
+    assert_eq!(input_file_os_error(partition, "docs", "missing.txt"), 2);
+    assert_eq!(input_file_os_error(partition, "extra", "a.txt"), 0);
     assert_eq!(
         call_input_file_err(partition, "unknown", "a.txt", NO_CANCEL).0,
         FactsErrorCode::FactsErrorInvalidArgument

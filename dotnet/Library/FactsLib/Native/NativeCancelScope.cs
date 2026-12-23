@@ -103,10 +103,12 @@ internal static class NativeCall
             FactsErrorCode.DamagedData => new DamagedDataException("The database data is damaged."),
             FactsErrorCode.InputFile => new InputFileException(
                 message: "Could not read input file.",
-                path: string.Empty),
+                path: string.Empty,
+                osErrorCode: null),
             FactsErrorCode.EngineFile => new EngineFileException(
                 message: "A file of the engine could not be used.",
-                path: string.Empty),
+                path: string.Empty,
+                osErrorCode: null),
             FactsErrorCode.Cancelled => new OperationCanceledException("The operation was cancelled."),
             FactsErrorCode.Internal => new EngineBugException("A bug in the engine."),
             _ => new UnknownErrorCodeException("Unknown error from the engine.", (uint) code),

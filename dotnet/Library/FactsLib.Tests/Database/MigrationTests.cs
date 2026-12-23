@@ -50,6 +50,8 @@ public sealed class MigrationTests
                 expectedSubstring: "does-not-exist.pdf",
                 actualString: fileEx.Path,
                 comparisonType: StringComparison.Ordinal);
+            // "File not found" is 2 on both Linux and Windows.
+            Assert.Equal(expected: 2, actual: fileEx.OsErrorCode);
 
             // Cancelled token throws OperationCanceledException.
             using var cts = new CancellationTokenSource();

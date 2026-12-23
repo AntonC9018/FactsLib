@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 
 use crate::batch::ValueError;
@@ -26,7 +27,7 @@ pub enum EngineError {
     /// A file in the engine's own folder could not be used.
     EngineFile {
         path: PathBuf,
-        message: String,
+        cause: io::Error,
     },
     Cancelled,
     Database(DatabaseError),
@@ -62,8 +63,8 @@ impl fmt::Display for EngineError {
             Self::RunAlreadyOpen(run) => {
                 write!(f, "run {} is still open in this partition", run.0)
             }
-            Self::EngineFile { path, message } => {
-                write!(f, "cannot use '{}': {message}", path.display())
+            Self::EngineFile { path, cause } => {
+                write!(f, "cannot use '{}': {cause}", path.display())
             }
             Self::Cancelled => f.write_str("operation was cancelled"),
             Self::Database(err) => fmt::Display::fmt(err, f),
@@ -81,6 +82,7 @@ impl Error for EngineError {
             Self::Declaration(err) => Some(err),
             Self::Value(err) => Some(err),
             Self::Database(err) => Some(err),
+            Self::EngineFile { cause, .. } => Some(cause),
             Self::RollBackFailed { cause, .. } => Some(cause),
             Self::OutOfOrder(_)
             | Self::NeedsMigration
@@ -88,7 +90,6 @@ impl Error for EngineError {
             | Self::PartitionNotFound
             | Self::PartitionExists
             | Self::RunAlreadyOpen(_)
-            | Self::EngineFile { .. }
             | Self::Cancelled
             | Self::Internal(_) => None,
         }
