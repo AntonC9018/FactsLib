@@ -136,11 +136,10 @@ internal sealed class ChunkState : IAsyncDisposable
             job: job,
             input: input.NativeId,
             index: 0,
-            rowSet: out var rowSet,
             row: out var row);
         GC.KeepAlive(_data);
         NativeCall.ThrowIfErrorCode(code);
-        return new RowLocation(_pages[rowSet], row);
+        return new RowLocation(_pages[row.RowSet], row.Row);
     }
 
     internal InputSchema RequireInput(string name) => _rule.RequireInput(name);

@@ -123,7 +123,7 @@ public sealed class Partition : IAsyncDisposable
                     handle,
                     folder: folderText,
                     path: pathText,
-                    alwaysHash: 1,
+                    alwaysHash: true,
                     cancel.Handle,
                     file: out var file,
                     error: out var error);
@@ -205,7 +205,7 @@ public sealed class Partition : IAsyncDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 Calls.ThrowIfClosed();
-                var accessor = new Accessor<TFact>(page, row: row, property: 0, AccessorKind.Fact);
+                var accessor = new Accessor<TFact>(page, row: row, property: default, AccessorKind.Fact);
                 if (residual is null || residual(accessor))
                 {
                     yield return accessor;

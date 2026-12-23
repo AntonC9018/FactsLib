@@ -46,8 +46,8 @@ SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call
 | Threads | Any | `FactsData` any, the others one at a time |
 | Using one after closing it | An error | Not allowed, like any freed pointer |
 
-- Each handle and each saved id is a struct of its own, so passing a run where a chunk is expected
-  does not compile.
+- Each handle and each id is a struct of its own, so passing a run where a chunk is expected, or a
+  rule where a kind is, does not compile.
 - Closing the engine closes everything opened from it.
 - Closing a handle stops the calls that are still using it and waits until they have ended. It then
   returns `FACTS_ERROR_CALLS_RUNNING`, whose `detail` names them, but the handle is closed all the

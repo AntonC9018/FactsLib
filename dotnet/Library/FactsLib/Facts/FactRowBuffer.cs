@@ -72,7 +72,7 @@ internal sealed class FactRowBuffer : IShapeTarget
 
     internal void WritePartitionKeyToBatch(nint batch) => WriteAllTo(batch, NativeMethods.PartitionKeyKind);
 
-    private void WriteAllTo(nint batch, uint kindId)
+    private void WriteAllTo(nint batch, NativeKindId kindId)
     {
         var code = NativeMethods.BatchAdd(batch, kindId, out var error);
         NativeCall.ThrowIfError(code, in error);

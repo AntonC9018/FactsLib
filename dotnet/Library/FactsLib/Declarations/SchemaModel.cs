@@ -107,7 +107,7 @@ internal sealed class SchemaModel
         }
         var kind = new KindSchema(
             ownerSchema: this,
-            nativeId: (uint) _kinds.Count,
+            nativeId: new NativeKindId((uint) _kinds.Count),
             name: name,
             clrType: clrType,
             shape: shape,
@@ -170,7 +170,7 @@ internal sealed class SchemaModel
         }
         var rule = new RuleSchema(
             this,
-            nativeId: (uint) _rules.Count,
+            nativeId: new NativeRuleId((uint) _rules.Count),
             name,
             version,
             outputs,

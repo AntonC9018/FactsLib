@@ -7,7 +7,7 @@ use facts_core::{DatabaseError, DeclarationError, EngineError, ValueError};
 use facts_sqlite_init::SqliteTooOld;
 
 use crate::sqlite::FactsSqliteVersion;
-use crate::types::FactsRunId;
+use crate::types::{FactsPropertyId, FactsRunId};
 
 /// UTF-8 with a length and no terminating zero.
 #[repr(C)]
@@ -15,6 +15,35 @@ use crate::types::FactsRunId;
 pub struct FactsText {
     pub data: *const u8,
     pub length: usize,
+}
+
+/// A list of texts.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsTexts {
+    /// The first of `count` texts. May be NULL if there are none.
+    pub items: *const FactsText,
+    pub count: u32,
+}
+
+impl FactsTexts {
+    /// # Safety
+    /// If `count > 0`, `items` must be valid for reading `count` texts for `'a`.
+    pub(crate) unsafe fn read<'a>(
+        self,
+        null_message: &'static str,
+    ) -> Result<&'a [FactsText], Failure> {
+        if self.count == 0 {
+            return Ok(&[]);
+        }
+        if self.items.is_null() {
+            return Err(Failure::invalid_argument(null_message));
+        }
+        let count = usize::try_from(self.count)
+            .map_err(|err| Failure::internal(format!("a count exceeds usize: {err}")))?;
+        // SAFETY: `items` is not NULL, and the caller guarantees that it is valid for reading.
+        Ok(unsafe { std::slice::from_raw_parts(self.items, count) })
+    }
 }
 
 impl From<&'static str> for FactsText {
@@ -173,11 +202,11 @@ impl Failure {
         Self::new(FactsErrorCode::FactsErrorInvalidArgument, message)
     }
 
-    pub(crate) fn invalid_property(message: &'static str, property: u32) -> Self {
+    pub(crate) fn invalid_property(message: &'static str, property: FactsPropertyId) -> Self {
         Self::with_detail(
             FactsErrorCode::FactsErrorInvalidArgument,
             message,
-            format!("property {property}"),
+            format!("property {}", property.number),
         )
     }
 

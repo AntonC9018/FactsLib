@@ -23,13 +23,18 @@
 extern "C" {
 #endif
 
-#define FACTS_ALL_KINDS UINT32_MAX
+/* Asks facts_query_drift, facts_query_manual_entries or facts_query_collisions about every kind. */
+#ifdef __cplusplus
+#define FACTS_ALL_KINDS (FactsKindId{UINT32_MAX})
+#else
+#define FACTS_ALL_KINDS ((FactsKindId){UINT32_MAX})
+#endif
 
 /* ---- Passing facts or keys in ---- */
 
 /* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
-FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, uint32_t property, FactsText name,
-                                         FactsText source_path, FactsError *error);
+FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, FactsPropertyId property,
+                                         FactsText name, FactsText source_path, FactsError *error);
 
 /* ---- Declarations ---- */
 
@@ -41,23 +46,34 @@ FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, uint32_t property, F
  * run on several threads at once, and must not unwind or call any other engine function. */
 typedef struct FactsCall FactsCall;
 FactsErrorCode facts_call_get_integer(const FactsCall *call, uint32_t argument, int64_t *value,
-                                      uint32_t *present);
+                                      bool *present);
 FactsErrorCode facts_call_get_text(const FactsCall *call, uint32_t argument, FactsText *value,
-                                   uint32_t *present);
+                                   bool *present);
 FactsErrorCode facts_call_get_hash(const FactsCall *call, uint32_t argument, FactsHash *value,
-                                   uint32_t *present);
+                                   bool *present);
 FactsErrorCode facts_call_return_nothing(FactsCall *call);
 FactsErrorCode facts_call_return_integer(FactsCall *call, int64_t value);
 FactsErrorCode facts_call_return_text(FactsCall *call, FactsText value);
 FactsErrorCode facts_call_fail(FactsCall *call, FactsText message);
 typedef void (*FactsHostFunction)(void *context, FactsCall *call);
 
+typedef struct {
+    const FactsPropertyId *items;
+    uint32_t count;
+} FactsPropertyIds;
+
 /* `arguments` are properties of the same kind. The host keeps `context` until the engine closes. */
-FactsErrorCode facts_schema_add_computed(FactsSchema *schema, uint32_t kind, FactsText name,
-                                         FactsType type, uint32_t implementation_version,
-                                         const uint32_t *arguments, uint32_t argument_count,
-                                         FactsHostFunction function, void *context,
-                                         uint32_t *property, FactsError *error);
+typedef struct {
+    FactsText name;
+    FactsType type;
+    uint32_t implementation_version;
+    FactsPropertyIds arguments;
+    FactsHostFunction function;
+    void *context;
+} FactsComputedDeclaration;
+FactsErrorCode facts_schema_add_computed(FactsSchema *schema, FactsKindId kind,
+                                         const FactsComputedDeclaration *declaration,
+                                         FactsPropertyId *property, FactsError *error);
 
 /* Two more of the FactsInputRole. Until they are implemented, the engine refuses them like any
  * unknown role. */
@@ -78,32 +94,35 @@ typedef enum {
     FACTS_BLOCKING_POSSIBLE_WITH_FAILED = 2
 } FactsBlockingMode;
 
-/* An input reads the whole fact unless one of these two is called. */
-FactsErrorCode facts_input_reads_only(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                      const uint32_t *properties, uint32_t property_count,
-                                      FactsError *error);
-FactsErrorCode facts_input_reads_existence(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                           FactsError *error);
+/* Any change to the fact reruns the job, unless one of these two is called. */
+FactsErrorCode facts_input_invalidated_when_any_of_these_change(FactsSchema *schema,
+                                                                FactsInputId input,
+                                                                FactsPropertyIds properties,
+                                                                FactsError *error);
+FactsErrorCode facts_input_invalidated_only_by_existence(FactsSchema *schema, FactsInputId input,
+                                                         FactsError *error);
 
 /* Search conditions, joined by "and". A match on a set compares with the set's key properties. */
-FactsErrorCode facts_input_where_input(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                       uint32_t property, uint32_t earlier_input,
-                                       uint32_t earlier_property, FactsError *error);
-FactsErrorCode facts_input_where_integer(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                         uint32_t property, int64_t value, FactsError *error);
-FactsErrorCode facts_input_where_text(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                      uint32_t property, FactsText value, FactsError *error);
-FactsErrorCode facts_input_where_timestamp(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                           uint32_t property, FactsTimestamp value,
+FactsErrorCode facts_input_where_input(FactsSchema *schema, FactsInputId input,
+                                       FactsPropertyId property, FactsInputId earlier_input,
+                                       FactsPropertyId earlier_property, FactsError *error);
+FactsErrorCode facts_input_where_integer(FactsSchema *schema, FactsInputId input,
+                                         FactsPropertyId property, int64_t value,
+                                         FactsError *error);
+FactsErrorCode facts_input_where_text(FactsSchema *schema, FactsInputId input,
+                                      FactsPropertyId property, FactsText value, FactsError *error);
+FactsErrorCode facts_input_where_timestamp(FactsSchema *schema, FactsInputId input,
+                                           FactsPropertyId property, FactsTimestamp value,
                                            FactsError *error);
-FactsErrorCode facts_input_where_hash(FactsSchema *schema, uint32_t rule, uint32_t input,
-                                      uint32_t property, const FactsHash *value, FactsError *error);
-FactsErrorCode facts_input_pick(FactsSchema *schema, uint32_t rule, uint32_t input, FactsPick pick,
-                                uint32_t property, FactsError *error);
+FactsErrorCode facts_input_where_hash(FactsSchema *schema, FactsInputId input,
+                                      FactsPropertyId property, const FactsHash *value,
+                                      FactsError *error);
+FactsErrorCode facts_input_pick(FactsSchema *schema, FactsInputId input, FactsPick pick,
+                                FactsPropertyId property, FactsError *error);
 
-FactsErrorCode facts_input_blocked_if(FactsSchema *schema, uint32_t rule, uint32_t input,
+FactsErrorCode facts_input_blocked_if(FactsSchema *schema, FactsInputId input,
                                       FactsBlockedIf condition, FactsError *error);
-FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, uint32_t rule, uint32_t input,
+FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, FactsInputId input,
                                          FactsBlockingMode mode, FactsError *error);
 
 /* ---- Opening ---- */
@@ -118,7 +137,7 @@ FactsErrorCode facts_change_set_add_manual_entries(FactsChangeSet *changes, cons
 FactsErrorCode facts_change_set_withdraw_manual_entries(FactsChangeSet *changes,
                                                         const FactsBatch *keys, FactsError *error);
 /* `keys` are keys of the rule's anchor, or NULL for a rule without one. */
-FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes, uint32_t rule,
+FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes, FactsRuleId rule,
                                               const FactsBatch *keys, FactsText note,
                                               FactsError *error);
 
@@ -152,8 +171,8 @@ typedef enum {
     FACTS_PUBLISH_OVERWRITE_EDITED = 2
 } FactsPublishFlags;
 
-FactsErrorCode facts_publish(FactsPartition partition, FactsText folder, uint32_t kind,
-                             uint32_t property, uint32_t flags, FactsCancel cancel,
+FactsErrorCode facts_publish(FactsPartition partition, FactsText folder, FactsKindId kind,
+                             FactsPropertyId property, uint32_t flags, FactsCancel cancel,
                              FactsData **report, FactsError *error);
 FactsErrorCode facts_delete_unused_files(FactsEngine engine, FactsCancel cancel,
                                          uint64_t *deleted_files, uint64_t *deleted_bytes,
@@ -175,29 +194,29 @@ typedef enum {
  * of row set 1 describes the same row of row set 0; its properties are found by name with
  * facts_column, such as "version", "time" or "attempt". */
 FactsErrorCode facts_column(const FactsData *data, uint32_t row_set, FactsText name,
-                            uint32_t *property);
+                            FactsPropertyId *property);
 
 /* Row set 0 holds the anchors' keys; row set 1 the state, reason, what blocks it and last error. */
-FactsErrorCode facts_query_jobs(FactsPartition partition, uint32_t rule, uint32_t states,
+FactsErrorCode facts_query_jobs(FactsPartition partition, FactsRuleId rule, uint32_t states,
                                 const FactsOptions *options, FactsQuery *query, FactsError *error);
 /* Files changed or missing on disk; checks one page of files per facts_query_next. */
-FactsErrorCode facts_query_changed_files(FactsPartition partition, uint32_t always_hash,
+FactsErrorCode facts_query_changed_files(FactsPartition partition, bool always_hash,
                                          FactsQuery *query, FactsError *error);
 /* The facts whose file is at `full_path`; an unknown path gives none. */
 FactsErrorCode facts_query_facts_by_file(FactsPartition partition, FactsText full_path,
                                          FactsQuery *query, FactsError *error);
-FactsErrorCode facts_query_drift(FactsPartition partition, uint32_t kind, FactsQuery *query,
+FactsErrorCode facts_query_drift(FactsPartition partition, FactsKindId kind, FactsQuery *query,
                                  FactsError *error);
-FactsErrorCode facts_query_manual_entries(FactsPartition partition, uint32_t kind,
+FactsErrorCode facts_query_manual_entries(FactsPartition partition, FactsKindId kind,
                                           FactsQuery *query, FactsError *error);
-FactsErrorCode facts_query_collisions(FactsPartition partition, uint32_t kind, FactsQuery *query,
+FactsErrorCode facts_query_collisions(FactsPartition partition, FactsKindId kind, FactsQuery *query,
                                       FactsError *error);
 
 FactsErrorCode facts_query_runs(FactsPartition partition, FactsQuery *query, FactsError *error);
 FactsErrorCode facts_query_run_attempts(FactsPartition partition, FactsRunId run_id,
                                         FactsQuery *query, FactsError *error);
 /* `key` has one row, or is NULL for a rule without an anchor. */
-FactsErrorCode facts_query_job_attempts(FactsPartition partition, uint32_t rule,
+FactsErrorCode facts_query_job_attempts(FactsPartition partition, FactsRuleId rule,
                                         const FactsBatch *key, FactsQuery *query,
                                         FactsError *error);
 FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId attempt,
@@ -205,16 +224,16 @@ FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId atte
 
 /* ---- Lineage: everything some facts were made from, returned whole ---- */
 
-/* Jobs, what they read and the facts are read as in a chunk's data. A job is here one attempt, and
- * comes after the jobs it depends on. Each row set holds the versions of one fact kind. */
+/* Jobs and the values of facts are read as in a chunk's data. A job is here one attempt, and comes
+ * after the jobs it depends on. Each row set holds the versions of one fact kind. */
 FactsErrorCode facts_lineage(FactsPartition partition, const FactsBatch *start_keys,
                              FactsCancel cancel, FactsData **graph, FactsError *error);
-/* Where the fact of a start key is; `present` is 0 if it has no current version. */
-FactsErrorCode facts_lineage_start(const FactsData *graph, uint32_t start_key, uint32_t *row_set,
-                                   uint32_t *row, uint32_t *present);
-/* `present` is 0 for an input fact or a manual entry; `is_manual` is 1 if entered by hand. */
-FactsErrorCode facts_lineage_made_by(const FactsData *graph, uint32_t row_set, uint32_t row,
-                                     uint32_t *job, uint32_t *present, uint32_t *is_manual);
+/* Where the fact of a start key is; `present` is false if it has no current version. */
+FactsErrorCode facts_lineage_start(const FactsData *graph, uint32_t start_key, FactsRow *row,
+                                   bool *present);
+/* `present` is false for an input fact or a manual entry. `is_manual` tells which. */
+FactsErrorCode facts_lineage_made_by(const FactsData *graph, FactsRow row, uint32_t *job,
+                                     bool *present, bool *is_manual);
 FactsErrorCode facts_lineage_row_set_count(const FactsData *graph, uint32_t *count);
 /* Names, because a later schema may have dropped the kind, rule or input. */
 FactsErrorCode facts_lineage_kind(const FactsData *graph, uint32_t row_set, FactsText *kind);
@@ -222,6 +241,12 @@ FactsErrorCode facts_lineage_rule(const FactsData *graph, uint32_t job, FactsTex
 FactsErrorCode facts_lineage_input_count(const FactsData *graph, uint32_t job, uint32_t *count);
 FactsErrorCode facts_lineage_input_name(const FactsData *graph, uint32_t job, uint32_t input,
                                         FactsText *name);
+/* What a job read for an input. The input is only a number here, because the schema may not have it
+ * anymore, so facts_input_count and facts_input_row refuse the data of a lineage. */
+FactsErrorCode facts_lineage_input_fact_count(const FactsData *graph, uint32_t job, uint32_t input,
+                                              uint32_t *count);
+FactsErrorCode facts_lineage_input_row(const FactsData *graph, uint32_t job, uint32_t input,
+                                       uint32_t index, FactsRow *row);
 
 #ifdef __cplusplus
 }

@@ -6,11 +6,11 @@ namespace FactsLib;
 internal readonly record struct RuleOutput(KindSchema Kind, FactsCardinality Cardinality);
 
 /// <summary>An input of a rule, whose source is declared.</summary>
-internal sealed record InputSchema(RuleSchema Rule, uint NativeId, string Name, KindSchema Kind);
+internal sealed record InputSchema(RuleSchema Rule, NativeInputId NativeId, string Name, KindSchema Kind);
 
 internal sealed class RuleSchema(
     SchemaModel ownerSchema,
-    uint nativeId,
+    NativeRuleId nativeId,
     string name,
     int version,
     IReadOnlyList<RuleOutput> outputs,
@@ -19,7 +19,7 @@ internal sealed class RuleSchema(
     private readonly List<InputSchema> _inputs = [];
 
     internal SchemaModel OwnerSchema { get; } = ownerSchema;
-    internal uint NativeId { get; } = nativeId;
+    internal NativeRuleId NativeId { get; } = nativeId;
     internal string Name { get; } = name;
     internal int Version { get; } = version;
     internal IReadOnlyList<RuleOutput> Outputs { get; } = outputs;
@@ -36,7 +36,8 @@ internal sealed class RuleSchema(
             var message = $"Rule '{Name}' already has the anchor '{_inputs[0].Name}'.";
             throw new InvalidOperationException(message);
         }
-        var input = new InputSchema(this, (uint) _inputs.Count, inputName, kind);
+        var id = new NativeInputId(NativeId, Number: (uint) _inputs.Count);
+        var input = new InputSchema(this, id, inputName, kind);
         _inputs.Add(input);
         return input;
     }

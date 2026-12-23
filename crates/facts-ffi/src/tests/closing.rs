@@ -313,7 +313,7 @@ fn a_save_that_waits_for_the_engine_saves_nothing_after_closing() {
 }
 
 /// Records, retracts and rescans.
-fn change_everything(changes: &mut FactsChangeSet, kind: u32, batch: &FactsBatch) {
+fn change_everything(changes: &mut FactsChangeSet, kind: FactsKindId, batch: &FactsBatch) {
     for code in [
         outcome(|error| {
             facts_change_set_record(Some(&mut *changes), Some(batch), empty_txt(), error)
@@ -523,9 +523,8 @@ fn closing_a_poisoned_engine_makes_its_data_and_change_sets_report_invalid_handl
     assert_eq!(
         facts_get_integer(
             Some(as_ref(data)),
-            0,
+            row_at(0),
             database.ids.p_int,
-            0,
             Some(&mut val),
             Some(&mut present),
         ),

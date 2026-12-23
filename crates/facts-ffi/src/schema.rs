@@ -2,12 +2,13 @@
 
 use std::mem::MaybeUninit;
 
-use facts_core::{KindId, Property, PropertyRole, Schema};
+use facts_core::{Property, PropertyRole, Schema};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::types::{
-    FACTS_PARTITION_KEY, FactsKeep, FactsPropertyFlags, FactsType, read_enum, text_as_str,
+    FACTS_PARTITION_KEY, FactsKeep, FactsKindId, FactsPropertyFlags, FactsPropertyId, FactsType,
+    read_declared_name, read_enum, text_as_str,
 };
 
 /// Schema declarations owned by the caller and freed with `facts_schema_free`.
@@ -20,6 +21,37 @@ impl std::fmt::Debug for FactsSchema {
         formatter
             .debug_struct("FactsSchema")
             .finish_non_exhaustive()
+    }
+}
+
+/// A property to declare.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsPropertyDeclaration {
+    /// Name as UTF-8.
+    pub name: FactsText,
+    pub r#type: MaybeUninit<FactsType>,
+    pub keep: MaybeUninit<FactsKeep>,
+    /// Bitwise combination of `FactsPropertyFlags`.
+    pub flags: u32,
+}
+
+impl FactsPropertyDeclaration {
+    /// # Safety
+    /// The enums must be initialized, but with any number, and `name` must be readable.
+    unsafe fn read(&self) -> Result<Property, Failure> {
+        // SAFETY: forwarded from caller.
+        let property_type = unsafe { read_enum(&self.r#type) }?;
+        // SAFETY: forwarded from caller.
+        let keep = unsafe { read_enum(&self.keep) }?;
+        // SAFETY: forwarded from caller.
+        let name = unsafe { read_declared_name(self.name) }?;
+        Ok(Property {
+            name: name.to_owned(),
+            property_type: property_type.into(),
+            keep: keep.into(),
+            role: parse_property_role(self.flags)?,
+        })
     }
 }
 
@@ -86,7 +118,7 @@ pub extern "C" fn facts_schema_add_input_folder(
 /// @brief Declares a fact kind on `schema`.
 /// @param schema Schema to update.
 /// @param name Fact kind name as UTF-8.
-/// @param[out] kind Receives the kind number assigned in declaration order.
+/// @param[out] kind Receives the id of the kind.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
@@ -97,7 +129,7 @@ pub extern "C" fn facts_schema_add_input_folder(
 pub extern "C" fn facts_schema_add_kind(
     schema: Option<&mut FactsSchema>,
     name: FactsText,
-    kind: Option<&mut MaybeUninit<u32>>,
+    kind: Option<&mut MaybeUninit<FactsKindId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -107,60 +139,44 @@ pub extern "C" fn facts_schema_add_kind(
         let name =
             unsafe { text_as_str(name, "`name.data` is NULL", "`name` is not valid UTF-8") }?;
         let id = schema.inner.add_kind(name)?;
-        kind.write(id.0);
+        kind.write(id.into());
         Ok(())
     })
 }
 
 /// @brief Declares a property on a fact kind, or on the partition key when `kind` is `FACTS_PARTITION_KEY`.
 /// @param schema Schema to update.
-/// @param kind Kind number, or `FACTS_PARTITION_KEY`.
-/// @param name Property name as UTF-8.
-/// @param type Logical value type.
-/// @param keep Storage mode for the property.
-/// @param flags Bitwise combination of `FactsPropertyFlags`.
-/// @param[out] property Receives the property number assigned in declaration order.
+/// @param kind Kind id, or `FACTS_PARTITION_KEY`.
+/// @param declaration The property. Read during the call only.
+/// @param[out] property Receives the id of the property.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `name` is invalid UTF-8, or `type`/`keep` is unknown.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `declaration` has invalid UTF-8 or an
+/// unknown `type` or `keep`.
 /// @retval FACTS_ERROR_INVALID_DECLARATION The property declaration or flags are invalid.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_schema_add_property(
     schema: Option<&mut FactsSchema>,
-    kind: u32,
-    name: FactsText,
-    r#type: MaybeUninit<FactsType>,
-    keep: MaybeUninit<FactsKeep>,
-    flags: u32,
-    property: Option<&mut MaybeUninit<u32>>,
+    kind: FactsKindId,
+    declaration: Option<&FactsPropertyDeclaration>,
+    property: Option<&mut MaybeUninit<FactsPropertyId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         let property = property.ok_or_else(|| Failure::invalid_argument("`property` is NULL"))?;
-        // SAFETY: C callers pass a number.
-        let property_type = unsafe { read_enum(&r#type) }?;
-        // SAFETY: C callers pass a number.
-        let keep = unsafe { read_enum(&keep) }?;
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let name =
-            unsafe { text_as_str(name, "`name.data` is NULL", "`name` is not valid UTF-8") }?;
-
-        let role = parse_property_role(flags)?;
-        let decl = Property {
-            name: name.to_owned(),
-            property_type: property_type.into(),
-            keep: keep.into(),
-            role,
-        };
+        let declaration =
+            declaration.ok_or_else(|| Failure::invalid_argument("`declaration` is NULL"))?;
+        // SAFETY: C callers pass an initialized declaration whose text is valid for the call.
+        let decl = unsafe { declaration.read() }?;
         let id = if kind == FACTS_PARTITION_KEY {
             schema.inner.add_partition_property(decl)?
         } else {
-            schema.inner.add_property(KindId(kind), decl)?
+            schema.inner.add_property(kind.into(), decl)?
         };
-        property.write(id.0);
+        property.write(id.into());
         Ok(())
     })
 }

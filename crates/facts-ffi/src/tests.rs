@@ -18,7 +18,7 @@ use crate::changes::{
     facts_change_set_rescan, facts_change_set_retract, facts_change_set_save,
 };
 use crate::data::{
-    FactsData, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
+    FactsData, FactsRow, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_row_count,
 };
 use crate::engine::{
@@ -26,7 +26,7 @@ use crate::engine::{
     facts_kind_id, facts_migrate, facts_open, facts_partition_close, facts_partition_open,
     facts_property_id,
 };
-use crate::error::{FactsError, FactsErrorCode, FactsText};
+use crate::error::{FactsError, FactsErrorCode, FactsText, FactsTexts};
 use crate::files::{
     facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
     facts_input_file,
@@ -39,17 +39,36 @@ use crate::query::{
     facts_query_current, facts_query_next,
 };
 use crate::schema::{
-    FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind, facts_schema_add_property,
-    facts_schema_create, facts_schema_free,
+    FactsPropertyDeclaration, FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind,
+    facts_schema_add_property, facts_schema_create, facts_schema_free,
 };
 use crate::types::{
-    FACTS_PARTITION_KEY, FactsFile, FactsHash, FactsKeep, FactsOpenMode, FactsPartitionMode,
-    FactsPropertyFlags, FactsTimestamp, FactsType,
+    FACTS_PARTITION_KEY, FactsFile, FactsFileValue, FactsHash, FactsKeep, FactsKindId,
+    FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsTimestamp,
+    FactsType,
 };
 
+/// The property of the partition key.
+const TENANT: FactsPropertyId = FactsPropertyId { number: 0 };
+const NO_FOLDERS: FactsTexts = FactsTexts {
+    items: null(),
+    count: 0,
+};
 const NO_CANCEL: FactsCancel = FactsCancel { id: 0 };
 const KEY: u32 = FactsPropertyFlags::FactsPropertyKey.bits();
 const OPTIONAL: u32 = FactsPropertyFlags::FactsPropertyOptional.bits();
+
+/// A row of the first row set, the only one in a page of facts.
+fn row_at(row: u32) -> FactsRow {
+    FactsRow { row_set: 0, row }
+}
+
+fn texts(items: &[FactsText]) -> FactsTexts {
+    FactsTexts {
+        items: items.as_ptr(),
+        count: u32::try_from(items.len()).unwrap_or(u32::MAX),
+    }
+}
 
 fn txt(s: &str) -> FactsText {
     FactsText {
@@ -180,21 +199,23 @@ fn unknown_enum<T>() -> MaybeUninit<T> {
 
 fn add_prop(
     schema: &mut FactsSchema,
-    kind: u32,
+    kind: FactsKindId,
     name: &str,
     ty: FactsType,
     keep: FactsKeep,
     flags: u32,
-) -> u32 {
+) -> FactsPropertyId {
     let mut out = MaybeUninit::uninit();
     let mut err = MaybeUninit::uninit();
     let code = facts_schema_add_property(
         Some(schema),
         kind,
-        txt(name),
-        MaybeUninit::new(ty),
-        MaybeUninit::new(keep),
-        flags,
+        Some(&FactsPropertyDeclaration {
+            name: txt(name),
+            r#type: MaybeUninit::new(ty),
+            keep: MaybeUninit::new(keep),
+            flags,
+        }),
         Some(&mut out),
         Some(&mut err),
     );
@@ -203,20 +224,20 @@ fn add_prop(
 }
 
 struct FullSchemaIds {
-    kind: u32,
-    p_key: u32,
-    p_int: u32,
-    p_ts: u32,
-    p_bool: u32,
-    p_text: u32,
-    p_bytes: u32,
-    p_hash: u32,
-    p_fp: u32,
-    p_file: u32,
-    p_opt: u32,
+    kind: FactsKindId,
+    p_key: FactsPropertyId,
+    p_int: FactsPropertyId,
+    p_ts: FactsPropertyId,
+    p_bool: FactsPropertyId,
+    p_text: FactsPropertyId,
+    p_bytes: FactsPropertyId,
+    p_hash: FactsPropertyId,
+    p_fp: FactsPropertyId,
+    p_file: FactsPropertyId,
+    p_opt: FactsPropertyId,
 }
 
-fn add_item_properties(schema: &mut FactsSchema, k: u32) -> FullSchemaIds {
+fn add_item_properties(schema: &mut FactsSchema, k: FactsKindId) -> FullSchemaIds {
     let val = FactsKeep::FactsKeepValue;
     let p_key = add_prop(schema, k, "id", FactsType::FactsText, val, KEY);
     let p_int = add_prop(schema, k, "count", FactsType::FactsInteger, val, 0);
@@ -282,7 +303,7 @@ fn build_full_schema() -> (*mut FactsSchema, FullSchemaIds) {
         FactsKeep::FactsKeepValue,
         KEY,
     );
-    assert_eq!(p_part, 0);
+    assert_eq!(p_part, TENANT);
 
     let mut kind = MaybeUninit::uninit();
     assert_eq!(
@@ -303,7 +324,7 @@ fn open_options(path: &str) -> FactsOpenOptions {
     }
 }
 
-fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsEngine, u32) {
+fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsEngine, bool) {
     let mut err = MaybeUninit::uninit();
     let mut engine = MaybeUninit::uninit();
     let mut needs_migrate = MaybeUninit::uninit();
@@ -336,7 +357,7 @@ fn make_partition_key_batch(engine: FactsEngine, tenant: &str) -> *mut FactsBatc
         FactsErrorCode::FactsOk
     );
     assert_eq!(
-        facts_batch_set_text(Some(key), 0, txt(tenant), Some(&mut err)),
+        facts_batch_set_text(Some(key), TENANT, txt(tenant), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     key_ptr
@@ -351,15 +372,13 @@ fn open_partition(
     let mut err = MaybeUninit::uninit();
     let key_ptr = make_partition_key_batch(engine, tenant);
     let mut partition = MaybeUninit::uninit();
-    let count = u32::try_from(folders.len()).unwrap_or(u32::MAX);
-    // SAFETY: `folders` slice is valid for `count` entries during the call.
+    // SAFETY: `folders` is valid during the call.
     let code = unsafe {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
             MaybeUninit::new(mode),
-            folders.as_ptr(),
-            count,
+            texts(folders),
             Some(&mut partition),
             Some(&mut err),
         )
@@ -465,7 +484,7 @@ fn add_item(batch: &mut FactsBatch, ids: &FullSchemaIds, item: &ItemSpec<'_>) {
     }
 }
 
-fn count_filtered_rows(partition: FactsPartition, kind: u32, filter: &FactsFilter) -> u32 {
+fn count_filtered_rows(partition: FactsPartition, kind: FactsKindId, filter: &FactsFilter) -> u32 {
     let mut err = MaybeUninit::uninit();
     let mut query = MaybeUninit::uninit();
     assert_eq!(
@@ -521,10 +540,12 @@ fn schema_validation_and_free_null() {
             facts_schema_add_property(
                 Some(schema),
                 k,
-                txt("a"),
-                MaybeUninit::new(FactsType::FactsInteger),
-                MaybeUninit::new(FactsKeep::FactsKeepValue),
-                unknown_flag,
+                Some(&FactsPropertyDeclaration {
+                    name: txt("a"),
+                    r#type: MaybeUninit::new(FactsType::FactsInteger),
+                    keep: MaybeUninit::new(FactsKeep::FactsKeepValue),
+                    flags: unknown_flag
+                }),
                 Some(&mut prop),
                 Some(&mut err),
             ),
@@ -535,10 +556,12 @@ fn schema_validation_and_free_null() {
         facts_schema_add_property(
             Some(schema),
             k,
-            txt("b"),
-            MaybeUninit::new(FactsType::FactsInteger),
-            MaybeUninit::new(FactsKeep::FactsKeepValue),
-            KEY | OPTIONAL,
+            Some(&FactsPropertyDeclaration {
+                name: txt("b"),
+                r#type: MaybeUninit::new(FactsType::FactsInteger),
+                keep: MaybeUninit::new(FactsKeep::FactsKeepValue),
+                flags: KEY | OPTIONAL
+            }),
             Some(&mut prop),
             Some(&mut err),
         ),
@@ -619,7 +642,7 @@ fn open_migrate_and_child_handle_invalidation() {
     let mut err = MaybeUninit::uninit();
 
     let (engine, needs_migrate) = open_engine(&db_path, FactsOpenMode::FactsOpenOrCreate, schema);
-    assert_eq!(needs_migrate, 1);
+    assert!(needs_migrate);
 
     let mut looked_kind = MaybeUninit::uninit();
     assert_eq!(
@@ -649,8 +672,7 @@ fn open_migrate_and_child_handle_invalidation() {
             engine,
             Some(as_ref(key_ptr)),
             MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
-            folders.as_ptr(),
-            2,
+            texts(&folders),
             Some(&mut p_out),
             Some(&mut err),
         )
@@ -691,7 +713,7 @@ fn open_migrate_and_child_handle_invalidation() {
 
     let (reopened, reopened_migrate) =
         open_engine(&db_path, FactsOpenMode::FactsOpenExisting, schema);
-    assert_eq!(reopened_migrate, 0);
+    assert!(!reopened_migrate);
     assert_eq!(
         facts_close(reopened, Some(&mut err)),
         FactsErrorCode::FactsOk
@@ -743,7 +765,7 @@ fn reopen_with_different_schema_refuses_migration() {
         KEY,
     );
     let (engine2, needs_migrate) = open_engine(&db_path, FactsOpenMode::FactsOpenExisting, other);
-    assert_eq!(needs_migrate, 1);
+    assert!(needs_migrate);
     assert_eq!(
         facts_migrate(engine2, Some(&mut err)),
         FactsErrorCode::FactsErrorMigrationRefused
@@ -768,7 +790,7 @@ fn call_input_file_err(
         partition,
         txt(folder),
         txt(path),
-        1,
+        true,
         cancel,
         Some(&mut MaybeUninit::uninit()),
         Some(&mut err),
@@ -814,7 +836,7 @@ fn input_file_hashing_traversal_and_cancel() {
             partition,
             txt("docs"),
             txt("hello.txt"),
-            1,
+            true,
             NO_CANCEL,
             Some(&mut meta),
             Some(&mut err),
@@ -829,7 +851,7 @@ fn input_file_hashing_traversal_and_cancel() {
         partition,
         txt("docs"),
         txt("hello.txt"),
-        0,
+        false,
         NO_CANCEL,
         Some(&mut MaybeUninit::uninit()),
         Some(&mut err),
@@ -837,7 +859,7 @@ fn input_file_hashing_traversal_and_cancel() {
     assert_refused(
         reuse_code,
         &err,
-        "`always_hash` must be 1: reusing the hash of a file is not supported yet",
+        "`always_hash` must be true: reusing the hash of a file is not supported yet",
         "",
     );
 
@@ -895,39 +917,35 @@ fn verify_row0_file_and_missing(
     file_meta: FactsFile,
     full_path: &str,
 ) {
-    let mut f_folder = poisoned_uninit();
-    let mut f_path = poisoned_uninit();
-    let mut f_full = poisoned_uninit();
-    let mut f_meta = poisoned_uninit();
+    let mut file = poisoned_uninit();
     let mut present = poisoned_uninit();
     let code = facts_get_file(
         Some(page1),
-        0,
+        row_at(0),
         ids.p_file,
-        0,
-        Some(&mut f_folder),
-        Some(&mut f_path),
-        Some(&mut f_full),
-        Some(&mut f_meta),
+        Some(&mut file),
         Some(&mut present),
     );
     assert_eq!(code, FactsErrorCode::FactsOk);
-    assert_eq!(assume_init(present), 1);
-    assert_eq!(read_text(assume_init(f_folder)), "docs");
-    assert_eq!(read_text(assume_init(f_path)), "a.bin");
-    assert_eq!(read_text(assume_init(f_full)), full_path);
-    assert_eq!(assume_init(f_meta), file_meta);
+    assert!(assume_init(present));
+    let file = assume_init(file);
+    assert_eq!(read_text(file.folder), "docs");
+    assert_eq!(read_text(file.path), "a.bin");
+    assert_eq!(read_text(file.full_path), full_path);
+    assert_eq!(file.file, file_meta);
 
     let mut i_val = MaybeUninit::new(42);
     let opt = facts_get_integer(
         Some(page1),
-        0,
+        row_at(1),
         ids.p_opt,
-        1,
         Some(&mut i_val),
         Some(&mut present),
     );
-    assert_eq!((opt, assume_init(present)), (FactsErrorCode::FactsOk, 0));
+    assert_eq!(
+        (opt, assume_init(present)),
+        (FactsErrorCode::FactsOk, false)
+    );
     assert_eq!(
         assume_init(i_val),
         42,
@@ -935,9 +953,8 @@ fn verify_row0_file_and_missing(
     );
     let wrong = facts_get_integer(
         Some(page1),
-        0,
+        row_at(0),
         ids.p_text,
-        0,
         Some(&mut i_val),
         Some(&mut present),
     );
@@ -956,47 +973,46 @@ fn verify_row0_getters(
     assert_eq!(
         facts_get_integer(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_int,
-            0,
             Some(&mut i_val),
             Some(&mut present)
         ),
         FactsErrorCode::FactsOk
     );
-    assert_eq!((assume_init(present), assume_init(i_val)), (1, 10));
+    assert_eq!((assume_init(present), assume_init(i_val)), (true, 10));
     assert_eq!(
         facts_get_integer(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_bool,
-            0,
             Some(&mut i_val),
             Some(&mut present)
         ),
         FactsErrorCode::FactsOk
     );
-    assert_eq!((assume_init(present), assume_init(i_val)), (1, 1));
+    assert_eq!((assume_init(present), assume_init(i_val)), (true, 1));
     let mut ts_val = poisoned_uninit();
     assert_eq!(
         facts_get_timestamp(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_ts,
-            0,
             Some(&mut ts_val),
             Some(&mut present)
         ),
         FactsErrorCode::FactsOk
     );
-    assert_eq!((assume_init(present), assume_init(ts_val).ticks), (1, 1000));
+    assert_eq!(
+        (assume_init(present), assume_init(ts_val).ticks),
+        (true, 1000)
+    );
     let mut text_val = poisoned_uninit();
     assert_eq!(
         facts_get_text(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_text,
-            0,
             Some(&mut text_val),
             Some(&mut present)
         ),
@@ -1004,14 +1020,13 @@ fn verify_row0_getters(
     );
     assert_eq!(
         (assume_init(present), read_text(assume_init(text_val))),
-        (1, "alpha")
+        (true, "alpha")
     );
     assert_eq!(
         facts_get_text(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_bytes,
-            0,
             Some(&mut text_val),
             Some(&mut present)
         ),
@@ -1019,27 +1034,28 @@ fn verify_row0_getters(
     );
     assert_eq!(
         (assume_init(present), read_bytes(assume_init(text_val))),
-        (1, &[1, 2, 3][..])
+        (true, &[1, 2, 3][..])
     );
     let mut hash_val = poisoned_uninit();
     assert_eq!(
         facts_get_hash(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_hash,
-            0,
             Some(&mut hash_val),
             Some(&mut present)
         ),
         FactsErrorCode::FactsOk
     );
-    assert_eq!((assume_init(present), assume_init(hash_val)), (1, hash_a));
+    assert_eq!(
+        (assume_init(present), assume_init(hash_val)),
+        (true, hash_a)
+    );
     assert_eq!(
         facts_get_fingerprint(
             Some(page1),
-            0,
+            row_at(0),
             ids.p_fp,
-            0,
             Some(&mut text_val),
             Some(&mut present)
         ),
@@ -1047,7 +1063,7 @@ fn verify_row0_getters(
     );
     assert_eq!(
         (assume_init(present), read_bytes(assume_init(text_val))),
-        (1, &b"fp1"[..])
+        (true, &b"fp1"[..])
     );
     verify_threads_share_full_path(page1, ids.p_file);
     verify_row0_file_and_missing(page1, ids, file_meta, full_path);
@@ -1239,7 +1255,7 @@ fn end_to_end_batches_changes_filters_queries_and_getters() {
         partition,
         txt("docs"),
         txt("a.bin"),
-        1,
+        true,
         NO_CANCEL,
         Some(&mut file_meta),
         Some(&mut err),
@@ -1479,10 +1495,12 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             facts_schema_add_property(
                 Some(schema),
                 k,
-                txt("bad_type"),
-                bad_type,
-                MaybeUninit::new(FactsKeep::FactsKeepValue),
-                0,
+                Some(&FactsPropertyDeclaration {
+                    name: txt("bad_type"),
+                    r#type: bad_type,
+                    keep: MaybeUninit::new(FactsKeep::FactsKeepValue),
+                    flags: 0
+                }),
                 Some(&mut prop),
                 Some(&mut err),
             ),
@@ -1493,10 +1511,12 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
         facts_schema_add_property(
             Some(schema),
             k,
-            txt("bad_keep"),
-            MaybeUninit::new(FactsType::FactsText),
-            unknown_enum(),
-            0,
+            Some(&FactsPropertyDeclaration {
+                name: txt("bad_keep"),
+                r#type: MaybeUninit::new(FactsType::FactsText),
+                keep: unknown_enum(),
+                flags: 0
+            }),
             Some(&mut prop),
             Some(&mut err),
         ),
@@ -1542,14 +1562,13 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
     );
     let key_ptr = make_partition_key_batch(engine, "p");
     let mut p_out = MaybeUninit::uninit();
-    // SAFETY: `folder_count` is 0 so `folders` is unused.
+    // SAFETY: there are no folders.
     let bad_part = unsafe {
         facts_partition_open(
             engine,
             Some(as_ref(key_ptr)),
             unknown_enum(),
-            null(),
-            0,
+            NO_FOLDERS,
             Some(&mut p_out),
             Some(&mut err),
         )
@@ -1560,28 +1579,24 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
     free_schema(schema_ptr);
 }
 
-fn full_path_address(data: &FactsData, property: u32, row: u32) -> usize {
-    let mut folder = poisoned_uninit();
-    let mut path = poisoned_uninit();
-    let mut full_path = poisoned_uninit();
-    let mut file = poisoned_uninit();
+fn full_path_address(data: &FactsData, property: FactsPropertyId, row: u32) -> usize {
+    let mut file = poisoned_uninit::<FactsFileValue>();
     let mut present = poisoned_uninit();
     let code = facts_get_file(
         Some(data),
-        0,
+        row_at(row),
         property,
-        row,
-        Some(&mut folder),
-        Some(&mut path),
-        Some(&mut full_path),
         Some(&mut file),
         Some(&mut present),
     );
-    assert_eq!((code, assume_init(present)), (FactsErrorCode::FactsOk, 1));
-    assume_init(full_path).data.addr()
+    assert_eq!(
+        (code, assume_init(present)),
+        (FactsErrorCode::FactsOk, true)
+    );
+    assume_init(file).full_path.data.addr()
 }
 
-fn verify_threads_share_full_path(data: &FactsData, property: u32) {
+fn verify_threads_share_full_path(data: &FactsData, property: FactsPropertyId) {
     let addresses: Vec<usize> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..4)
             .map(|_| scope.spawn(|| full_path_address(data, property, 0)))
@@ -1596,19 +1611,18 @@ fn verify_threads_share_full_path(data: &FactsData, property: u32) {
 }
 
 #[inline(never)]
-fn fetch_fingerprint_slice(data: &FactsData, property: u32, row: u32) -> FactsText {
+fn fetch_fingerprint_slice(data: &FactsData, property: FactsPropertyId, row: u32) -> FactsText {
     let mut text = poisoned_uninit();
     let mut present = poisoned_uninit();
     let code = facts_get_fingerprint(
         Some(data),
-        0,
+        row_at(row),
         property,
-        row,
         Some(&mut text),
         Some(&mut present),
     );
     assert_eq!(code, FactsErrorCode::FactsOk);
-    assert_eq!(assume_init(present), 1);
+    assert!(assume_init(present));
     assume_init(text)
 }
 
@@ -1677,7 +1691,7 @@ fn seed_single_item(
 }
 
 /// Reads the first page of the current facts of `kind`.
-fn first_page(partition: FactsPartition, kind: u32) -> *mut FactsData {
+fn first_page(partition: FactsPartition, kind: FactsKindId) -> *mut FactsData {
     let mut err = MaybeUninit::uninit();
     let mut query = MaybeUninit::uninit();
     assert_eq!(
@@ -1705,52 +1719,43 @@ fn read_everything(data: &FactsData, ids: &FullSchemaIds) -> [FactsErrorCode; 7]
         facts_row_count(Some(data), 0, Some(&mut MaybeUninit::uninit())),
         facts_get_integer(
             Some(data),
-            0,
+            row_at(0),
             ids.p_int,
-            0,
             Some(&mut MaybeUninit::uninit()),
             Some(&mut present),
         ),
         facts_get_timestamp(
             Some(data),
-            0,
+            row_at(0),
             ids.p_ts,
-            0,
             Some(&mut MaybeUninit::uninit()),
             Some(&mut present),
         ),
         facts_get_text(
             Some(data),
-            0,
+            row_at(0),
             ids.p_key,
-            0,
             Some(&mut text),
             Some(&mut present),
         ),
         facts_get_hash(
             Some(data),
-            0,
+            row_at(0),
             ids.p_hash,
-            0,
             Some(&mut MaybeUninit::uninit()),
             Some(&mut present),
         ),
         facts_get_fingerprint(
             Some(data),
-            0,
+            row_at(0),
             ids.p_fp,
-            0,
             Some(&mut text),
             Some(&mut present),
         ),
         facts_get_file(
             Some(data),
-            0,
+            row_at(0),
             ids.p_file,
-            0,
-            Some(&mut text),
-            Some(&mut MaybeUninit::uninit()),
-            Some(&mut MaybeUninit::uninit()),
             Some(&mut MaybeUninit::uninit()),
             Some(&mut present),
         ),
@@ -1939,7 +1944,7 @@ fn close_releases_engine_even_with_live_change_set() {
         FactsOpenMode::FactsOpenExisting,
         as_ref(schema_ptr),
     );
-    assert_eq!(needs_migrate, 0);
+    assert!(!needs_migrate);
     let p2 = open_partition(
         reopened,
         "live",
@@ -1972,7 +1977,7 @@ fn close_releases_engine_even_with_live_change_set() {
 fn try_open(
     options: Option<&FactsOpenOptions>,
     schema: &FactsSchema,
-) -> Result<(FactsEngine, u32), (FactsErrorCode, Box<FactsError>)> {
+) -> Result<(FactsEngine, bool), (FactsErrorCode, Box<FactsError>)> {
     let mut err = poisoned_uninit();
     let mut engine = poisoned_uninit();
     let mut needs_migrate = poisoned_uninit();
@@ -2108,7 +2113,7 @@ fn open_needs_only_a_path_and_uses_the_given_vfs() {
         let Ok((engine, needs_migrate)) = try_open(Some(&options), as_ref(schema_ptr)) else {
             panic!("could not open the database");
         };
-        assert_eq!(needs_migrate, 1);
+        assert!(needs_migrate);
         assert_eq!(
             facts_migrate(engine, Some(&mut err)),
             FactsErrorCode::FactsOk
@@ -2338,14 +2343,19 @@ fn verify_setters_name_the_property(engine: FactsEngine, ids: &FullSchemaIds) {
         FactsErrorCode::FactsOk
     );
     let code = facts_batch_set_text(Some(batch), ids.p_int, txt("one"), Some(&mut err));
-    let detail = format!("property {}", ids.p_int);
+    let detail = format!("property {}", ids.p_int.number);
     assert_refused(code, &err, "Property is not text or bytes", &detail);
-    let code = facts_batch_set_integer(Some(batch), 99, 1, Some(&mut err));
+    let code = facts_batch_set_integer(
+        Some(batch),
+        FactsPropertyId { number: 99 },
+        1,
+        Some(&mut err),
+    );
     assert_refused(code, &err, "Property index is out of range", "property 99");
     let code = facts_batch_set_hash(Some(batch), ids.p_int, Some(&hash_str("x")), Some(&mut err));
     let detail = format!(
         "value does not match property {} (Integer, Value)",
-        ids.p_int
+        ids.p_int.number
     );
     assert_refused(code, &err, "The batch refused the row or value", &detail);
     free_batch(batch_ptr);
@@ -2358,7 +2368,7 @@ fn verify_setters_name_the_property(engine: FactsEngine, ids: &FullSchemaIds) {
     let filter_ptr = assume_init(filter_ptr);
     let filter = as_mut(filter_ptr);
     let code = facts_filter_text(Some(filter), ids.p_int, txt("one"), Some(&mut err));
-    let detail = format!("property {}", ids.p_int);
+    let detail = format!("property {}", ids.p_int.number);
     assert_refused(code, &err, "Property is not text or bytes", &detail);
     free_filter(filter_ptr);
 }
@@ -2439,7 +2449,7 @@ fn engine_panic_poisons_handle() {
         FactsOpenMode::FactsOpenExisting,
         as_ref(schema_ptr),
     );
-    assert_eq!(needs_migrate, 0);
+    assert!(!needs_migrate);
     assert_eq!(
         facts_close(reopened, Some(&mut err)),
         FactsErrorCode::FactsOk
@@ -2519,7 +2529,7 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
     let (schema_ptr, _) = build_full_schema();
     let mut err = poisoned_uninit::<FactsError>();
     let mut engine = poisoned_uninit::<FactsEngine>();
-    let mut needs_migrate = poisoned_uninit::<u32>();
+    let mut needs_migrate = poisoned_uninit::<bool>();
     assert_eq!(
         facts_open(
             Some(&open_options(":memory:")),
@@ -2531,11 +2541,11 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
         FactsErrorCode::FactsOk
     );
     let engine = assume_init(engine);
-    assert_eq!(assume_init(needs_migrate), 1);
+    assert!(assume_init(needs_migrate));
 
     // Trigger an error into a 0xAA-filled FactsError buffer.
     let mut err_fail = poisoned_uninit::<FactsError>();
-    let mut bad_kind = poisoned_uninit::<u32>();
+    let mut bad_kind = poisoned_uninit::<FactsKindId>();
     assert_eq!(
         facts_kind_id(
             engine,
@@ -2567,7 +2577,7 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
             partition,
             txt("docs"),
             txt("f.txt"),
-            1,
+            true,
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
@@ -2640,8 +2650,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
             engine,
             Some(as_ref(key_ptr)),
             MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
-            bad_folders.as_ptr(),
-            2,
+            texts(&bad_folders),
             Some(&mut part_out),
             Some(&mut err),
         )
@@ -2795,27 +2804,19 @@ fn poisoned_engine_blocks_data_getters_and_change_set_mutations() {
     assert_eq!(
         facts_get_integer(
             Some(as_ref(data_ptr)),
-            0,
+            row_at(0),
             ids.p_int,
-            0,
             Some(&mut int_val),
             Some(&mut present),
         ),
         FactsErrorCode::FactsErrorInternal
     );
-    let mut folder = poisoned_uninit();
-    let mut path = poisoned_uninit();
-    let mut full_path = poisoned_uninit();
     let mut file_out = poisoned_uninit();
     assert_eq!(
         facts_get_file(
             Some(as_ref(data_ptr)),
-            0,
+            row_at(0),
             ids.p_file,
-            0,
-            Some(&mut folder),
-            Some(&mut path),
-            Some(&mut full_path),
             Some(&mut file_out),
             Some(&mut present),
         ),
@@ -2895,7 +2896,7 @@ fn input_file_edge_cases_and_password_non_leakage() {
             partition,
             txt("extra"),
             txt("../escape.pdf"),
-            1,
+            true,
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
@@ -2910,7 +2911,7 @@ fn input_file_edge_cases_and_password_non_leakage() {
             partition,
             txt("docs"),
             txt("empty.bin"),
-            1,
+            true,
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
@@ -2928,7 +2929,7 @@ fn input_file_edge_cases_and_password_non_leakage() {
             partition,
             txt("docs"),
             txt("big.bin"),
-            1,
+            true,
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),

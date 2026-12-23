@@ -6,11 +6,11 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use facts_core::{Engine, KindId, PartitionMode};
+use facts_core::{Engine, PartitionMode};
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 
 use crate::batch::FactsBatch;
-use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
+use crate::error::{FactsError, FactsErrorCode, FactsText, FactsTexts, Failure};
 use crate::guard;
 use crate::handles::{
     CANCELS, CLOSED_ENGINE, CLOSED_PARTITION, CancelHandle, ENGINES, EngineHandle, EngineState,
@@ -19,7 +19,9 @@ use crate::handles::{
 };
 use crate::runs::close_runs;
 use crate::schema::FactsSchema;
-use crate::types::{FactsOpenMode, FactsPartitionMode, read_enum, text_as_str};
+use crate::types::{
+    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyId, read_enum, text_as_str,
+};
 
 /// The database that `facts_open` opens, and how. Only `path` must be set: the others can be zero.
 #[repr(C)]
@@ -104,7 +106,7 @@ impl FactsOpenOptions {
 /// @param options The database and how to open it. Read during the call only.
 /// @param schema Declared schema for this engine. Copied during the call.
 /// @param[out] engine Receives the opened engine handle.
-/// @param[out] needs_migrate Receives 1 if `facts_migrate` must be called before use, else 0.
+/// @param[out] needs_migrate Receives whether `facts_migrate` must be called before use.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` has an invalid value.
@@ -120,7 +122,7 @@ pub extern "C" fn facts_open(
     options: Option<&FactsOpenOptions>,
     schema: Option<&FactsSchema>,
     engine: Option<&mut MaybeUninit<FactsEngine>>,
-    needs_migrate: Option<&mut MaybeUninit<u32>>,
+    needs_migrate: Option<&mut MaybeUninit<bool>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -141,7 +143,7 @@ pub extern "C" fn facts_open(
 
         let db = SqliteDatabase::open(&options)?;
         let core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
-        let migrate_flag = u32::from(core_engine.needs_migration());
+        let migrate_flag = core_engine.needs_migration();
 
         let handle = Arc::new(EngineHandle {
             schema: Arc::clone(core_engine.schema()),
@@ -258,10 +260,10 @@ pub extern "C" fn facts_migrate(
     })
 }
 
-/// @brief Looks up a fact kind number by name.
+/// @brief Looks up a fact kind id by name.
 /// @param engine Open engine handle.
 /// @param name Fact kind name as UTF-8.
-/// @param[out] kind Receives the kind number.
+/// @param[out] kind Receives the kind id.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, or unknown kind name.
@@ -272,7 +274,7 @@ pub extern "C" fn facts_migrate(
 pub extern "C" fn facts_kind_id(
     engine: FactsEngine,
     name: FactsText,
-    kind: Option<&mut MaybeUninit<u32>>,
+    kind: Option<&mut MaybeUninit<FactsKindId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -288,17 +290,17 @@ pub extern "C" fn facts_kind_id(
                 .schema()
                 .kind_id(name)
                 .ok_or_else(|| Failure::invalid_argument("Unknown kind name"))?;
-            kind_out.write(id.0);
+            kind_out.write(id.into());
             Ok(())
         })
     })
 }
 
-/// @brief Looks up a property number on a fact kind by name.
+/// @brief Looks up a property id on a fact kind by name.
 /// @param engine Open engine handle.
-/// @param kind Fact kind number.
+/// @param kind Fact kind id.
 /// @param name Property name as UTF-8.
-/// @param[out] property Receives the property number.
+/// @param[out] property Receives the property id.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, kind, or property name.
@@ -308,9 +310,9 @@ pub extern "C" fn facts_kind_id(
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_property_id(
     engine: FactsEngine,
-    kind: u32,
+    kind: FactsKindId,
     name: FactsText,
-    property: Option<&mut MaybeUninit<u32>>,
+    property: Option<&mut MaybeUninit<FactsPropertyId>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
@@ -324,9 +326,9 @@ pub extern "C" fn facts_property_id(
             let id = state
                 .engine()?
                 .schema()
-                .property_id(KindId(kind), name)
+                .property_id(kind.into(), name)
                 .ok_or_else(|| Failure::invalid_argument("Unknown kind or property name"))?;
-            prop_out.write(id.0);
+            prop_out.write(id.into());
             Ok(())
         })
     })
@@ -399,8 +401,8 @@ pub extern "C" fn facts_cancel_close(
 /// @param engine Open engine handle.
 /// @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
 /// @param mode Whether the partition must exist, be new, or either.
-/// @param folders Input folder root paths in schema order. Empty entries mark unconfigured folders.
-/// @param folder_count Number of entries in `folders`. Must match the schema's input folder count.
+/// @param folders Root paths of all input folders of the schema, in its order. Empty ones are not
+/// configured.
 /// @param[out] partition Receives the opened partition handle.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -416,15 +418,14 @@ pub extern "C" fn facts_cancel_close(
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 ///
 /// # Safety
-/// If `folder_count > 0`, `folders` must point to `folder_count` readable `FactsText` values.
+/// If `folders.count > 0`, `folders.items` must point to `folders.count` readable `FactsText` values.
 #[must_use]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn facts_partition_open(
     engine: FactsEngine,
     key: Option<&FactsBatch>,
     mode: MaybeUninit<FactsPartitionMode>,
-    folders: *const FactsText,
-    folder_count: u32,
+    folders: FactsTexts,
     partition: Option<&mut MaybeUninit<FactsPartition>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -434,18 +435,8 @@ pub unsafe extern "C" fn facts_partition_open(
             partition.ok_or_else(|| Failure::invalid_argument("`partition` is NULL"))?;
         // SAFETY: C callers pass a number.
         let mode = unsafe { read_enum(&mode) }?;
-        let folder_count_usize = usize::try_from(folder_count)
-            .ok()
-            .ok_or_else(|| Failure::invalid_argument("`folder_count` is out of range"))?;
-        let folder_texts: &[FactsText] = if folder_count_usize == 0 {
-            &[]
-        } else {
-            if folders.is_null() {
-                return Err(Failure::invalid_argument("`folders` is NULL"));
-            }
-            // SAFETY: caller guarantees `folders` points to `folder_count` readable `FactsText` items.
-            unsafe { std::slice::from_raw_parts(folders, folder_count_usize) }
-        };
+        // SAFETY: forwarded from caller.
+        let folders = unsafe { folders.read("`folders.items` is NULL") }?;
 
         let partition_mode = match mode {
             FactsPartitionMode::FactsPartitionOpen => PartitionMode::Open,
@@ -460,7 +451,7 @@ pub unsafe extern "C" fn facts_partition_open(
             let core_engine = state.engine_mut()?;
             // SAFETY: C callers pass readable `FactsText` entries valid for the call.
             let folder_roots =
-                unsafe { read_folder_roots(core_engine.schema().input_folders(), folder_texts) }?;
+                unsafe { read_folder_roots(core_engine.schema().input_folders(), folders) }?;
             let partition_id = core_engine.open_partition(&key.inner, partition_mode)?;
 
             let id = lock(&PARTITIONS)?.insert(Arc::new(PartitionHandle {
@@ -487,7 +478,7 @@ unsafe fn read_folder_roots(
 ) -> Result<FolderRoots, Failure> {
     if paths.len() != declared.len() {
         return Err(Failure::invalid_argument(
-            "`folder_count` does not match the schema's input folders",
+            "`folders.count` does not match the schema's input folders",
         ));
     }
     let mut roots = Vec::with_capacity(declared.len());
@@ -499,13 +490,13 @@ unsafe fn read_folder_roots(
             let path = unsafe {
                 text_as_str(
                     *path,
-                    "`folders[i].data` is NULL",
-                    "`folders[i]` is not valid UTF-8",
+                    "`folders.items[i].data` is NULL",
+                    "`folders.items[i]` is not valid UTF-8",
                 )
             }?;
             if path.contains('\0') {
                 return Err(Failure::invalid_argument(
-                    "`folders[i]` must not contain NUL bytes",
+                    "`folders.items[i]` must not contain NUL bytes",
                 ));
             }
             Some(path.to_owned())

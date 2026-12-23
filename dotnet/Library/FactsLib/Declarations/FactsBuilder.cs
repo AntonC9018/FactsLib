@@ -258,7 +258,7 @@ public sealed class FactsBuilder
             foreach (var kind in schema.Kinds)
             {
                 var kindBytes = NativeCall.ToUtf8Bytes(kind.Name);
-                uint kindId;
+                NativeKindId kindId;
                 fixed (byte* kindPtr = kindBytes)
                 {
                     var kindText = NativeText.FromBytes(kindPtr, kindBytes.Length);
@@ -294,7 +294,7 @@ public sealed class FactsBuilder
                     needsMigrate: out var needsMigrate,
                     error: out error);
                 NativeCall.ThrowIfError(openCode, in error);
-                return new FactsEngine(engineHandle, schema, needsMigrate != 0, ReadRuleOrder(engineHandle, schema));
+                return new FactsEngine(engineHandle, schema, needsMigrate, ReadRuleOrder(engineHandle, schema));
             }
         }
         finally
@@ -303,21 +303,24 @@ public sealed class FactsBuilder
         }
     }
 
-    private static unsafe void AddNativeProperties(nint nativeSchema, uint kindId, KindSchema kind)
+    private static unsafe void AddNativeProperties(nint nativeSchema, NativeKindId kindId, KindSchema kind)
     {
         foreach (var prop in kind.Properties)
         {
             var nameBytes = NativeCall.ToUtf8Bytes(prop.Name);
             fixed (byte* namePtr = nameBytes)
             {
-                var nameText = NativeText.FromBytes(namePtr, nameBytes.Length);
+                var declaration = new NativePropertyDeclaration
+                {
+                    Name = NativeText.FromBytes(namePtr, nameBytes.Length),
+                    Type = prop.Descriptor.Type,
+                    Keep = prop.Descriptor.Keep,
+                    Flags = prop.Flags,
+                };
                 var code = NativeMethods.SchemaAddProperty(
                     nativeSchema,
                     kind: kindId,
-                    name: nameText,
-                    type: prop.Descriptor.Type,
-                    keep: prop.Descriptor.Keep,
-                    flags: (uint) prop.Flags,
+                    in declaration,
                     property: out var propId,
                     error: out var error);
                 NativeCall.ThrowIfError(code, in error);
@@ -328,16 +331,19 @@ public sealed class FactsBuilder
 
     private static unsafe void AddNativeRule(nint nativeSchema, RuleSchema rule)
     {
-        uint ruleId;
+        NativeRuleId ruleId;
         NativeError error;
         var nameBytes = NativeCall.ToUtf8Bytes(rule.Name);
         fixed (byte* namePtr = nameBytes)
         {
-            var nameText = NativeText.FromBytes(namePtr, nameBytes.Length);
+            var declaration = new NativeRuleDeclaration
+            {
+                Name = NativeText.FromBytes(namePtr, nameBytes.Length),
+                ImplementationVersion = (uint) rule.Version,
+            };
             var code = NativeMethods.SchemaAddRule(
                 nativeSchema,
-                nameText,
-                implementationVersion: (uint) rule.Version,
+                in declaration,
                 rule: out ruleId,
                 out error);
             NativeCall.ThrowIfError(code, in error);
@@ -359,12 +365,16 @@ public sealed class FactsBuilder
             var inputBytes = NativeCall.ToUtf8Bytes(input.Name);
             fixed (byte* inputPtr = inputBytes)
             {
+                var declaration = new NativeInputDeclaration
+                {
+                    Name = NativeText.FromBytes(inputPtr, inputBytes.Length),
+                    Kind = input.Kind.NativeId,
+                    Role = FactsInputRole.Anchor,
+                };
                 var code = NativeMethods.RuleAddInput(
                     nativeSchema,
                     rule: ruleId,
-                    NativeText.FromBytes(inputPtr, inputBytes.Length),
-                    kind: input.Kind.NativeId,
-                    FactsInputRole.Anchor,
+                    in declaration,
                     input: out var inputId,
                     out error);
                 NativeCall.ThrowIfError(code, in error);
@@ -381,14 +391,14 @@ public sealed class FactsBuilder
         for (uint position = 0; position < count; position++)
         {
             NativeCall.ThrowIfError(NativeMethods.RuleAt(engine, position: position, rule: out var rule, out error), in error);
-            order[position] = schema.Rules[checked((int) rule)];
+            order[position] = schema.Rules[checked((int) rule.Number)];
         }
         return order;
     }
 
-    private static void EnsureSameId(uint found, uint expected, string what)
+    private static void EnsureSameId<T>(T found, T expected, string what) where T : struct, IEquatable<T>
     {
-        if (found != expected)
+        if (!found.Equals(expected))
         {
             var message = $"Native {what} id {found} does not match declared index {expected}.";
             throw new EngineBugException(message);

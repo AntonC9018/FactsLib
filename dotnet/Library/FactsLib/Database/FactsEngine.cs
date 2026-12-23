@@ -177,12 +177,16 @@ public sealed class FactsEngine : IAsyncDisposable
                     {
                         ptr = foldersPtr;
                     }
+                    var folders = new NativeTexts
+                    {
+                        Items = ptr,
+                        Count = (uint) count,
+                    };
                     var code = NativeMethods.PartitionOpen(
                         _handle,
                         key: batch,
                         mode: (FactsPartitionMode) mode,
-                        folders: ptr,
-                        folderCount: (uint) count,
+                        folders,
                         out var partitionHandle,
                         out error);
                     NativeCall.ThrowIfError(code, in error);

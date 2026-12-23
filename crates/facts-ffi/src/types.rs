@@ -4,13 +4,89 @@ use std::mem::MaybeUninit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use facts_core::{
-    AttemptId, FileMeta, Fingerprint, Hash, Keep, PropertyType, RunId, Timestamp, Value,
+    AttemptId, FileMeta, Fingerprint, Hash, Keep, KindId, PropertyId, PropertyType, RuleId, RunId,
+    Timestamp, Value,
 };
 
 use crate::error::{FactsText, Failure};
 
-/// Used as the kind of a partition key in schema declarations and batches.
-pub const FACTS_PARTITION_KEY: u32 = u32::MAX - 1;
+/// The number of `FACTS_PARTITION_KEY`.
+pub const FACTS_PARTITION_KEY_NUMBER: u32 = u32::MAX - 1;
+
+/// Used as the kind of a partition key in schema declarations and batches. `cbindgen.toml` defines it
+/// for C, since cbindgen would write a struct in a way that not every C++ compiler accepts.
+///
+/// cbindgen:ignore
+pub const FACTS_PARTITION_KEY: FactsKindId = FactsKindId {
+    number: FACTS_PARTITION_KEY_NUMBER,
+};
+
+/// Names a fact kind of a schema. Kinds are numbered from 0 in the order they were added.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsKindId {
+    pub number: u32,
+}
+
+impl From<KindId> for FactsKindId {
+    fn from(kind: KindId) -> Self {
+        Self { number: kind.0 }
+    }
+}
+
+impl From<FactsKindId> for KindId {
+    fn from(kind: FactsKindId) -> Self {
+        Self(kind.number)
+    }
+}
+
+/// Names a property of a kind or of the partition key. The properties of each are numbered from 0 in
+/// the order they were added.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsPropertyId {
+    pub number: u32,
+}
+
+impl From<PropertyId> for FactsPropertyId {
+    fn from(property: PropertyId) -> Self {
+        Self { number: property.0 }
+    }
+}
+
+impl From<FactsPropertyId> for PropertyId {
+    fn from(property: FactsPropertyId) -> Self {
+        Self(property.number)
+    }
+}
+
+/// Names a rule of a schema. Rules are numbered from 0 in the order they were added.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsRuleId {
+    pub number: u32,
+}
+
+impl From<RuleId> for FactsRuleId {
+    fn from(rule: RuleId) -> Self {
+        Self { number: rule.0 }
+    }
+}
+
+impl From<FactsRuleId> for RuleId {
+    fn from(rule: FactsRuleId) -> Self {
+        Self(rule.number)
+    }
+}
+
+/// Names an input of a rule. The inputs of each rule are numbered from 0 in the order they were
+/// added.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsInputId {
+    pub rule: FactsRuleId,
+    pub number: u32,
+}
 
 /// A BLAKE3-256 hash.
 #[repr(C)]
@@ -113,6 +189,19 @@ impl From<FactsFile> for FileMeta {
             hash: file.hash.into(),
         }
     }
+}
+
+/// The value of a file property.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsFileValue {
+    /// Name of the input folder, or empty for a file that a job wrote.
+    pub folder: FactsText,
+    /// Path within the folder.
+    pub path: FactsText,
+    /// Path on disk, or empty if the folder is not configured.
+    pub full_path: FactsText,
+    pub file: FactsFile,
 }
 
 /// Counts of changes saved by a change set.
@@ -312,6 +401,21 @@ pub(crate) unsafe fn text_as_str<'a>(
         .ok_or_else(|| Failure::invalid_argument(utf8_message))
 }
 
+/// Reads the member `name` of the parameter `declaration`.
+///
+/// # Safety
+/// `name` must be readable for `'a`.
+pub(crate) unsafe fn read_declared_name<'a>(name: FactsText) -> Result<&'a str, Failure> {
+    // SAFETY: forwarded from caller.
+    unsafe {
+        text_as_str(
+            name,
+            "`declaration.name.data` is NULL",
+            "`declaration.name` is not valid UTF-8",
+        )
+    }
+}
+
 /// Borrows a Rust byte slice as a `FactsText`.
 pub(crate) fn bytes_to_facts_text(bytes: &[u8]) -> FactsText {
     if bytes.is_empty() {
@@ -329,7 +433,7 @@ pub(crate) fn bytes_to_facts_text(bytes: &[u8]) -> FactsText {
 
 /// Reads the number that the host passes for an integer or boolean property.
 pub(crate) fn integer_value<'a>(
-    property: u32,
+    property: FactsPropertyId,
     property_type: PropertyType,
     number: i64,
 ) -> Result<Value<'a>, Failure> {
@@ -353,7 +457,7 @@ pub(crate) fn integer_value<'a>(
 /// # Safety
 /// If `value.length > 0`, `value.data` must be valid for reading `value.length` bytes for `'a`.
 pub(crate) unsafe fn text_value<'a>(
-    property: u32,
+    property: FactsPropertyId,
     property_type: PropertyType,
     value: FactsText,
 ) -> Result<Value<'a>, Failure> {

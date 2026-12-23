@@ -5,7 +5,7 @@ namespace FactsLib.Native;
 
 internal static unsafe partial class NativeMethods
 {
-    internal const uint PartitionKeyKind = uint.MaxValue - 1;
+    internal static readonly NativeKindId PartitionKeyKind = new(uint.MaxValue - 1);
 
     [LibraryImport(Library, EntryPoint = "facts_schema_create")]
     internal static partial FactsErrorCode SchemaCreate(out nint schema, out NativeError error);
@@ -23,44 +23,38 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode SchemaAddKind(
         nint schema,
         NativeText name,
-        out uint kind,
+        out NativeKindId kind,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_schema_add_property")]
     internal static partial FactsErrorCode SchemaAddProperty(
         nint schema,
-        uint kind,
-        NativeText name,
-        FactsType type,
-        FactsKeep keep,
-        uint flags,
-        out uint property,
+        NativeKindId kind,
+        in NativePropertyDeclaration declaration,
+        out NativePropertyId property,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_schema_add_rule")]
     internal static partial FactsErrorCode SchemaAddRule(
         nint schema,
-        NativeText name,
-        uint implementationVersion,
-        out uint rule,
+        in NativeRuleDeclaration declaration,
+        out NativeRuleId rule,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_rule_add_output")]
     internal static partial FactsErrorCode RuleAddOutput(
         nint schema,
-        uint rule,
-        uint kind,
+        NativeRuleId rule,
+        NativeKindId kind,
         FactsCardinality cardinality,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_rule_add_input")]
     internal static partial FactsErrorCode RuleAddInput(
         nint schema,
-        uint rule,
-        NativeText name,
-        uint kind,
-        FactsInputRole role,
-        out uint input,
+        NativeRuleId rule,
+        in NativeInputDeclaration declaration,
+        out NativeInputId input,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_rule_count")]
@@ -70,7 +64,7 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode RuleAt(
         EngineHandle engine,
         uint position,
-        out uint rule,
+        out NativeRuleId rule,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_open")]
@@ -78,7 +72,7 @@ internal static unsafe partial class NativeMethods
         in NativeOpenOptions options,
         nint schema,
         out EngineHandle engine,
-        out uint needsMigrate,
+        [MarshalAs(UnmanagedType.U1)] out bool needsMigrate,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_close")]
@@ -91,15 +85,15 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode KindId(
         EngineHandle engine,
         NativeText name,
-        out uint kind,
+        out NativeKindId kind,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_property_id")]
     internal static partial FactsErrorCode PropertyId(
         EngineHandle engine,
-        uint kind,
+        NativeKindId kind,
         NativeText name,
-        out uint property,
+        out NativePropertyId property,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_cancel_create")]
@@ -116,8 +110,7 @@ internal static unsafe partial class NativeMethods
         EngineHandle engine,
         nint key,
         FactsPartitionMode mode,
-        NativeText* folders,
-        uint folderCount,
+        NativeTexts folders,
         out PartitionHandle partition,
         out NativeError error);
 
@@ -129,7 +122,7 @@ internal static unsafe partial class NativeMethods
         PartitionHandle partition,
         NativeText folder,
         NativeText path,
-        uint alwaysHash,
+        [MarshalAs(UnmanagedType.U1)] bool alwaysHash,
         NativeCancel cancel,
         out NativeFile file,
         out NativeError error);
@@ -164,48 +157,48 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_batch_add")]
     internal static partial FactsErrorCode BatchAdd(
         nint batch,
-        uint kind,
+        NativeKindId kind,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_integer")]
     internal static partial FactsErrorCode BatchSetInteger(
         nint batch,
-        uint property,
+        NativePropertyId property,
         long value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_timestamp")]
     internal static partial FactsErrorCode BatchSetTimestamp(
         nint batch,
-        uint property,
+        NativePropertyId property,
         NativeTimestamp value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_text")]
     internal static partial FactsErrorCode BatchSetText(
         nint batch,
-        uint property,
+        NativePropertyId property,
         NativeText value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_hash")]
     internal static partial FactsErrorCode BatchSetHash(
         nint batch,
-        uint property,
+        NativePropertyId property,
         in NativeHash value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_fingerprint")]
     internal static partial FactsErrorCode BatchSetFingerprint(
         nint batch,
-        uint property,
+        NativePropertyId property,
         NativeText value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_batch_set_file")]
     internal static partial FactsErrorCode BatchSetFile(
         nint batch,
-        uint property,
+        NativePropertyId property,
         NativeText folder,
         NativeText path,
         in NativeFile file,
@@ -240,7 +233,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_change_set_rescan")]
     internal static partial FactsErrorCode ChangeSetRescan(
         nint changes,
-        uint kind,
+        NativeKindId kind,
         nint facts,
         NativeText note,
         out NativeError error);
@@ -258,49 +251,49 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_filter_create")]
     internal static partial FactsErrorCode FilterCreate(
         EngineHandle engine,
-        uint kind,
+        NativeKindId kind,
         out nint filter,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_integer")]
     internal static partial FactsErrorCode FilterInteger(
         nint filter,
-        uint property,
+        NativePropertyId property,
         long value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_timestamp")]
     internal static partial FactsErrorCode FilterTimestamp(
         nint filter,
-        uint property,
+        NativePropertyId property,
         NativeTimestamp value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_text")]
     internal static partial FactsErrorCode FilterText(
         nint filter,
-        uint property,
+        NativePropertyId property,
         NativeText value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_hash")]
     internal static partial FactsErrorCode FilterHash(
         nint filter,
-        uint property,
+        NativePropertyId property,
         in NativeHash value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_fingerprint")]
     internal static partial FactsErrorCode FilterFingerprint(
         nint filter,
-        uint property,
+        NativePropertyId property,
         NativeText value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_missing")]
     internal static partial FactsErrorCode FilterMissing(
         nint filter,
-        uint property,
+        NativePropertyId property,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_filter_and")]
@@ -319,7 +312,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_query_current")]
     internal static partial FactsErrorCode QueryCurrent(
         PartitionHandle partition,
-        uint kind,
+        NativeKindId kind,
         nint filter,
         out QueryHandle query,
         out NativeError error);
@@ -341,59 +334,50 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_get_integer")]
     internal static partial FactsErrorCode GetInteger(
         nint data,
-        uint rowSet,
-        uint property,
-        uint row,
+        NativeRow row,
+        NativePropertyId property,
         out long value,
-        out uint present);
+        [MarshalAs(UnmanagedType.U1)] out bool present);
 
     [LibraryImport(Library, EntryPoint = "facts_get_timestamp")]
     internal static partial FactsErrorCode GetTimestamp(
         nint data,
-        uint rowSet,
-        uint property,
-        uint row,
+        NativeRow row,
+        NativePropertyId property,
         out NativeTimestamp value,
-        out uint present);
+        [MarshalAs(UnmanagedType.U1)] out bool present);
 
     [LibraryImport(Library, EntryPoint = "facts_get_text")]
     internal static partial FactsErrorCode GetText(
         nint data,
-        uint rowSet,
-        uint property,
-        uint row,
+        NativeRow row,
+        NativePropertyId property,
         out NativeText value,
-        out uint present);
+        [MarshalAs(UnmanagedType.U1)] out bool present);
 
     [LibraryImport(Library, EntryPoint = "facts_get_hash")]
     internal static partial FactsErrorCode GetHash(
         nint data,
-        uint rowSet,
-        uint property,
-        uint row,
+        NativeRow row,
+        NativePropertyId property,
         out NativeHash value,
-        out uint present);
+        [MarshalAs(UnmanagedType.U1)] out bool present);
 
     [LibraryImport(Library, EntryPoint = "facts_get_fingerprint")]
     internal static partial FactsErrorCode GetFingerprint(
         nint data,
-        uint rowSet,
-        uint property,
-        uint row,
+        NativeRow row,
+        NativePropertyId property,
         out NativeText value,
-        out uint present);
+        [MarshalAs(UnmanagedType.U1)] out bool present);
 
     [LibraryImport(Library, EntryPoint = "facts_get_file")]
     internal static partial FactsErrorCode GetFile(
         nint data,
-        uint rowSet,
-        uint property,
-        uint row,
-        out NativeText folder,
-        out NativeText path,
-        out NativeText fullPath,
-        out NativeFile file,
-        out uint present);
+        NativeRow row,
+        NativePropertyId property,
+        out NativeFileValue value,
+        [MarshalAs(UnmanagedType.U1)] out bool present);
 
     [LibraryImport(Library, EntryPoint = "facts_run_start")]
     internal static partial FactsErrorCode RunStart(
@@ -411,7 +395,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_frontier_open")]
     internal static partial FactsErrorCode FrontierOpen(
         RunHandle run,
-        uint rule,
+        NativeRuleId rule,
         nint options,
         NativeCancel cancel,
         out FrontierHandle frontier,
@@ -448,14 +432,14 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_chunk_finish")]
     internal static partial FactsErrorCode ChunkFinish(
         ChunkHandle chunk,
-        uint cancelled,
+        [MarshalAs(UnmanagedType.U1)] bool cancelled,
         out NativeChunkCounts counts,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_chunk_finish")]
     internal static partial FactsErrorCode ChunkClose(
         nint chunk,
-        uint cancelled,
+        [MarshalAs(UnmanagedType.U1)] bool cancelled,
         out NativeChunkCounts counts,
         out NativeError error);
 
@@ -473,10 +457,9 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode InputRow(
         nint data,
         uint job,
-        uint input,
+        NativeInputId input,
         uint index,
-        out uint rowSet,
-        out uint row);
+        out NativeRow row);
 
     [LibraryImport(Library, EntryPoint = "facts_data_free")]
     internal static partial void DataFree(nint data);
@@ -533,6 +516,52 @@ internal enum FactsInputRole : uint
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeKindId(uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativePropertyId(uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeRuleId(uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeInputId(NativeRuleId Rule, uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeRow(uint RowSet, uint Row);
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeTexts
+{
+    internal NativeText* Items;
+    internal uint Count;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativePropertyDeclaration
+{
+    internal NativeText Name;
+    internal FactsType Type;
+    internal FactsKeep Keep;
+    internal FactsPropertyFlags Flags;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRuleDeclaration
+{
+    internal NativeText Name;
+    internal uint ImplementationVersion;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeInputDeclaration
+{
+    internal NativeText Name;
+    internal NativeKindId Kind;
+    internal FactsInputRole Role;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct NativeOpenOptions
 {
     internal NativeText Path;
@@ -580,6 +609,15 @@ internal struct NativeFile
     internal long Size;
     internal NativeTimestamp ModifiedAt;
     internal NativeHash Hash;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeFileValue
+{
+    internal NativeText Folder;
+    internal NativeText Path;
+    internal NativeText FullPath;
+    internal NativeFile File;
 }
 
 [StructLayout(LayoutKind.Sequential)]

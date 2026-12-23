@@ -14,6 +14,13 @@ after_includes = """
 #define FACTS_MUST_USE __attribute__((warn_unused_result))
 #else
 #define FACTS_MUST_USE
+#endif
+
+/* Used as the kind of a partition key in schema declarations and batches. */
+#ifdef __cplusplus
+#define FACTS_PARTITION_KEY (FactsKindId{FACTS_PARTITION_KEY_NUMBER})
+#else
+#define FACTS_PARTITION_KEY ((FactsKindId){FACTS_PARTITION_KEY_NUMBER})
 #endif"""
 
 [export]
