@@ -430,18 +430,20 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         changes.Record(NewItem(0));
 
         Task<ChangeCounts> save;
+        ValueTask partitionDisposing;
+        ValueTask engineDisposing;
         using (new BusyThreadPool())
         {
             save = changes.Save(Ct);
             AssertSaveNotAwaited(changes);
 
             // Outer `await using` disposes partition and engine right after ChangeSet.Dispose throws.
-            var partitionDisposing = _partition.DisposeAsync();
-            Assert.True(partitionDisposing.IsCompletedSuccessfully);
-            var engineDisposing = _engine.DisposeAsync();
-            Assert.True(engineDisposing.IsCompletedSuccessfully);
+            partitionDisposing = _partition.DisposeAsync();
+            engineDisposing = _engine.DisposeAsync();
         }
 
+        await partitionDisposing;
+        await engineDisposing;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -458,10 +460,8 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         AssertSaveNotAwaited(changes);
 
         // Without awaiting `save` first, partition and engine must see no running save.
-        var partitionDisposing = _partition.DisposeAsync();
-        Assert.True(partitionDisposing.IsCompletedSuccessfully);
-        var engineDisposing = _engine.DisposeAsync();
-        Assert.True(engineDisposing.IsCompletedSuccessfully);
+        await _partition.DisposeAsync();
+        await _engine.DisposeAsync();
 
         await unlocking;
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
@@ -482,8 +482,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         await Task.WhenAny(first, second);
 
         // Whichever returns first, the save must already have left the partition.
-        var partitionDisposing = _partition.DisposeAsync();
-        Assert.True(partitionDisposing.IsCompletedSuccessfully);
+        await _partition.DisposeAsync();
         var errors = await Task.WhenAll(first, second);
         var error = Assert.Single(errors, static error => error is not null);
         Assert.IsType<InvalidOperationException>(error);
@@ -535,8 +534,10 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     {
         internal StubOpenedHandle() => SetHandle(1);
 
-        protected override void CloseInEngine(nint id)
+        protected override Native.FactsErrorCode CloseInEngine(nint id, out Native.NativeError error)
         {
+            error = default;
+            return Native.FactsErrorCode.Ok;
         }
     }
 

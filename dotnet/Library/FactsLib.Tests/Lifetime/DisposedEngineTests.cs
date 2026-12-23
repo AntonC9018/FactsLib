@@ -143,8 +143,10 @@ public sealed class DisposedEngineTests : IAsyncLifetime
         using var cell = text.GetCell();
         var utf8 = cell.GetText()
             .AsSpan();
-        var disposing = _engine.DisposeAsync();
-        Assert.True(disposing.IsCompletedSuccessfully);
+        // The cell cannot live across an `await`.
+        _engine.DisposeAsync()
+            .AsTask()
+            .Wait(Ct);
         GC.Collect();
         GC.WaitForPendingFinalizers();
         Assert.Equal("item-0"u8, utf8);
@@ -250,6 +252,6 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     private static void AssertEnded<T>(Func<T> read)
     {
         var error = Assert.Throws<ObjectDisposedException>(() => read());
-        Assert.StartsWith(expectedStartString: "The engine of this accessor was disposed.", actualString: error.Message);
+        Assert.StartsWith(expectedStartString: "The engine was disposed.", actualString: error.Message);
     }
 }

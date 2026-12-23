@@ -37,6 +37,42 @@ internal static unsafe partial class NativeMethods
         out uint property,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_schema_add_rule")]
+    internal static partial FactsErrorCode SchemaAddRule(
+        nint schema,
+        NativeText name,
+        uint implementationVersion,
+        out uint rule,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_rule_add_output")]
+    internal static partial FactsErrorCode RuleAddOutput(
+        nint schema,
+        uint rule,
+        uint kind,
+        FactsCardinality cardinality,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_rule_add_input")]
+    internal static partial FactsErrorCode RuleAddInput(
+        nint schema,
+        uint rule,
+        NativeText name,
+        uint kind,
+        FactsInputRole role,
+        out uint input,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_rule_count")]
+    internal static partial FactsErrorCode RuleCount(EngineHandle engine, out uint count, out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_rule_at")]
+    internal static partial FactsErrorCode RuleAt(
+        EngineHandle engine,
+        uint position,
+        out uint rule,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_open")]
     internal static partial FactsErrorCode Open(
         in NativeOpenOptions options,
@@ -359,6 +395,89 @@ internal static unsafe partial class NativeMethods
         out NativeFile file,
         out uint present);
 
+    [LibraryImport(Library, EntryPoint = "facts_run_start")]
+    internal static partial FactsErrorCode RunStart(
+        PartitionHandle partition,
+        out RunHandle run,
+        out RunId id,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_run_finish")]
+    internal static partial FactsErrorCode RunFinish(RunHandle run, out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_run_close")]
+    internal static partial FactsErrorCode RunClose(nint run, out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_frontier_open")]
+    internal static partial FactsErrorCode FrontierOpen(
+        RunHandle run,
+        uint rule,
+        nint options,
+        NativeCancel cancel,
+        out FrontierHandle frontier,
+        out NativeJobCounts counts,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_frontier_claim")]
+    internal static partial FactsErrorCode FrontierClaim(
+        FrontierHandle frontier,
+        uint maxJobs,
+        NativeCancel cancel,
+        out ChunkHandle chunk,
+        out nint data,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_frontier_close")]
+    internal static partial FactsErrorCode FrontierClose(nint frontier, out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_complete")]
+    internal static partial FactsErrorCode Complete(
+        ChunkHandle chunk,
+        AttemptId attempt,
+        nint facts,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_fail")]
+    internal static partial FactsErrorCode Fail(
+        ChunkHandle chunk,
+        AttemptId attempt,
+        NativeText message,
+        NativeText details,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_chunk_finish")]
+    internal static partial FactsErrorCode ChunkFinish(
+        ChunkHandle chunk,
+        uint cancelled,
+        out NativeChunkCounts counts,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_chunk_finish")]
+    internal static partial FactsErrorCode ChunkClose(
+        nint chunk,
+        uint cancelled,
+        out NativeChunkCounts counts,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_job_count")]
+    internal static partial FactsErrorCode JobCount(nint data, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_job_attempt")]
+    internal static partial FactsErrorCode JobAttempt(
+        nint data,
+        uint job,
+        out AttemptId attempt,
+        out NativeText folder);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_row")]
+    internal static partial FactsErrorCode InputRow(
+        nint data,
+        uint job,
+        uint input,
+        uint index,
+        out uint rowSet,
+        out uint row);
+
     [LibraryImport(Library, EntryPoint = "facts_data_free")]
     internal static partial void DataFree(nint data);
 }
@@ -399,6 +518,18 @@ internal enum FactsPropertyFlags : uint
     None = 0,
     Key = 1,
     Optional = 2,
+}
+
+internal enum FactsCardinality : uint
+{
+    One = 1,
+    Optional = 2,
+    Many = 3,
+}
+
+internal enum FactsInputRole : uint
+{
+    Anchor = 1,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -458,4 +589,23 @@ internal struct NativeChanges
     internal uint Changed;
     internal uint Retracted;
     internal uint Unchanged;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeJobCounts
+{
+    internal uint ToRun;
+    internal uint Unchanged;
+    internal uint Blocked;
+    internal uint FailedBefore;
+    internal uint UpToDate;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeChunkCounts
+{
+    internal uint Accepted;
+    internal uint Rejected;
+    internal uint Failed;
+    internal uint Cancelled;
 }

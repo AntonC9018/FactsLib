@@ -64,7 +64,7 @@ internal struct NativeError
             FactsErrorCode.PartitionNotFound => new PartitionNotFoundException(message),
             FactsErrorCode.PartitionExists => new PartitionExistsException(message),
             FactsErrorCode.MigrationRefused => new MigrationRefusedException(message),
-            FactsErrorCode.RunAlreadyOpen => new RunAlreadyOpenException(message, new RunId(Data.RunAlreadyOpen.Run)),
+            FactsErrorCode.RunAlreadyOpen => new RunAlreadyOpenException(message, Data.RunAlreadyOpen.Run),
             FactsErrorCode.SqliteTooOld => new SqliteTooOldException(
                 message,
                 found: Data.SqliteTooOld.Found,
@@ -123,7 +123,7 @@ internal struct NativeErrorData
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeRunAlreadyOpen
 {
-    internal long Run;
+    internal RunId Run;
 }
 
 [StructLayout(LayoutKind.Sequential)]

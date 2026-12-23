@@ -172,6 +172,11 @@ public static class Parts
         where T : notnull where TValue : notnull =>
         accessor.ReadOptionalAccessorAt<TValue>(position);
 
+    /// <summary>Reads an input of a job in place.</summary>
+    public static Accessor<TFact> GetInput<TInputs, TFact>(Inputs<TInputs> inputs, string name)
+        where TInputs : notnull where TFact : notnull =>
+        inputs.Get<TFact>(name);
+
     /// <summary>Creates a typed fact key.</summary>
     public static FactKey<TFact, TKey> NewKey<TFact, TKey>(TKey key, KeyShape<TKey> shape)
         where TFact : notnull where TKey : notnull

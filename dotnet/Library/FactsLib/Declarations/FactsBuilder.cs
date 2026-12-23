@@ -54,6 +54,20 @@ public sealed class FactsBuilder
         return new FactKind(kind);
     }
 
+    /// <summary>Starts declaring a rule whose jobs read the members of <typeparamref name="TInputs" />.</summary>
+    public RuleBuilder<TInputs> Rule<TInputs>() where TInputs : notnull
+    {
+        EnsureNotOpened();
+        return new RuleBuilder<TInputs>(_schema);
+    }
+
+    /// <summary>Starts declaring a rule without classes for its inputs and outputs.</summary>
+    public RuleBuilder Rule()
+    {
+        EnsureNotOpened();
+        return new RuleBuilder(_schema);
+    }
+
     /// <summary>Declares the partition key type, or returns it if it is declared already.</summary>
     public PartitionKey<TKey> PartitionKey<TKey>() where TKey : notnull
     {
@@ -251,13 +265,13 @@ public sealed class FactsBuilder
                     var kindCode = NativeMethods.SchemaAddKind(nativeSchema, kindText, out kindId, out error);
                     NativeCall.ThrowIfError(kindCode, in error);
                 }
-                if (kindId != kind.NativeId)
-                {
-                    var message = $"Native kind id {kindId} does not match declared index {kind.NativeId}.";
-                    throw new EngineBugException(message);
-                }
-
+                EnsureSameId(found: kindId, expected: kind.NativeId, what: "kind");
                 AddNativeProperties(nativeSchema, kindId, kind);
+            }
+
+            foreach (var rule in schema.Rules)
+            {
+                AddNativeRule(nativeSchema, rule);
             }
 
             var pathBytes = NativeCall.ToUtf8Bytes(path);
@@ -280,7 +294,7 @@ public sealed class FactsBuilder
                     needsMigrate: out var needsMigrate,
                     error: out error);
                 NativeCall.ThrowIfError(openCode, in error);
-                return new FactsEngine(engineHandle, schema, needsMigrate != 0);
+                return new FactsEngine(engineHandle, schema, needsMigrate != 0, ReadRuleOrder(engineHandle, schema));
             }
         }
         finally
@@ -307,12 +321,77 @@ public sealed class FactsBuilder
                     property: out var propId,
                     error: out var error);
                 NativeCall.ThrowIfError(code, in error);
-                if (propId != prop.NativeId)
-                {
-                    var message = $"Native property id {propId} does not match declared index {prop.NativeId}.";
-                    throw new EngineBugException(message);
-                }
+                EnsureSameId(found: propId, expected: prop.NativeId, what: "property");
             }
+        }
+    }
+
+    private static unsafe void AddNativeRule(nint nativeSchema, RuleSchema rule)
+    {
+        uint ruleId;
+        NativeError error;
+        var nameBytes = NativeCall.ToUtf8Bytes(rule.Name);
+        fixed (byte* namePtr = nameBytes)
+        {
+            var nameText = NativeText.FromBytes(namePtr, nameBytes.Length);
+            var code = NativeMethods.SchemaAddRule(
+                nativeSchema,
+                nameText,
+                implementationVersion: (uint) rule.Version,
+                rule: out ruleId,
+                out error);
+            NativeCall.ThrowIfError(code, in error);
+        }
+        EnsureSameId(found: ruleId, expected: rule.NativeId, what: "rule");
+
+        foreach (var output in rule.Outputs)
+        {
+            var code = NativeMethods.RuleAddOutput(
+                nativeSchema,
+                rule: ruleId,
+                kind: output.Kind.NativeId,
+                output.Cardinality,
+                out error);
+            NativeCall.ThrowIfError(code, in error);
+        }
+        foreach (var input in rule.Inputs)
+        {
+            var inputBytes = NativeCall.ToUtf8Bytes(input.Name);
+            fixed (byte* inputPtr = inputBytes)
+            {
+                var code = NativeMethods.RuleAddInput(
+                    nativeSchema,
+                    rule: ruleId,
+                    NativeText.FromBytes(inputPtr, inputBytes.Length),
+                    kind: input.Kind.NativeId,
+                    FactsInputRole.Anchor,
+                    input: out var inputId,
+                    out error);
+                NativeCall.ThrowIfError(code, in error);
+                EnsureSameId(found: inputId, expected: input.NativeId, what: "input");
+            }
+        }
+    }
+
+    /// <summary>Returns the rules so that each comes after those it depends on.</summary>
+    private static RuleSchema[] ReadRuleOrder(EngineHandle engine, SchemaModel schema)
+    {
+        NativeCall.ThrowIfError(NativeMethods.RuleCount(engine, out var count, out var error), in error);
+        var order = new RuleSchema[count];
+        for (uint position = 0; position < count; position++)
+        {
+            NativeCall.ThrowIfError(NativeMethods.RuleAt(engine, position: position, rule: out var rule, out error), in error);
+            order[position] = schema.Rules[checked((int) rule)];
+        }
+        return order;
+    }
+
+    private static void EnsureSameId(uint found, uint expected, string what)
+    {
+        if (found != expected)
+        {
+            var message = $"Native {what} id {found} does not match declared index {expected}.";
+            throw new EngineBugException(message);
         }
     }
 }
