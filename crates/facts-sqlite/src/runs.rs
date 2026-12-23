@@ -10,7 +10,7 @@ use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query, read_rows};
 use crate::error::{damaged, map_sqlite_error};
-use crate::orphans::not_orphaned;
+use crate::orphans::{check_maker, not_orphaned};
 use crate::schema_sql::{kind_facts_table, kind_versions_table};
 
 const RUN_FINISHED: i64 = 1;
@@ -109,6 +109,13 @@ pub(crate) fn read_jobs(
 ) -> Result<Vec<StoredJob>, DatabaseError> {
     let sql = select_jobs(schema, rule);
     let input = rule.anchor().map_or(0, |(input, _)| input.0);
+    let read_job = |columns: Columns<'_>| {
+        let job = read_job(columns)?;
+        if let (Some((_, input)), Some(made_by)) = (rule.anchor(), job.anchor_made_by) {
+            check_maker(schema, input.kind, job.anchor.0, made_by.rule)?;
+        }
+        Ok(job)
+    };
     let statement = |condition: &str| {
         conn.prepare(&format!("{sql}{condition}"))
             .map_err(map_sqlite_error)

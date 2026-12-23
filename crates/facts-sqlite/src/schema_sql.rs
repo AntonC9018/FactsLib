@@ -677,6 +677,7 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
     schema
         .validate()
         .map_err(|err| damaged(format!("invalid saved schema: {err}")))?;
+    check_size(&schema).map_err(|err| damaged(format!("invalid saved schema: {err}")))?;
     verify_structure(conn, &facts_objects, &schema)?;
 
     Ok(Some(schema))

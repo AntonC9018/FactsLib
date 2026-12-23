@@ -32,7 +32,7 @@ use crate::encoding::{
 };
 use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
-use crate::orphans::{not_orphaned, outputs};
+use crate::orphans::{check_maker, not_orphaned};
 use crate::schema_sql::{
     ColumnSpec, compared_columns, kind_facts_table, kind_versions_table, version_columns,
 };
@@ -891,17 +891,8 @@ fn read_current_version<'a>(
         )));
     }
 
-    // Orphans are found by the rules that output the kind, so another rule would go unnoticed.
     if let Some(made_by) = meta.made_by {
-        let is_maker = schema
-            .rule(made_by.job.rule)
-            .is_some_and(|rule| outputs(rule, kind_id));
-        if !is_maker {
-            return Err(damaged(format!(
-                "version {version_id} was output by rule {}, which does not output its kind",
-                made_by.job.rule.0
-            )));
-        }
+        check_maker(schema, kind_id, fact_id, made_by.job.rule)?;
     }
 
     Ok(CurrentVersion {

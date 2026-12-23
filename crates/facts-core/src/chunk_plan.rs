@@ -140,9 +140,15 @@ impl<'a> ChunkResults<'a> {
         let mut results: HashMap<JobId, &mut JobResult<'a>> = self
             .0
             .iter_mut()
+            .filter(|result| result.ending == AttemptEnding::Accepted)
             .map(|result| (result.job, result))
             .collect();
         for fact in previous {
+            if fact.content == StoredContent::Retracted {
+                return Err(EngineError::internal(
+                    "facts_output_by returned a retracted fact",
+                ));
+            }
             let result = fact
                 .made_by
                 .and_then(|made_by| results.get_mut(&made_by))
@@ -254,4 +260,49 @@ fn key_taken(schema: &Schema, kind: KindId, maker: JobId) -> AttemptEnding {
         message: format!("Another job already outputs a fact of kind '{kind}' in the result"),
         details: format!("rule '{rule}', anchor {}", maker.anchor.0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RuleId;
+    use crate::schema::FactId;
+
+    #[test]
+    fn only_present_facts_of_accepted_jobs_can_be_retracted() -> Result<(), EngineError> {
+        let job = JobId {
+            rule: RuleId(0),
+            anchor: AnchorId(1),
+        };
+        let attempt = AttemptId(2);
+        let add = |ending, content| {
+            let mut results = ChunkResults(vec![JobResult {
+                job,
+                attempt,
+                ending,
+                facts: Vec::new(),
+                previous: Vec::new(),
+            }]);
+            let fact = StoredFact {
+                fact: FactId(3),
+                key: Vec::new(),
+                content,
+                made_by: Some(job),
+            };
+            results.add_previous(KindId(0), vec![fact])
+        };
+        let present = || StoredContent::Present(Vec::new());
+        add(AttemptEnding::Accepted, present())?;
+        for (ending, content) in [
+            (AttemptEnding::Accepted, StoredContent::Retracted),
+            (AttemptEnding::Rejected, present()),
+            (AttemptEnding::Cancelled, present()),
+        ] {
+            assert!(matches!(
+                add(ending, content),
+                Err(EngineError::Internal(_))
+            ));
+        }
+        Ok(())
+    }
 }

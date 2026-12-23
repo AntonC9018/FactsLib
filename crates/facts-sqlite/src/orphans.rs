@@ -2,16 +2,33 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use facts_core::{DatabaseError, KindId, Rule, Schema};
+use facts_core::{DatabaseError, KindId, Rule, RuleId, Schema};
 
-use crate::error::{internal, refused};
+use crate::error::{damaged, internal, refused};
 use crate::schema_sql::{kind_facts_table, kind_versions_table};
 
 /// More than real pipelines need. SQLite refuses a chain of 24, because the expression is too deep.
 const MAX_PARTS: usize = 20;
 
-pub(crate) fn outputs(rule: &Rule, kind: KindId) -> bool {
+fn outputs(rule: &Rule, kind: KindId) -> bool {
     rule.outputs.iter().any(|output| output.kind == kind)
+}
+
+/// Checks that `maker`, the rule that output a fact, outputs `kind`. [`not_orphaned`] only looks at
+/// such rules, so it would take the outputs of any other rule for current.
+pub(crate) fn check_maker(
+    schema: &Schema,
+    kind: KindId,
+    fact_id: i64,
+    maker: RuleId,
+) -> Result<(), DatabaseError> {
+    if schema.rule(maker).is_some_and(|rule| outputs(rule, kind)) {
+        return Ok(());
+    }
+    Err(damaged(format!(
+        "fact {fact_id} was output by rule {}, which does not output its kind",
+        maker.0
+    )))
 }
 
 /// Returns conditions, each after an `AND`, that a version of `kind` in the table `version` meets unless
@@ -91,7 +108,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
-    use crate::schema_sql::create_tables;
+    use crate::schema_sql::{create_tables, read_schema};
     use crate::{OpenMode, OpenOptions, SqliteDatabase};
 
     /// Declares kinds of which each is made from those that are `distances` before it, by two rules
@@ -157,6 +174,32 @@ mod tests {
         let error = create_tables(&Connection::open_in_memory()?, &chain(100, &[1, 2])?)
             .err()
             .ok_or("nothing was refused")?;
+        assert!(error.to_string().contains("too many ways"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn saved_declarations_that_are_too_long_are_damage() -> Result<(), Box<dyn Error>> {
+        facts_test_support::init_sqlite()?;
+        let conn = Connection::open_in_memory()?;
+        let last_kind = u32::try_from(MAX_PARTS)?;
+        create_tables(&conn, &chain(last_kind.saturating_add(1), &[1])?)?;
+        // One more way to make the last kind, straight from the first.
+        conn.execute_batch(&format!(
+            "INSERT INTO facts_rules
+             SELECT 1000, 'extra', implementation_version, declaration_version
+             FROM facts_rules WHERE position = 0;
+             UPDATE facts_rules SET position = (SELECT COUNT(*) - 1 FROM facts_rules)
+             WHERE position = 1000;
+             INSERT INTO facts_rule_outputs
+             SELECT (SELECT MAX(position) FROM facts_rules), position, {last_kind}, cardinality
+             FROM facts_rule_outputs WHERE rule_position = 0;
+             INSERT INTO facts_rule_inputs
+             SELECT (SELECT MAX(position) FROM facts_rules), position, name, 0, role, projection
+             FROM facts_rule_inputs WHERE rule_position = 0;"
+        ))?;
+        let error = read_schema(&conn).err().ok_or("no damage was found")?;
+        assert!(matches!(error, DatabaseError::Damaged { .. }), "{error}");
         assert!(error.to_string().contains("too many ways"), "{error}");
         Ok(())
     }
