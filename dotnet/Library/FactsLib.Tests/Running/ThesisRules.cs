@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace FactsLib.Tests;
 
 [FactKind]
@@ -37,6 +39,32 @@ internal sealed class ThesisRules
 
     internal static Task<RuleDatabase<ThesisRules>> CreateDatabase(TimeSpan? busyTimeout = null) =>
         RuleDatabase<ThesisRules>.Create(static facts => new ThesisRules(facts), busyTimeout);
+}
+
+/// <summary>Reads the views that show the current facts to other programs, in the order of the engine.</summary>
+internal static class ThesisViews
+{
+    internal static List<ScanPage> ReadPagesInView(this RuleDatabase<ThesisRules> database)
+    {
+        return database.Read(
+            "SELECT p0, p1, p2 FROM facts_k1_current ORDER BY _fact_id",
+            static row =>
+            {
+                var key = ReadPageKey(row);
+                var text = row.GetString(2);
+                return new ScanPage(key, text);
+            });
+    }
+
+    internal static List<PageKey> ReadClassifiedPagesInView(this RuleDatabase<ThesisRules> database) =>
+        database.Read("SELECT p0, p1 FROM facts_k2_current ORDER BY _fact_id", ReadPageKey);
+
+    private static PageKey ReadPageKey(SqliteDataReader row)
+    {
+        var pdf = row.GetString(0);
+        var number = row.GetInt32(1);
+        return new PageKey(pdf, number);
+    }
 }
 
 /// <summary>The code of the rules. It works like the one in chapter 4, but on text instead of images.</summary>

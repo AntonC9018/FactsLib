@@ -225,7 +225,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         return ending;
     }
 
-    private List<T> Read<T>(string sql, Func<SqliteDataReader, T> read)
+    internal List<T> Read<T>(string sql, Func<SqliteDataReader, T> read)
     {
         using var connection = new SqliteConnection($"Data Source={Path};Mode=ReadOnly;Pooling=False");
         connection.Open();

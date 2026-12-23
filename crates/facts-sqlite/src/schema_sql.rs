@@ -10,6 +10,7 @@ use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query};
 use crate::error::{damaged, internal, map_sqlite_error};
+use crate::orphans::not_orphaned;
 
 const FORMAT_VERSION: i64 = 1;
 const SCHEMA_VERSION: i64 = 1;
@@ -197,6 +198,11 @@ fn kind_versions_fact_index(kind: KindId) -> String {
     format!("facts_idx_k{}_versions_fact", kind.0)
 }
 
+/// Finds the facts that a job output before.
+fn kind_versions_job_index(kind: KindId) -> String {
+    format!("facts_idx_k{}_versions_job", kind.0)
+}
+
 /// The columns that store a property: what their names add to the name of the property, and their
 /// types. The last one has the fingerprint, or the value that it encodes.
 fn property_storage(
@@ -304,7 +310,7 @@ pub(crate) fn create_tables(conn: &Connection, schema: &Schema) -> Result<(), Da
     create_partitions_table(conn, schema)?;
     create_run_tables(conn)?;
     for (id, kind) in schema.kinds_with_ids() {
-        create_kind_tables(conn, id, kind)?;
+        create_kind_tables(conn, schema, id, kind)?;
     }
     Ok(())
 }
@@ -556,21 +562,23 @@ fn definitions(columns: &[ColumnSpec<String>], constraint: &str) -> String {
         .concat()
 }
 
-fn kind_current_view_sql(kind_id: KindId) -> String {
+fn kind_current_view_sql(schema: &Schema, kind_id: KindId) -> String {
     let facts_table = kind_facts_table(kind_id);
     let versions_table = kind_versions_table(kind_id);
     let current_view = kind_current_view(kind_id);
+    let not_orphaned = not_orphaned(schema, kind_id, "v");
     format!(
         "CREATE VIEW {current_view} AS \
          SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.* \
          FROM {facts_table} f \
          JOIN {versions_table} v ON v.version_id = f.current_version_id \
-         WHERE v.retracted = 0"
+         WHERE v.retracted = 0{not_orphaned}"
     )
 }
 
 fn create_kind_tables(
     conn: &Connection,
+    schema: &Schema,
     kind_id: KindId,
     kind: &Kind,
 ) -> Result<(), DatabaseError> {
@@ -580,9 +588,10 @@ fn create_kind_tables(
     let idx_part_key = kind_facts_part_key_index(kind_id);
     let idx_current_ver = kind_facts_current_ver_index(kind_id);
     let idx_versions_fact = kind_versions_fact_index(kind_id);
+    let idx_versions_job = kind_versions_job_index(kind_id);
 
     let property_definitions = definitions(&kind_columns(kind)?, "");
-    let current_view_sql = kind_current_view_sql(kind_id);
+    let current_view_sql = kind_current_view_sql(schema, kind_id);
     let key = compared_columns(kind.key_properties())?;
     let key_definitions = definitions(&key, " NOT NULL");
     let key_names = names(&key).collect::<Vec<_>>().join(", ");
@@ -609,6 +618,7 @@ fn create_kind_tables(
              integrity BLOB NOT NULL{property_definitions}
          );
          CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
+         CREATE INDEX {idx_versions_job} ON {versions_table}(made_by_rule, made_by_anchor_id);
          {current_view_sql};"
     );
 
@@ -738,6 +748,7 @@ fn verify_structure(
         let idx_part_key = kind_facts_part_key_index(kind_id);
         let idx_current_ver = kind_facts_current_ver_index(kind_id);
         let idx_versions_fact = kind_versions_fact_index(kind_id);
+        let idx_versions_job = kind_versions_job_index(kind_id);
 
         for (obj_type, name) in [
             ("table", &facts_table),
@@ -747,6 +758,7 @@ fn verify_structure(
             ("index", &idx_part_key),
             ("index", &idx_current_ver),
             ("index", &idx_versions_fact),
+            ("index", &idx_versions_job),
         ] {
             require_object(facts_objects, obj_type, name)?;
             expected_objects.insert((obj_type, name.clone()));
@@ -765,7 +777,7 @@ fn verify_structure(
         verify_table_columns(conn, &facts_table, &fact_columns(kind)?)?;
         verify_table_columns(conn, &versions_table, &version_columns)?;
         verify_table_columns(conn, &current_view, &view_columns)?;
-        verify_view_sql(conn, &current_view, &kind_current_view_sql(kind_id))?;
+        verify_view_sql(conn, &current_view, &kind_current_view_sql(schema, kind_id))?;
 
         let key = compared_columns(kind.key_properties())?;
         let mut unique_columns = vec!["partition_id"];
@@ -780,6 +792,12 @@ fn verify_structure(
                 &["current_version_id"],
             ),
             (&versions_table, &idx_versions_fact, false, &["fact_id"]),
+            (
+                &versions_table,
+                &idx_versions_job,
+                false,
+                &["made_by_rule", "made_by_anchor_id"],
+            ),
         ] {
             verify_index(conn, table, index, unique, columns)?;
         }

@@ -143,19 +143,35 @@ impl<'a> KindPlan<'a> {
             ));
         }
         let outcome = decide(kind, stored, desired)?;
+        if let (Outcome::Retracted, Some(stored)) = (outcome, stored) {
+            return self.retract(stored.fact, desired.note, desired.made_by);
+        }
         self.count(outcome)?;
         if outcome != Outcome::Unchanged {
             self.writes.push(PlannedWrite {
                 fact: stored.map(|stored| stored.fact),
-                content: if desired.retracted {
-                    VersionContent::Retraction
-                } else {
-                    VersionContent::Values(desired.row)
-                },
+                content: VersionContent::Values(desired.row),
                 note: desired.note,
                 made_by: desired.made_by,
             });
         }
+        Ok(())
+    }
+
+    /// Plans the retraction of a fact that is not retracted yet.
+    pub(crate) fn retract(
+        &mut self,
+        fact: FactId,
+        note: &'a str,
+        made_by: Option<MadeBy>,
+    ) -> Result<(), EngineError> {
+        self.count(Outcome::Retracted)?;
+        self.writes.push(PlannedWrite {
+            fact: Some(fact),
+            content: VersionContent::Retraction,
+            note,
+            made_by,
+        });
         Ok(())
     }
 
@@ -233,13 +249,7 @@ pub(crate) fn plan_rescan<'a>(
     for fact in stored {
         let is_present = matches!(fact.content, StoredContent::Present(_));
         if is_present && !desired.index_by_key.contains_key(&fact.key) {
-            plan.count(Outcome::Retracted)?;
-            plan.writes.push(PlannedWrite {
-                fact: Some(fact.fact),
-                content: VersionContent::Retraction,
-                note: rescan_note,
-                made_by: None,
-            });
+            plan.retract(fact.fact, rescan_note, None)?;
         }
     }
     Ok(plan)

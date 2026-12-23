@@ -98,7 +98,7 @@ pub struct StoredAttempt {
     pub accepted: bool,
 }
 
-/// A job read back from storage. It exists as long as its anchor fact has a current version.
+/// A job read back from storage. It exists as long as its anchor fact is current.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoredJob {
     pub anchor: AnchorId,

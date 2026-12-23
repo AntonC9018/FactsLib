@@ -203,6 +203,29 @@ impl Fixture {
             .map(|row| Ok((text(&page.facts, row, NAME)?, text(&page.facts, row, TEXT)?)))
             .collect()
     }
+
+    /// The names of all current facts of a kind, for the engine and for readers of its view.
+    fn names(&mut self, kind: KindId) -> Result<Vec<String>, Box<dyn Error>> {
+        let names: Vec<_> = self
+            .current(kind)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let connection = Connection::open(self.file.path_str()?)?;
+        let sql = format!("SELECT p0 FROM facts_k{}_current ORDER BY _fact_id", kind.0);
+        let in_view: Vec<String> = connection
+            .prepare(&sql)?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(names, in_view);
+        Ok(names)
+    }
+
+    /// How many retractions of a kind are saved.
+    fn retractions(&self, kind: KindId) -> Result<i64, Box<dyn Error>> {
+        let sql = format!("SELECT SUM(retracted) FROM facts_k{}_versions", kind.0);
+        Ok(Connection::open(self.file.path_str()?)?.query_row(&sql, [], |row| row.get(0))?)
+    }
 }
 
 fn open_year(
@@ -466,6 +489,145 @@ fn a_retracted_fact_that_returns_the_same_changes_nothing() -> TestResult {
     assert_eq!(test.frontier(run, SPLIT)?.counts(), JobCounts::default());
     test.record(PDF, &[("a", "")])?;
     assert_eq!(test.frontier(run, SPLIT)?.counts().up_to_date, 1);
+    Ok(())
+}
+
+#[test]
+fn a_job_retracts_what_its_new_result_leaves_out() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    test.split_into(run, &[("1", ""), ("2", ""), ("3", "")])?;
+    test.classify(run, "")?;
+
+    test.record(PDF, &[("a", "shorter")])?;
+    test.split_into(run, &[("2", "")])?;
+    assert_eq!(test.names(PAGE)?, ["2"]);
+    assert_eq!(test.names(CLASS)?, ["2"]);
+    assert_eq!(test.retractions(PAGE)?, 2);
+    assert_eq!(test.retractions(CLASS)?, 0);
+    assert_eq!(test.frontier(run, CLASSIFY)?.counts().up_to_date, 1);
+
+    // Both pages come back, one of them as it was.
+    test.record(PDF, &[("a", "longer")])?;
+    test.split_into(run, &[("1", ""), ("2", ""), ("3", "new")])?;
+    let counts = test.frontier(run, CLASSIFY)?.counts();
+    assert_eq!((counts.unchanged, counts.to_run), (1, 1));
+    assert_eq!(test.names(CLASS)?, ["1", "2", "3"]);
+
+    // An empty result leaves out everything.
+    test.record(PDF, &[("a", "empty")])?;
+    test.split_into(run, &[])?;
+    assert_eq!(test.names(PAGE)?, [""; 0]);
+    assert_eq!(test.names(CLASS)?, [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn a_job_without_an_accepted_result_retracts_nothing() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    let all = ["a/1", "a/2", "b/1", "b/2"];
+
+    // One job fails, and what the other one read changes while it runs.
+    test.record(PDF, &[("a", "new"), ("b", "new")])?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        if name == "a" {
+            chunk.fail(attempt, "broken", "")?;
+        } else {
+            chunk.complete(attempt, &test.facts(PAGE, &[])?)?;
+        }
+    }
+    test.record(PDF, &[("b", "newer")])?;
+    let counts = test.finish(&mut chunk)?;
+    assert_eq!((counts.failed, counts.rejected), (1, 1));
+    assert_eq!(test.names(PAGE)?, all);
+    Ok(())
+}
+
+#[test]
+fn a_later_job_of_a_chunk_can_output_what_an_earlier_one_left_out() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        let page = if name == "a" { "moved" } else { "other" };
+        chunk.complete(attempt, &test.facts(PAGE, &[(page, "")])?)?;
+    }
+    test.finish(&mut chunk)?;
+
+    test.record(PDF, &[("a", "new"), ("b", "new")])?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        let pages: &[_] = if name == "a" { &[] } else { &[("moved", "")] };
+        chunk.complete(attempt, &test.facts(PAGE, pages)?)?;
+    }
+    assert_eq!(test.finish(&mut chunk)?, accepted(2));
+    assert_eq!(test.names(PAGE)?, ["moved"]);
+
+    // It now belongs to the second job.
+    test.retract(PDF, "a")?;
+    assert_eq!(test.names(PAGE)?, ["moved"]);
+    test.retract(PDF, "b")?;
+    assert_eq!(test.names(PAGE)?, [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn the_outputs_of_orphaned_jobs_are_not_current() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", ""), ("b", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.classify(run, "")?;
+    let mut chunk = test.require_claim(run, SUMMARY)?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    chunk.complete(attempt, &test.facts(REPORT, &[("report", "")])?)?;
+    test.finish(&mut chunk)?;
+    let all = ["a/1", "a/2", "b/1", "b/2"];
+    assert_eq!(test.names(CLASS)?, all);
+
+    test.retract(PDF, "a")?;
+    assert_eq!(test.names(PAGE)?, ["b/1", "b/2"]);
+    assert_eq!(test.names(CLASS)?, ["b/1", "b/2"]);
+    assert_eq!(test.names(REPORT)?, ["report"]);
+    assert_eq!(test.retractions(PDF)?, 1);
+    assert_eq!(test.retractions(PAGE)?, 0);
+    assert_eq!(test.frontier(run, CLASSIFY)?.counts().up_to_date, 2);
+
+    test.record(PDF, &[("a", "")])?;
+    assert_eq!(test.names(PAGE)?, all);
+    assert_eq!(test.names(CLASS)?, all);
+    for (rule, jobs) in [(SPLIT, 1), (CLASSIFY, 4)] {
+        let counts = test.frontier(run, rule)?.counts();
+        assert_eq!((counts.to_run, counts.blocked), (0, 0));
+        assert!(counts.up_to_date >= jobs);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_orphaned_job_can_neither_be_claimed_nor_finish() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    let mut frontier = test.frontier(run, CLASSIFY)?;
+    let mut chunk = test
+        .engine
+        .claim(&mut frontier, 1, NOW, &NEVER)?
+        .ok_or("no jobs")?;
+    for (name, attempt) in named_attempts(&chunk)? {
+        chunk.complete(attempt, &test.facts(CLASS, &[(&name, "")])?)?;
+    }
+    // The page itself has no new version.
+    test.retract(PDF, "a")?;
+    assert_eq!(test.finish(&mut chunk)?.rejected, 1);
+    assert!(test.engine.claim(&mut frontier, 1, NOW, &NEVER)?.is_none());
     Ok(())
 }
 
@@ -748,6 +910,17 @@ fn a_fact_that_another_job_outputs_fails_the_whole_result() -> TestResult {
     assert_eq!(test.finish(&mut chunk)?.failed, 1);
     let pages = [("a", ""), ("shared", "a")].map(|(name, text)| (name.to_owned(), text.to_owned()));
     assert_eq!(test.current(PAGE)?, pages);
+    test.end(run)?;
+
+    // Even an orphaned job keeps its fact until jobs can wait for one (#74).
+    test.retract(PDF, "a")?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, SPLIT)?;
+    for (_, attempt) in named_attempts(&chunk)? {
+        chunk.complete(attempt, &test.facts(PAGE, &[("shared", "b")])?)?;
+    }
+    assert_eq!(test.finish(&mut chunk)?.failed, 1);
+    assert_eq!(test.names(PAGE)?, [""; 0]);
     Ok(())
 }
 

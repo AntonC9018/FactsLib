@@ -1240,6 +1240,7 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
             "PRAGMA foreign_keys = OFF;
              DROP VIEW facts_k0_current;
              DROP INDEX facts_idx_k0_versions_fact;
+             DROP INDEX facts_idx_k0_versions_job;
              CREATE TABLE facts_k0_versions_tmp (
                  version_id INTEGER PRIMARY KEY,
                  fact_id INTEGER NOT NULL REFERENCES facts_k0_facts(fact_id),
@@ -1260,6 +1261,8 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
              DROP TABLE facts_k0_versions;
              ALTER TABLE facts_k0_versions_tmp RENAME TO facts_k0_versions;
              CREATE INDEX facts_idx_k0_versions_fact ON facts_k0_versions(fact_id);
+             CREATE INDEX facts_idx_k0_versions_job
+                 ON facts_k0_versions(made_by_rule, made_by_anchor_id);
              CREATE VIEW facts_k0_current AS
                  SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
                  FROM facts_k0_facts f

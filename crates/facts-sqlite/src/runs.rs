@@ -3,13 +3,14 @@
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FailureKind, InputId, JobId,
-    MadeBy, NewAttempts, Observation, PartitionId, Rule, RuleId, RunEnding, RunId, StoredAttempt,
-    StoredJob, StoredRun, Timestamp, VersionId,
+    MadeBy, NewAttempts, Observation, PartitionId, Rule, RuleId, RunEnding, RunId, Schema,
+    StoredAttempt, StoredJob, StoredRun, Timestamp, VersionId,
 };
 use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query, read_rows};
 use crate::error::{damaged, map_sqlite_error};
+use crate::orphans::not_orphaned;
 use crate::schema_sql::{kind_facts_table, kind_versions_table};
 
 const RUN_FINISHED: i64 = 1;
@@ -101,11 +102,12 @@ pub(crate) fn find_open_run(
 pub(crate) fn read_jobs(
     conn: &Connection,
     partition: PartitionId,
+    schema: &Schema,
     rule_id: RuleId,
     rule: &Rule,
     anchors: Option<&[AnchorId]>,
 ) -> Result<Vec<StoredJob>, DatabaseError> {
-    let sql = select_jobs(rule);
+    let sql = select_jobs(schema, rule);
     let input = rule.anchor().map_or(0, |(input, _)| input.0);
     let statement = |condition: &str| {
         conn.prepare(&format!("{sql}{condition}"))
@@ -143,7 +145,7 @@ pub(crate) fn read_jobs(
 }
 
 /// Selects the jobs in partition `?1` of rule `?2`, whose anchor is input `?3`.
-fn select_jobs(rule: &Rule) -> String {
+fn select_jobs(schema: &Schema, rule: &Rule) -> String {
     let anchors = match rule.anchor() {
         // An anchor fact without a valid version stays, so that reading it reports damage.
         Some((_, input)) => format!(
@@ -151,9 +153,10 @@ fn select_jobs(rule: &Rule) -> String {
                     v.attempt_id, v.made_by_rule, v.made_by_anchor_id
              FROM {} f
              LEFT JOIN {} v ON v.version_id = f.current_version_id
-             WHERE f.partition_id = ?1 AND v.retracted IS NOT 1",
+             WHERE f.partition_id = ?1 AND v.retracted IS NOT 1{}",
             kind_facts_table(input.kind),
-            kind_versions_table(input.kind)
+            kind_versions_table(input.kind),
+            not_orphaned(schema, input.kind, "v")
         ),
         None => "SELECT ?1 AS anchor_id, 0 AS is_damaged, NULL AS version_id, NULL AS attempt_id,
                         NULL AS made_by_rule, NULL AS made_by_anchor_id"
