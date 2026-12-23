@@ -32,7 +32,10 @@ pub struct JobId {
 pub enum RunEnding {
     /// The host reached the end of its work, even if jobs failed.
     Finished,
+    /// The host left it early.
     Cancelled,
+    /// Its process died, as a later run found.
+    Interrupted,
 }
 
 /// A run read back from storage.
@@ -72,6 +75,8 @@ pub enum AttemptEnding {
     Failed(AttemptFailure),
     /// The chunk ended before the job had a result.
     Cancelled,
+    /// The process died before the chunk ended, so nothing says how the job went.
+    Interrupted,
 }
 
 /// What an attempt read.
@@ -150,6 +155,9 @@ impl ChunkCounts {
             AttemptEnding::Rejected => &mut self.rejected,
             AttemptEnding::Failed(_) => &mut self.failed,
             AttemptEnding::Cancelled => &mut self.cancelled,
+            AttemptEnding::Interrupted => {
+                return Err(EngineError::internal("a chunk ended as interrupted"));
+            }
         })
     }
 }

@@ -9,6 +9,7 @@ mod filter;
 mod runs;
 mod schema_sql;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -59,10 +60,13 @@ pub struct OpenOptions<'a> {
     pub busy_timeout: Duration,
 }
 
+const IN_MEMORY: &str = ":memory:";
+
 /// SQLite implementation of [`facts_core::Database`].
 #[derive(Debug)]
 pub struct SqliteDatabase {
     conn: Connection,
+    engine_folder: Option<PathBuf>,
     /// The saved schema, once it was read or created.
     schema: Option<Arc<Schema>>,
     /// What a roll back sets `schema` to.
@@ -102,13 +106,14 @@ impl SqliteDatabase {
         conn.busy_timeout(busy_timeout).map_err(map_sqlite_error)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(map_sqlite_error)?;
-        if options.path != ":memory:" {
+        if options.path != IN_MEMORY {
             conn.execute_batch("PRAGMA journal_mode = WAL;")
                 .map_err(map_sqlite_error)?;
         }
 
         Ok(Self {
             conn,
+            engine_folder: engine_folder_of(options.path)?,
             schema: None,
             schema_before_transaction: None,
         })
@@ -125,6 +130,21 @@ impl SqliteDatabase {
             .kind(id)
             .ok_or_else(|| internal(format!("unknown kind id: {}", id.0)))
     }
+}
+
+/// Returns the folder next to the database, whose name is that of the database and `.facts`. Every way
+/// to write the path of the database gives the same one.
+fn engine_folder_of(path: &str) -> Result<Option<PathBuf>, DatabaseError> {
+    if path == IN_MEMORY {
+        return Ok(None);
+    }
+    // A VFS may keep the database somewhere else, and then there is no file to find.
+    let mut folder = std::fs::canonicalize(path)
+        .or_else(|_not_found| std::path::absolute(path))
+        .map_err(|error| refused(&format!("the path cannot be resolved: {error}")))?
+        .into_os_string();
+    folder.push(".facts");
+    Ok(Some(folder.into()))
 }
 
 /// Rounds a busy timeout up to whole milliseconds, or refuses one that SQLite cannot hold.
@@ -190,6 +210,10 @@ impl SqliteDatabase {
 }
 
 impl Database for SqliteDatabase {
+    fn engine_folder(&self) -> Option<PathBuf> {
+        self.engine_folder.clone()
+    }
+
     fn begin(&mut self) -> Result<(), DatabaseError> {
         self.begin_with("BEGIN IMMEDIATE")
     }
@@ -548,7 +572,7 @@ impl Database for SqliteDatabase {
         &mut self,
         run: RunId,
         ending: RunEnding,
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError> {
         runs::end_run(&self.conn, run, ending, ended_at)
     }
@@ -591,7 +615,7 @@ impl Database for SqliteDatabase {
     fn end_attempts(
         &mut self,
         attempts: &[(AttemptId, AttemptEnding)],
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError> {
         runs::end_attempts(&self.conn, attempts, ended_at)
     }

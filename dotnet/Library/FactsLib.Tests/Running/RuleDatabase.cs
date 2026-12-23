@@ -9,6 +9,7 @@ public enum SavedEnding
     Failed = 2,
     Cancelled = 3,
     Rejected = 4,
+    Interrupted = 5,
 }
 
 /// <summary>Why an attempt failed. The values are those in the database.</summary>
@@ -33,16 +34,19 @@ public sealed record SavedAttempt(
 internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
 {
     private readonly TempFolder _temp;
+    private readonly string _path;
     private readonly PartitionKey<Year> _years;
 
     private RuleDatabase(
         TempFolder temp,
+        string path,
         PartitionKey<Year> years,
         TDeclarations declarations,
         FactsEngine engine,
         Partition partition)
     {
         _temp = temp;
+        _path = path;
         _years = years;
         Declarations = declarations;
         Engine = engine;
@@ -52,11 +56,9 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
     internal TDeclarations Declarations { get; }
     internal FactsEngine Engine { get; }
     internal Partition Partition { get; }
-    internal string Path => GetPath(_temp);
+    internal string Path => _path;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    private static string GetPath(TempFolder temp) => temp.PathOf("rules.db");
 
     internal static async Task<RuleDatabase<TDeclarations>> Create(
         Func<FactsBuilder, TDeclarations> declare,
@@ -65,7 +67,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         var temp = new TempFolder();
         try
         {
-            return await Open(temp, declare, busyTimeout);
+            return await Open(temp, temp.PathOf("rules.db"), declare, busyTimeout);
         }
         catch
         {
@@ -78,11 +80,38 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
     internal async Task<RuleDatabase<TDeclarations>> Reopen(Func<FactsBuilder, TDeclarations> declare)
     {
         await Engine.DisposeAsync();
-        return await Open(_temp, declare, busyTimeout: null);
+        return await Open(_temp, _path, declare, busyTimeout: null);
+    }
+
+    /// <summary>
+    /// Copies the database as it is now. If a run is open, the copy looks like the database after its process died,
+    /// since nobody holds the lock of that run.
+    /// </summary>
+    internal string CopyAsAfterCrash()
+    {
+        var name = $"{Guid.NewGuid():N}.db";
+        var path = _temp.PathOf(name);
+        using var connection = new SqliteConnection($"Data Source={Path};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "VACUUM INTO $path";
+        command.Parameters.AddWithValue("$path", path);
+        command.ExecuteNonQuery();
+        return path;
+    }
+
+    /// <summary>Closes this database and opens a copy of it.</summary>
+    internal async Task<RuleDatabase<TDeclarations>> OpenCopy(
+        string path,
+        Func<FactsBuilder, TDeclarations> declare)
+    {
+        await Engine.DisposeAsync();
+        return await Open(_temp, path, declare, busyTimeout: null);
     }
 
     private static async Task<RuleDatabase<TDeclarations>> Open(
         TempFolder temp,
+        string path,
         Func<FactsBuilder, TDeclarations> declare,
         TimeSpan? busyTimeout)
     {
@@ -91,7 +120,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         var declarations = declare(facts);
         var options = new DatabaseOptions
         {
-            Path = GetPath(temp),
+            Path = path,
             BusyTimeout = busyTimeout ?? TimeSpan.FromSeconds(30),
         };
         var engine = await facts.Open(options, Ct);
@@ -104,7 +133,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
             Mode = PartitionMode.OpenOrCreate,
         };
         var partition = await engine.OpenPartition(years, new Year(2026), partitionOptions, Ct);
-        return new RuleDatabase<TDeclarations>(temp, years, declarations, engine, partition);
+        return new RuleDatabase<TDeclarations>(temp, path, years, declarations, engine, partition);
     }
 
     internal async Task<Partition> OpenOtherPartition()

@@ -23,7 +23,9 @@ a crash.
 ## Consequences
 
 - A partition has at most one open run and one open chunk. Several at once is a later idea (#40).
-  The lock file is in the engine folder (ADR 0020), one per partition.
+  The lock file is in the engine folder (ADR 0020), one per partition. It is never deleted, or two
+  processes could each lock a file of the same name.
+- Starting a run saves a dead one as interrupted, without an end time, since nobody knows it.
 - Recording results is thread-safe, since the host may run a chunk's jobs in parallel. Recording
   after the chunk ended is an error. If the flush when leaving a chunk without `Finish` fails, the
   host still sees the error that ended the chunk.

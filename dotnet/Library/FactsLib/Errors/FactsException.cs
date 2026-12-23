@@ -109,6 +109,22 @@ public sealed class InputFileException : FactsException
 }
 
 /// <summary>
+/// A file in the folder that the engine keeps next to the database could not be used, for example because the
+/// folder is read-only or the disk is full.
+/// </summary>
+public sealed class EngineFileException : FactsException
+{
+    internal EngineFileException(string message, string path)
+        : base(message)
+    {
+        Path = path;
+    }
+
+    /// <summary>The path of the file.</summary>
+    public string Path { get; }
+}
+
+/// <summary>
 /// The SQLite of this program is too old for the engine. The engine then refuses every SQLite until
 /// the process ends.
 /// </summary>

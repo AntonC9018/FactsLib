@@ -47,7 +47,12 @@ public sealed class RunningModelTests
                         break;
                     default:
                         runCount++;
-                        await RunTwice(database, model, ran, random, runCount);
+                        if (await RunTwice(database, model, ran, random, runCount) is { } copy)
+                        {
+                            database = await database.OpenCopy(
+                                copy,
+                                facts => new ThesisRules(facts, classifyVersion: model.ClassifyVersion));
+                        }
                         break;
                 }
                 await AssertSame(database, model, ran);
@@ -60,8 +65,9 @@ public sealed class RunningModelTests
 
         // Otherwise the model would not say much.
         var endings = model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure))
+            .Where(static attempt => attempt.Ending is not null)
             .Distinct();
-        Assert.Equal(expected: 6, actual: endings.Count());
+        Assert.Equal(expected: 7, actual: endings.Count());
     }
 
     private static string Pick(Random random) => Paths[random.Next(Paths.Length)];
@@ -74,14 +80,18 @@ public sealed class RunningModelTests
         await changes.Save(Ct);
     }
 
-    /// <summary>The second pass is in the same run, so it does not try the failed jobs again.</summary>
-    private static async Task RunTwice(
+    /// <summary>
+    /// The second pass is in the same run, so it does not try the failed jobs again. If the process should crash, this
+    /// returns the path of the database that it leaves behind.
+    /// </summary>
+    private static async Task<string?> RunTwice(
         RuleDatabase<ThesisRules> database,
         RunningModel model,
         List<string> ran,
         Random random,
         int runNumber)
     {
+        model.StartRun();
         await using var run = await database.Partition.StartRun(Ct);
         for (var i = 0; i < 2; i++)
         {
@@ -95,31 +105,45 @@ public sealed class RunningModelTests
                 ClassifyChunkSize: classifyChunkSize,
                 WithoutClassify: withoutClassify,
                 ChooseAction: name => ChooseAction(actionSeed, name));
-            var reachesEnd = model.Execute(pass);
+            var ending = model.Execute(pass);
 
             var options = GetOptions(database, pass, ran);
-            if (reachesEnd)
+            switch (ending)
             {
-                await run.ExecuteAll(options, Ct);
-            }
-            else
-            {
-                await Assert.ThrowsAsync<TimeoutException>(() => run.ExecuteAll(options, Ct));
+                case PassEnding.ReachedEnd:
+                    await run.ExecuteAll(options, Ct);
+                    break;
+                case PassEnding.Threw:
+                    await Assert.ThrowsAsync<TimeoutException>(() => run.ExecuteAll(options, Ct));
+                    break;
+                case PassEnding.Crashed:
+                    var crash = await Assert.ThrowsAsync<CrashException>(() => run.ExecuteAll(options, Ct));
+                    return crash.DatabasePath;
+                default:
+                    throw new InvalidOperationException("Unknown ending.");
             }
         }
         await run.Finish(Ct);
+        return null;
+    }
+
+    /// <summary>Stands for the end of the process, which leaves a database behind.</summary>
+    private sealed class CrashException(string databasePath) : Exception
+    {
+        internal string DatabasePath { get; } = databasePath;
     }
 
     /// <summary>The same for the same job, however many jobs were asked about before.</summary>
     private static JobAction ChooseAction(int seed, string name)
     {
         var jobSeed = name.Aggregate(seed, static (sum, letter) => unchecked((sum * 31) + letter));
-        return new Random(jobSeed).Next(20) switch
+        return new Random(jobSeed).Next(40) switch
         {
-            0 => JobAction.Throw,
-            1 or 2 => JobAction.Fail,
-            3 or 4 => JobAction.ReportNothing,
-            5 or 6 or 7 => JobAction.ChangeAndComplete,
+            0 or 1 => JobAction.Throw,
+            2 => JobAction.Crash,
+            < 6 => JobAction.Fail,
+            < 10 => JobAction.ReportNothing,
+            < 16 => JobAction.ChangeAndComplete,
             _ => JobAction.Complete,
         };
     }
@@ -180,6 +204,8 @@ public sealed class RunningModelTests
                     break;
                 case JobAction.Throw:
                     throw new TimeoutException("The service is down.");
+                case JobAction.Crash:
+                    throw new CrashException(database.CopyAsAfterCrash());
                 default:
                     throw new InvalidOperationException("Unknown action.");
             }
@@ -192,7 +218,7 @@ public sealed class RunningModelTests
         var attempts = database.ReadAttempts()
             .Select(static attempt => (attempt.Rule, attempt.Ending, attempt.Failure));
         var expectedAttempts = model.Attempts
-            .Select(static attempt => (attempt.Rule, (SavedEnding?) attempt.Ending, attempt.Failure));
+            .Select(static attempt => (attempt.Rule, attempt.Ending, attempt.Failure));
         Assert.Equal(expected: expectedAttempts, actual: attempts);
 
         var pages = await database.ReadCurrent<ScanPage>();

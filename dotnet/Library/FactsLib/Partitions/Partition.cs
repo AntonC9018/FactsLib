@@ -54,6 +54,7 @@ public sealed class Partition : IAsyncDisposable
 
     /// <summary>Starts a run, which is one pass over the work. A partition has at most one open run.</summary>
     /// <exception cref="RunAlreadyOpenException">The partition has an open run. The exception names it.</exception>
+    /// <exception cref="EngineFileException">The lock file of the partition could not be used.</exception>
     public async Task<Run> StartRun(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

@@ -186,7 +186,7 @@ public sealed class Run : IAsyncDisposable
     /// be saved when it was disposed, and no other call reported it.
     /// </exception>
     /// <exception cref="DatabaseException">
-    /// The database could not be changed. The run stays open there, so the partition refuses to start another.
+    /// The database could not be changed. The run is closed anyway, and counts as interrupted once another one starts.
     /// </exception>
     public async ValueTask DisposeAsync()
     {

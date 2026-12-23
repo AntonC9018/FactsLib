@@ -11,6 +11,7 @@ use crate::database::{Database, NewAttempt, NewAttempts};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction, write_versions};
 use crate::error::EngineError;
 use crate::rules::{Rule, RuleId};
+use crate::run_lock::take_run_lock;
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, ChunkCounts, ComparedJob, JobCounts, JobState, Observation,
     RunEnding, RunId, StoredJob, Unsettled,
@@ -44,45 +45,54 @@ impl Frontier {
 }
 
 impl<D: Database> Engine<D> {
-    /// Starts a run in `partition`. It must have no open run.
+    /// Starts a run in `partition`. It must have no open run, except one whose process died. That one is
+    /// saved as interrupted.
     pub fn start_run(
         &mut self,
         partition: PartitionId,
         at: Timestamp,
     ) -> Result<RunId, EngineError> {
         self.require_migrated()?;
-        in_transaction(&mut self.database, |database| {
-            if let Some(open) = database.find_open_run(partition)? {
-                return Err(EngineError::RunAlreadyOpen(open));
+        let engine_folder = self.database.engine_folder();
+        let open_runs = &self.open_runs;
+        let (run, lock) = in_transaction(&mut self.database, |database| {
+            let open = database.find_open_run(partition)?;
+            let lock = take_run_lock(engine_folder.as_deref(), partition, open, open_runs)?;
+            if let Some(dead) = open {
+                end_open_attempts(database, dead, &AttemptEnding::Interrupted, None)?;
+                database.end_run(dead, RunEnding::Interrupted, None)?;
             }
             let run = RunId(database.take_ids(1)?);
             database.insert_run(run, partition, at)?;
-            Ok(run)
-        })
+            Ok((run, lock))
+        })?;
+        self.open_runs.insert(run, lock);
+        Ok(run)
     }
 
-    /// Ends a run. It can only be finished once its last chunk was. Cancelling it cancels the jobs of
-    /// a chunk that is still open.
-    pub fn end_run(
-        &mut self,
-        run: RunId,
-        ending: RunEnding,
-        at: Timestamp,
-    ) -> Result<(), EngineError> {
+    /// Ends a run that reached the end of its work, even if jobs failed. Its last chunk must have been
+    /// finished.
+    pub fn finish_run(&mut self, run: RunId, at: Timestamp) -> Result<(), EngineError> {
         self.require_migrated()?;
         in_transaction(&mut self.database, |database| {
+            require_no_open_chunk(database, run)?;
+            Ok(database.end_run(run, RunEnding::Finished, Some(at))?)
+        })?;
+        self.open_runs.remove(&run);
+        Ok(())
+    }
+
+    /// Ends a run early, and cancels the jobs of a chunk that is still open. If this cannot be saved,
+    /// the run is given up anyway, and the next one saves it as interrupted.
+    pub fn cancel_run(&mut self, run: RunId, at: Timestamp) -> Result<(), EngineError> {
+        self.require_migrated()?;
+        let cancelled = in_transaction(&mut self.database, |database| {
             require_open_run(database, run)?;
-            let open: Vec<_> = database
-                .open_attempts(run)?
-                .into_iter()
-                .map(|attempt| (attempt, AttemptEnding::Cancelled))
-                .collect();
-            if ending == RunEnding::Finished && !open.is_empty() {
-                return Err(open_chunk(run));
-            }
-            database.end_attempts(&open, at)?;
-            Ok(database.end_run(run, ending, at)?)
-        })
+            end_open_attempts(database, run, &AttemptEnding::Cancelled, Some(at))?;
+            Ok(database.end_run(run, RunEnding::Cancelled, Some(at))?)
+        });
+        self.open_runs.remove(&run);
+        cancelled
     }
 
     /// Finds the jobs of `rule` that must run. The last chunk of the run must have been finished.
@@ -213,7 +223,7 @@ impl<D: Database> Engine<D> {
             // Nothing stops this, so that a cancelled chunk still saves the results it has.
             let never = AtomicBool::new(false);
             write_versions(database, chunk.partition, plan.writes, at, &never)?;
-            database.end_attempts(&plan.endings, at)?;
+            database.end_attempts(&plan.endings, Some(at))?;
             Ok(plan.counts)
         })?;
         chunk.end();
@@ -346,6 +356,20 @@ fn save_claim<D: Database>(
         jobs,
         anchors,
     ))
+}
+
+fn end_open_attempts<D: Database>(
+    database: &mut D,
+    run: RunId,
+    ending: &AttemptEnding,
+    at: Option<Timestamp>,
+) -> Result<(), EngineError> {
+    let open: Vec<_> = database
+        .open_attempts(run)?
+        .into_iter()
+        .map(|attempt| (attempt, ending.clone()))
+        .collect();
+    Ok(database.end_attempts(&open, at)?)
 }
 
 /// Returns the partition of `run`, which must be open.

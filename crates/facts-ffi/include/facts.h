@@ -130,6 +130,11 @@ enum FactsErrorCode
    */
   FACTS_ERROR_INPUT_FILE = 0x00030005,
   /**
+   * A file in the engine's own folder, next to the database, could not be used. `detail` holds the
+   * path.
+   */
+  FACTS_ERROR_ENGINE_FILE = 0x00030006,
+  /**
    * The operation was cancelled.
    */
   FACTS_ERROR_CANCELLED = 0x00050001,
@@ -1825,7 +1830,8 @@ FactsErrorCode facts_rule_at(FactsEngine engine,
                              FactsError *error);
 
 /**
- * @brief Starts a run in a partition. A partition has at most one open run.
+ * @brief Starts a run in a partition. A partition has at most one open run. If the process of that one
+ * died, it is saved as interrupted, and its jobs can be claimed again.
  * @param partition Open partition handle.
  * @param[out] run Receives the new run handle. Close it with `facts_run_close`.
  * @param[out] id Receives the id of the run in the database.
@@ -1836,6 +1842,8 @@ FactsErrorCode facts_rule_at(FactsEngine engine,
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
  * `data.run_already_open`.
+ * @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
+ * path.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.

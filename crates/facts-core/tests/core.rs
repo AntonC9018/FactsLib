@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,6 +89,10 @@ impl TestDb {
 }
 
 impl Database for TestDb {
+    fn engine_folder(&self) -> Option<PathBuf> {
+        self.database.engine_folder()
+    }
+
     fn begin(&mut self) -> Result<(), DatabaseError> {
         self.database.begin()
     }
@@ -249,7 +254,7 @@ impl Database for TestDb {
         &mut self,
         run: RunId,
         ending: RunEnding,
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError> {
         self.database.end_run(run, ending, ended_at)
     }
@@ -282,7 +287,7 @@ impl Database for TestDb {
     fn end_attempts(
         &mut self,
         attempts: &[(AttemptId, AttemptEnding)],
-        ended_at: Timestamp,
+        ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError> {
         self.database.end_attempts(attempts, ended_at)
     }

@@ -13,6 +13,17 @@ internal enum JobAction
 
     /// <summary>Throw out of the function, which stops the pass.</summary>
     Throw,
+
+    /// <summary>End the process. Not even the finished jobs of the chunk are saved.</summary>
+    Crash,
+}
+
+/// <summary>How a pass over the rules ended.</summary>
+internal enum PassEnding
+{
+    ReachedEnd,
+    Threw,
+    Crashed,
 }
 
 /// <summary>What one pass over the rules is given.</summary>
@@ -91,8 +102,19 @@ internal sealed class RunningModel
         saved?.Set(null);
     }
 
-    /// <summary>Returns whether the pass reached its end.</summary>
-    internal bool Execute(ModelPass pass)
+    /// <summary>Says how the attempts of a run whose process died ended.</summary>
+    internal void StartRun()
+    {
+        for (var i = 0; i < Attempts.Count; i++)
+        {
+            Attempts[i] = Attempts[i] with
+            {
+                Ending = Attempts[i].Ending ?? SavedEnding.Interrupted,
+            };
+        }
+    }
+
+    internal PassEnding Execute(ModelPass pass)
     {
         var splits = _scans.FindAll(scan => scan.MustRun(version: 1, run: pass.Run));
         var splitDone = ExecuteRule(
@@ -108,7 +130,7 @@ internal sealed class RunningModel
                 scan.Set(changed);
             },
             save: SaveSplit);
-        if (!splitDone || pass.WithoutClassify)
+        if (splitDone != PassEnding.ReachedEnd || pass.WithoutClassify)
         {
             return splitDone;
         }
@@ -131,7 +153,7 @@ internal sealed class RunningModel
     private bool IsBlocked(ModelFact<PageKey, ScanPage> page) =>
         _scans.Exists(scan => scan.Key == page.MadeBy && scan.IsStale(version: 1));
 
-    private bool ExecuteRule<TKey, TFact>(
+    private PassEnding ExecuteRule<TKey, TFact>(
         ModelPass pass,
         List<ModelFact<TKey, TFact>> anchors,
         string rule,
@@ -145,10 +167,14 @@ internal sealed class RunningModel
     {
         foreach (var chunk in anchors.Chunk(chunkSize))
         {
-            var throws = Array.Exists(chunk, anchor => pass.ChooseAction(getName(anchor)) == JobAction.Throw);
-            var silentEnding = throws
-                ? new ModelAttempt(rule, SavedEnding.Cancelled, Failure: null)
-                : new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.NoResult);
+            var ending = FindEnding(chunk.Select(anchor => pass.ChooseAction(getName(anchor))));
+            var silentEnding = ending switch
+            {
+                PassEnding.ReachedEnd => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.NoResult),
+                PassEnding.Threw => new ModelAttempt(rule, SavedEnding.Cancelled, Failure: null),
+                PassEnding.Crashed => new ModelAttempt(rule, Ending: null, Failure: null),
+                _ => throw new InvalidOperationException("Unknown ending."),
+            };
             var stopped = false;
             foreach (var anchor in chunk)
             {
@@ -159,25 +185,45 @@ internal sealed class RunningModel
                     var name = getName(anchor);
                     Ran.Add(name);
                     var action = pass.ChooseAction(name);
-                    stopped = action == JobAction.Throw;
+                    stopped = action is JobAction.Throw or JobAction.Crash;
                     if (action == JobAction.ChangeAndComplete)
                     {
                         change(anchor);
                     }
-                    var current = GetProjection(anchor.Value!);
-                    var isChanged = !current.Equals(observed);
-                    attempt = Report(rule, action, isChanged: isChanged, () => save(anchor)) ?? silentEnding;
+                    if (ending != PassEnding.Crashed)
+                    {
+                        var current = GetProjection(anchor.Value!);
+                        var isChanged = !current.Equals(observed);
+                        attempt = Report(rule, action, isChanged: isChanged, () => save(anchor)) ?? silentEnding;
+                    }
                 }
                 Attempts.Add(attempt);
                 var isAccepted = attempt.Ending == SavedEnding.Accepted;
                 anchor.SetTried(run: pass.Run, ruleVersion: version, observed, isAccepted: isAccepted);
             }
-            if (throws)
+            if (ending != PassEnding.ReachedEnd)
             {
-                return false;
+                return ending;
             }
         }
-        return true;
+        return PassEnding.ReachedEnd;
+    }
+
+    /// <summary>The first job that stops the pass decides how.</summary>
+    private static PassEnding FindEnding(IEnumerable<JobAction> actions)
+    {
+        foreach (var action in actions)
+        {
+            if (action == JobAction.Throw)
+            {
+                return PassEnding.Threw;
+            }
+            if (action == JobAction.Crash)
+            {
+                return PassEnding.Crashed;
+            }
+        }
+        return PassEnding.ReachedEnd;
     }
 
     /// <summary>Returns null if the job reports nothing.</summary>
@@ -191,7 +237,7 @@ internal sealed class RunningModel
                 new ModelAttempt(rule, SavedEnding.Accepted, Failure: null),
             JobAction.Complete or JobAction.ChangeAndComplete => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.KeyTaken),
             JobAction.Fail => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.Host),
-            JobAction.ReportNothing or JobAction.Throw => null,
+            JobAction.ReportNothing or JobAction.Throw or JobAction.Crash => null,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
     }
@@ -234,7 +280,7 @@ internal sealed class RunningModel
         return found;
     }
 
-    internal sealed record ModelAttempt(string Rule, SavedEnding Ending, SavedFailure? Failure);
+    internal sealed record ModelAttempt(string Rule, SavedEnding? Ending, SavedFailure? Failure);
 
     /// <summary>A fact, and the latest attempt of the job that it anchors.</summary>
     private sealed class ModelFact<TKey, TFact>(TKey key)

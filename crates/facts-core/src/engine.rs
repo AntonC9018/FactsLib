@@ -7,6 +7,7 @@ use crate::batch::{FactBatch, ValueError};
 use crate::changes::{ChangeCounts, ChangeSet};
 use crate::database::{Database, DatabaseError, Filter, NewVersion, Page, PartitionMode};
 use crate::error::EngineError;
+use crate::run_lock::OpenRuns;
 use crate::save_plan::{
     DesiredFacts, KindPlan, PlannedWrite, collect_desired, plan_by_key, plan_rescan,
 };
@@ -23,6 +24,7 @@ pub struct Engine<D> {
     /// (ADR 0031). Clone it once for each of them, never for each value.
     pub(crate) schema: Arc<Schema>,
     needs_migration: bool,
+    pub(crate) open_runs: OpenRuns,
 }
 
 impl<D: Database> Engine<D> {
@@ -37,6 +39,7 @@ impl<D: Database> Engine<D> {
             database,
             schema,
             needs_migration,
+            open_runs: OpenRuns::new(),
         })
     }
 
