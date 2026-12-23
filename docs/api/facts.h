@@ -224,8 +224,8 @@ FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId atte
 
 /* ---- Lineage: everything some facts were made from, returned whole ---- */
 
-/* Jobs, what they read and the facts are read as in a chunk's data. A job is here one attempt, and
- * comes after the jobs it depends on. Each row set holds the versions of one fact kind. */
+/* Jobs and the values of facts are read as in a chunk's data. A job is here one attempt, and comes
+ * after the jobs it depends on. Each row set holds the versions of one fact kind. */
 FactsErrorCode facts_lineage(FactsPartition partition, const FactsBatch *start_keys,
                              FactsCancel cancel, FactsData **graph, FactsError *error);
 /* Where the fact of a start key is; `present` is false if it has no current version. */
@@ -241,6 +241,12 @@ FactsErrorCode facts_lineage_rule(const FactsData *graph, uint32_t job, FactsTex
 FactsErrorCode facts_lineage_input_count(const FactsData *graph, uint32_t job, uint32_t *count);
 FactsErrorCode facts_lineage_input_name(const FactsData *graph, uint32_t job, uint32_t input,
                                         FactsText *name);
+/* What a job read for an input. The input is only a number here, because the schema may not have it
+ * anymore, so facts_input_count and facts_input_row refuse the data of a lineage. */
+FactsErrorCode facts_lineage_input_fact_count(const FactsData *graph, uint32_t job, uint32_t input,
+                                              uint32_t *count);
+FactsErrorCode facts_lineage_input_row(const FactsData *graph, uint32_t job, uint32_t input,
+                                       uint32_t index, FactsRow *row);
 
 #ifdef __cplusplus
 }

@@ -146,7 +146,7 @@ pub extern "C" fn facts_change_set_retract(
 
 /// @brief Replaces the full set of input facts of `kind`, retracting any omitted keys.
 /// @param changes Change set to update.
-/// @param kind Fact kind number being rescanned.
+/// @param kind Fact kind id being rescanned.
 /// @param facts Batch holding every present input fact of `kind`.
 /// @param note Optional note as UTF-8, or empty.
 /// @param[out] error Set on failure. Must not be NULL.
