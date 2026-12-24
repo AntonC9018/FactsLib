@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use facts_core::{
-    Cardinality, DatabaseError, InputId, InputRole, Keep, Kind, KindId, Projection, Property,
-    PropertyId, PropertyRole, PropertyType, RuleId, Schema, properties_with_ids,
+    Cardinality, Condition, DatabaseError, Fingerprint, InputId, InputRole, Keep, Kind, KindId,
+    Lookup, Pick, PickOrder, Projection, Property, PropertyId, PropertyRole, PropertyType, RuleId,
+    Schema, SearchedValue, properties_with_ids,
 };
 use rusqlite::{Connection, params};
 
@@ -25,11 +26,14 @@ const WHOLE_FACT: i64 = 1;
 const PROPERTIES: i64 = 2;
 const EXISTENCE: i64 = 3;
 
+const ANCHOR: i64 = 0;
+const LOOKUP: i64 = 1;
+
 /// The name, type and position in the primary key (0 if not in it) of a column.
 pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
 /// The tables whose columns do not depend on the declarations.
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 13] = [
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 17] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
@@ -106,6 +110,28 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 13] = [
         ],
     ),
     (
+        "facts_rule_conditions",
+        &[
+            ("rule_position", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("position", "INTEGER", 3),
+            ("property_position", "INTEGER", 0),
+            ("constant", "BLOB", 0),
+            ("source_input_position", "INTEGER", 0),
+            ("source_property_position", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_rule_picks",
+        &[
+            ("rule_position", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("position", "INTEGER", 3),
+            ("property_position", "INTEGER", 0),
+            ("pick_order", "INTEGER", 0),
+        ],
+    ),
+    (
         "facts_runs",
         &[
             ("run_id", "INTEGER", 1),
@@ -138,6 +164,23 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 13] = [
             ("input_position", "INTEGER", 2),
             ("version_id", "INTEGER", 3),
             ("projection", "BLOB", 0),
+        ],
+    ),
+    (
+        "facts_searches",
+        &[
+            ("attempt_id", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("outcome", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_search_values",
+        &[
+            ("attempt_id", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("position", "INTEGER", 3),
+            ("value", "BLOB", 0),
         ],
     ),
     (
@@ -253,6 +296,47 @@ fn current_version_indexes(kind: KindId) -> [(String, String); 3] {
             by_hand,
         ),
     ]
+}
+
+/// Returns the indexes that lookups search the versions of `kind` with, and their names. There is one
+/// for each combination of properties that a lookup searches by.
+fn lookup_indexes(
+    schema: &Schema,
+    kind_id: KindId,
+    kind: &Kind,
+) -> Result<Vec<(String, String)>, DatabaseError> {
+    let mut combinations: Vec<Vec<PropertyId>> = schema
+        .rules()
+        .iter()
+        .flat_map(|rule| &rule.inputs)
+        .filter(|input| input.kind == kind_id)
+        .filter_map(|input| input.lookup())
+        .map(Lookup::searched_properties)
+        .collect();
+    combinations.sort_unstable_by(|left, right| {
+        left.iter().map(|id| id.0).cmp(right.iter().map(|id| id.0))
+    });
+    combinations.dedup();
+    combinations
+        .iter()
+        .map(|properties| {
+            let mut name = format!("facts_idx_k{}_versions_lookup", kind_id.0);
+            let mut columns = vec!["partition_id".to_owned()];
+            for &id in properties {
+                let property = kind
+                    .property(id)
+                    .ok_or_else(|| internal(format!("unknown property id: {}", id.0)))?;
+                name = format!("{name}_p{}", id.0);
+                columns.push(compared_column(id, property)?.0);
+            }
+            let sql = format!(
+                "CREATE INDEX {name} ON {}({}) WHERE is_current = 1",
+                kind_versions_table(kind_id),
+                columns.join(", ")
+            );
+            Ok((sql, name))
+        })
+        .collect()
 }
 
 /// The columns that store a property: what their names add to the name of the property, and their
@@ -429,6 +513,24 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              input_position INTEGER NOT NULL,
              property_position INTEGER NOT NULL,
              PRIMARY KEY (rule_position, input_position, property_position)
+         );
+         CREATE TABLE facts_rule_conditions (
+             rule_position INTEGER NOT NULL,
+             input_position INTEGER NOT NULL,
+             position INTEGER NOT NULL,
+             property_position INTEGER NOT NULL,
+             constant BLOB,
+             source_input_position INTEGER,
+             source_property_position INTEGER,
+             PRIMARY KEY (rule_position, input_position, position)
+         );
+         CREATE TABLE facts_rule_picks (
+             rule_position INTEGER NOT NULL,
+             input_position INTEGER NOT NULL,
+             position INTEGER NOT NULL,
+             property_position INTEGER NOT NULL,
+             pick_order INTEGER NOT NULL,
+             PRIMARY KEY (rule_position, input_position, position)
          );",
     )
     .map_err(map_sqlite_error)?;
@@ -477,6 +579,19 @@ fn create_run_tables(conn: &Connection) -> Result<(), DatabaseError> {
              version_id INTEGER NOT NULL,
              projection BLOB NOT NULL,
              PRIMARY KEY (attempt_id, input_position, version_id)
+         ) WITHOUT ROWID;
+         CREATE TABLE facts_searches (
+             attempt_id INTEGER NOT NULL REFERENCES facts_attempts(attempt_id),
+             input_position INTEGER NOT NULL,
+             outcome INTEGER NOT NULL,
+             PRIMARY KEY (attempt_id, input_position)
+         ) WITHOUT ROWID;
+         CREATE TABLE facts_search_values (
+             attempt_id INTEGER NOT NULL REFERENCES facts_attempts(attempt_id),
+             input_position INTEGER NOT NULL,
+             position INTEGER NOT NULL,
+             value BLOB,
+             PRIMARY KEY (attempt_id, input_position, position)
          ) WITHOUT ROWID;
          CREATE TABLE facts_rerun_requests (
              request_id INTEGER PRIMARY KEY,
@@ -566,7 +681,7 @@ fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError>
                 ],
             )?;
         }
-        for (position, input) in (0_i64..).zip(&rule.inputs) {
+        for (id, input) in rule.inputs_with_ids() {
             let (projection, properties) = encode_projection(&input.projection);
             execute(
                 conn,
@@ -575,10 +690,10 @@ fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError>
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     rule_id.0,
-                    position,
+                    id.0,
                     input.name,
                     input.kind.0,
-                    encode_input_role(input.role),
+                    encode_input_role(&input.role),
                     projection
                 ],
             )?;
@@ -588,10 +703,60 @@ fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError>
                     "INSERT INTO facts_rule_input_properties
                      (rule_position, input_position, property_position)
                      VALUES (?1, ?2, ?3)",
-                    params![rule_id.0, position, property.0],
+                    params![rule_id.0, id.0, property.0],
                 )?;
             }
+            if let Some(lookup) = input.lookup() {
+                insert_lookup(conn, rule_id, id, lookup)?;
+            }
         }
+    }
+    Ok(())
+}
+
+/// Does not save whether a lookup blocks its job. The declaration in the code decides that alone.
+fn insert_lookup(
+    conn: &Connection,
+    rule: RuleId,
+    input: InputId,
+    lookup: &Lookup,
+) -> Result<(), DatabaseError> {
+    for (position, condition) in (0_i64..).zip(&lookup.conditions) {
+        let (constant, source) = match &condition.equals {
+            SearchedValue::Constant(value) => (Some(value.as_bytes()), None),
+            SearchedValue::Input(input, property) => (None, Some((input.0, property.0))),
+        };
+        execute(
+            conn,
+            "INSERT INTO facts_rule_conditions
+             (rule_position, input_position, position, property_position, constant,
+              source_input_position, source_property_position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                rule.0,
+                input.0,
+                position,
+                condition.property.0,
+                constant,
+                source.map(|(input, _)| input),
+                source.map(|(_, property)| property)
+            ],
+        )?;
+    }
+    for (position, pick) in (0_i64..).zip(&lookup.picks) {
+        execute(
+            conn,
+            "INSERT INTO facts_rule_picks
+             (rule_position, input_position, position, property_position, pick_order)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                rule.0,
+                input.0,
+                position,
+                pick.property.0,
+                encode_pick_order(pick.order)
+            ],
+        )?;
     }
     Ok(())
 }
@@ -648,9 +813,12 @@ fn create_kind_tables(
     let idx_part = kind_facts_part_index(kind_id);
     let idx_part_key = kind_facts_part_key_index(kind_id);
     let idx_versions_fact = kind_versions_fact_index(kind_id);
-    let current_indexes = current_version_indexes(kind_id)
+    let version_indexes: Vec<String> = current_version_indexes(kind_id)
+        .into_iter()
+        .chain(lookup_indexes(schema, kind_id, kind)?)
         .map(|(sql, _)| sql)
-        .join(";\n");
+        .collect();
+    let version_indexes = version_indexes.join(";\n");
 
     let property_definitions = definitions(&kind_columns(kind)?, "");
     let current_view_sql = kind_current_view_sql(schema, kind_id)?;
@@ -681,7 +849,7 @@ fn create_kind_tables(
              integrity BLOB NOT NULL{property_definitions}
          );
          CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
-         {current_indexes};
+         {version_indexes};
          {current_view_sql};"
     );
 
@@ -845,7 +1013,11 @@ fn verify_structure(
             require_object(facts_objects, obj_type, name)?;
             expected_objects.insert((obj_type, name.clone()));
         }
-        for (sql, index) in current_version_indexes(kind_id) {
+        let lookup_indexes = lookup_indexes(schema, kind_id, kind)?;
+        for (sql, index) in current_version_indexes(kind_id)
+            .into_iter()
+            .chain(lookup_indexes)
+        {
             verify_sql(conn, "index", &index, &sql)?;
             expected_objects.insert(("index", index));
         }
@@ -1196,11 +1368,17 @@ fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), Databa
             read_position(&mut columns, "input", expected)?;
             let name = columns.text("facts_rule_inputs.name")?;
             let kind = KindId(read_id(&mut columns, "facts_rule_inputs.kind_position")?);
-            let added = match decode_input_role(columns.integer("facts_rule_inputs.role")?)? {
-                InputRole::Anchor => schema.add_anchor(rule, name, kind),
-            };
             let invalid = |err| damaged(format!("invalid saved input: {err}"));
-            let input = added.map_err(invalid)?;
+            let input = match columns.integer("facts_rule_inputs.role")? {
+                ANCHOR => schema.add_anchor(rule, name, kind).map_err(invalid)?,
+                LOOKUP => {
+                    let input = schema.add_lookup(rule, name, kind).map_err(invalid)?;
+                    load_conditions(conn, schema, rule, input)?;
+                    load_picks(conn, schema, rule, input)?;
+                    input
+                }
+                other => return Err(damaged(format!("unknown input role code: {other}"))),
+            };
             match columns.integer("facts_rule_inputs.projection")? {
                 WHOLE_FACT => Ok(()),
                 PROPERTIES => {
@@ -1216,7 +1394,111 @@ fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), Databa
             }
         },
     )?;
-    refuse_stray_projected_properties(conn)
+    refuse_stray_projected_properties(conn)?;
+    refuse_stray_lookup_parts(conn, "facts_rule_conditions", "condition")?;
+    refuse_stray_lookup_parts(conn, "facts_rule_picks", "pick")
+}
+
+fn load_conditions(
+    conn: &Connection,
+    schema: &mut Schema,
+    rule: RuleId,
+    input: InputId,
+) -> Result<(), DatabaseError> {
+    let mut expected = 0_usize;
+    query(
+        conn,
+        "SELECT position, property_position, constant, source_input_position,
+                source_property_position
+         FROM facts_rule_conditions
+         WHERE rule_position = ?1 AND input_position = ?2
+         ORDER BY position ASC",
+        params![rule.0, input.0],
+        |mut columns| {
+            read_position(&mut columns, "condition", expected)?;
+            expected = expected.saturating_add(1);
+            let property = PropertyId(read_id(&mut columns, "property_position")?);
+            let constant = columns.optional_blob("constant")?;
+            let source_input = read_optional_id(&mut columns, "source_input_position")?;
+            let source_property = read_optional_id(&mut columns, "source_property_position")?;
+            let equals = match (constant, source_input, source_property) {
+                (Some(bytes), None, None) => Fingerprint::from_bytes(bytes)
+                    .map(SearchedValue::Constant)
+                    .ok_or_else(|| damaged("the constant of a condition is too long"))?,
+                (None, Some(input), Some(property)) => {
+                    SearchedValue::Input(InputId(input), PropertyId(property))
+                }
+                _ => {
+                    return Err(damaged(
+                        "a condition must have either a constant or a source",
+                    ));
+                }
+            };
+            schema
+                .add_condition(rule, input, Condition { property, equals })
+                .map_err(|err| damaged(format!("invalid saved condition: {err}")))
+        },
+    )?;
+    Ok(())
+}
+
+fn load_picks(
+    conn: &Connection,
+    schema: &mut Schema,
+    rule: RuleId,
+    input: InputId,
+) -> Result<(), DatabaseError> {
+    let mut expected = 0_usize;
+    query(
+        conn,
+        "SELECT position, property_position, pick_order
+         FROM facts_rule_picks
+         WHERE rule_position = ?1 AND input_position = ?2
+         ORDER BY position ASC",
+        params![rule.0, input.0],
+        |mut columns| {
+            read_position(&mut columns, "pick", expected)?;
+            expected = expected.saturating_add(1);
+            let property = PropertyId(read_id(&mut columns, "property_position")?);
+            let order = decode_pick_order(columns.integer("pick_order")?)?;
+            schema
+                .add_pick(rule, input, Pick { order, property })
+                .map_err(|err| damaged(format!("invalid saved pick: {err}")))
+        },
+    )?;
+    Ok(())
+}
+
+/// Only lookups may have rows in `table`.
+fn refuse_stray_lookup_parts(
+    conn: &Connection,
+    table: &str,
+    what: &str,
+) -> Result<(), DatabaseError> {
+    let stray = query(
+        conn,
+        &format!(
+            "SELECT p.rule_position, p.input_position
+             FROM {table} p
+             LEFT JOIN facts_rule_inputs i
+                 ON i.rule_position = p.rule_position AND i.position = p.input_position
+             WHERE i.role IS NOT ?1
+             LIMIT 1"
+        ),
+        params![LOOKUP],
+        |mut columns| {
+            Ok((
+                columns.integer("rule_position")?,
+                columns.integer("input_position")?,
+            ))
+        },
+    )?;
+    match stray.first() {
+        None => Ok(()),
+        Some((rule, input)) => Err(damaged(format!(
+            "input {input} of rule {rule} has a {what} but is no lookup"
+        ))),
+    }
 }
 
 /// Only inputs that are invalidated by some properties may have rows for them.
@@ -1275,6 +1557,19 @@ pub(crate) fn read_id(columns: &mut Columns<'_>, name: &str) -> Result<u32, Data
             "column '{name}' has invalid value {position}: {err}"
         ))
     })
+}
+
+fn read_optional_id(columns: &mut Columns<'_>, name: &str) -> Result<Option<u32>, DatabaseError> {
+    columns
+        .optional_integer(name)?
+        .map(|position| {
+            u32::try_from(position).map_err(|err| {
+                damaged(format!(
+                    "column '{name}' has invalid value {position}: {err}"
+                ))
+            })
+        })
+        .transpose()
 }
 
 /// Reads a position and checks that it follows the `expected` declarations before it.
@@ -1392,16 +1687,25 @@ fn encode_projection(projection: &Projection) -> (i64, &[PropertyId]) {
     }
 }
 
-fn encode_input_role(role: InputRole) -> i64 {
+fn encode_input_role(role: &InputRole) -> i64 {
     match role {
-        InputRole::Anchor => 0,
+        InputRole::Anchor => ANCHOR,
+        InputRole::Lookup(_) => LOOKUP,
     }
 }
 
-fn decode_input_role(code: i64) -> Result<InputRole, DatabaseError> {
+fn encode_pick_order(order: PickOrder) -> i64 {
+    match order {
+        PickOrder::Min => 0,
+        PickOrder::Max => 1,
+    }
+}
+
+fn decode_pick_order(code: i64) -> Result<PickOrder, DatabaseError> {
     match code {
-        0 => Ok(InputRole::Anchor),
-        _ => Err(damaged(format!("unknown input role code: {code}"))),
+        0 => Ok(PickOrder::Min),
+        1 => Ok(PickOrder::Max),
+        _ => Err(damaged(format!("unknown pick order code: {code}"))),
     }
 }
 

@@ -8,8 +8,8 @@ use facts_core::{
     AnchorId, AttemptEnding, AttemptId, ChangeCounts, ChangeSet, Database, DatabaseError, Engine,
     EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId,
     ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode,
-    Projection, PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId,
-    SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob, StoredRun, Timestamp, Value,
+    PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
     VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
@@ -316,15 +316,26 @@ impl Database for TestDb {
         self.database.facts_by_id(partition, kind, facts)
     }
 
-    fn projections(
+    fn fingerprints(
         &mut self,
         partition: PartitionId,
         kind: KindId,
-        projection: &Projection,
+        properties: &[PropertyId],
         facts: &[FactId],
-    ) -> Result<Vec<Hash>, DatabaseError> {
+    ) -> Result<Vec<Vec<Option<Fingerprint>>>, DatabaseError> {
         self.database
-            .projections(partition, kind, projection, facts)
+            .fingerprints(partition, kind, properties, facts)
+    }
+
+    fn find_matches(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        properties: &[PropertyId],
+        searches: &[Vec<Fingerprint>],
+    ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError> {
+        self.database
+            .find_matches(partition, kind, properties, searches)
     }
 
     fn insert_run(

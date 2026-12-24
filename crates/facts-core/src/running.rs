@@ -4,20 +4,21 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::batch::{FactBatch, ValueError};
+use crate::batch::ValueError;
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
 use crate::database::{Database, NewAttempt, NewAttempts};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
+use crate::reading::{Reader, Reading};
 use crate::rules::{Rule, RuleId};
 use crate::run_lock::{OpenRuns, take_run_lock};
 use crate::runs::{
-    AnchorId, AttemptEnding, AttemptId, ChunkCounts, ComparedJob, JobCounts, JobState, Observation,
-    RunEnding, RunId, StoredJob, Unsettled,
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, ComparedJob, FailureKind,
+    JobCounts, JobState, RunEnding, RunId, Unsettled, fact_to_compare,
 };
-use crate::schema::{FactId, PartitionId, Schema, is_same_schema};
-use crate::value::{Hash, Timestamp};
+use crate::schema::{PartitionId, Schema, is_same_schema};
+use crate::value::Timestamp;
 use crate::version_writer::VersionWriter;
 
 /// The jobs of a rule that must run, as they were when the frontier was opened.
@@ -117,7 +118,7 @@ impl<D: Database> Engine<D> {
                 check_cancelled(cancelled)?;
                 if id != rule {
                     let above = require_rule(schema, id)?;
-                    let jobs = compared_jobs(database, partition, id, above, None)?;
+                    let jobs = compared_jobs(database, schema, partition, (id, above), None)?;
                     unsettled.add(id, above, &jobs);
                 }
             }
@@ -125,10 +126,11 @@ impl<D: Database> Engine<D> {
             let mut counts = JobCounts::default();
             let mut waiting = Vec::new();
             check_cancelled(cancelled)?;
-            for job in compared_jobs(database, partition, rule, declared, None)? {
+            for job in compared_jobs(database, schema, partition, (rule, declared), None)? {
                 let state = unsettled.state_of(run, declared, &job);
                 counts.add(state)?;
-                if state == JobState::ToRun {
+                // Claiming saves why those that found several facts fail.
+                if matches!(state, JobState::ToRun | JobState::SeveralFound) {
                     waiting.push(job.stored.anchor);
                 }
             }
@@ -144,7 +146,8 @@ impl<D: Database> Engine<D> {
     }
 
     /// Claims the next jobs, at most `max_jobs`, and saves an attempt for each. Leaves out those that
-    /// no longer must run. Returns `None` if there are no more.
+    /// no longer must run. Those with a lookup that finds several facts fail at once and are left out
+    /// too. Returns `None` if there are no more.
     pub fn claim(
         &mut self,
         frontier: &mut Frontier,
@@ -179,16 +182,18 @@ impl<D: Database> Engine<D> {
                 left = start;
                 let mut jobs = compared_jobs(
                     database,
+                    schema,
                     frontier.partition,
-                    frontier.rule,
-                    rule,
+                    (frontier.rule, rule),
                     Some(&anchors),
                 )?;
                 jobs.retain(|job| job.can_run(run, rule));
                 if !jobs.is_empty() {
                     let chunk = save_claim(database, schema, frontier, rule, &jobs, at)?;
                     check_cancelled(cancelled)?;
-                    return Ok((Some(chunk), left));
+                    if chunk.is_some() {
+                        return Ok((chunk, left));
+                    }
                 }
             }
             Ok((None, left))
@@ -250,48 +255,33 @@ impl<D: Database> Engine<D> {
 /// Reads jobs of a rule and compares them to their latest attempts.
 fn compared_jobs<D: Database>(
     database: &mut D,
+    schema: &Arc<Schema>,
     partition: PartitionId,
-    id: RuleId,
-    rule: &Rule,
+    (id, rule): (RuleId, &Rule),
     anchors: Option<&[AnchorId]>,
 ) -> Result<Vec<ComparedJob>, EngineError> {
     let stored = database.jobs(partition, id, anchors)?;
-    let facts: Vec<FactId> = stored
-        .iter()
-        .filter_map(StoredJob::fact_to_compare)
-        .collect();
-    let mut projections = projections(database, partition, rule, &facts)?.into_iter();
+    let mut reader = Reader {
+        database,
+        schema,
+        partition,
+        rule,
+    };
+    let readings = reader.read(&stored)?;
+    let to_compare = stored.iter().zip(&readings).flat_map(|(job, reading)| {
+        reading.inputs().filter_map(|(input, now)| {
+            let observed = job.latest_attempt.as_ref()?.observed(input);
+            Some((input, fact_to_compare(observed, now)?))
+        })
+    });
+    let projections = reader.projections(to_compare)?;
     Ok(stored
         .into_iter()
-        .map(|job| {
-            let current = job.fact_to_compare().and_then(|_fact| projections.next());
-            ComparedJob::new(job, current)
+        .zip(readings)
+        .map(|(job, reading)| {
+            ComparedJob::new(job, reading, |input, fact| projections.get(input, fact))
         })
         .collect())
-}
-
-/// Returns the projection of the current version of each of these anchor facts of `rule`.
-fn projections<D: Database>(
-    database: &mut D,
-    partition: PartitionId,
-    rule: &Rule,
-    facts: &[FactId],
-) -> Result<Vec<Hash>, EngineError> {
-    if facts.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (_, input) = rule
-        .anchor()
-        .ok_or_else(|| EngineError::internal("a job without an anchor has read a fact"))?;
-    let projections = database.projections(partition, input.kind, &input.projection, facts)?;
-    if projections.len() != facts.len() {
-        return Err(EngineError::internal(format!(
-            "expected {} projections, got {}",
-            facts.len(),
-            projections.len()
-        )));
-    }
-    Ok(projections)
 }
 
 /// Returns the jobs of `chunk` that would now read something else than they did, or that no longer
@@ -304,9 +294,9 @@ fn changed_jobs<D: Database>(
     let anchors: Vec<AnchorId> = chunk.jobs().iter().map(|job| job.anchor).collect();
     let jobs = compared_jobs(
         database,
+        chunk.schema(),
         chunk.partition,
-        chunk.rule_id(),
-        rule,
+        (chunk.rule_id(), rule),
         Some(&anchors),
     )?;
     let mut changed: HashSet<AnchorId> = anchors.into_iter().collect();
@@ -316,7 +306,8 @@ fn changed_jobs<D: Database>(
     Ok(changed)
 }
 
-/// Saves an attempt for each of `jobs` and reads their anchor facts.
+/// Saves an attempt for each of `jobs`. Those with a lookup that finds several facts fail at once.
+/// Returns the others with what they read, or `None` if there are none.
 fn save_claim<D: Database>(
     database: &mut D,
     schema: &Arc<Schema>,
@@ -324,29 +315,37 @@ fn save_claim<D: Database>(
     rule: &Rule,
     jobs: &[ComparedJob],
     at: Timestamp,
-) -> Result<Chunk, EngineError> {
+) -> Result<Option<Chunk>, EngineError> {
     let count = u32::try_from(jobs.len())
         .map_err(|err| EngineError::internal(format!("too many jobs in a chunk: {err}")))?;
-    let facts: Vec<FactId> = jobs
-        .iter()
-        .filter_map(|job| job.stored.anchor_fact())
-        .collect();
-    let mut projections = projections(database, frontier.partition, rule, &facts)?.into_iter();
-    let first_id = database.take_ids(count)?;
-    let attempts: Vec<NewAttempt> = (first_id..)
+    let mut reader = Reader {
+        database,
+        schema,
+        partition: frontier.partition,
+        rule,
+    };
+    let found = jobs.iter().flat_map(|job| {
+        job.reading
+            .inputs()
+            .filter_map(|(input, reading)| match reading {
+                Reading::Found(found) => Some((input, found.fact)),
+                Reading::NotSearched | Reading::Nothing | Reading::Several(_) => None,
+            })
+    });
+    let projections = reader.projections(found)?;
+    let first_id = reader.database.take_ids(count)?;
+    let attempts = (first_id..)
         .zip(jobs)
-        .map(|(id, job)| NewAttempt {
-            attempt: AttemptId(id),
-            anchor: job.stored.anchor,
-            observed: job.stored.anchor_version.zip(projections.next()).map(
-                |(version, projection)| Observation {
-                    version,
-                    projection,
-                },
-            ),
+        .map(|(id, job)| {
+            Ok(NewAttempt {
+                attempt: AttemptId(id),
+                anchor: job.stored.anchor,
+                observed: job.reading.observations(&projections)?,
+                searches: job.reading.searches.clone(),
+            })
         })
-        .collect();
-    database.insert_attempts(&NewAttempts {
+        .collect::<Result<Vec<_>, EngineError>>()?;
+    reader.database.insert_attempts(&NewAttempts {
         run: frontier.run,
         rule: frontier.rule,
         implementation_version: rule.implementation_version,
@@ -354,24 +353,42 @@ fn save_claim<D: Database>(
         attempts: &attempts,
     })?;
 
-    let anchors = match rule.anchor() {
-        Some((_, input)) => database.facts_by_id(frontier.partition, input.kind, &facts)?,
-        None => FactBatch::new(schema),
-    };
-    let jobs = attempts
-        .iter()
-        .map(|attempt| Job {
-            attempt: attempt.attempt,
-            anchor: attempt.anchor,
-        })
-        .collect();
-    Ok(Chunk::new(
+    let mut claimed = Vec::new();
+    let mut readings = Vec::new();
+    let mut failed = Vec::new();
+    for (attempt, job) in attempts.iter().zip(jobs) {
+        if let Some((input, matches)) = job.reading.several() {
+            let failure = AttemptFailure {
+                kind: FailureKind::SeveralFound,
+                message: reader.describe_several(input, matches)?,
+                details: String::new(),
+            };
+            failed.push((attempt.attempt, AttemptEnding::Failed(failure)));
+        } else {
+            claimed.push(Job {
+                attempt: attempt.attempt,
+                anchor: attempt.anchor,
+            });
+            readings.push(&job.reading);
+        }
+    }
+    reader.database.end_attempts(&failed, Some(at))?;
+    if claimed.is_empty() {
+        return Ok(None);
+    }
+
+    let inputs = rule
+        .inputs_with_ids()
+        .map(|(input, _)| reader.facts(input, &readings))
+        .collect::<Result<_, _>>()?;
+    Ok(Some(Chunk::new(
         frontier.run,
         frontier.partition,
         frontier.rule,
-        jobs,
-        anchors,
-    ))
+        claimed,
+        inputs,
+        schema,
+    )))
 }
 
 fn end_open_attempts<D: Database>(

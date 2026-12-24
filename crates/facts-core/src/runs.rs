@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use crate::error::EngineError;
-use crate::rules::{Rule, RuleId};
+use crate::reading::{JobReading, Reading};
+use crate::rules::{InputId, Rule, RuleId};
 use crate::schema::{FactId, PartitionId, VersionId};
 use crate::value::Hash;
 
@@ -53,6 +54,8 @@ pub enum FailureKind {
     Host,
     /// The host reported neither a result nor a failure.
     NoResult,
+    /// A lookup found several facts, so the host was not asked.
+    SeveralFound,
 }
 
 /// What is saved about a failed attempt.
@@ -77,36 +80,56 @@ pub enum AttemptEnding {
     Interrupted,
 }
 
-/// What an attempt read.
+/// What an attempt read for one input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observation {
+    pub input: InputId,
+    pub outcome: Observed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    /// No fact matched.
+    Nothing,
+    Found {
+        fact: FactId,
+        version: VersionId,
+        /// The [`hash_projection`](crate::hash_projection) of that version.
+        projection: Hash,
+    },
+    /// Several facts matched, and no pick decided between them.
+    Several,
+}
+
+/// A current fact that a job reads, or could.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredMatch {
+    pub fact: FactId,
     pub version: VersionId,
-    /// The [`hash_projection`](crate::hash_projection) of that version.
-    pub projection: Hash,
+    /// The job that output the version, if one did.
+    pub made_by: Option<JobId>,
+    /// The run in which it did.
+    pub made_in: Option<RunId>,
 }
 
 /// The latest attempt of a job, read back from storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAttempt {
     pub attempt: AttemptId,
     pub run: RunId,
     pub implementation_version: u32,
-    /// What it read of the anchor fact, or `None` if the rule has no anchor.
-    pub observed: Option<Observation>,
+    /// What it read. A lookup that was not searched has none.
+    pub observed: Vec<Observation>,
     /// Whether it ended as [`AttemptEnding::Accepted`].
     pub accepted: bool,
 }
 
 /// A job read back from storage. It exists as long as its anchor fact is current.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredJob {
     pub anchor: AnchorId,
-    /// The current version of the anchor fact, or `None` if the rule has no anchor.
-    pub anchor_version: Option<VersionId>,
-    /// The job that output the current version of the anchor fact, if one did.
-    pub anchor_made_by: Option<JobId>,
-    /// The run in which it did.
-    pub anchor_made_in: Option<RunId>,
+    /// The anchor fact, or `None` if the rule has no anchor.
+    pub anchor_fact: Option<StoredMatch>,
     pub latest_attempt: Option<StoredAttempt>,
     /// The latest rerun request that no later attempt answered by being accepted.
     pub rerun_request: Option<RerunRequest>,
@@ -126,8 +149,10 @@ pub struct JobCounts {
     pub to_run: u32,
     /// Something they read has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
-    /// Must run, but so must a job above.
+    /// Must run, but so must a job above, or a required lookup finds nothing.
     pub blocked: u32,
+    /// Must run, but a lookup finds several facts. Claiming saves a failed attempt for each.
+    pub several_found: u32,
     /// Were tried in this run already, without an accepted result, and nothing that they depend on
     /// changed since.
     pub failed_before: u32,
@@ -149,6 +174,7 @@ impl JobCounts {
         increment(match state {
             JobState::ToRun => &mut self.to_run,
             JobState::Blocked => &mut self.blocked,
+            JobState::SeveralFound => &mut self.several_found,
             JobState::TriedInRun => &mut self.failed_before,
             JobState::Unchanged => &mut self.unchanged,
             JobState::UpToDate => &mut self.up_to_date,
@@ -181,16 +207,18 @@ fn increment(count: &mut u32) -> Result<(), EngineError> {
 pub(crate) enum JobState {
     ToRun,
     Blocked,
+    SeveralFound,
     TriedInRun,
     Unchanged,
     UpToDate,
 }
 
 /// What a job would read now, compared to what its latest attempt read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Comparison {
-    SameVersion,
-    /// A new version that is the same in what the job depends on.
+    /// The same versions, or again nothing or several facts.
+    Same,
+    /// A new version of a fact that is the same in what the job depends on.
     SameProjection,
     Changed,
 }
@@ -199,35 +227,93 @@ enum Comparison {
 #[derive(Debug)]
 pub(crate) struct ComparedJob {
     pub(crate) stored: StoredJob,
+    /// What it would read now.
+    pub(crate) reading: JobReading,
     comparison: Comparison,
+    /// The runs that made the versions that are new since the latest attempt.
+    new_versions_from: Vec<RunId>,
 }
 
-impl StoredJob {
-    /// Returns the fact whose projection [`ComparedJob::new`] needs. Most jobs have none, because
-    /// they read the current version already.
-    pub(crate) fn fact_to_compare(&self) -> Option<FactId> {
-        let observed = self.latest_attempt?.observed?;
-        self.anchor_fact()
-            .filter(|_| self.anchor_version != Some(observed.version))
+impl StoredAttempt {
+    /// Returns what the attempt read for an input, or `None` if a lookup was not searched.
+    pub(crate) fn observed(&self, input: InputId) -> Option<Observed> {
+        self.observed
+            .iter()
+            .find(|observation| observation.input == input)
+            .map(|observation| observation.outcome)
     }
+}
 
-    pub(crate) fn anchor_fact(&self) -> Option<FactId> {
-        self.anchor_version.map(|_version| FactId(self.anchor.0))
+/// Returns the fact whose current projection must be compared with what an attempt read. Most reads
+/// have none, because they are of the current version already.
+pub(crate) fn fact_to_compare(observed: Option<Observed>, reading: &Reading) -> Option<FactId> {
+    match (observed, reading) {
+        (Some(Observed::Found { fact, version, .. }), Reading::Found(found))
+            if fact == found.fact && version != found.version =>
+        {
+            Some(fact)
+        }
+        _ => None,
+    }
+}
+
+/// `projection` is that of [`fact_to_compare`].
+fn compare(observed: Option<Observed>, reading: &Reading, projection: Option<Hash>) -> Comparison {
+    match (observed, reading) {
+        (None, Reading::NotSearched)
+        | (Some(Observed::Nothing), Reading::Nothing)
+        | (Some(Observed::Several), Reading::Several(_)) => Comparison::Same,
+        (
+            Some(Observed::Found {
+                version,
+                projection: observed,
+                ..
+            }),
+            Reading::Found(found),
+        ) => {
+            if version == found.version {
+                Comparison::Same
+            } else if projection == Some(observed) {
+                Comparison::SameProjection
+            } else {
+                Comparison::Changed
+            }
+        }
+        _ => Comparison::Changed,
     }
 }
 
 impl ComparedJob {
-    /// `current` is the projection of [`StoredJob::fact_to_compare`].
-    pub(crate) fn new(stored: StoredJob, current: Option<Hash>) -> Self {
-        let observed = stored.latest_attempt.and_then(|attempt| attempt.observed);
-        let comparison = if observed.map(|observed| observed.version) == stored.anchor_version {
-            Comparison::SameVersion
-        } else if current.is_some() && observed.map(|observed| observed.projection) == current {
-            Comparison::SameProjection
-        } else {
-            Comparison::Changed
-        };
-        Self { stored, comparison }
+    /// `projection_of` returns the current projection of what a job reads for an input, if it is a
+    /// [`fact_to_compare`].
+    pub(crate) fn new(
+        stored: StoredJob,
+        reading: JobReading,
+        projection_of: impl Fn(InputId, FactId) -> Option<Hash>,
+    ) -> Self {
+        let mut comparison = Comparison::Same;
+        let mut new_versions_from = Vec::new();
+        for (input, now) in reading.inputs() {
+            let observed = stored
+                .latest_attempt
+                .as_ref()
+                .and_then(|attempt| attempt.observed(input));
+            let projection =
+                fact_to_compare(observed, now).and_then(|fact| projection_of(input, fact));
+            let compared = compare(observed, now, projection);
+            if compared == Comparison::SameProjection
+                && let Reading::Found(found) = now
+            {
+                new_versions_from.extend(found.made_in);
+            }
+            comparison = comparison.max(compared);
+        }
+        Self {
+            stored,
+            reading,
+            comparison,
+            new_versions_from,
+        }
     }
 
     /// Whether the latest attempt read something else than the job would read now.
@@ -237,7 +323,7 @@ impl ComparedJob {
 
     /// Whether the job can still be claimed, apart from what is above it.
     pub(crate) fn can_run(&self, run: RunId, rule: &Rule) -> bool {
-        self.is_stale(rule) && !self.was_tried_in(run, rule)
+        self.is_stale(rule) && !self.was_tried_in(run, rule) && !self.reading.lacks_required(rule)
     }
 
     fn is_stale(&self, rule: &Rule) -> bool {
@@ -245,30 +331,31 @@ impl ComparedJob {
             || self
                 .stored
                 .latest_attempt
+                .as_ref()
                 .is_none_or(|attempt| !attempt.accepted || self.is_outdated(attempt, rule))
     }
 
     /// Each run tries a job once, unless something changed since. An accepted result does not count.
     fn was_tried_in(&self, run: RunId, rule: &Rule) -> bool {
-        self.stored.latest_attempt.is_some_and(|attempt| {
+        self.stored.latest_attempt.as_ref().is_some_and(|attempt| {
             attempt.run == run && !attempt.accepted && !self.is_outdated(attempt, rule)
         })
     }
 
-    fn is_outdated(&self, attempt: StoredAttempt, rule: &Rule) -> bool {
+    fn is_outdated(&self, attempt: &StoredAttempt, rule: &Rule) -> bool {
         attempt.implementation_version != rule.implementation_version
             || self.has_changed()
             || self.was_rerun_requested_after(attempt)
     }
 
-    fn was_rerun_requested_after(&self, attempt: StoredAttempt) -> bool {
+    fn was_rerun_requested_after(&self, attempt: &StoredAttempt) -> bool {
         self.stored
             .rerun_request
             .is_some_and(|request| request.after == Some(attempt.attempt))
     }
 
     fn is_unchanged_in(&self, run: RunId) -> bool {
-        self.comparison == Comparison::SameProjection && self.stored.anchor_made_in == Some(run)
+        self.comparison == Comparison::SameProjection && self.new_versions_from.contains(&run)
     }
 }
 
@@ -291,9 +378,10 @@ impl Unsettled {
     }
 
     fn is_above(&self, job: &ComparedJob) -> bool {
-        job.stored
-            .anchor_made_by
-            .is_some_and(|made_by| self.0.contains(&made_by))
+        job.reading
+            .facts()
+            .filter_map(|found| found.made_by)
+            .any(|made_by| self.0.contains(&made_by))
     }
 
     pub(crate) fn state_of(&self, run: RunId, rule: &Rule, job: &ComparedJob) -> JobState {
@@ -305,8 +393,10 @@ impl Unsettled {
             }
         } else if job.was_tried_in(run, rule) {
             JobState::TriedInRun
-        } else if self.is_above(job) {
+        } else if self.is_above(job) || job.reading.lacks_required(rule) {
             JobState::Blocked
+        } else if job.reading.several().is_some() {
+            JobState::SeveralFound
         } else {
             JobState::ToRun
         }

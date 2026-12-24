@@ -2,15 +2,16 @@
 //! its anchor fact, or of its partition.
 
 use facts_core::{
-    AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FailureKind, InputId, JobId,
-    MadeBy, NewAttempts, NewRerunRequest, Observation, PartitionId, RerunRequest, Rule, RuleId,
-    RunEnding, RunId, Schema, StoredAttempt, StoredJob, StoredRun, Timestamp, VersionId,
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FactId, FailureKind,
+    Fingerprint, InputId, JobId, KindId, MadeBy, NewAttempts, NewRerunRequest, Observation,
+    Observed, PartitionId, RerunRequest, Rule, RuleId, RunEnding, RunId, Schema, StoredAttempt,
+    StoredJob, StoredMatch, StoredRun, Timestamp, VersionId,
 };
 use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query, read_rows};
 use crate::counting::{Joined, check_maker, is_current, join_condition};
-use crate::error::{damaged, map_sqlite_error};
+use crate::error::{damaged, internal, map_sqlite_error};
 use crate::schema_sql::{kind_facts_table, kind_versions_table};
 
 const RUN_FINISHED: i64 = 1;
@@ -22,6 +23,10 @@ const ATTEMPT_FAILED: i64 = 2;
 const ATTEMPT_CANCELLED: i64 = 3;
 const ATTEMPT_REJECTED: i64 = 4;
 const ATTEMPT_INTERRUPTED: i64 = 5;
+
+const SEARCH_FOUND_NOTHING: i64 = 0;
+const SEARCH_FOUND_ONE: i64 = 1;
+const SEARCH_FOUND_SEVERAL: i64 = 2;
 
 pub(crate) fn insert_run(
     conn: &Connection,
@@ -108,10 +113,12 @@ pub(crate) fn read_jobs(
     anchors: Option<&[AnchorId]>,
 ) -> Result<Vec<StoredJob>, DatabaseError> {
     let sql = select_jobs(schema, rule)?;
-    let input = rule.anchor().map_or(0, |(input, _)| input.0);
+    let input = rule.anchor().map_or(InputId(0), |(input, _)| input);
     let read_job = |columns: Columns<'_>| {
-        let job = read_job(columns)?;
-        if let (Some((_, input)), Some(made_by)) = (rule.anchor(), job.anchor_made_by) {
+        let job = read_job(columns, input)?;
+        if let Some((_, input)) = rule.anchor()
+            && let Some(made_by) = job.anchor_fact.and_then(|fact| fact.made_by)
+        {
             check_maker(schema, input.kind, job.anchor.0, made_by.rule)?;
         }
         Ok(job)
@@ -120,10 +127,10 @@ pub(crate) fn read_jobs(
         conn.prepare(&format!("{sql}{condition}"))
             .map_err(map_sqlite_error)
     };
-    let jobs = match anchors {
+    let mut jobs = match anchors {
         None => read_rows(
             &mut statement(" ORDER BY j.anchor_id ASC")?,
-            params![partition.0, rule_id.0, input],
+            params![partition.0, rule_id.0, input.0],
             read_job,
         )?,
         Some(anchors) => {
@@ -132,7 +139,7 @@ pub(crate) fn read_jobs(
             for anchor in anchors {
                 jobs.extend(read_rows(
                     &mut statement,
-                    params![partition.0, rule_id.0, input, anchor.0],
+                    params![partition.0, rule_id.0, input.0, anchor.0],
                     read_job,
                 )?);
             }
@@ -148,7 +155,70 @@ pub(crate) fn read_jobs(
             )));
         }
     }
+    for (input, declared) in rule.inputs_with_ids() {
+        if declared.lookup().is_some() {
+            read_searches(conn, input, declared.kind, &mut jobs)?;
+        }
+    }
     Ok(jobs)
+}
+
+/// Adds what the latest attempts of `jobs` found in the lookup `input`, which finds facts of `kind`.
+fn read_searches(
+    conn: &Connection,
+    input: InputId,
+    kind: KindId,
+    jobs: &mut [StoredJob],
+) -> Result<(), DatabaseError> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT s.outcome, v.fact_id, o.version_id, o.projection
+             FROM facts_searches s
+             LEFT JOIN facts_observations o
+                 ON o.attempt_id = s.attempt_id AND o.input_position = s.input_position
+             LEFT JOIN {} v ON v.version_id = o.version_id
+             WHERE s.attempt_id = ?1 AND s.input_position = ?2",
+            kind_versions_table(kind)
+        ))
+        .map_err(map_sqlite_error)?;
+    for attempt in jobs
+        .iter_mut()
+        .filter_map(|job| job.latest_attempt.as_mut())
+    {
+        let id = attempt.attempt.0;
+        let found = read_rows(&mut statement, params![id, input.0], |mut columns| {
+            let outcome = columns.integer("outcome")?;
+            let fact = columns.optional_integer("fact_id")?;
+            let version = columns.optional_integer("version_id")?;
+            let projection = columns.optional_hash("projection")?;
+            match (outcome, fact, version, projection) {
+                (SEARCH_FOUND_NOTHING, None, None, None) => Ok(Observed::Nothing),
+                (SEARCH_FOUND_SEVERAL, None, None, None) => Ok(Observed::Several),
+                (SEARCH_FOUND_ONE, Some(fact), Some(version), Some(projection)) => {
+                    Ok(Observed::Found {
+                        fact: FactId(fact),
+                        version: VersionId(version),
+                        projection,
+                    })
+                }
+                _ => Err(damaged(format!(
+                    "what attempt {id} found for input {} does not fit its outcome {outcome}",
+                    input.0
+                ))),
+            }
+        })?;
+        match *found {
+            [] => {}
+            [outcome] => attempt.observed.push(Observation { input, outcome }),
+            _ => {
+                return Err(damaged(format!(
+                    "attempt {id} found several facts for input {}",
+                    input.0
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Selects the jobs in partition `?1` of rule `?2`, whose anchor is input `?3`.
@@ -196,7 +266,7 @@ fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
     ))
 }
 
-fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
+fn read_job(mut columns: Columns<'_>, input: InputId) -> Result<StoredJob, DatabaseError> {
     let anchor = AnchorId(columns.integer("anchor_id")?);
     if columns.integer("is_damaged")? != 0 {
         return Err(damaged(format!(
@@ -204,15 +274,14 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
             anchor.0
         )));
     }
-    let anchor_version = columns.optional_integer("version_id")?.map(VersionId);
-    let anchor_made_by = read_made_by(&mut columns)?.map(|made_by| made_by.job);
-    let anchor_made_in = columns.optional_integer("run_id")?.map(RunId);
-    if anchor_made_by.is_some() != anchor_made_in.is_some() {
-        return Err(damaged(format!(
-            "the attempt that output fact {} is missing",
-            anchor.0
-        )));
-    }
+    let version = columns.optional_integer("version_id")?;
+    let (made_by, made_in) = read_maker(&mut columns, anchor.0)?;
+    let anchor_fact = version.map(|version| StoredMatch {
+        fact: FactId(anchor.0),
+        version: VersionId(version),
+        made_by,
+        made_in,
+    });
     let attempt = columns.optional_integer("attempt_id")?;
     let run = columns.optional_integer("run_id")?;
     let implementation_version = columns.optional_integer("implementation_version")?;
@@ -221,15 +290,25 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
         columns.optional_integer("version_id")?,
         columns.optional_hash("projection")?,
     ) {
-        (Some(version), Some(projection)) => Some(Observation {
-            version: VersionId(version),
-            projection,
-        }),
-        (None, None) => None,
+        (Some(version), Some(projection)) => vec![Observation {
+            input,
+            outcome: Observed::Found {
+                fact: FactId(anchor.0),
+                version: VersionId(version),
+                projection,
+            },
+        }],
+        (None, None) => Vec::new(),
         (Some(_), None) | (None, Some(_)) => {
             return Err(damaged("an observation has no version or projection"));
         }
     };
+    if attempt.is_some() && observed.is_empty() == anchor_fact.is_some() {
+        return Err(damaged(format!(
+            "the latest attempt on anchor {} has a missing or unexpected observation",
+            anchor.0
+        )));
+    }
     let latest_attempt = match (attempt, run, implementation_version) {
         (Some(attempt), Some(run), Some(version)) => Some(StoredAttempt {
             attempt: AttemptId(attempt),
@@ -247,24 +326,32 @@ fn read_job(mut columns: Columns<'_>) -> Result<StoredJob, DatabaseError> {
             return Err(damaged("an attempt has no run or implementation version"));
         }
     };
-    if latest_attempt.is_some_and(|_| observed.is_some() != anchor_version.is_some()) {
-        return Err(damaged(format!(
-            "the latest attempt on anchor {} has a missing or unexpected observation",
-            anchor.0
-        )));
-    }
     let has_request = columns.integer("request_id IS NOT NULL")? != 0;
     let after = columns.optional_integer("latest_attempt_id")?;
     Ok(StoredJob {
         anchor,
-        anchor_version,
-        anchor_made_by,
-        anchor_made_in,
+        anchor_fact,
         latest_attempt,
         rerun_request: has_request.then(|| RerunRequest {
             after: after.map(AttemptId),
         }),
     })
+}
+
+/// Reads the job that output the current version of `fact` and the run in which it did, from the
+/// columns `attempt_id`, `made_by_rule`, `made_by_anchor_id` and `run_id`.
+pub(crate) fn read_maker(
+    columns: &mut Columns<'_>,
+    fact: i64,
+) -> Result<(Option<JobId>, Option<RunId>), DatabaseError> {
+    let made_by = read_made_by(columns)?.map(|made_by| made_by.job);
+    let made_in = columns.optional_integer("run_id")?.map(RunId);
+    if made_by.is_some() != made_in.is_some() {
+        return Err(damaged(format!(
+            "the attempt that output fact {fact} is missing"
+        )));
+    }
+    Ok((made_by, made_in))
 }
 
 fn is_accepted(ending: Option<i64>) -> Result<bool, DatabaseError> {
@@ -298,11 +385,9 @@ pub(crate) fn read_made_by(columns: &mut Columns<'_>) -> Result<Option<MadeBy>, 
     }
 }
 
-/// `anchor` is the input that the observations in `attempts` are of.
 pub(crate) fn insert_attempts(
     conn: &Connection,
     attempts: &NewAttempts<'_>,
-    anchor: Option<InputId>,
 ) -> Result<(), DatabaseError> {
     let mut insert_attempt = conn
         .prepare(
@@ -317,6 +402,17 @@ pub(crate) fn insert_attempts(
              VALUES (?1, ?2, ?3, ?4)",
         )
         .map_err(map_sqlite_error)?;
+    let mut insert_search = conn
+        .prepare(
+            "INSERT INTO facts_searches (attempt_id, input_position, outcome) VALUES (?1, ?2, ?3)",
+        )
+        .map_err(map_sqlite_error)?;
+    let mut insert_value = conn
+        .prepare(
+            "INSERT INTO facts_search_values (attempt_id, input_position, position, value)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .map_err(map_sqlite_error)?;
     for attempt in attempts.attempts {
         insert_attempt
             .execute(params![
@@ -328,15 +424,47 @@ pub(crate) fn insert_attempts(
                 attempts.started_at.0
             ])
             .map_err(map_sqlite_error)?;
-        if let (Some(input), Some(observed)) = (anchor, attempt.observed) {
-            insert_observation
-                .execute(params![
-                    attempt.attempt.0,
-                    input.0,
-                    observed.version.0,
-                    observed.projection.0
-                ])
+        for observation in &attempt.observed {
+            if let Observed::Found {
+                version,
+                projection,
+                ..
+            } = observation.outcome
+            {
+                insert_observation
+                    .execute(params![
+                        attempt.attempt.0,
+                        observation.input.0,
+                        version.0,
+                        projection.0
+                    ])
+                    .map_err(map_sqlite_error)?;
+            }
+        }
+        for search in &attempt.searches {
+            let outcome = attempt
+                .observed
+                .iter()
+                .find(|observation| observation.input == search.input)
+                .map(|observation| match observation.outcome {
+                    Observed::Nothing => SEARCH_FOUND_NOTHING,
+                    Observed::Found { .. } => SEARCH_FOUND_ONE,
+                    Observed::Several => SEARCH_FOUND_SEVERAL,
+                })
+                .ok_or_else(|| internal("a search has no outcome"))?;
+            insert_search
+                .execute(params![attempt.attempt.0, search.input.0, outcome])
                 .map_err(map_sqlite_error)?;
+            for (position, value) in (0_i64..).zip(&search.values) {
+                insert_value
+                    .execute(params![
+                        attempt.attempt.0,
+                        search.input.0,
+                        position,
+                        value.as_ref().map(Fingerprint::as_bytes)
+                    ])
+                    .map_err(map_sqlite_error)?;
+            }
         }
     }
     Ok(())
@@ -422,6 +550,7 @@ fn encode_failure_kind(kind: FailureKind) -> i64 {
     match kind {
         FailureKind::Host => 1,
         FailureKind::NoResult => 2,
+        FailureKind::SeveralFound => 3,
     }
 }
 

@@ -7,7 +7,7 @@ use crate::schema::{Property, Schema};
 ///
 /// Kinds, properties, rules and inputs are identified by their position, so their order matters. The
 /// order of input folders does not, because values refer to them by name. The implementation versions
-/// of the rules may differ, because each attempt has its own.
+/// of the rules may differ, because each attempt has its own, and so may what blocks their jobs.
 pub(crate) fn check_same_declarations(declared: &Schema, saved: &Schema) -> Result<(), String> {
     check_folders(declared, saved)?;
     check_properties(
@@ -35,7 +35,13 @@ fn check_rules(declared: &[Rule], saved: &[Rule]) -> Result<(), String> {
         if rule.outputs != saved_rule.outputs {
             return Err(format!("rule '{}' was saved with other outputs", rule.name));
         }
-        if rule.inputs != saved_rule.inputs {
+        let same_inputs = rule.inputs.len() == saved_rule.inputs.len()
+            && rule
+                .inputs
+                .iter()
+                .zip(&saved_rule.inputs)
+                .all(|(input, saved)| input.is_same_as(saved));
+        if !same_inputs {
             return Err(format!("rule '{}' was saved with other inputs", rule.name));
         }
     }

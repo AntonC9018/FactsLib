@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
-use crate::projection::Projection;
-use crate::rules::RuleId;
+use crate::rules::{InputId, RuleId};
 use crate::runs::{
-    AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob, StoredRun,
+    AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob,
+    StoredMatch, StoredRun,
 };
 use crate::schema::{
     FactId, Kind, KindId, PartitionId, Property, PropertyId, PropertyRole, SaveNumber, Schema,
@@ -139,12 +139,23 @@ pub struct StoredCollisionPage {
 }
 
 /// An attempt to save before its job runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAttempt {
     pub attempt: AttemptId,
     pub anchor: AnchorId,
-    /// What the job reads of the anchor fact, or `None` if the rule has no anchor.
-    pub observed: Option<Observation>,
+    /// What the job reads for its anchor and for each lookup that was searched, in the order of the
+    /// inputs.
+    pub observed: Vec<Observation>,
+    /// What the lookups in `observed` searched for.
+    pub searches: Vec<Search>,
+}
+
+/// What an attempt searched for in a lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Search {
+    pub input: InputId,
+    /// One for each condition of the lookup. A missing value finds nothing.
+    pub values: Vec<Option<Fingerprint>>,
 }
 
 /// The attempts of one chunk.
@@ -365,15 +376,24 @@ pub trait Database {
         kind: KindId,
         facts: &[FactId],
     ) -> Result<FactBatch, DatabaseError>;
-    /// Returns the [`hash_projection`](crate::hash_projection) of the current version of each of these
-    /// facts, in the same order. All of them are current.
-    fn projections(
+    /// Returns the fingerprints of `properties` in the current version of each of these facts, in the
+    /// same order. A missing value has none. All of the facts are current.
+    fn fingerprints(
         &mut self,
         partition: PartitionId,
         kind: KindId,
-        projection: &Projection,
+        properties: &[PropertyId],
         facts: &[FactId],
-    ) -> Result<Vec<Hash>, DatabaseError>;
+    ) -> Result<Vec<Vec<Option<Fingerprint>>>, DatabaseError>;
+    /// Returns for each of `searches` the current facts of `kind` whose `properties` have its values, in
+    /// the order of their ids. A property can be given twice.
+    fn find_matches(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        properties: &[PropertyId],
+        searches: &[Vec<Fingerprint>],
+    ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError>;
 
     fn insert_run(
         &mut self,
