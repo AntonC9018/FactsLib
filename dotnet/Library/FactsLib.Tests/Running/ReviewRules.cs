@@ -15,12 +15,14 @@ public sealed record Gathering([FactKey] PageKey Page, string Found);
 /// <param name="Classifications">Those of the other pages, except titles.</param>
 /// <param name="Named">The pages whose text is the name in one of the classifications.</param>
 /// <param name="Twins">The classifications that have the same name as one of the first set, or also none.</param>
+/// <param name="Counted">The classifications with a count, if another of the PDF is in the first set and has none.</param>
 public sealed record GatherInputs(
     ScanPage Page,
     FactCollection<ScanPage> Others,
     FactCollection<Classification> Classifications,
     FactCollection<ScanPage> Named,
-    FactCollection<Classification> Twins);
+    FactCollection<Classification> Twins,
+    FactCollection<Classification> Counted);
 
 /// <summary>
 /// The rules of <see cref="ThesisRules" />, one with lookups that find nothing, one fact or several, and one with sets
@@ -77,6 +79,12 @@ internal sealed class ReviewRules
                 (classification, twin) => twin.Name == classification.Name
                     && twin.Page.Number != classification.Page.Number)
             .InvalidatedOnlyByExistence();
+        gather.LookupSet(inputs => inputs.Counted)
+            .Where((_, counted) => counted.Count != null)
+            .Match(
+                inputs => inputs.Classifications,
+                (classification, counted) => counted.Page.Pdf == classification.Page.Pdf && classification.Count == null)
+            .InvalidatedOnlyByExistence();
         Gather = gather;
     }
 
@@ -94,7 +102,8 @@ internal sealed class ReviewRules
             others: inputs.Others.Select(static page => page.Key.GetValue()),
             inputs.Classifications.Select(static classification => classification.GetValue()),
             named: inputs.Named.Select(static page => page.Key.GetValue()),
-            twins: inputs.Twins.Select(static twin => twin.Page.GetValue()));
+            twins: inputs.Twins.Select(static twin => twin.Page.GetValue()),
+            counted: inputs.Counted.Select(static counted => counted.Page.GetValue()));
     }
 
     /// <summary>Gives the same whatever the order of the facts in a set.</summary>
@@ -103,15 +112,17 @@ internal sealed class ReviewRules
         IEnumerable<PageKey> others,
         IEnumerable<Classification> classifications,
         IEnumerable<PageKey> named,
-        IEnumerable<PageKey> twins)
+        IEnumerable<PageKey> twins,
+        IEnumerable<PageKey> counted)
     {
-        var classificationNames = classifications.Select(static it => $"{it.Page} {it.Name}");
+        var classificationNames = classifications.Select(static it => $"{it.Page} {it.Name} {it.Count}");
         IEnumerable<string>[] sets =
         [
             others.Select(static key => $"{key}"),
             classificationNames,
             named.Select(static key => $"{key}"),
             twins.Select(static key => $"{key}"),
+            counted.Select(static key => $"{key}"),
         ];
         var texts = sets.Select(static set => string.Join(", ", set.Order(StringComparer.Ordinal)));
         var found = string.Join("; ", texts);

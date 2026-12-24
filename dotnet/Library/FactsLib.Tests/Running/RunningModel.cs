@@ -396,12 +396,14 @@ internal sealed class RunningModel
             .Where(IsNamed)
             .ToList();
         var twins = all.FindAll(IsTwin);
+        var counted = all.FindAll(IsCounted);
         return new Gathered(
             page,
             Others: others,
             Classifications: classifications,
             Named: named,
-            Twins: twins);
+            Twins: twins,
+            Counted: counted);
 
         bool IsOfOther(Classification it) => it.Type != DocType.Title && others.Exists(other => other.Key == it.Page);
 
@@ -411,6 +413,13 @@ internal sealed class RunningModel
         {
             return classifications.Exists(
                 classification => classification.Name == it.Name && classification.Page.Number != it.Page.Number);
+        }
+
+        bool IsCounted(Classification it)
+        {
+            return it.Count != null
+                && classifications.Exists(
+                    classification => classification.Page.Pdf == it.Page.Pdf && classification.Count == null);
         }
     }
 
@@ -432,7 +441,9 @@ internal sealed class RunningModel
         {
             return true;
         }
-        var classificationsRead = found.Classifications.Concat(found.Twins);
+        var classificationsRead = found.Classifications
+            .Concat(found.Twins)
+            .Concat(found.Counted);
         if (classificationsRead.Any(read => IsClassificationBlocked(read.Page)))
         {
             return true;
@@ -682,7 +693,8 @@ internal sealed class RunningModel
         List<ScanPage> Others,
         List<Classification> Classifications,
         List<ScanPage> Named,
-        List<Classification> Twins)
+        List<Classification> Twins,
+        List<Classification> Counted)
     {
         /// <summary>Returns what the job depends on. What a match compares counts, also if the job does not read it.</summary>
         internal ObservedGathering Observe()
@@ -702,7 +714,8 @@ internal sealed class RunningModel
                 others: Others.Select(static page => page.Key),
                 Classifications,
                 named: Named.Select(static page => page.Key),
-                twins: Twins.Select(static twin => twin.Page));
+                twins: Twins.Select(static twin => twin.Page),
+                counted: Counted.Select(static it => it.Page));
         }
     }
 

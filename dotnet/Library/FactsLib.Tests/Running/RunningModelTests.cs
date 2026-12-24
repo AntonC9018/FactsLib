@@ -150,7 +150,8 @@ public sealed class RunningModelTests
         switch (random.Next(3))
         {
             case 0:
-                var entered = new Classification(key, DocType.Title, Name: "typed", Count: random.Next(3));
+                var type = random.Next(2) == 0 ? DocType.Title : DocType.Other;
+                var entered = new Classification(key, type, Name: "typed", Count: random.Next(3));
                 expected = model.EnterClassification(key, entered);
                 changes.AddManualEntry(entered);
                 break;
