@@ -58,8 +58,8 @@ await foreach (var entry in outdated)
 - This includes when a job first outputs the fact, and when none does any more. `JobsThen` or
   `JobsNow` is then null.
 - An entry is not outdated if the jobs now agree with it.
-- Entering the value again says that it is still right. If the entry is not outdated, this does
-  nothing, and a new note is not saved.
+- Entering the value again says that it is still right. If the jobs' output has not changed since
+  the entry was made, this does nothing, and a new note is not saved.
 
 ## Running a job again
 
@@ -75,7 +75,7 @@ then.
 - The call only marks the job. The next run executes it, or the host
   [runs just this one](13-running-part-of-the-work.md).
 - It can name several jobs of one rule, and works while a run is open. An attempt that was already
-  running does not answer it.
+  running does not answer it, but its result is still saved and counts.
 - If the new result is the same where others read it, nothing below runs.
 - It also ends the failed state, and works for a job whose output lies under a manual entry.
 - For a rule without an anchor, leave out the key.
