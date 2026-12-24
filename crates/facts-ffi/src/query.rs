@@ -4,10 +4,11 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use facts_core::{
-    Filter, Fingerprint, Keep, KindId, Property, PropertyRole, PropertyType, Schema, Value,
-};
+use facts_core::{Filter, Fingerprint, KindId, Property, PropertyRole, Schema, Value};
 
+use crate::compared::{
+    compared_fingerprint, compared_hash, compared_integer, compared_text, compared_timestamp,
+};
 use crate::data::FactsData;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
@@ -17,10 +18,7 @@ use crate::handles::{
     get_query, lock, lock_recover,
 };
 use crate::reports::read_page;
-use crate::types::{
-    FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, integer_value, text_as_fingerprint,
-    text_value,
-};
+use crate::types::{FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp};
 
 /// SQLite refuses expressions nested more than 1000 deep, and each condition can add a level. The
 /// limit also keeps code that recurses through a filter from overflowing the stack.
@@ -126,7 +124,7 @@ pub extern "C" fn facts_filter_integer(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let value = integer_value(property, filter.property(property)?.property_type, value)?;
+        let value = compared_integer((property, filter.property(property)?), value)?;
         filter.push_equals(property, value)
     })
 }
@@ -149,14 +147,8 @@ pub extern "C" fn facts_filter_timestamp(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let prop = filter.property(property)?;
-        if prop.property_type != PropertyType::Timestamp {
-            return Err(Failure::invalid_property(
-                "Property does not accept a timestamp filter",
-                property,
-            ));
-        }
-        filter.push_equals(property, Value::Timestamp(value.into()))
+        let value = compared_timestamp((property, filter.property(property)?), value)?;
+        filter.push_equals(property, value)
     })
 }
 
@@ -179,15 +171,8 @@ pub extern "C" fn facts_filter_text(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let prop = filter.property(property)?;
-        if prop.keep != Keep::Value {
-            return Err(Failure::invalid_property(
-                "Property keeps no text or bytes to compare with",
-                property,
-            ));
-        }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let value = unsafe { text_value(property, prop.property_type, value) }?;
+        let value = unsafe { compared_text((property, filter.property(property)?), value) }?;
         filter.push_equals(property, value)
     })
 }
@@ -210,16 +195,8 @@ pub extern "C" fn facts_filter_hash(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument("`value` is NULL"))?;
-        let prop = filter.property(property)?;
-        let accepts = prop.keep == Keep::Hash || prop.property_type == PropertyType::File;
-        if !accepts {
-            return Err(Failure::invalid_property(
-                "Property does not accept a hash filter",
-                property,
-            ));
-        }
-        filter.push_equals(property, Value::Hash((*value).into()))
+        let value = compared_hash((property, filter.property(property)?), value)?;
+        filter.push_equals(property, value)
     })
 }
 
@@ -242,19 +219,9 @@ pub extern "C" fn facts_filter_fingerprint(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
-        let prop = filter.property(property)?;
-        let accepts = prop.keep == Keep::Fingerprint
-            || (matches!(prop.property_type, PropertyType::Text | PropertyType::Bytes)
-                && prop.keep == Keep::Value);
-        if !accepts {
-            return Err(Failure::invalid_property(
-                "Property does not accept a fingerprint filter",
-                property,
-            ));
-        }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let fingerprint = unsafe { text_as_fingerprint(value) }?;
-        filter.push_equals(property, Value::Fingerprint(fingerprint))
+        let value = unsafe { compared_fingerprint((property, filter.property(property)?), value) }?;
+        filter.push_equals(property, value)
     })
 }
 
