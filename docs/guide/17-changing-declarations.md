@@ -20,7 +20,7 @@ while any partition has an open run.
 
 For a rule, either one makes all its jobs stale. Jobs below run only if the results differ.
 
-Changed [blocking conditions](07-set-lookups.md) are saved without a new version.
+[Blocking conditions](07-set-lookups.md) are not saved, so changing one needs no `Migrate`.
 
 ## What can change
 

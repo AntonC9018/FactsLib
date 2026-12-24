@@ -174,9 +174,9 @@ _Avoid_: binding, edge, slot, dependency site
 A dependency that finds its fact by matching a fact kind's properties against constants or
 properties the job already read, such as "the thesis assignment whose student name is the
 extraction's student name". The engine resolves lookups and adds the matched properties to their
-projection. Several matches fail the job unless the lookup declares a pick: the greatest or
-least by an integer or timestamp property, such as the latest submission date. Facts that tie for
-the pick count as several.
+projection. Several matches fail the job unless the lookup declares picks: the greatest or least
+by an integer or timestamp property, such as the latest submission date. Each further pick decides
+between the facts that tie. Facts that tie in all picks count as several.
 
 **Set lookup**:
 A lookup that gives the job every fact it finds, such as all pages of one PDF, in no guaranteed

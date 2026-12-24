@@ -22,9 +22,9 @@ missing. Without conditions, a job runs with what is there.
 
 - No option can make a job run against its rule's conditions, so the host's code can rely on what
   its rule declares.
-- Conditions say when a job runs, not what it reads, so changing one does not raise the declaration
-  version. `Migrate` saves the change. Nothing extra is stored for finished jobs: while their
-  inputs are unchanged, checking now gives the answer they would have given then.
+- Conditions say when a job runs, not what it reads, so they are not part of the saved declarations.
+  Changing one needs no `Migrate`. Nothing extra is stored for finished jobs: while their inputs
+  are unchanged, checking now gives the answer they would have given then.
 - A query can tighten a rule's blocking mode (ADR 0026) but never loosen it.
 
 Behaviour: [Set lookups and blocking conditions](../guide/07-set-lookups.md),
