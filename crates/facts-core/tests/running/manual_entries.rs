@@ -175,6 +175,33 @@ fn an_entry_counts_until_it_is_withdrawn() -> TestResult {
 }
 
 #[test]
+fn an_entry_can_be_withdrawn_although_an_old_output_is_damaged() -> TestResult {
+    let (mut test, run) = Fixture::with_classes()?;
+    test.enter(CLASS, "a/1", "Ion")?;
+    test.request(CLASSIFY, (PAGE, "a/1"))?;
+    test.classify(run, "Iov")?;
+    let damaged = Connection::open(test.file.path_str()?)?.execute(
+        "UPDATE facts_k2_versions SET p1 = 'damaged' WHERE is_current = 0",
+        [],
+    )?;
+    assert_eq!(damaged, 1);
+    let outdated =
+        test.engine
+            .outdated_manual_entries(test.partition, CLASS, None, None, 10, &NEVER);
+    assert!(matches!(
+        outdated,
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    assert_eq!(test.withdraw(CLASS, "a/1")?, withdrawn(1));
+    assert_eq!(
+        test.current(CLASS)?,
+        owned(&[("a/1", "Iov"), ("a/2", "Iom")])
+    );
+    Ok(())
+}
+
+#[test]
 fn an_entry_needs_no_job_and_others_can_read_it() -> TestResult {
     let mut test = Fixture::new()?;
     test.enter(PAGE, "typed", "")?;

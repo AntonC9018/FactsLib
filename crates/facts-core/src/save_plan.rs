@@ -56,6 +56,13 @@ impl<'a> DesiredFacts<'a> {
         self.facts.iter().map(|fact| fact.key.as_slice()).collect()
     }
 
+    /// For each fact whether its manual entry is withdrawn, in the order of [`Self::keys`].
+    pub(crate) fn withdrawals(&self) -> impl Iterator<Item = bool> {
+        self.facts
+            .iter()
+            .map(|fact| matches!(fact.change, Change::Withdraw))
+    }
+
     fn set(&mut self, fact: DesiredFact<'a>) {
         let existing = self.index_by_key.get(&fact.key);
         if let Some(slot) = existing.and_then(|&index| self.facts.get_mut(index)) {
@@ -303,7 +310,7 @@ pub(crate) fn plan_by_key<'a>(
 }
 
 /// Plans changes of manual entries. `stored` has the stored fact, if any, of each row of `desired`.
-/// `jobs` has what is known about the jobs of those that are stored.
+/// `jobs` has what is known about the jobs of those that are stored and not withdrawn.
 pub(crate) fn plan_entries<'a>(
     kind: &Kind,
     stored: &[Option<StoredFact>],

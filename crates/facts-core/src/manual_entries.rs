@@ -152,9 +152,12 @@ pub(crate) fn plan_manual_entries<'a, D: Database>(
     desired: &DesiredFacts<'a>,
 ) -> Result<KindPlan<'a>, EngineError> {
     let stored = database.facts_by_key(partition, kind_id, &desired.keys())?;
+    // Withdrawing does not depend on the jobs, so it works although what they output is damaged.
     let facts: Vec<(FactId, Option<VersionId>)> = stored
         .iter()
-        .flatten()
+        .zip(desired.withdrawals())
+        .filter(|(_, is_withdrawn)| !is_withdrawn)
+        .filter_map(|(fact, _)| fact.as_ref())
         .map(|fact| {
             let entry = fact.version.as_ref();
             (fact.fact, entry.and_then(|entry| entry.jobs_version))
