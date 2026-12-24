@@ -23,10 +23,9 @@ classification of each page.
   and one job may classify a whole PDF.
 - **One hash for the whole set as its observation**: closures and reports could not tell which
   facts a job read or which one changed.
-
-- **Match by the key alone**: covers the example, but not a fact that belongs to another by its other
-  properties, such as a grade to an exam of the same course and year. A short form for keys can be
-  added later (#114).
+- **Match by the key alone**: covers the example, but not a fact that belongs to another by its
+  other properties, such as a grade to an exam of the same course and year. A short form for keys
+  can be added later (#114).
 - **Conditions between two sets**: the engine would have to choose which pairs of facts to read, and
   a blocking condition could not say which of the two is unmatched (#115).
 
@@ -34,8 +33,11 @@ classification of each page.
 
 - A match compares properties, never the jobs that made the facts, so a fact entered by hand matches
   like any other.
-- Each match is checked on its own. The engine can therefore search with one set after the other, and
-  the cost does not grow with the pairs of their facts.
+- Each match is checked on its own. The engine can therefore search with one set after the other,
+  and the cost does not grow with the pairs of their facts. A match that compares only with `!=` is
+  the exception, since nearly every pair belongs together.
+- The compared properties of a match join the projection of the found facts. Otherwise a fact could
+  move from one fact of the earlier set to another without making the job stale.
 - A set holds the version consumers get, so facts that several jobs output need no special
   handling (ADR 0025).
 - Rules cannot declare an order in v1 (#62). Order never makes a job stale, so a job that needs one

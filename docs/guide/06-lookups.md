@@ -107,7 +107,8 @@ package.Lookup(inputs => inputs.Submission)
 ```
 
 - `PickMaxBy` and `PickMinBy` come first, then any number of `ThenMaxBy` and `ThenMinBy`.
-- `PickBy(submission => submission.SubmittedAt, PickOrder.Max)` and `ThenBy` take the order as a value.
+- `PickBy(submission => submission.SubmittedAt, PickOrder.Max)` and `ThenBy` take the order as a
+  value.
 - A missing value loses to any other.
 - Facts that tie in all picks still count as several.
 - Enums can be used too, except those based on `ulong`.

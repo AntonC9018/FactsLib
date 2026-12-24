@@ -200,7 +200,8 @@ rebinds them.
 **Projection**:
 The properties of a fact whose changes make a consumer stale, such as an extraction's student name
 and thesis title but not its orientation. The consumer may read other properties, but its output
-must not depend on them, except on the key and those a later lookup searches with.
+must not depend on them, except on the key, those compared in a match and those a later lookup
+searches with.
 _Avoid_: effective input, view, field set
 
 ### Staleness
@@ -245,7 +246,8 @@ _Avoid_: waiting, pending
 
 **Blocking condition**:
 A rule's statement that a job must not run while a lookup finds nothing, leaves a fact of an earlier
-set unmatched, or could still find more, such as while a page has no classification. Queries cannot loosen it.
+set unmatched, or could still find more, such as while a page has no classification. Queries cannot
+loosen it.
 _Avoid_: requirement, precondition
 
 **Failed**:

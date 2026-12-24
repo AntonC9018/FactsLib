@@ -207,8 +207,9 @@ static void Classify(Job job)
 }
 ```
 
-- `job.GetInputSet(pages)` reads a set, whose id is an `InputSetId`, and `job.TryGetInput(supervisorInput, out var supervisor)`
-  an input that may be missing. `GetInput` is an error if nothing was found.
+- `job.GetInputSet(pages)` reads a set, whose id is an `InputSetId`, and
+  `job.TryGetInput(supervisorInput, out var supervisor)` an input that may be missing. `GetInput` is
+  an error if nothing was found.
 - `Complete` takes any number of facts, of all the rule's output kinds together.
 - A kind with a class can be used in such a rule too. Its ids convert to the ones without a class.
 

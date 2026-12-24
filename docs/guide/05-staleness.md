@@ -23,7 +23,8 @@ make `attribute` run again.
 
 A job can still read the other properties, for example to log them. But its result must not depend
 on them, since it would go out of date when they change. The engine cannot detect this mistake. The
-result may always depend on the key, and on properties that a later lookup searches with.
+result may always depend on the key, on properties that a later lookup searches with, and on those
+compared in a [match](07-set-lookups.md#conditions).
 
 An input can also depend only on whether the fact exists:
 

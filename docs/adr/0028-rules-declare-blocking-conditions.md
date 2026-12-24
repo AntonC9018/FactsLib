@@ -18,8 +18,8 @@ missing. Without conditions, a job runs with what is there.
   student.
 - **Run once a number or share of the facts is there**: no rule needs it, and a job can count.
 
-- **Skip facts with a null silently, or always wait for them**: both are right for some rule. A match
-  therefore has a condition for each.
+- **Skip facts with a null silently, or always wait for them**: both are right for some rule. A
+  match therefore has a condition for each.
 
 ## Consequences
 

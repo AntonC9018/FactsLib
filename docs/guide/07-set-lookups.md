@@ -76,6 +76,8 @@ review.LookupSet(inputs => inputs.Grades)
 ```
 
 - If one match finds nothing, the lookup finds nothing.
+- Compare something with `==` in each match. The engine searches by it, and a match that only uses
+  `!=` checks every pair of facts.
 - Two sets cannot be compared with each other.
 
 ## Blocking conditions
@@ -104,9 +106,9 @@ graph LR
 - Only facts that the job gets count as matches. If a lookup takes only classifications of titles, a
   page with another type is unmatched.
 - An empty set has no unmatched facts, so its lookup often needs `BlockedIfEmpty`.
-- A set with one of these conditions cannot search with an optional input. Without the optional fact
-  it could never find anything, so this is an error when the engine opens. Require the input, or
-  remove the condition.
+- A set with one of these conditions cannot search with an optional input, also not through another
+  set that it matches. Without the optional fact it could never find anything, so this is an error
+  when the engine opens. Require the input, or remove the condition.
 - The report of a blocked job names what is missing.
 - No option can make a job run against its rule's conditions, so your code can rely on them.
 - A blocked job's old outputs stay current. If a student who left should disappear from them, let
@@ -126,5 +128,9 @@ blocked. A changed blocking mode leaves finished jobs alone.
 One observation for each fact in the set, or one saying it was empty. The job is stale when a fact
 joins or leaves the set, or when the projection of one changes. The engine can therefore tell which
 page made it run again.
+
+The properties compared in a match are always part of the projection. If the course of a grade is
+corrected to that of another exam in the set, the job becomes stale, although its set has the same
+facts.
 
 Next: [Removal](08-removal.md)
