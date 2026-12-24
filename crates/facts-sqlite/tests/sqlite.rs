@@ -806,6 +806,27 @@ fn verify_filters(
         2
     );
 
+    // Values that no stored value can equal are refused.
+    for impossible in [
+        Filter::Equals(rs.key_id, Fingerprint::from_bytes(&[1, 2, 3])),
+        Filter::Equals(rs.ts, Fingerprint::from_bytes(&[1, 2, 3])),
+        Filter::Equals(rs.flag, Fingerprint::from_bytes(&[2])),
+    ] {
+        assert!(matches!(
+            engine.current_page(part, rs.kind, Some(&impossible), None, 10, cancel),
+            Err(EngineError::Value(_))
+        ));
+    }
+    verify_combined_filters(engine, part, rs, long_text, cancel)
+}
+
+fn verify_combined_filters(
+    engine: &mut Engine<SqliteDatabase>,
+    part: facts_core::PartitionId,
+    rs: &RichSchema,
+    long_text: &str,
+    cancel: &AtomicBool,
+) -> TestResult {
     // Several values of two properties, a missing value and an `And`, in one filter.
     let equals =
         |property, value| Ok::<_, Box<dyn Error>>(Filter::Equals(property, Some(fp(value)?)));
@@ -839,16 +860,24 @@ fn verify_filters(
     assert_eq!(keys_found(engine, &second)?, [2]);
     assert_eq!(keys_found(engine, &or(first, second))?, [1, 2]);
 
-    // Values that no stored value can equal are refused.
-    for impossible in [
-        Filter::Equals(rs.key_id, Fingerprint::from_bytes(&[1, 2, 3])),
-        Filter::Equals(rs.ts, Fingerprint::from_bytes(&[1, 2, 3])),
-        Filter::Equals(rs.flag, Fingerprint::from_bytes(&[2])),
+    // A property without a value differs from every value.
+    let not = |filter| Filter::Not(Box::new(filter));
+    let present = equals(rs.opt_text, Value::Text("present"))?;
+    let is_missing = Filter::Equals(rs.opt_text, None);
+    for (filter, expected) in [
+        (not(present.clone()), &[2][..]),
+        (not(not(present.clone())), &[1]),
+        (not(is_missing.clone()), &[1]),
+        (not(Filter::Equals(rs.opt_file, None)), &[1]),
+        (not(equals(rs.text_val, Value::Text(long_text))?), &[1]),
+        (not(or(present.clone(), is_missing.clone())), &[]),
+        (
+            not(Filter::And(Box::new(present), Box::new(is_missing))),
+            &[1, 2],
+        ),
+        (not(none), &[1, 2]),
     ] {
-        assert!(matches!(
-            engine.current_page(part, rs.kind, Some(&impossible), None, 10, cancel),
-            Err(EngineError::Value(_))
-        ));
+        assert_eq!(keys_found(engine, &filter)?, expected, "{filter:?}");
     }
     Ok(())
 }

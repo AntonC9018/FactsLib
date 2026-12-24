@@ -3,9 +3,9 @@
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FactId, FailureKind,
-    Fingerprint, InputId, JobId, KindId, MadeBy, NewAttempts, NewRerunRequest, Observation,
-    Observed, PartitionId, RerunRequest, Rule, RuleId, RunEnding, RunId, Schema, StoredAttempt,
-    StoredJob, StoredMatch, StoredRun, Timestamp, VersionId,
+    Fingerprint, Input, InputId, InputRole, JobId, KindId, MadeBy, NewAttempts, NewRerunRequest,
+    Observation, Observed, PartitionId, RerunRequest, Rule, RuleId, RunEnding, RunId, Schema,
+    StoredAttempt, StoredJob, StoredMatch, StoredRun, Timestamp, VersionId,
 };
 use rusqlite::{Connection, params};
 
@@ -25,7 +25,9 @@ const ATTEMPT_REJECTED: i64 = 4;
 const ATTEMPT_INTERRUPTED: i64 = 5;
 
 const SEARCH_FOUND_NOTHING: i64 = 0;
-const SEARCH_FOUND_ONE: i64 = 1;
+/// The observations have the facts: one for a lookup, any number for a set.
+const SEARCH_FOUND: i64 = 1;
+/// The facts are not saved, because the job needs one.
 const SEARCH_FOUND_SEVERAL: i64 = 2;
 
 pub(crate) fn insert_run(
@@ -157,13 +159,13 @@ pub(crate) fn read_jobs(
     }
     let mut checked = Vec::new();
     for (input, declared) in rule.inputs_with_ids() {
-        if declared.lookup().is_some() {
+        if declared.role != InputRole::Anchor {
             // Before single jobs are read, all were read once.
             if anchors.is_none() && !checked.contains(&declared.kind) {
                 check_searched_facts(conn, partition, schema, declared.kind)?;
                 checked.push(declared.kind);
             }
-            read_searches(conn, input, declared.kind, &mut jobs)?;
+            read_searches(conn, input, declared, &mut jobs)?;
         }
     }
     Ok(jobs)
@@ -211,11 +213,11 @@ fn check_searched_facts(
     }
 }
 
-/// Adds what the latest attempts of `jobs` found in the lookup `input`, which finds facts of `kind`.
+/// Adds what the latest attempts of `jobs` found in the lookup or set `input`.
 fn read_searches(
     conn: &Connection,
     input: InputId,
-    kind: KindId,
+    declared: &Input,
     jobs: &mut [StoredJob],
 ) -> Result<(), DatabaseError> {
     let mut statement = conn
@@ -227,9 +229,10 @@ fn read_searches(
              LEFT JOIN facts_observations o
                  ON o.attempt_id = i.attempt_id AND o.input_position = i.input_position
              LEFT JOIN {} v ON v.version_id = o.version_id",
-            kind_versions_table(kind)
+            kind_versions_table(declared.kind)
         ))
         .map_err(map_sqlite_error)?;
+    let is_set = matches!(declared.role, InputRole::LookupSet(_));
     for attempt in jobs
         .iter_mut()
         .filter_map(|job| job.latest_attempt.as_mut())
@@ -245,7 +248,7 @@ fn read_searches(
                 (None, None, None, None) => Ok(None),
                 (Some(SEARCH_FOUND_NOTHING), None, None, None) => Ok(Some(Observed::Nothing)),
                 (Some(SEARCH_FOUND_SEVERAL), None, None, None) => Ok(Some(Observed::Several)),
-                (Some(SEARCH_FOUND_ONE), Some(fact), Some(version), Some(projection)) => {
+                (Some(SEARCH_FOUND), Some(fact), Some(version), Some(projection)) => {
                     Ok(Some(Observed::Found {
                         fact: FactId(fact),
                         version: VersionId(version),
@@ -258,16 +261,16 @@ fn read_searches(
                 ))),
             }
         })?;
-        match *found {
-            [None] => {}
-            [Some(outcome)] => attempt.observed.push(Observation { input, outcome }),
-            _ => {
-                return Err(damaged(format!(
-                    "attempt {id} found several facts for input {}",
-                    input.0
-                )));
-            }
+        if found.len() > 1 && !is_set {
+            return Err(damaged(format!(
+                "attempt {id} found several facts for input {}",
+                input.0
+            )));
         }
+        let outcomes = found.into_iter().flatten();
+        attempt
+            .observed
+            .extend(outcomes.map(|outcome| Observation { input, outcome }));
     }
     Ok(())
 }
@@ -513,7 +516,7 @@ pub(crate) fn insert_attempts(
                 .find(|observation| observation.input == search.input)
                 .map(|observation| match observation.outcome {
                     Observed::Nothing => SEARCH_FOUND_NOTHING,
-                    Observed::Found { .. } => SEARCH_FOUND_ONE,
+                    Observed::Found { .. } => SEARCH_FOUND,
                     Observed::Several => SEARCH_FOUND_SEVERAL,
                 })
                 .ok_or_else(|| internal("a search has no outcome"))?;

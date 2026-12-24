@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use facts_core::{
-    AnchorId, AttemptEnding, AttemptId, Database, DatabaseError, FactBatch, FactId, Filter,
-    Fingerprint, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion,
-    Page, PartitionId, Property, PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId,
-    SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent,
-    StoredFact, StoredJob, StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp,
-    Value, VersionContent, VersionId, properties_with_ids,
+    AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
+    Filter, Fingerprint, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest,
+    NewVersion, Page, PartitionId, Property, PropertyId, PropertyRole, RowKind, RuleId, RunEnding,
+    RunId, SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage,
+    StoredContent, StoredFact, StoredJob, StoredManualEntry, StoredMatch, StoredRun, StoredVersion,
+    Timestamp, Value, VersionContent, VersionId, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
@@ -32,14 +32,14 @@ use crate::counting::{
     Joined, candidates, check_maker, is_by_hand, is_current, is_derived, join_condition,
 };
 use crate::encoding::{
-    Field, VersionMeta, fields_of_row, hash_version, key_of_fields, key_params, push_field_params,
-    push_key_params, read_field, read_key,
+    Field, VersionMeta, compared_param, fields_of_row, hash_version, key_of_fields, key_params,
+    push_field_params, push_key_params, read_field, read_key,
 };
 use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
 use crate::schema_sql::{
-    ColumnSpec, NEXT_ID, NEXT_SAVE, compared_columns, kind_facts_table, kind_versions_table, names,
-    read_id, take_numbers, version_columns,
+    ColumnSpec, NEXT_ID, NEXT_SAVE, compared_column, compared_columns, kind_facts_table,
+    kind_versions_table, names, read_id, take_numbers, version_columns,
 };
 
 /// Controls whether opening a SQLite database creates a missing file.
@@ -827,29 +827,36 @@ impl Database for SqliteDatabase {
         &mut self,
         partition: PartitionId,
         kind_id: KindId,
-        properties: &[PropertyId],
-        searches: &[Vec<Fingerprint>],
+        conditions: &[(PropertyId, Comparison)],
+        searches: &[Vec<Option<Fingerprint>>],
     ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError> {
         let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
-        let with_ids = properties
+        let properties = conditions
             .iter()
-            .map(|&id| {
-                kind.property(id)
-                    .map(|property| (id, property))
-                    .ok_or_else(|| internal(format!("unknown property id: {}", id.0)))
-            })
+            .map(|(id, _)| require_property(kind, *id))
             .collect::<Result<Vec<_>, _>>()?;
         let mut statement = self
             .conn
-            .prepare(&select_matches(schema, kind_id, &with_ids)?)
+            .prepare(&select_matches(schema, kind_id, kind, conditions)?)
             .map_err(map_sqlite_error)?;
-        let compared: Vec<&Property> = with_ids.iter().map(|(_, property)| *property).collect();
         searches
             .iter()
             .map(|values| {
                 let mut params = vec![SqlValue::Integer(partition.0)];
-                push_key_params(&compared, values, &mut params)?;
+                if values.len() != properties.len() {
+                    return Err(internal(format!(
+                        "a search has {} values instead of {}",
+                        values.len(),
+                        properties.len()
+                    )));
+                }
+                for (property, value) in properties.iter().zip(values) {
+                    params.push(match value {
+                        Some(value) => compared_param(property, *value)?,
+                        None => SqlValue::Null,
+                    });
+                }
                 read_rows(&mut statement, params_from_iter(params), |mut columns| {
                     let fact = columns.integer("fact_id")?;
                     if columns.integer("is_damaged")? != 0 {
@@ -997,14 +1004,25 @@ fn select_facts_output_by(kind_id: KindId, kind: &Kind) -> Result<String, Databa
     ))
 }
 
-/// Selects the current facts in partition `?1` whose `properties` equal the parameters after it, and
-/// who made them.
+/// Selects the current facts in partition `?1` that meet `conditions`, and who made them. Each condition
+/// compares with one of the parameters after it.
 fn select_matches(
     schema: &Schema,
     kind_id: KindId,
-    properties: &[(PropertyId, &Property)],
+    kind: &Kind,
+    conditions: &[(PropertyId, Comparison)],
 ) -> Result<String, DatabaseError> {
-    let columns = compared_columns(properties.iter().copied())?;
+    let compared = (2_usize..)
+        .zip(conditions)
+        .map(|(param, &(id, comparison))| {
+            let column = compared_column(id, require_property(kind, id)?)?.0;
+            let operator = match comparison {
+                Comparison::Equal => "IS",
+                Comparison::NotEqual => "IS NOT",
+            };
+            Ok(format!(" AND v.{column} {operator} ?{param}"))
+        })
+        .collect::<Result<String, DatabaseError>>()?;
     // Starts with the versions, which have an index for these properties. A retracted version has only
     // its key.
     Ok(format!(
@@ -1013,13 +1031,18 @@ fn select_matches(
          FROM {} v
          CROSS JOIN {} f ON f.fact_id = v.fact_id
          LEFT JOIN facts_attempts m ON m.attempt_id = v.attempt_id
-         WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{} AND {}
+         WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{compared}
+             AND {}
          ORDER BY f.fact_id ASC",
         kind_versions_table(kind_id),
         kind_facts_table(kind_id),
-        key_condition("v", &columns, 2),
         join_condition(schema, kind_id, Joined::Counted)?
     ))
+}
+
+fn require_property(kind: &Kind, id: PropertyId) -> Result<&Property, DatabaseError> {
+    kind.property(id)
+        .ok_or_else(|| internal(format!("unknown property id: {}", id.0)))
 }
 
 /// The parameters are those of [`version_params`].
@@ -1375,36 +1398,41 @@ mod tests {
         schema.add_output(split, kind_id, Cardinality::Many)?;
         let rule = schema.add_rule("read", 1)?;
         let value = facts_test_support::fp(Value::Text("x"))?;
-        let mut searches = Vec::new();
-        for (name, searched) in [("none", &[][..]), ("b", &[1]), ("both", &[1, 0])] {
+        let equal = |id| (PropertyId(id), Comparison::Equal);
+        let not_equal = |id| (PropertyId(id), Comparison::NotEqual);
+        let searches = [
+            (vec![], "lookup (partition_id=?)"),
+            (vec![equal(1)], "lookup_p1 (partition_id=? AND p1_fp=?)"),
+            (
+                vec![equal(1), not_equal(0)],
+                "lookup_p1 (partition_id=? AND p1_fp=?)",
+            ),
+            (
+                vec![equal(1), equal(0)],
+                "lookup_p0_p1 (partition_id=? AND p0_fp=? AND p1_fp=?)",
+            ),
+        ];
+        for (name, (conditions, _)) in ["none", "b", "b and not a", "both"].iter().zip(&searches) {
             let input = schema.add_lookup(rule, name, kind_id)?;
-            for &id in searched {
+            for &(property, comparison) in conditions {
                 let condition = Condition {
-                    property: PropertyId(id),
-                    equals: SearchedValue::Constant(value),
+                    property,
+                    comparison,
+                    value: SearchedValue::Constant(Some(value)),
                 };
                 schema.add_condition(rule, input, condition)?;
             }
-            searches.push(searched);
         }
         let conn = Connection::open_in_memory()?;
         schema_sql::create_tables(&conn, &schema)?;
 
         let kind = schema.kind(kind_id).ok_or("no kind")?;
-        for (searched, expected) in searches.into_iter().zip([
-            "lookup (partition_id=?)",
-            "lookup_p1 (partition_id=? AND p1_fp=?)",
-            "lookup_p0_p1 (partition_id=? AND p0_fp=? AND p1_fp=?)",
-        ]) {
-            let properties: Vec<_> = searched
-                .iter()
-                .filter_map(|&id| Some((PropertyId(id), kind.property(PropertyId(id))?)))
-                .collect();
-            let sql = select_matches(&schema, kind_id, &properties)?;
+        for (conditions, expected) in searches {
+            let sql = select_matches(&schema, kind_id, kind, &conditions)?;
             let plan: Vec<String> = conn
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
                 .query_map(
-                    params_from_iter(std::iter::repeat_n(0, properties.len().saturating_add(1))),
+                    params_from_iter(std::iter::repeat_n(0, conditions.len().saturating_add(1))),
                     |row| row.get("detail"),
                 )?
                 .collect::<Result<_, _>>()?;

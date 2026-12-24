@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
+use crate::lookup::Comparison;
 use crate::rules::{InputId, RuleId};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob,
@@ -154,7 +155,9 @@ pub struct NewAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Search {
     pub input: InputId,
-    /// One for each condition of the lookup. A missing value finds nothing.
+    /// One for each condition of the lookup, without those of its matches: these compare with the facts
+    /// that `observed` has for the earlier sets. `None` is null, or a property of an earlier fact that
+    /// does not exist, for which `observed` has nothing.
     pub values: Vec<Option<Fingerprint>>,
 }
 
@@ -171,7 +174,9 @@ pub struct NewAttempts<'a> {
 /// A filter over properties of a fact kind when reading a page.
 #[derive(Debug, Clone)]
 pub enum Filter {
+    /// `None` is null.
     Equals(PropertyId, Option<Fingerprint>),
+    Not(Box<Filter>),
     And(Box<Filter>, Box<Filter>),
     Or(Box<Filter>, Box<Filter>),
 }
@@ -184,6 +189,7 @@ impl Filter {
             Self::Equals(id, _) => kind
                 .property(*id)
                 .filter(|property| property.role != PropertyRole::Key),
+            Self::Not(filter) => filter.property_outside_key(kind),
             Self::And(left, right) | Self::Or(left, right) => left
                 .property_outside_key(kind)
                 .or_else(|| right.property_outside_key(kind)),
@@ -385,14 +391,15 @@ pub trait Database {
         properties: &[PropertyId],
         facts: &[FactId],
     ) -> Result<Vec<Vec<Option<Fingerprint>>>, DatabaseError>;
-    /// Returns for each of `searches` the current facts of `kind` whose `properties` have its values, in
-    /// the order of their ids. A property can be given twice.
+    /// Returns for each of `searches` the current facts of `kind` that meet all of `conditions`, in the
+    /// order of their ids. A search has one value for each condition, and `None` is null, which equals
+    /// only null. A property can be given twice.
     fn find_matches(
         &mut self,
         partition: PartitionId,
         kind: KindId,
-        properties: &[PropertyId],
-        searches: &[Vec<Fingerprint>],
+        conditions: &[(PropertyId, Comparison)],
+        searches: &[Vec<Option<Fingerprint>>],
     ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError>;
 
     fn insert_run(

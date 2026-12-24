@@ -26,6 +26,7 @@ pub struct Engine<D> {
     pub(crate) schema: Arc<Schema>,
     needs_migration: bool,
     pub(crate) open_runs: OpenRuns,
+    pub(crate) shuffle_seed: Option<u64>,
 }
 
 impl<D: Database> Engine<D> {
@@ -41,7 +42,13 @@ impl<D: Database> Engine<D> {
             schema,
             needs_migration,
             open_runs: OpenRuns::new(),
+            shuffle_seed: None,
         })
+    }
+
+    /// Shuffles every set that a job reads, the same way each time for the same seed. For tests.
+    pub fn shuffle_sets(&mut self, seed: u64) {
+        self.shuffle_seed = Some(seed);
     }
 
     /// Returns the schema this engine was opened with.

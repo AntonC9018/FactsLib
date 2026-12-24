@@ -1,38 +1,39 @@
 //! Lookups and picks.
 
-use facts_core::{Condition, Fingerprint, Pick, PickOrder, SearchedValue};
+use facts_core::{Comparison, Condition, Fingerprint, NullCheck, Pick, PickOrder, SearchedValue};
 use facts_test_support::fp;
 
 use super::*;
 
-const STUDENT: KindId = KindId(0);
-const SUBMISSION: KindId = KindId(1);
+pub(super) const STUDENT: KindId = KindId(0);
+pub(super) const SUBMISSION: KindId = KindId(1);
 const SUPERVISOR: KindId = KindId(2);
-const GRADE: KindId = KindId(3);
-const PACKAGE: KindId = KindId(4);
+pub(super) const GRADE: KindId = KindId(3);
+pub(super) const PACKAGE: KindId = KindId(4);
 
 const PACK: RuleId = RuleId(0);
 const MARK: RuleId = RuleId(1);
 
-const STUDENT_INPUT: InputId = InputId(0);
+pub(super) const STUDENT_INPUT: InputId = InputId(0);
 const SUBMISSION_INPUT: InputId = InputId(1);
 const SUPERVISOR_INPUT: InputId = InputId(2);
 
-const KEY: PropertyId = PropertyId(0);
+pub(super) const KEY: PropertyId = PropertyId(0);
 /// The student's supervisor, and the student of a submission or grade.
-const OTHER: PropertyId = PropertyId(1);
-const NOTE: PropertyId = PropertyId(2);
-const AT: PropertyId = PropertyId(3);
+pub(super) const OTHER: PropertyId = PropertyId(1);
+pub(super) const NOTE: PropertyId = PropertyId(2);
+pub(super) const AT: PropertyId = PropertyId(3);
 
-fn equals_input(property: PropertyId, input: InputId, source: PropertyId) -> Condition {
+pub(super) fn equals_input(property: PropertyId, input: InputId, source: PropertyId) -> Condition {
     Condition {
         property,
-        equals: SearchedValue::Input(input, source),
+        comparison: Comparison::Equal,
+        value: SearchedValue::Input(input, source),
     }
 }
 
 /// Each kind has a key, another name, a note and a number, which are all optional except the key.
-fn kinds() -> Result<Schema, Box<dyn Error>> {
+pub(super) fn kinds() -> Result<Schema, Box<dyn Error>> {
     let mut schema = Schema::default();
     for name in ["student", "submission", "supervisor", "grade", "package"] {
         let kind = schema.add_kind(name)?;
@@ -75,14 +76,14 @@ fn schema(picks: &[(PickOrder, PropertyId)]) -> Result<Schema, Box<dyn Error>> {
     Ok(schema)
 }
 
-struct Row<'a> {
-    key: &'a str,
-    other: Option<&'a str>,
-    note: &'a str,
-    at: Option<i64>,
+pub(super) struct Row<'a> {
+    pub(super) key: &'a str,
+    pub(super) other: Option<&'a str>,
+    pub(super) note: &'a str,
+    pub(super) at: Option<i64>,
 }
 
-fn row<'a>(key: &'a str, other: &'a str) -> Row<'a> {
+pub(super) fn row<'a>(key: &'a str, other: &'a str) -> Row<'a> {
     Row {
         key,
         other: Some(other),
@@ -96,7 +97,7 @@ impl Fixture {
         Self::with_schema(schema(picks)?)
     }
 
-    fn rows(&self, kind: KindId, rows: &[Row<'_>]) -> Result<FactBatch, Box<dyn Error>> {
+    pub(super) fn rows(&self, kind: KindId, rows: &[Row<'_>]) -> Result<FactBatch, Box<dyn Error>> {
         let mut batch = FactBatch::new(self.engine.schema());
         for row in rows {
             batch.add(RowKind::Kind(kind))?;
@@ -108,14 +109,14 @@ impl Fixture {
         Ok(batch)
     }
 
-    fn record_rows(&mut self, kind: KindId, rows: &[Row<'_>]) -> TestResult {
+    pub(super) fn record_rows(&mut self, kind: KindId, rows: &[Row<'_>]) -> TestResult {
         let mut changes = ChangeSet::new(self.engine.schema());
         changes.record(&self.rows(kind, rows)?, "")?;
         self.engine.save(self.partition, &changes, NOW, &NEVER)?;
         Ok(())
     }
 
-    fn counts(&mut self, run: RunId, rule: RuleId) -> Result<JobCounts, EngineError> {
+    pub(super) fn counts(&mut self, run: RunId, rule: RuleId) -> Result<JobCounts, EngineError> {
         Ok(self.frontier(run, rule)?.counts())
     }
 
@@ -154,9 +155,10 @@ impl Fixture {
 fn keys_read(chunk: &Chunk, job: usize) -> Result<Vec<String>, Box<dyn Error>> {
     [STUDENT_INPUT, SUBMISSION_INPUT, SUPERVISOR_INPUT]
         .into_iter()
-        .map(|input| match chunk.input_row(job, input) {
-            Some(row) => text(chunk.input_facts(input).ok_or("no input")?, row, KEY),
-            None => Ok("-".to_owned()),
+        .map(|input| match *chunk.input_rows(job, input) {
+            [] => Ok("-".to_owned()),
+            [row] => text(chunk.input_facts(input).ok_or("no input")?, row, KEY),
+            _ => Err("a lookup gave several facts".into()),
         })
         .collect()
 }
@@ -194,10 +196,10 @@ fn jobs_that_find_the_same_fact_share_it() -> TestResult {
     let chunk = test.require_claim(run, PACK)?;
     let supervisors = chunk.input_facts(SUPERVISOR_INPUT).ok_or("no input")?;
     assert_eq!(supervisors.len(), 1);
-    assert_eq!(chunk.input_row(0, SUPERVISOR_INPUT), Some(0));
-    assert_eq!(chunk.input_row(1, SUPERVISOR_INPUT), Some(0));
-    assert_eq!(chunk.input_row(2, SUPERVISOR_INPUT), None);
-    assert_eq!(chunk.input_row(0, InputId(9)), None);
+    assert_eq!(chunk.input_rows(0, SUPERVISOR_INPUT), [0]);
+    assert_eq!(chunk.input_rows(1, SUPERVISOR_INPUT), [0]);
+    assert_eq!(chunk.input_rows(2, SUPERVISOR_INPUT), []);
+    assert_eq!(chunk.input_rows(0, InputId(9)), []);
     Ok(())
 }
 
@@ -454,13 +456,14 @@ fn a_rule_without_an_anchor_can_look_facts_up() -> TestResult {
     schema.add_output(rule, PACKAGE, Cardinality::One)?;
     let latest = schema.add_lookup(rule, "Latest", SUBMISSION)?;
     let mut chosen = schema.clone();
-    let of_ion = SearchedValue::Constant(fp(Value::Text("ion"))?);
+    let of_ion = SearchedValue::Constant(Some(fp(Value::Text("ion"))?));
     chosen.add_condition(
         rule,
         latest,
         Condition {
             property: OTHER,
-            equals: of_ion,
+            comparison: Comparison::Equal,
+            value: of_ion,
         },
     )?;
     for (schema, expected) in [(schema, 0), (chosen, 1)] {
@@ -504,8 +507,8 @@ fn a_lookup_can_search_with_what_another_one_found() -> TestResult {
     test.record_rows(STUDENT, &[row("ion", "office")])?;
     let run = test.start()?;
     let mut chunk = test.require_claim(run, rule)?;
-    assert_eq!(chunk.input_row(0, supervisor), None);
-    assert_eq!(chunk.input_row(0, grade), None);
+    assert_eq!(chunk.input_rows(0, supervisor), []);
+    assert_eq!(chunk.input_rows(0, grade), []);
     let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
     chunk.fail(attempt, "no", "")?;
     test.finish(&mut chunk)?;
@@ -520,6 +523,104 @@ fn a_lookup_can_search_with_what_another_one_found() -> TestResult {
         |row| row.get(0),
     )?;
     assert_eq!(searches, 1, "the second lookup was searched");
+    Ok(())
+}
+
+#[test]
+fn a_condition_can_exclude_and_null_equals_only_null() -> TestResult {
+    let print_of = |text| Ok::<_, Box<dyn Error>>(Some(fp(Value::Text(text))?));
+    let by = |comparison, value| Condition {
+        property: OTHER,
+        comparison,
+        value,
+    };
+    let of_student = SearchedValue::Input(STUDENT_INPUT, OTHER);
+    for (condition, expected) in [
+        (
+            by(Comparison::Equal, SearchedValue::Constant(None)),
+            ["none", "none"],
+        ),
+        (
+            by(Comparison::NotEqual, SearchedValue::Constant(None)),
+            ["some", "some"],
+        ),
+        (
+            by(
+                Comparison::NotEqual,
+                SearchedValue::Constant(print_of("x")?),
+            ),
+            ["none", "none"],
+        ),
+        (
+            by(
+                Comparison::NotEqual,
+                SearchedValue::Constant(print_of("y")?),
+            ),
+            ["-", "-"],
+        ),
+        (by(Comparison::Equal, of_student), ["some", "none"]),
+        (by(Comparison::NotEqual, of_student), ["none", "some"]),
+    ] {
+        let mut schema = kinds()?;
+        let rule = schema.add_rule("read", 1)?;
+        schema.add_output(rule, PACKAGE, Cardinality::One)?;
+        schema.add_anchor(rule, "Student", STUDENT)?;
+        let submission = schema.add_lookup(rule, "Submission", SUBMISSION)?;
+        schema.add_condition(rule, submission, condition)?;
+        let mut test = Fixture::with_schema(schema)?;
+        let without = |key| Row {
+            other: None,
+            ..row(key, "")
+        };
+        test.record_rows(STUDENT, &[row("ion", "x"), without("ana")])?;
+        test.record_rows(SUBMISSION, &[row("some", "x"), without("none")])?;
+        let run = test.start()?;
+        let found = match test.claim(run, rule)? {
+            Some(chunk) => (0..chunk.jobs().len())
+                .map(|job| Ok(keys_read(&chunk, job)?.swap_remove(1)))
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?,
+            // Both facts match, so every job fails.
+            None => vec!["-".to_owned(); 2],
+        };
+        assert_eq!(found, expected, "{condition:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_null_check_on_an_earlier_fact_decides_whether_to_search() -> TestResult {
+    for (is_null, expected) in [(true, ["-", "1"]), (false, ["1", "-"])] {
+        let mut schema = kinds()?;
+        let rule = schema.add_rule("read", 1)?;
+        schema.add_output(rule, PACKAGE, Cardinality::One)?;
+        schema.add_anchor(rule, "Student", STUDENT)?;
+        schema.invalidate_only_by_existence(rule, STUDENT_INPUT)?;
+        let submission = schema.add_lookup(rule, "Submission", SUBMISSION)?;
+        let check = NullCheck {
+            property: OTHER,
+            is_null,
+        };
+        schema.add_null_check(rule, submission, STUDENT_INPUT, check)?;
+        let mut test = Fixture::with_schema(schema)?;
+        let without = |key| Row {
+            other: None,
+            ..row(key, "")
+        };
+        test.record_rows(STUDENT, &[row("ion", "x"), without("ana")])?;
+        test.record_rows(SUBMISSION, &[row("1", "")])?;
+        let run = test.start()?;
+        let mut chunk = test.require_claim(run, rule)?;
+        for (job, expected) in expected.iter().enumerate() {
+            assert_eq!(keys_read(&chunk, job)?.get(1).ok_or("no input")?, expected);
+        }
+        for (name, attempt) in named_attempts(&chunk)? {
+            chunk.complete(attempt, &test.rows(PACKAGE, &[row(&name, "")])?)?;
+        }
+        test.finish(&mut chunk)?;
+        // The job depends on the checked property, though it does not declare it.
+        test.record_rows(STUDENT, &[row("ana", "x")])?;
+        assert_eq!(test.counts(run, rule)?.to_run, 1);
+    }
     Ok(())
 }
 
@@ -560,11 +661,12 @@ fn lookups_are_checked_when_declared() -> TestResult {
             PropertyRole::Optional,
         ),
     )?;
-    let constant = |property, value: Fingerprint| Condition {
+    let constant = |property, value: Option<Fingerprint>| Condition {
         property,
-        equals: SearchedValue::Constant(value),
+        comparison: Comparison::Equal,
+        value: SearchedValue::Constant(value),
     };
-    let text = fp(Value::Text("x"))?;
+    let text = Some(fp(Value::Text("x"))?);
     for (input, condition, expected) in [
         (
             STUDENT_INPUT,
@@ -584,13 +686,18 @@ fn lookups_are_checked_when_declared() -> TestResult {
         ),
         (
             SUBMISSION_INPUT,
+            constant(KEY, None),
+            "cannot be compared with null: it always has a value",
+        ),
+        (
+            SUBMISSION_INPUT,
             equals_input(KEY, SUBMISSION_INPUT, KEY),
-            "declared before its own",
+            "inputs declared before it",
         ),
         (
             SUBMISSION_INPUT,
             equals_input(KEY, SUPERVISOR_INPUT, KEY),
-            "declared before its own",
+            "inputs declared before it",
         ),
         (
             SUBMISSION_INPUT,
@@ -619,7 +726,10 @@ fn lookups_are_checked_when_declared() -> TestResult {
     assert!(twice.contains("picks by a property twice"), "{twice}");
     let by_text = message(schema.add_pick(PACK, SUBMISSION_INPUT, pick(NOTE)));
     assert!(by_text.contains("no integer or timestamp"), "{by_text}");
-    assert!(message(schema.block_if_missing(PACK, STUDENT_INPUT)).contains("not a lookup"));
+    assert!(
+        message(schema.block_if_missing(PACK, STUDENT_INPUT))
+            .contains("does not search for one fact")
+    );
     Ok(())
 }
 
@@ -672,7 +782,13 @@ fn damage_to_lookups_is_found() -> TestResult {
         "INSERT INTO facts_rule_picks VALUES (0, 0, 0, 3, 1)",
         "INSERT INTO facts_rule_picks VALUES (0, 1, 1, 0, 1)",
         "INSERT INTO facts_rule_picks VALUES (0, 1, 0, 3, 7)",
-        "INSERT INTO facts_rule_conditions VALUES (1, 0, 0, 0, x'00', NULL, NULL)",
+        "INSERT INTO facts_rule_conditions VALUES (1, 0, 0, NULL, 0, 0, x'00', NULL, NULL)",
+        "UPDATE facts_rule_conditions SET comparison = 9",
+        "UPDATE facts_rule_conditions SET match_position = 0",
+        "INSERT INTO facts_rule_null_checks VALUES (1, 0, 0, NULL, 0, 1, 0)",
+        "INSERT INTO facts_rule_null_checks VALUES (0, 1, 0, NULL, 0, 1, 2)",
+        "INSERT INTO facts_rule_null_checks VALUES (0, 1, 0, NULL, 0, 0, 0)",
+        "INSERT INTO facts_rule_null_checks VALUES (0, 1, 0, 0, 0, 1, 0)",
         "UPDATE facts_rule_conditions SET constant = x'00'",
         "UPDATE facts_rule_conditions SET source_input_position = 5",
         "UPDATE facts_rule_conditions SET position = 4",
