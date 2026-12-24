@@ -499,7 +499,7 @@ public sealed class SetLookupTests
     public async Task ASetThatBlocksCannotSearchWithAnOptionalInput()
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(Create);
-        const string problem = "'Translations' of rule 'translate' blocks jobs, but searches with a property of 'First'";
+        const string problem = "'Translations' of rule 'translate' blocks jobs, but finds nothing without 'First'";
         Assert.Contains(expectedSubstring: problem, actualString: error.Message, StringComparison.Ordinal);
 
         static Task Create()

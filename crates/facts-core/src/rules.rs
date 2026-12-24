@@ -118,6 +118,12 @@ impl Input {
         compared.chain(checked.map(|(input, check)| (*input, check.property)))
     }
 
+    /// Returns the properties of the facts found that decide to which facts of earlier sets they belong.
+    fn matched_properties(&self) -> impl Iterator<Item = PropertyId> {
+        let conditions = self.role.matches().iter().flat_map(|it| &it.conditions);
+        conditions.map(|condition| condition.property)
+    }
+
     /// Returns the properties of the facts of `earlier` that this input searches with.
     fn properties_used_of(&self, earlier: InputId) -> impl Iterator<Item = PropertyId> {
         let of_single = self.single_sources().filter(move |(id, _)| *id == earlier);
@@ -195,13 +201,16 @@ impl Rule {
     }
 
     /// Returns what the jobs depend on in the facts of an input: what was declared, and the properties
-    /// that lookups search with.
+    /// that searches compare. Without those of matches, a fact could move from one fact of an earlier set
+    /// to another, and a job would not notice.
     pub(crate) fn projection_of(&self, id: InputId, input: &Input) -> Projection {
         let searched_with = self
             .inputs
             .iter()
             .flat_map(|later| later.properties_used_of(id));
-        input.projection.with(searched_with)
+        input
+            .projection
+            .with(searched_with.chain(input.matched_properties()))
     }
 
     pub(crate) fn output(&self, kind: KindId) -> Option<&Output> {
@@ -215,21 +224,56 @@ impl Rule {
             let Some(how_to_unblock) = input.how_to_unblock() else {
                 continue;
             };
-            for (source, _) in input.single_sources() {
-                if let Some(source) = self.input(source)
-                    && source
-                        .lookup()
-                        .is_some_and(|lookup| !lookup.blocked_if_missing)
-                {
-                    return Err(DeclarationError::new(format!(
-                        "the input '{}' of rule '{}' blocks jobs, but searches with a property of \
-                         '{}', which may be missing: require '{}', or {how_to_unblock}",
-                        input.name, self.name, source.name, source.name
-                    )));
-                }
+            let source = self
+                .optional_source(input)
+                .or_else(|| self.optional_source_of_blocking_set(input));
+            if let Some(source) = source {
+                return Err(DeclarationError::new(format!(
+                    "the input '{}' of rule '{}' blocks jobs, but finds nothing without '{}', which may \
+                     be missing: require '{}', or {how_to_unblock}",
+                    input.name, self.name, source.name, source.name
+                )));
             }
         }
         Ok(())
+    }
+
+    /// Returns an input that may be missing and whose properties `input` searches with.
+    fn optional_source(&self, input: &Input) -> Option<&Input> {
+        input
+            .single_sources()
+            .filter_map(|(source, _)| self.input(source))
+            .find(|source| {
+                source
+                    .lookup()
+                    .is_some_and(|lookup| !lookup.blocked_if_missing)
+            })
+    }
+
+    /// Returns an input that may be missing, and without which a set that `input` matches is empty and
+    /// blocks jobs.
+    fn optional_source_of_blocking_set(&self, input: &Input) -> Option<&Input> {
+        let InputRole::LookupSet(lookup) = &input.role else {
+            return None;
+        };
+        lookup
+            .matches
+            .iter()
+            .filter(|matched| lookup.blocks_jobs_without(matched.set))
+            .filter_map(|matched| self.input(matched.set))
+            .find_map(|set| self.optional_source_of_set(set))
+    }
+
+    /// Returns an input that may be missing, and without which `set` is empty.
+    fn optional_source_of_set(&self, set: &Input) -> Option<&Input> {
+        self.optional_source(set).or_else(|| {
+            // A match only uses sets before it, so this ends.
+            set.role
+                .matches()
+                .iter()
+                .filter_map(|matched| self.input(matched.set))
+                .find_map(|earlier| self.optional_source_of_set(earlier))
+        })
     }
 
     /// Whether `next` reads a fact kind that this rule outputs.

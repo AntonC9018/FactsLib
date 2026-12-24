@@ -535,7 +535,7 @@ fn a_set_that_blocks_cannot_search_with_an_optional_input() -> TestResult {
         let refused = message(schema.validate());
         assert!(
             refused.contains(
-                "the input 'Last' of rule 'gather' blocks jobs, but searches with a property of \
+                "the input 'Last' of rule 'gather' blocks jobs, but finds nothing without \
                  'Submission', which may be missing: require 'Submission', or remove what blocks \
                  the jobs"
             ),
@@ -544,6 +544,99 @@ fn a_set_that_blocks_cannot_search_with_an_optional_input() -> TestResult {
         schema.block_if_missing(GATHER, submission)?;
         schema.validate()?;
     }
+    Ok(())
+}
+
+/// The last set matches the grades, which are empty without an optional submission, and all submissions.
+#[test]
+fn a_set_that_blocks_cannot_search_with_an_optional_input_through_another_set() -> TestResult {
+    let mut schema = kinds()?;
+    let gather = schema.add_rule("gather", 1)?;
+    schema.add_output(gather, PACKAGE, Cardinality::One)?;
+    schema.add_anchor(gather, "Student", STUDENT)?;
+    schema.add_lookup_set(gather, "Submissions", SUBMISSION)?;
+    let submission = schema.add_lookup(gather, "Submission", SUBMISSION)?;
+    let grades = schema.add_lookup_set(gather, "Grades", GRADE)?;
+    schema.add_condition(gather, grades, equals_input(OTHER, submission, KEY))?;
+    let of_grades = |blocks| Match {
+        set: grades,
+        conditions: vec![compare(KEY, Comparison::Equal, KEY)],
+        ..of_submissions(blocks)
+    };
+    let with_last = |matches: [Match; 2], if_empty: bool| -> Result<Schema, Box<dyn Error>> {
+        let mut schema = schema.clone();
+        let middle = schema.add_lookup_set(gather, "Middle", GRADE)?;
+        schema.add_match(gather, middle, of_grades(MatchBlocks::Never))?;
+        let last = schema.add_lookup_set(gather, "Last", GRADE)?;
+        for mut matched in matches {
+            if matched.set == grades {
+                matched.set = middle;
+            }
+            schema.add_match(gather, last, matched)?;
+        }
+        if if_empty {
+            schema.block_if_empty(gather, last)?;
+        }
+        Ok(schema)
+    };
+    let (never, unmatched) = (MatchBlocks::Never, MatchBlocks::IfUnmatched);
+
+    // An empty set has no unmatched facts.
+    with_last([of_grades(unmatched), of_submissions(never)], false)?.validate()?;
+    for mut schema in [
+        with_last([of_grades(never), of_submissions(never)], true)?,
+        with_last([of_grades(never), of_submissions(unmatched)], false)?,
+    ] {
+        let refused = message(schema.validate());
+        assert!(
+            refused.contains(
+                "'Last' of rule 'gather' blocks jobs, but finds nothing without 'Submission'"
+            ),
+            "{refused}"
+        );
+        schema.block_if_missing(gather, submission)?;
+        schema.validate()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_job_is_stale_when_a_fact_belongs_to_another_fact_of_the_set() -> TestResult {
+    let mut schema = schema(vec![of_submissions(MatchBlocks::IfUnmatched)])?;
+    schema.invalidate_when_any_of_these_change(GATHER, GRADES, &[NOTE])?;
+    let mut test = Fixture::with_schema(schema)?;
+    test.record_rows(STUDENT, &[row("ion", "")])?;
+    test.record_rows(SUBMISSION, &[row("1", "ion"), row("2", "ion")])?;
+    test.record_rows(GRADE, &[row("a", "1"), row("b", "2")])?;
+    let run = test.start()?;
+    assert_eq!(test.gather(run)?, ["ion | 1 2 | a b"]);
+
+    test.record_rows(GRADE, &[row("a", "2"), row("b", "1")])?;
+    let mut chunk = test.claim(run, GATHER)?.ok_or("nothing to run")?;
+    // Now one submission has no grade.
+    test.record_rows(GRADE, &[row("b", "2")])?;
+    let attempts = named_attempts(&chunk)?;
+    for (name, attempt) in attempts {
+        chunk.complete(attempt, &test.rows(PACKAGE, &[row(&name, "")])?)?;
+    }
+    assert_eq!(test.finish(&mut chunk)?.accepted, 0);
+    assert!(test.is_blocked(run)?);
+    Ok(())
+}
+
+/// If each fact kept its own list of what it finds, this would take gigabytes.
+#[test]
+fn many_facts_can_share_a_value() -> TestResult {
+    const COUNT: usize = 10_000;
+    let mut test = Fixture::with_schema(unrelated(vec![by_other(MatchBlocks::IfUnmatched)])?)?;
+    let names: Vec<String> = (0..COUNT).map(|index| index.to_string()).collect();
+    let rows: Vec<Row> = names.iter().map(|name| row(name, "same")).collect();
+    test.record_rows(STUDENT, &[row("ion", "")])?;
+    test.record_rows(SUBMISSION, &rows)?;
+    test.record_rows(GRADE, &rows)?;
+    let run = test.start()?;
+    let chunk = test.claim(run, GATHER)?.ok_or("nothing to run")?;
+    assert_eq!(chunk.input_rows(0, GRADES).len(), COUNT);
     Ok(())
 }
 

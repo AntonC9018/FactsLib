@@ -47,8 +47,7 @@ pub(crate) enum Reading {
     NotSearched,
     Nothing,
     Found(StoredMatch),
-    /// All facts of a set, sorted by their ids. An empty set is `Nothing`. Jobs that search for the same
-    /// share them.
+    /// All facts of a set, sorted by their ids. An empty set is `Nothing`.
     Set(Arc<Vec<StoredMatch>>),
     /// At least two, where the job needs one. Jobs that search for the same share them.
     Several(Arc<Vec<StoredMatch>>),

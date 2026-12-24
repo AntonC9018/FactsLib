@@ -136,6 +136,16 @@ impl SetLookup {
                 .iter()
                 .any(|matched| matched.blocks != MatchBlocks::Never)
     }
+
+    /// Whether jobs can be blocked because `set`, which a match uses, is empty. The facts of the other
+    /// sets are then unmatched.
+    pub(crate) fn blocks_jobs_without(&self, set: InputId) -> bool {
+        self.blocked_if_empty
+            || self
+                .matches
+                .iter()
+                .any(|matched| matched.blocks != MatchBlocks::Never && matched.set != set)
+    }
 }
 
 impl Match {

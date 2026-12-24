@@ -1,6 +1,6 @@
 //! What the lookups of jobs find.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::database::{Database, Search};
@@ -336,31 +336,28 @@ impl SearchedMatch<'_> {
             .ok_or_else(|| EngineError::internal("a fact of a set was not read"))
     }
 
-    /// Returns what the match finds for each fact that a job reads in the set.
+    /// Returns what the match finds for the facts that a job reads in the set. Facts with the same values
+    /// find the same, so what they find is there once.
     fn found_for(
         &self,
         searched: &Searched,
         reading: &JobReading,
     ) -> Result<Vec<FoundFor<'_>>, EngineError> {
-        let facts = reading.input(self.matched.set).facts();
-        facts
-            .iter()
-            .map(|of_set| {
-                let (compared, _) = self.values_of(of_set.fact)?;
-                let facts = match self.search_for(searched, of_set.fact)? {
-                    Some(search) => self
-                        .found
-                        .get(&search)
-                        .map(Vec::as_slice)
-                        .ok_or_else(no_outcome)?,
-                    None => &[],
-                };
-                Ok(FoundFor {
-                    has_null: compared.contains(&None),
-                    facts,
-                })
-            })
-            .collect()
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for of_set in reading.input(self.matched.set).facts() {
+            let (compared, _) = self.values_of(of_set.fact)?;
+            let has_null = compared.contains(&None);
+            let search = self.search_for(searched, of_set.fact)?;
+            let facts = match &search {
+                Some(search) => self.found.get(search).ok_or_else(no_outcome)?.as_slice(),
+                None => &[],
+            };
+            if seen.insert((has_null, search)) {
+                found.push(FoundFor { has_null, facts });
+            }
+        }
+        Ok(found)
     }
 }
 

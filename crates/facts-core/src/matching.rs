@@ -4,7 +4,7 @@
 use crate::lookup::MatchBlocks;
 use crate::runs::StoredMatch;
 
-/// What a match finds for one fact of its set.
+/// What a match finds for one fact of its set, or for several with the same values.
 #[derive(Debug)]
 pub(crate) struct FoundFor<'a> {
     /// Whether one of the compared properties of the fact is null.
@@ -42,7 +42,7 @@ fn contains(facts: &[StoredMatch], searched: &StoredMatch) -> bool {
 
 impl MatchBlocks {
     /// Whether a match blocks a job that gets the facts `read`, sorted by their ids. `found` has what the
-    /// match finds for each fact of its set.
+    /// match finds for the facts of its set.
     pub(crate) fn blocks(self, found: &[FoundFor<'_>], read: &[StoredMatch]) -> bool {
         let is_unmatched =
             |found: &FoundFor<'_>| !found.facts.iter().any(|fact| contains(read, fact));
