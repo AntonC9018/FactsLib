@@ -34,8 +34,8 @@ classification of each page.
 - A match compares properties, never the jobs that made the facts, so a fact entered by hand matches
   like any other.
 - Each match is checked on its own. The engine can therefore search with one set after the other,
-  and the cost does not grow with the pairs of their facts. A match that compares only with `!=` is
-  the exception, since nearly every pair belongs together.
+  and the cost does not grow with the pairs of their facts. For the same reason, it searches only by
+  what a match compares with `==`, and checks what it compares with `!=` itself.
 - The compared properties of a match join the projection of the found facts. Otherwise a fact could
   move from one fact of the earlier set to another without making the job stale.
 - A set holds the version consumers get, so facts that several jobs output need no special

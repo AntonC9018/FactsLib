@@ -17,7 +17,6 @@ missing. Without conditions, a job runs with what is there.
 - **Always wait for every job that might add a fact**: one unreadable scan would hold up every
   student.
 - **Run once a number or share of the facts is there**: no rule needs it, and a job can count.
-
 - **Skip facts with a null silently, or always wait for them**: both are right for some rule. A
   match therefore has a condition for each.
 
