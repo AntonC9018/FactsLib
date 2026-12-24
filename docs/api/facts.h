@@ -63,14 +63,6 @@ FactsErrorCode facts_schema_add_computed(FactsSchema *schema, FactsKindId kind,
                                          const FactsComputedDeclaration *declaration,
                                          FactsPropertyId *property, FactsError *error);
 
-/* Another of the FactsInputRole, for #76. Its conditions compare with the key properties of the set.
- * Until it is implemented, the engine refuses it like any unknown role. */
-#define FACTS_LOOKUP_SET 3
-
-/* Two more of the FactsBlockedIf, refused until then too. */
-#define FACTS_BLOCKED_IF_EMPTY 2
-#define FACTS_BLOCKED_IF_UNMATCHED 4
-
 typedef enum {
     FACTS_BLOCKING_CURRENT = 0,
     FACTS_BLOCKING_POSSIBLE = 1,
@@ -79,11 +71,6 @@ typedef enum {
 
 FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, FactsInputId input,
                                          FactsBlockingMode mode, FactsError *error);
-
-/* ---- Opening ---- */
-
-/* Planned for #76: FactsOpenOptions gets the member `uint64_t shuffle_seed` after `busy_timeout_ms`.
- * 0 gives sets in an arbitrary order, any other seed in the same order each time, for tests. */
 
 /* ---- Running ---- */
 

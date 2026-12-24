@@ -35,8 +35,8 @@ use crate::handles::{FactsCancel, FactsEngine, FactsHasher, FactsPartition, Fact
 use crate::query::{
     FactsFilter, facts_filter_and, facts_filter_create, facts_filter_fingerprint,
     facts_filter_free, facts_filter_hash, facts_filter_integer, facts_filter_missing,
-    facts_filter_or, facts_filter_text, facts_filter_timestamp, facts_query_close,
-    facts_query_current, facts_query_next,
+    facts_filter_not, facts_filter_or, facts_filter_text, facts_filter_timestamp,
+    facts_query_close, facts_query_current, facts_query_next,
 };
 use crate::reports::{
     facts_get_candidate, facts_get_collision, facts_get_manual_entry,
@@ -1108,6 +1108,10 @@ fn verify_filters(
         FactsErrorCode::FactsErrorInvalidArgument
     );
     assert_eq!(
+        facts_filter_not(Some(filter), Some(&mut err)),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    assert_eq!(
         facts_filter_missing(Some(filter), ids.p_int, Some(&mut err)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
@@ -1132,6 +1136,11 @@ fn verify_filters(
         FactsErrorCode::FactsOk
     );
     assert_eq!(count_filtered_rows(partition, ids.kind, filter), 2);
+    assert_eq!(
+        facts_filter_not(Some(filter), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    assert_eq!(count_filtered_rows(partition, ids.kind, filter), 1);
     free_filter(filter_ptr);
 
     let mut combo_ptr = MaybeUninit::uninit();
@@ -3034,13 +3043,28 @@ fn a_filter_can_have_900_conditions() {
         &folders,
         FactsPartitionMode::FactsPartitionCreate,
     );
+    for negates in [false, true] {
+        query_with_900_conditions(engine, partition, &ids, negates);
+    }
+    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
+    free_schema(schema_ptr);
+}
+
+/// Runs a filter that is as deep as it can be. If it `negates`, half of its conditions are negations.
+fn query_with_900_conditions(
+    engine: FactsEngine,
+    partition: FactsPartition,
+    ids: &FullSchemaIds,
+    negates: bool,
+) {
+    let mut err = poisoned_uninit();
     let mut filter_out = poisoned_uninit();
     assert_eq!(
         facts_filter_create(engine, ids.kind, Some(&mut filter_out), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
     let filter = assume_init(filter_out);
-    for value in 0..900 {
+    for value in 0..(if negates { 450 } else { 900 }) {
         assert_eq!(
             facts_filter_integer(Some(as_mut(filter)), ids.p_int, value, Some(&mut err)),
             FactsErrorCode::FactsOk
@@ -3051,37 +3075,38 @@ fn a_filter_can_have_900_conditions() {
                 FactsErrorCode::FactsOk
             );
         }
+        if negates {
+            assert_eq!(
+                facts_filter_not(Some(as_mut(filter)), Some(&mut err)),
+                FactsErrorCode::FactsOk
+            );
+        }
     }
     assert_eq!(
         facts_filter_integer(Some(as_mut(filter)), ids.p_int, 900, Some(&mut err)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
-
-    let mut query_out = poisoned_uninit();
+    assert_eq!(
+        facts_filter_not(Some(as_mut(filter)), Some(&mut err)),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    let mut query = poisoned_uninit();
     assert_eq!(
         facts_query_current(
             partition,
             ids.kind,
             Some(as_ref(filter)),
-            Some(&mut query_out),
+            Some(&mut query),
             Some(&mut err),
         ),
         FactsErrorCode::FactsOk
     );
-    let mut data_out = poisoned_uninit();
+    let query = assume_init(query);
+    let mut data = poisoned_uninit();
     assert_eq!(
-        facts_query_next(
-            assume_init(query_out),
-            10,
-            NO_CANCEL,
-            Some(&mut data_out),
-            Some(&mut err),
-        ),
+        facts_query_next(query, 10, NO_CANCEL, Some(&mut data), Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    free_data(assume_init(data_out));
-    // SAFETY: the filter is freed once.
-    unsafe { facts_filter_free(filter) };
-    assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
-    free_schema(schema_ptr);
+    free_data(assume_init(data));
+    free_filter(filter);
 }

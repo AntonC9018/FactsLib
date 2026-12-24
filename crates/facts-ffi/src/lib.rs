@@ -12,6 +12,7 @@
 mod batch;
 mod changes;
 mod compared;
+mod conditions;
 mod data;
 mod engine;
 mod error;
@@ -42,6 +43,13 @@ pub use changes::{
     facts_change_set_rescan, facts_change_set_retract, facts_change_set_save,
     facts_change_set_withdraw_manual_entries,
 };
+pub use conditions::{
+    FactsComparison, FactsCondition, FactsMatch, FactsMatchBlocks, FactsMatchCondition,
+    FactsMatchNullCheck, facts_input_match, facts_input_where_earlier_missing,
+    facts_input_where_fingerprint, facts_input_where_hash, facts_input_where_input,
+    facts_input_where_integer, facts_input_where_missing, facts_input_where_text,
+    facts_input_where_timestamp,
+};
 pub use data::{
     FactsData, FactsRow, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_input_count, facts_input_row,
@@ -68,9 +76,9 @@ pub use handles::{
 pub use query::{
     FactsFilter, facts_filter_and, facts_filter_create, facts_filter_fingerprint,
     facts_filter_free, facts_filter_hash, facts_filter_integer, facts_filter_missing,
-    facts_filter_or, facts_filter_text, facts_filter_timestamp, facts_query_close,
-    facts_query_collisions, facts_query_current, facts_query_manual_entries, facts_query_next,
-    facts_query_outdated_manual_entries,
+    facts_filter_not, facts_filter_or, facts_filter_text, facts_filter_timestamp,
+    facts_query_close, facts_query_collisions, facts_query_current, facts_query_manual_entries,
+    facts_query_next, facts_query_outdated_manual_entries,
 };
 pub use reports::{
     FactsCandidate, FactsCollision, FactsManualEntry, FactsOutdatedManualEntry,
@@ -80,11 +88,8 @@ pub use reports::{
 pub use rules::{
     FactsBlockedIf, FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsPickOrder,
     FactsRuleDeclaration, facts_input_blocked_if, facts_input_invalidated_only_by_existence,
-    facts_input_invalidated_when_any_of_these_change, facts_input_pick,
-    facts_input_where_fingerprint, facts_input_where_hash, facts_input_where_input,
-    facts_input_where_integer, facts_input_where_text, facts_input_where_timestamp,
-    facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id,
-    facts_schema_add_rule,
+    facts_input_invalidated_when_any_of_these_change, facts_input_pick, facts_rule_add_input,
+    facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id, facts_schema_add_rule,
 };
 pub use runs::{
     FactsChunkCounts, FactsJobCounts, FactsOptions, facts_chunk_finish, facts_complete, facts_fail,

@@ -43,16 +43,11 @@ impl FactsTexts {
 /// If `count > 0`, `items` must be NULL or valid for reading `count` items for `'a`.
 pub(crate) unsafe fn read_list<'a, T>(
     items: *const T,
-    count: u32,
+    count: impl TryInto<usize>,
     null_message: &'static str,
 ) -> Result<&'a [T], Failure> {
-    if count == 0 {
-        return Ok(&[]);
-    }
-    if items.is_null() {
-        return Err(Failure::invalid_argument(null_message));
-    }
-    let count = usize::try_from(count)
+    let count = count
+        .try_into()
         .ok()
         .filter(|count| {
             count
@@ -60,6 +55,12 @@ pub(crate) unsafe fn read_list<'a, T>(
                 .is_some_and(|bytes| isize::try_from(bytes).is_ok())
         })
         .ok_or_else(|| Failure::invalid_argument("`count` is out of range"))?;
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if items.is_null() {
+        return Err(Failure::invalid_argument(null_message));
+    }
     // SAFETY: `items` is not NULL, the list has at most `isize::MAX` bytes, and the caller guarantees
     // that it is valid for reading.
     Ok(unsafe { std::slice::from_raw_parts(items, count) })
