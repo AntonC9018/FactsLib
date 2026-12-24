@@ -27,6 +27,9 @@ public readonly struct FactCollection<TFact> : IReadOnlyList<Accessor<TFact>> wh
     /// they are in a tuple.
     /// </summary>
     /// <param name="value">Reads the value to sort by, once for each fact.</param>
+    /// <exception cref="ArgumentException">
+    /// The values have no order. Text read in place is one of these, and <c>GetValue()</c> makes it a string.
+    /// </exception>
     public FactCollection<TFact> SortedBy<TValue>(Func<Accessor<TFact>, TValue> value)
     {
         ArgumentNullException.ThrowIfNull(value);

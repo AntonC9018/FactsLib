@@ -39,8 +39,9 @@ internal readonly struct InputRows
     /// <param name="values">The value of each row, in the current order.</param>
     internal InputRows SortedBy<TValue>(TValue[] values)
     {
+        var comparer = ValueOrder.Of<TValue>();
         var order = Enumerable.Range(start: 0, count: Count)
-            .OrderBy(index => values[index], ValueOrder<TValue>.Comparer)
+            .OrderBy(index => values[index], comparer)
             .Select(FindEngineIndex)
             .ToArray();
         return new InputRows(this, order);
