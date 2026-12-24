@@ -24,8 +24,8 @@ the query returns, never what a job reads or whether it is blocked.
 - The `Possible` blocking modes extend `Current` to unfinished jobs, unless they are stuck behind a
   failure (ADR 0009). A rule can require a mode for one lookup (ADR 0028).
 - `QueryCurrent` filters cross the ABI as a small data tree. Lookups allow only "and" (ADR 0002), so
-  their conditions cross it one by one, with the same checks of values. Each binding translates its own expressions and rejects what does
-  not fit.
+  their conditions cross it one by one, with the same checks of values. Each binding translates its
+  own expressions and rejects what does not fit.
 - Reports of manual entries and collisions narrow by fact kind and by the same filters. Only the key
   of a collision can be filtered, since its candidates may disagree about the rest.
 
