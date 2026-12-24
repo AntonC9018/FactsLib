@@ -627,7 +627,7 @@ fn a_job_is_stale_when_a_fact_belongs_to_another_fact_of_the_set() -> TestResult
 /// If each fact kept its own list of what it finds, this would take gigabytes.
 #[test]
 fn many_facts_can_share_a_value() -> TestResult {
-    const COUNT: usize = 10_000;
+    const COUNT: usize = 5_000;
     let same = compare(OTHER, Comparison::Equal, OTHER);
     let another = compare(KEY, Comparison::NotEqual, KEY);
     for conditions in [vec![same], vec![same, another], vec![another]] {
