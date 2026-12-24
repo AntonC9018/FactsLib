@@ -38,6 +38,10 @@ use crate::query::{
     facts_filter_or, facts_filter_text, facts_filter_timestamp, facts_query_close,
     facts_query_current, facts_query_next,
 };
+use crate::reports::{
+    facts_get_candidate, facts_get_collision, facts_get_manual_entry,
+    facts_get_outdated_manual_entry,
+};
 use crate::schema::{
     FactsPropertyDeclaration, FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind,
     facts_schema_add_property, facts_schema_create, facts_schema_free,
@@ -1801,6 +1805,15 @@ fn data_cannot_be_read_after_its_engine_was_closed() {
     let data_ptr = first_page(partition, ids.kind);
     let data = as_ref(data_ptr);
     let freed_early = first_page(partition, ids.kind);
+
+    let refused = [
+        facts_get_manual_entry(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_outdated_manual_entry(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_collision(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_candidate(Some(data), 0, 0, Some(&mut MaybeUninit::uninit())),
+    ];
+    // These rows are only current facts.
+    assert_eq!(refused, [FactsErrorCode::FactsErrorInvalidArgument; 4]);
 
     assert_eq!(
         facts_partition_close(partition, Some(&mut err)),

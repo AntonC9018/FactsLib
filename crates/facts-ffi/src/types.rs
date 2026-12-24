@@ -220,7 +220,12 @@ pub struct FactsChanges {
     pub added: u32,
     pub changed: u32,
     pub retracted: u32,
+    /// Changes that did nothing, such as withdrawing a manual entry that does not exist.
     pub unchanged: u32,
+    /// Manual entries that were added or replaced.
+    pub manual_entries: u32,
+    pub withdrawn_entries: u32,
+    pub rerun_requests: u32,
 }
 
 /// The logical type of a property.

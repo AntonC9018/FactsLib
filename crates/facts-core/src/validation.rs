@@ -115,7 +115,7 @@ pub(crate) fn validate_key_rows(keys: &FactBatch) -> Result<(), ValueError> {
             }
             if !is_key && !is_missing {
                 return Err(ValueError::new(format!(
-                    "row {} of kind '{}' must not set non-key property '{}' when retracting",
+                    "row {} of kind '{}' must have only a key, but sets property '{}'",
                     row.row, kind.name, property.name
                 )));
             }
@@ -185,6 +185,18 @@ pub(crate) fn validate_filter(kind: &Kind, filter: &Filter) -> Result<(), ValueE
             validate_filter(kind, left)?;
             validate_filter(kind, right)
         }
+    }
+}
+
+/// Checks a filter that can only name properties of the key.
+pub(crate) fn validate_key_filter(kind: &Kind, filter: &Filter) -> Result<(), ValueError> {
+    validate_filter(kind, filter)?;
+    match filter.property_outside_key(kind) {
+        Some(property) => Err(ValueError::new(format!(
+            "the filter can only use the key of kind '{}', which '{}' is not in",
+            kind.name, property.name
+        ))),
+        None => Ok(()),
     }
 }
 

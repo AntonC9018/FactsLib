@@ -24,6 +24,7 @@ internal enum FactsErrorCode : uint
     PartitionExists = 0x00020003,
     MigrationRefused = 0x00020004,
     RunAlreadyOpen = 0x00020005,
+    JobNotFound = 0x00020006,
     SqliteTooOld = 0x00030001,
     Database = 0x00030002,
     DatabaseBusy = 0x00030003,
@@ -66,6 +67,8 @@ internal struct NativeError
             FactsErrorCode.PartitionExists => new PartitionExistsException(message),
             FactsErrorCode.MigrationRefused => new MigrationRefusedException(message),
             FactsErrorCode.RunAlreadyOpen => new RunAlreadyOpenException(message, Data.RunAlreadyOpen.Run),
+            // Only a save returns this, and it knows the rule.
+            FactsErrorCode.JobNotFound => new EngineBugException(message),
             FactsErrorCode.SqliteTooOld => new SqliteTooOldException(
                 message,
                 found: Data.SqliteTooOld.Found,
@@ -138,7 +141,16 @@ internal struct NativeErrorData
     internal NativeRunAlreadyOpen RunAlreadyOpen;
 
     [FieldOffset(0)]
+    internal NativeJobNotFound JobNotFound;
+
+    [FieldOffset(0)]
     internal NativeFileError File;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeJobNotFound
+{
+    internal NativeRuleId Rule;
 }
 
 [StructLayout(LayoutKind.Sequential)]

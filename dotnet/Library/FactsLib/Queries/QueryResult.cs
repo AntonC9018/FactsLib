@@ -13,7 +13,7 @@ namespace FactsLib;
 public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
 {
     private readonly QueryPages _pages;
-    private readonly Func<DataPage, uint, T> _readRow;
+    private readonly Func<QueryPage, uint, T> _readRow;
     private readonly Func<T, bool>? _filter;
     private readonly CancellationToken _ct;
 
@@ -29,7 +29,7 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
     /// <param name="ct">Stops reading.</param>
     internal QueryResult(
         QueryPages pages,
-        Func<DataPage, uint, T> readRow,
+        Func<QueryPage, uint, T> readRow,
         Func<T, bool>? filter,
         CancellationToken ct)
     {

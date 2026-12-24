@@ -251,6 +251,27 @@ internal static unsafe partial class NativeMethods
         NativeText note,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_change_set_add_manual_entries")]
+    internal static partial FactsErrorCode ChangeSetAddManualEntries(
+        nint changes,
+        nint facts,
+        NativeText note,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_change_set_withdraw_manual_entries")]
+    internal static partial FactsErrorCode ChangeSetWithdrawManualEntries(
+        nint changes,
+        nint keys,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_change_set_request_rerun")]
+    internal static partial FactsErrorCode ChangeSetRequestRerun(
+        nint changes,
+        NativeRuleId rule,
+        nint keys,
+        NativeText note,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_change_set_save")]
     internal static partial FactsErrorCode ChangeSetSave(
         nint changes,
@@ -330,6 +351,30 @@ internal static unsafe partial class NativeMethods
         out nint query,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_query_manual_entries")]
+    internal static partial FactsErrorCode QueryManualEntries(
+        PartitionHandle partition,
+        NativeKindId kind,
+        nint filter,
+        out nint query,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_query_outdated_manual_entries")]
+    internal static partial FactsErrorCode QueryOutdatedManualEntries(
+        PartitionHandle partition,
+        NativeKindId kind,
+        nint filter,
+        out nint query,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_query_collisions")]
+    internal static partial FactsErrorCode QueryCollisions(
+        PartitionHandle partition,
+        NativeKindId kind,
+        nint filter,
+        out nint query,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_query_next")]
     internal static partial FactsErrorCode QueryNext(
         QueryHandle query,
@@ -340,6 +385,25 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_query_close")]
     internal static partial FactsErrorCode QueryClose(nint query, out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_manual_entry")]
+    internal static partial FactsErrorCode GetManualEntry(nint data, uint index, out NativeManualEntry entry);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_outdated_manual_entry")]
+    internal static partial FactsErrorCode GetOutdatedManualEntry(
+        nint data,
+        uint index,
+        out NativeOutdatedManualEntry entry);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_collision")]
+    internal static partial FactsErrorCode GetCollision(nint data, uint index, out NativeCollision collision);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_candidate")]
+    internal static partial FactsErrorCode GetCandidate(
+        nint data,
+        uint collision,
+        uint index,
+        out NativeCandidate candidate);
 
     [LibraryImport(Library, EntryPoint = "facts_row_count")]
     internal static partial FactsErrorCode RowCount(nint data, uint rowSet, out uint count);
@@ -647,6 +711,55 @@ internal struct NativeChanges
     internal uint Changed;
     internal uint Retracted;
     internal uint Unchanged;
+    internal uint ManualEntries;
+    internal uint WithdrawnEntries;
+    internal uint RerunRequests;
+}
+
+/// <summary>A <c>bool</c> of C in a struct.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal readonly struct NativeBool
+{
+    private readonly byte _value;
+
+    public static implicit operator bool(NativeBool value) => value._value != 0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeManualEntry
+{
+    internal NativeRow Fact;
+    internal NativeBool IsRetraction;
+    internal NativeText Note;
+    internal NativeTimestamp EnteredAt;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeOutdatedManualEntry
+{
+    internal NativeManualEntry Entry;
+    internal NativeBool HasThen;
+    internal NativeRow Then;
+    internal NativeBool HasNow;
+    internal NativeRow Now;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeCollision
+{
+    internal NativeRow Key;
+    internal uint CandidateCount;
+    internal NativeBool Differs;
+    internal NativeBool HasManualEntry;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeCandidate
+{
+    internal NativeRuleId Rule;
+    internal NativeBool HasKey;
+    internal NativeRow Key;
+    internal NativeRow Fact;
 }
 
 [StructLayout(LayoutKind.Sequential)]

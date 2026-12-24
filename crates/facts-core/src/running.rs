@@ -8,7 +8,7 @@ use crate::batch::{FactBatch, ValueError};
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
 use crate::database::{Database, NewAttempt, NewAttempts};
-use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction, write_versions};
+use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
 use crate::rules::{Rule, RuleId};
 use crate::run_lock::{OpenRuns, take_run_lock};
@@ -18,6 +18,7 @@ use crate::runs::{
 };
 use crate::schema::{FactId, PartitionId, Schema, is_same_schema};
 use crate::value::{Hash, Timestamp};
+use crate::version_writer::VersionWriter;
 
 /// The jobs of a rule that must run, as they were when the frontier was opened.
 #[derive(Debug)]
@@ -217,12 +218,6 @@ impl<D: Database> Engine<D> {
             let changed = changed_jobs(database, chunk, rule)?;
             let mut results = ChunkResults::new(chunk.ended_jobs(cancelled), &changed)?;
             for output in &rule.outputs {
-                let stored = database.facts_by_key(
-                    chunk.partition,
-                    output.kind,
-                    &results.keys(output.kind),
-                )?;
-                results.set_stored(output.kind, stored)?;
                 let previous = database.facts_output_by(
                     chunk.partition,
                     output.kind,
@@ -230,11 +225,20 @@ impl<D: Database> Engine<D> {
                     &results.accepted_anchors(),
                 )?;
                 results.add_previous(output.kind, previous)?;
+                let known = database.find_facts(
+                    chunk.partition,
+                    output.kind,
+                    &results.new_keys(output.kind),
+                )?;
+                results.set_known(output.kind, &known)?;
             }
             let plan = results.plan(chunk.schema())?;
             // Nothing stops this, so that a cancelled chunk still saves the results it has.
             let never = AtomicBool::new(false);
-            write_versions(database, chunk.partition, plan.writes, at, &never)?;
+            let mut writer = VersionWriter::new(database, chunk.partition, at, &never);
+            for (kind, writes) in plan.writes {
+                writer.write(kind, writes)?;
+            }
             database.end_attempts(&plan.endings, Some(at))?;
             Ok(plan.counts)
         })?;

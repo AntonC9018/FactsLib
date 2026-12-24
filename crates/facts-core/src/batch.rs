@@ -443,6 +443,14 @@ impl FactBatch {
         Ok(())
     }
 
+    /// Appends a copy of only the key of the fact `source`, whose batch must have the same schema.
+    pub(crate) fn add_key_copy(&mut self, source: BatchRow<'_>) -> Result<(), ValueError> {
+        let (kind_id, kind) = fact_kind_of(source)?;
+        self.add(RowKind::Kind(kind_id))?;
+        kind.key_properties()
+            .try_for_each(|(id, _)| self.set(id, value_of(source, id)?))
+    }
+
     fn properties(&self, kind: RowKind) -> Option<&[Property]> {
         match kind {
             RowKind::Kind(id) => self.schema.kind(id).map(|kind| kind.properties.as_slice()),

@@ -294,9 +294,9 @@ public sealed class DifferentialTests
         var kA = new AllTypesKey(2, "alpha");
         var kB = new AllTypesKey(3, "beta");
 
-        var expectedUnchangedOnly = new ChangeCounts(Added: 0, Changed: 0, Retracted: 0, Unchanged: 1);
-        var expectedRetractedOnly = new ChangeCounts(Added: 0, Changed: 0, Retracted: 1, Unchanged: 0);
-        var expectedAddedOnly = new ChangeCounts(Added: 1, Changed: 0, Retracted: 0, Unchanged: 0);
+        var expectedUnchangedOnly = Counts.Of(unchanged: 1);
+        var expectedRetractedOnly = Counts.Of(retracted: 1);
+        var expectedAddedOnly = Counts.Of(added: 1);
 
         // Retract of never-recorded fact -> Unchanged, no version written.
         using (var cs = pair.Real.NewChangeSet())
@@ -428,7 +428,7 @@ public sealed class DifferentialTests
             env.RetractAllTypes(cs, mcs, kA, "after-rescan-retracts-a");
             var counts = await cs.Save(ct);
             var mCounts = mcs.Save(DateTimeOffset.UtcNow);
-            var expected = new ChangeCounts(Added: 1, Changed: 0, Retracted: 1, Unchanged: 0);
+            var expected = Counts.Of(added: 1, retracted: 1);
             Assert.Equal(expected: expected, actual: mCounts);
             Assert.Equal(expected: mCounts, actual: counts);
             await env.AssertAllCurrentEqual(pair, ct);

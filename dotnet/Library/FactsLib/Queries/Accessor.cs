@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
 using FactsLib.Generated;
@@ -18,6 +19,13 @@ internal enum AccessorKind : byte
 internal readonly record struct RowLocation(DataPage Page, uint Row)
 {
     internal KindSchema Kind => Page.KindSchema;
+
+    /// <summary>Returns the whole row as a fact.</summary>
+    internal Accessor<TFact> ToFact<TFact>() where TFact : notnull =>
+        new(Page, row: Row, property: default, AccessorKind.Fact);
+
+    /// <inheritdoc cref="ToFact{TFact}" />
+    internal Accessor ToFact() => new(Page, Row);
 
     internal PropertyCell GetCell(NativePropertyId property, bool isFilePath = false) =>
         new(Page, row: Row, property: property, isFilePath);
@@ -72,6 +80,17 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
             cell.RequirePresent(value is not null);
         }
         return value;
+    }
+
+    /// <summary>Formats the value of a property, or returns <c>null</c> if it is missing.</summary>
+    internal string? Format(PropertySchema property)
+    {
+        return ReadBoxed(property, property.Codec) switch
+        {
+            byte[] bytes => Convert.ToHexStringLower(bytes),
+            { } value => Convert.ToString(value, CultureInfo.InvariantCulture),
+            null => null,
+        };
     }
 
     internal bool IsPresent(PropertySchema property)
@@ -245,6 +264,23 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         return null;
     }
 
+    /// <summary>Reads a member of the fact, which is a property or an object made of several.</summary>
+    /// <param name="path">The name of the member, such as "Page" or "Page.Pdf".</param>
+    /// <param name="position">The position of its first property.</param>
+    internal TValue ReadMember<TValue>(string path, int position) where TValue : notnull
+    {
+        if (PropertyCodec<TValue>.Instance is null)
+        {
+            var loc = RequireAlive();
+            if (loc.Kind.HasByHandReader)
+            {
+                return (TValue) loc.Kind.ReadNestedByHand(loc, path);
+            }
+        }
+        return ReadAccessorAt<TValue>(position)
+            .GetValue();
+    }
+
     private NativePropertyId GetPropertyAt(int position) => new(checked(_property.Number + (uint) position));
 
     /// <inheritdoc />
@@ -255,11 +291,43 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             using var cell = GetCell();
             return Convert.ToHexStringLower(cell.GetText().AsSpan());
         }
-        var value = GetValue();
-        return FormatValue(value);
+        return Format();
     }
 
-    private static string FormatValue(T value) => value.ToString() ?? string.Empty;
+    /// <summary>Whether this is a fact of which only the key can be read.</summary>
+    private bool IsOnlyKey() => _kind == AccessorKind.Fact && RequireAlive().Page.HasOnlyKeys;
+
+    /// <summary>Formats the value, or what is known of the fact if that is only its key.</summary>
+    private string Format(string? format = null, IFormatProvider? provider = null)
+    {
+        if (IsOnlyKey())
+        {
+            return RequireAlive()
+                .ToFact()
+                .ToString();
+        }
+        var value = GetValue();
+        if (value is IFormattable formattable)
+        {
+            return formattable.ToString(format, provider);
+        }
+        var text = value.ToString() ?? string.Empty;
+        return text;
+    }
+
+    /// <summary>
+    /// Returns the value as an interface that writes it without making a string. That is worth it only for a struct.
+    /// </summary>
+    private bool TryGetValueAs<TFormattable>(out TFormattable value) where TFormattable : class
+    {
+        value = null!;
+        if (default(T) is not TFormattable || IsOnlyKey())
+        {
+            return false;
+        }
+        value = (TFormattable) (object) GetValue();
+        return true;
+    }
 
     /// <inheritdoc />
     public bool Equals(Accessor<T> other)
@@ -310,7 +378,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
     {
         if (_kind == AccessorKind.Fact)
         {
-            return loc.Kind.AllProperties;
+            return loc.Page.Properties;
         }
         var leafCount = CompositeLayout.GetLeafCount(typeof(T));
         return loc.Kind.GetPropertyRange(_property, leafCount);
@@ -328,12 +396,7 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
         {
             return ToString();
         }
-        var value = GetValue();
-        if (value is IFormattable f)
-        {
-            return f.ToString(format, provider);
-        }
-        return FormatValue(value);
+        return Format(format, provider);
     }
 
     bool ISpanFormattable.TryFormat(Span<char> d, out int w, ReadOnlySpan<char> f, IFormatProvider? p)
@@ -358,15 +421,12 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             var ok = Convert.TryToHexStringLower(bytes, d, out w);
             return ok;
         }
-        var value = GetValue();
-        if (value is ISpanFormattable sf)
+        if (TryGetValueAs<ISpanFormattable>(out var sf))
         {
             var formatted = sf.TryFormat(d, out w, f, p);
             return formatted;
         }
-        var s = value is IFormattable formattable
-            ? formattable.ToString(f.IsEmpty ? null : f.ToString(), p)
-            : FormatValue(value);
+        var s = Format(f.IsEmpty ? null : f.ToString(), p);
         if (s.AsSpan().TryCopyTo(d))
         {
             w = s.Length;
@@ -393,15 +453,12 @@ public readonly struct Accessor<T> : IEquatable<Accessor<T>>, ISpanFormattable, 
             var ok = Convert.TryToHexStringLower(bytes, d, out w);
             return ok;
         }
-        var value = GetValue();
-        if (value is IUtf8SpanFormattable uf)
+        if (TryGetValueAs<IUtf8SpanFormattable>(out var uf))
         {
             var formatted = uf.TryFormat(d, out w, f, p);
             return formatted;
         }
-        var s = value is IFormattable formattable
-            ? formattable.ToString(f.IsEmpty ? null : f.ToString(), p)
-            : FormatValue(value);
+        var s = Format(f.IsEmpty ? null : f.ToString(), p);
         var status = Utf8.FromUtf16(
             source: s.AsSpan(),
             destination: d,
@@ -497,13 +554,12 @@ public readonly struct Accessor : IEquatable<Accessor>
         sb.Append(loc.Kind.Name)
             .Append(" { ");
         var separator = string.Empty;
-        foreach (var property in loc.Kind.Properties)
+        foreach (var property in loc.Page.Properties)
         {
-            var value = loc.ReadBoxed(property, property.Codec);
             sb.Append(separator)
                 .Append(property.Name)
                 .Append(" = ")
-                .Append(value ?? "null");
+                .Append(loc.Format(property) ?? "null");
             separator = ", ";
         }
         sb.Append(" }");
@@ -521,9 +577,9 @@ public readonly struct Accessor : IEquatable<Accessor>
         }
         var sameLeaves = CompositeLayout.LeavesEqual(
             locA: locA,
-            leavesA: locA.Kind.AllProperties,
+            leavesA: locA.Page.Properties,
             locB: locB,
-            leavesB: locB.Kind.AllProperties);
+            leavesB: locB.Page.Properties);
         return sameLeaves;
     }
 
@@ -536,7 +592,7 @@ public readonly struct Accessor : IEquatable<Accessor>
         var loc = RequireAlive();
         var hash = new HashCode();
         hash.Add(loc.Kind.Name, StringComparer.Ordinal);
-        CompositeLayout.AddLeafHashes(ref hash, loc, loc.Kind.AllProperties);
+        CompositeLayout.AddLeafHashes(ref hash, loc, loc.Page.Properties);
         return hash.ToHashCode();
     }
 

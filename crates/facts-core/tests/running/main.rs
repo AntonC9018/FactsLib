@@ -1,5 +1,8 @@
 //! Runs, claims and results.
 
+mod collisions;
+mod manual_entries;
+
 use std::error::Error;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -143,12 +146,19 @@ impl Fixture {
         Ok(())
     }
 
+    /// The keys of facts with these names.
+    fn keys(&self, kind: KindId, names: &[&str]) -> Result<FactBatch, Box<dyn Error>> {
+        let mut keys = FactBatch::new(self.engine.schema());
+        for name in names {
+            keys.add(RowKind::Kind(kind))?;
+            keys.set(NAME, Value::Text(name))?;
+        }
+        Ok(keys)
+    }
+
     fn retract(&mut self, kind: KindId, name: &str) -> TestResult {
-        let mut key = FactBatch::new(self.engine.schema());
-        key.add(RowKind::Kind(kind))?;
-        key.set(NAME, Value::Text(name))?;
         let mut changes = ChangeSet::new(self.engine.schema());
-        changes.retract(&key, "")?;
+        changes.retract(&self.keys(kind, &[name])?, "")?;
         self.engine.save(self.partition, &changes, NOW, &NEVER)?;
         Ok(())
     }
@@ -186,6 +196,21 @@ impl Fixture {
             chunk.complete(attempt, &pages)?;
         }
         Ok(self.finish(&mut chunk)?)
+    }
+
+    /// Splits each PDF into the pages of `pages` that are listed with its name.
+    fn split_each(&mut self, run: RunId, pages: &[(&str, &[(&str, &str)])]) -> TestResult {
+        let mut chunk = self.require_claim(run, SPLIT)?;
+        for (name, attempt) in named_attempts(&chunk)? {
+            let (_, pages) = pages
+                .iter()
+                .find(|(pdf, _)| *pdf == name)
+                .ok_or("an unexpected job")?;
+            chunk.complete(attempt, &self.facts(PAGE, pages)?)?;
+        }
+        let jobs = u32::try_from(pages.len())?;
+        assert_eq!(self.finish(&mut chunk)?, accepted(jobs));
+        Ok(())
     }
 
     /// Splits the only PDF that must be split into these pages.
@@ -579,24 +604,6 @@ fn a_job_without_an_accepted_result_retracts_nothing() -> TestResult {
     let counts = test.finish(&mut chunk)?;
     assert_eq!((counts.failed, counts.rejected), (1, 1));
     assert_eq!(test.names(PAGE)?, all);
-    Ok(())
-}
-
-#[test]
-fn a_job_whose_key_is_taken_keeps_what_it_output_before() -> TestResult {
-    let mut test = Fixture::new()?;
-    test.record(PDF, &[("a", ""), ("b", "")])?;
-    let run = test.start()?;
-    test.split(run)?;
-
-    test.record(PDF, &[("b", "new")])?;
-    let mut chunk = test.require_claim(run, SPLIT)?;
-    for (_, attempt) in named_attempts(&chunk)? {
-        chunk.complete(attempt, &test.facts(PAGE, &[("b/1", ""), ("a/1", "")])?)?;
-    }
-    assert_eq!(test.finish(&mut chunk)?.failed, 1);
-    assert_eq!(test.names(PAGE)?, ["a/1", "a/2", "b/1", "b/2"]);
-    assert_eq!(test.retractions(PAGE)?, 0);
     Ok(())
 }
 
@@ -999,50 +1006,6 @@ fn wrong_results_are_refused_and_change_nothing() -> TestResult {
 }
 
 #[test]
-fn a_fact_that_another_job_outputs_fails_the_whole_result() -> TestResult {
-    let mut test = Fixture::new()?;
-    test.record(PDF, &[("a", ""), ("b", "")])?;
-    let run = test.start()?;
-    let mut chunk = test.require_claim(run, SPLIT)?;
-    for (name, attempt) in named_attempts(&chunk)? {
-        chunk.complete(
-            attempt,
-            &test.facts(PAGE, &[(&name, ""), ("shared", &name)])?,
-        )?;
-    }
-    let expected = ChunkCounts {
-        accepted: 1,
-        failed: 1,
-        ..ChunkCounts::default()
-    };
-    assert_eq!(test.finish(&mut chunk)?, expected);
-    test.end(run)?;
-
-    // It also fails in a later run, when the fact is already stored.
-    let run = test.start()?;
-    let mut chunk = test.require_claim(run, SPLIT)?;
-    for (name, attempt) in named_attempts(&chunk)? {
-        assert_eq!(name, "b");
-        chunk.complete(attempt, &test.facts(PAGE, &[("shared", "b")])?)?;
-    }
-    assert_eq!(test.finish(&mut chunk)?.failed, 1);
-    let pages = [("a", ""), ("shared", "a")].map(|(name, text)| (name.to_owned(), text.to_owned()));
-    assert_eq!(test.current(PAGE)?, pages);
-    test.end(run)?;
-
-    // Even an orphaned job keeps its fact until jobs can wait for one (#74).
-    test.retract(PDF, "a")?;
-    let run = test.start()?;
-    let mut chunk = test.require_claim(run, SPLIT)?;
-    for (_, attempt) in named_attempts(&chunk)? {
-        chunk.complete(attempt, &test.facts(PAGE, &[("shared", "b")])?)?;
-    }
-    assert_eq!(test.finish(&mut chunk)?.failed, 1);
-    assert_eq!(test.names(PAGE)?, [""; 0]);
-    Ok(())
-}
-
-#[test]
 fn a_chunk_that_could_not_be_saved_stays_open() -> TestResult {
     let mut test = Fixture::new()?;
     test.record(PDF, &[("a", "")])?;
@@ -1284,15 +1247,8 @@ fn the_host_cannot_change_a_kind_that_a_rule_outputs() -> TestResult {
     let test = Fixture::new()?;
     let mut changes = ChangeSet::new(test.engine.schema());
     let pages = test.facts(PAGE, &[("a", "")])?;
-    let mut key = FactBatch::new(test.engine.schema());
-    key.add(RowKind::Kind(PAGE))?;
-    key.set(NAME, Value::Text("a"))?;
-    for result in [
-        changes.record(&pages, ""),
-        changes.rescan(PAGE, &pages, ""),
-        changes.retract(&key, ""),
-    ] {
-        assert!(message(result).contains("rule 'split' outputs it"));
+    for result in [changes.record(&pages, ""), changes.rescan(PAGE, &pages, "")] {
+        assert!(message(result).contains("rule 'split' outputs them: add a manual entry"));
     }
     Ok(())
 }
@@ -1356,6 +1312,25 @@ fn other_rules_need_a_migration() -> TestResult {
         let mut engine = open(schema, &test.file)?;
         assert!(engine.needs_migration());
         assert!(message(engine.migrate()).contains(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_disappears_below_a_damaged_derived_fact() -> TestResult {
+    for damage in [
+        "UPDATE facts_k1_versions SET is_current = 0",
+        "DELETE FROM facts_k1_versions",
+    ] {
+        let mut test = Fixture::new()?;
+        test.record(PDF, &[("a", "")])?;
+        let run = test.start()?;
+        test.split(run)?;
+        test.classify(run, "Iom")?;
+        Connection::open(test.file.path_str()?)?.execute(damage, [])?;
+
+        assert!(test.names(PAGE).is_err(), "{damage}");
+        assert_eq!(test.names(CLASS)?, ["a/1", "a/2"], "{damage}");
     }
     Ok(())
 }

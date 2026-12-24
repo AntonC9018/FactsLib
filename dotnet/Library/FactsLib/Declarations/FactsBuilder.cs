@@ -421,7 +421,7 @@ public sealed class FactsBuilder
         for (uint position = 0; position < count; position++)
         {
             NativeCall.ThrowIfError(NativeMethods.RuleAt(engine, position: position, rule: out var rule, out error), in error);
-            order[position] = schema.Rules[checked((int) rule.Number)];
+            order[position] = schema.GetRule(rule);
         }
         return order;
     }

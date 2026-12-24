@@ -3,17 +3,23 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
-internal abstract class FilterNode;
+internal abstract class FilterNode
+{
+    /// <summary>Whether the filter can be checked with only the key of a fact.</summary>
+    internal abstract bool UsesOnlyKey { get; }
+}
 
 internal sealed class MissingFilterNode(PropertySchema property) : FilterNode
 {
     internal PropertySchema Property { get; } = property;
+    internal override bool UsesOnlyKey => Property.IsKey;
 }
 
 internal sealed class EqualsFilterNode(PropertySchema property, FactValue value) : FilterNode
 {
     internal PropertySchema Property { get; } = property;
     internal FactValue Value { get; } = value;
+    internal override bool UsesOnlyKey => Property.IsKey;
 }
 
 internal sealed class BinaryFilterNode(FilterNode left, FilterNode right, bool isAnd) : FilterNode
@@ -21,6 +27,7 @@ internal sealed class BinaryFilterNode(FilterNode left, FilterNode right, bool i
     internal FilterNode Left { get; } = left;
     internal FilterNode Right { get; } = right;
     internal bool IsAnd { get; } = isAnd;
+    internal override bool UsesOnlyKey { get; } = left.UsesOnlyKey && right.UsesOnlyKey;
 }
 
 internal static class FilterCompiler

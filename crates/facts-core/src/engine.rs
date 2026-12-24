@@ -4,17 +4,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::batch::{FactBatch, ValueError};
-use crate::changes::{ChangeCounts, ChangeSet};
-use crate::database::{Database, DatabaseError, Filter, NewVersion, Page, PartitionMode};
+use crate::changes::{Action, ChangeCounts, ChangeSet};
+use crate::database::{Database, DatabaseError, Filter, NewRerunRequest, Page, PartitionMode};
 use crate::error::EngineError;
+use crate::manual_entries::plan_manual_entries;
 use crate::run_lock::OpenRuns;
-use crate::save_plan::{
-    DesiredFacts, KindPlan, PlannedWrite, collect_desired, plan_by_key, plan_rescan,
-};
-use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, VersionId, is_same_schema};
+use crate::runs::{AnchorId, JobId};
+use crate::save_plan::{DesiredFacts, KindPlan, collect_desired, key_of, plan_by_key, plan_rescan};
+use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, is_same_schema};
 use crate::schema_difference::check_same_declarations;
-use crate::validation::{partition_key_of, unknown_kind, validate_filter};
-use crate::value::Timestamp;
+use crate::validation::{partition_key_of, rows_in, unknown_kind, validate_filter};
+use crate::value::{Fingerprint, Timestamp};
+use crate::version_writer::VersionWriter;
 
 /// Coordinates schema checks, partitions, reads, and transactional saves.
 #[derive(Debug)]
@@ -116,12 +117,8 @@ impl<D: Database> Engine<D> {
         max_rows: u32,
         cancelled: &AtomicBool,
     ) -> Result<Page, EngineError> {
-        self.require_migrated()?;
-        check_cancelled(cancelled)?;
+        self.check_page(max_rows, cancelled)?;
         let kind_schema = self.schema.kind(kind).ok_or_else(|| unknown_kind(kind))?;
-        if max_rows == 0 {
-            return Err(ValueError::new("max_rows must be greater than zero").into());
-        }
         if let Some(filter) = filter {
             validate_filter(kind_schema, filter)?;
         }
@@ -145,31 +142,59 @@ impl<D: Database> Engine<D> {
             return Err(ValueError::new("change set schema does not match engine schema").into());
         }
 
-        let desired = collect_desired(changes)?;
-        if desired.iter().all(DesiredFacts::is_empty) {
+        if changes.operations.is_empty() {
             return Ok(ChangeCounts::default());
         }
 
+        let desired = collect_desired(changes)?;
         in_transaction(&mut self.database, |database| {
+            let schema = changes.schema();
+            let mut writer = VersionWriter::new(database, partition, recorded_at, cancelled);
             let mut counts = ChangeCounts::default();
-            let mut writes = Vec::new();
-            for ((kind_id, kind), desired) in changes.schema().kinds_with_ids().zip(&desired) {
-                if desired.is_empty() {
+            // A manual entry remembers what the jobs output, which depends on the kinds before it.
+            for (kind_id, kind) in schema.kinds_in_order()? {
+                let Some(desired) = desired.get(kind_id.index()).filter(|kind| !kind.is_empty())
+                else {
                     continue;
-                }
+                };
                 check_cancelled(cancelled)?;
-                let plan = plan_kind(database, partition, kind_id, kind, desired)?;
+                let plan = if schema.maker_of(kind_id).is_some() {
+                    plan_manual_entries(writer.database(), partition, kind_id, kind, desired)?
+                } else {
+                    plan_kind(writer.database(), partition, kind_id, kind, desired)?
+                };
                 counts = counts
                     .checked_add(plan.counts)
                     .ok_or_else(|| EngineError::internal("change count overflow"))?;
-                if !plan.writes.is_empty() {
-                    writes.push((kind_id, plan.writes));
+                writer.write(kind_id, plan.writes)?;
+                if !plan.withdrawn.is_empty() {
+                    writer.database().withdraw_manual_entries(
+                        partition,
+                        kind_id,
+                        &plan.withdrawn,
+                    )?;
                 }
             }
-            write_versions(database, partition, writes, recorded_at, cancelled)?;
+            check_cancelled(cancelled)?;
+            // The other changes can make a job exist.
+            counts.rerun_requests = request_reruns(database, partition, changes, recorded_at)?;
             check_cancelled(cancelled)?;
             Ok(counts)
         })
+    }
+
+    /// Checks what every read of a page needs.
+    pub(crate) fn check_page(
+        &self,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<(), EngineError> {
+        self.require_migrated()?;
+        check_cancelled(cancelled)?;
+        if max_rows == 0 {
+            return Err(ValueError::new("max_rows must be greater than zero").into());
+        }
+        Ok(())
     }
 
     pub(crate) fn require_migrated(&self) -> Result<(), EngineError> {
@@ -236,48 +261,63 @@ fn plan_kind<'a, D: Database>(
     }
 }
 
-/// Gives each write an id and inserts it. A new fact gets the id of its first version.
-pub(crate) fn write_versions<D: Database>(
+/// Finds the jobs that `changes` requests to run again, and saves the requests.
+fn request_reruns<D: Database>(
     database: &mut D,
     partition: PartitionId,
-    kinds: Vec<(KindId, Vec<PlannedWrite<'_>>)>,
-    recorded_at: Timestamp,
-    cancelled: &AtomicBool,
-) -> Result<(), EngineError> {
-    if kinds.is_empty() {
-        return Ok(());
+    changes: &ChangeSet,
+    requested_at: Timestamp,
+) -> Result<u32, EngineError> {
+    let mut requests = Vec::new();
+    for operation in &changes.operations {
+        let Action::RequestRerun(rule_id) = operation.action else {
+            continue;
+        };
+        let rule = changes
+            .schema()
+            .rule(rule_id)
+            .ok_or_else(|| EngineError::internal("a rerun request has an unknown rule"))?;
+        let mut anchors = match rule.anchor() {
+            Some((_, anchor)) => {
+                let kind = changes
+                    .schema()
+                    .kind(anchor.kind)
+                    .ok_or_else(|| EngineError::internal("an anchor has an unknown kind"))?;
+                let keys = rows_in(&changes.rows, operation.rows.clone())
+                    .map(|row| key_of(kind, row))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let keys: Vec<&[Fingerprint]> = keys.iter().map(Vec::as_slice).collect();
+                database
+                    .find_facts(partition, anchor.kind, &keys)?
+                    .into_iter()
+                    .map(|fact| fact.map(|fact| AnchorId(fact.0)))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(EngineError::JobNotFound(rule_id))?
+            }
+            None => vec![AnchorId(partition.0)],
+        };
+        // One call can name a job more than once.
+        anchors.sort_unstable_by_key(|anchor| anchor.0);
+        anchors.dedup();
+        let jobs = database.jobs(partition, rule_id, Some(&anchors))?;
+        if jobs.len() != anchors.len() {
+            return Err(EngineError::JobNotFound(rule_id));
+        }
+        requests.extend(jobs.iter().map(|job| NewRerunRequest {
+            job: JobId {
+                rule: rule_id,
+                anchor: job.anchor,
+            },
+            after: job.latest_attempt.map(|attempt| attempt.attempt),
+            note: &operation.note,
+            requested_at,
+        }));
     }
-    check_cancelled(cancelled)?;
-    let count: usize = kinds.iter().map(|(_, writes)| writes.len()).sum();
-    let count = u32::try_from(count)
-        .map_err(|err| EngineError::internal(format!("too many versions in one save: {err}")))?;
-    let first_id = database.take_ids(count)?;
-    let end = first_id
-        .checked_add(i64::from(count))
-        .ok_or_else(|| EngineError::internal("id space overflow"))?;
-    let mut ids = first_id..end;
-
-    for (kind, writes) in kinds {
-        check_cancelled(cancelled)?;
-        let versions = writes
-            .into_iter()
-            .map(|write| {
-                let id = ids
-                    .next()
-                    .ok_or_else(|| EngineError::internal("took too few ids"))?;
-                Ok(NewVersion {
-                    version: VersionId(id),
-                    fact: write.fact.unwrap_or(FactId(id)),
-                    content: write.content,
-                    note: write.note,
-                    recorded_at,
-                    made_by: write.made_by,
-                })
-            })
-            .collect::<Result<Vec<_>, EngineError>>()?;
-        database.insert_versions(partition, kind, &versions)?;
+    if !requests.is_empty() {
+        database.insert_rerun_requests(&requests)?;
     }
-    Ok(())
+    u32::try_from(requests.len())
+        .map_err(|err| EngineError::internal(format!("too many rerun requests: {err}")))
 }
 
 pub(crate) fn check_cancelled(cancelled: &AtomicBool) -> Result<(), EngineError> {

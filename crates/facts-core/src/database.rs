@@ -11,7 +11,10 @@ use crate::rules::RuleId;
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob, StoredRun,
 };
-use crate::schema::{FactId, KindId, PartitionId, PropertyId, Schema, VersionId};
+use crate::schema::{
+    FactId, Kind, KindId, PartitionId, Property, PropertyId, PropertyRole, SaveNumber, Schema,
+    VersionId,
+};
 use crate::value::{Fingerprint, Hash, Timestamp};
 
 /// A stored property value returned by the database.
@@ -37,16 +40,26 @@ pub enum StoredContent {
 pub struct StoredFact {
     pub fact: FactId,
     pub key: Vec<Fingerprint>,
+    /// The current version by the asked maker, or `None` if it has none.
+    pub version: Option<StoredVersion>,
+}
+
+/// The current version of a fact by one maker: a job, or the host.
+#[derive(Debug)]
+pub struct StoredVersion {
     pub content: StoredContent,
-    /// The job that output the current version, or `None` if the host recorded it.
     pub made_by: Option<JobId>,
+    pub joined: SaveNumber,
+    /// If the user entered it: the version that the jobs output then, or `None` if there was none.
+    pub jobs_version: Option<VersionId>,
 }
 
 /// The content of a new version to insert.
 #[derive(Debug)]
 pub enum VersionContent<'a> {
     Values(BatchRow<'a>),
-    Retraction,
+    /// With a row that has the key, if there is one.
+    Retraction(Option<BatchRow<'a>>),
 }
 
 /// The job that output a version, and the attempt that it did so in.
@@ -56,16 +69,73 @@ pub struct MadeBy {
     pub attempt: AttemptId,
 }
 
-/// A single version record to write to storage.
+/// A single version record to write to storage. It becomes the current one of its fact and maker.
 #[derive(Debug)]
 pub struct NewVersion<'a> {
     pub version: VersionId,
+    /// Has the same number as `version` if this is the first version of the fact.
     pub fact: FactId,
+    pub key: Vec<Fingerprint>,
     pub content: VersionContent<'a>,
     pub note: &'a str,
     pub recorded_at: Timestamp,
-    /// `None` if the host recorded it.
+    /// `None` if the host recorded it, or the user entered it.
     pub made_by: Option<MadeBy>,
+    pub joined: SaveNumber,
+    /// If the user entered it: the version that the jobs output now, or `None` if there is none.
+    pub jobs_version: Option<VersionId>,
+}
+
+/// A rerun request to save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewRerunRequest<'a> {
+    pub job: JobId,
+    /// The latest attempt of the job.
+    pub after: Option<AttemptId>,
+    pub note: &'a str,
+    pub requested_at: Timestamp,
+}
+
+/// A manual entry that was not withdrawn, returned by [`Database::manual_entries`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredManualEntry {
+    pub fact: FactId,
+    pub is_retraction: bool,
+    pub note: String,
+    pub entered_at: Timestamp,
+    /// The version that the jobs output when it was entered.
+    pub jobs_version: Option<VersionId>,
+}
+
+/// One page of manual entries.
+#[derive(Debug)]
+pub struct ManualEntryPage {
+    pub entries: Vec<StoredManualEntry>,
+    /// One row for each entry. It has only the key if the entry is a retraction.
+    pub facts: FactBatch,
+    pub next_after: Option<FactId>,
+}
+
+/// A job's version of a fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredCandidate {
+    pub job: JobId,
+    pub version: VersionId,
+}
+
+/// A fact that several jobs output, returned by [`Database::collisions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCollision {
+    /// At least two: the holder, and then the others in the order in which they would take over.
+    pub candidates: Vec<StoredCandidate>,
+    pub has_manual_entry: bool,
+}
+
+/// One page of collisions.
+#[derive(Debug)]
+pub struct StoredCollisionPage {
+    pub collisions: Vec<StoredCollision>,
+    pub next_after: Option<FactId>,
 }
 
 /// An attempt to save before its job runs.
@@ -93,6 +163,21 @@ pub enum Filter {
     Equals(PropertyId, Option<Fingerprint>),
     And(Box<Filter>, Box<Filter>),
     Or(Box<Filter>, Box<Filter>),
+}
+
+impl Filter {
+    /// Returns a property that the filter uses and that is not part of the key, if there is one.
+    #[must_use]
+    pub fn property_outside_key<'a>(&self, kind: &'a Kind) -> Option<&'a Property> {
+        match self {
+            Self::Equals(id, _) => kind
+                .property(*id)
+                .filter(|property| property.role != PropertyRole::Key),
+            Self::And(left, right) | Self::Or(left, right) => left
+                .property_outside_key(kind)
+                .or_else(|| right.property_outside_key(kind)),
+        }
+    }
 }
 
 /// One page of current facts returned by [`Database::current_page`].
@@ -146,9 +231,18 @@ impl Error for DatabaseError {}
 ///
 /// A key has the fingerprint of each key property, in the order of the saved schema.
 ///
-/// A fact is current if its current version is not retracted and the job that output it, if one did,
-/// is not orphaned: a rule still outputs its kind, and the job's anchor fact is current too. This is
-/// worked out on every read.
+/// Each maker of a fact, which is a job or the host, has at most one current version of it. The
+/// version of a job is live if it is not retracted and the job is not orphaned: a rule still outputs
+/// the kind, and the job's anchor fact is current too.
+///
+/// One version of a fact counts. For an input fact, it is the only current one. For a derived fact,
+/// it is the user's manual entry, or else the live version with the smallest place, which is the
+/// larger of [`NewVersion::joined`] and the place of the job's anchor fact. The place of a fact is the
+/// smallest of its live versions and manual entry. Of several with the same place, that of the first
+/// declared rule counts, and then the one with the smallest key of the anchor fact.
+///
+/// A fact is current if the version that counts exists and is not retracted. All of this is worked out
+/// on every read.
 pub trait Database {
     /// Returns the folder for the engine's own files. It must be the same for everyone who uses this
     /// data, and on a local disk. Returns `None` if nobody else can use
@@ -170,19 +264,30 @@ pub trait Database {
         key: &[Fingerprint],
     ) -> Result<(), DatabaseError>;
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError>;
+    fn take_save_number(&mut self) -> Result<SaveNumber, DatabaseError>;
+    /// Returns the fact with each of these keys, even if it is not current.
+    fn find_facts(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        keys: &[&[Fingerprint]],
+    ) -> Result<Vec<Option<FactId>>, DatabaseError>;
+    /// Returns the fact with each of these keys, with the version that the host recorded or the user
+    /// entered.
     fn facts_by_key(
         &mut self,
         partition: PartitionId,
         kind: KindId,
         keys: &[&[Fingerprint]],
     ) -> Result<Vec<Option<StoredFact>>, DatabaseError>;
+    /// Returns all facts of a kind that the host records.
     fn facts_of_kind(
         &mut self,
         partition: PartitionId,
         kind: KindId,
     ) -> Result<Vec<StoredFact>, DatabaseError>;
-    /// Returns the facts of `kind` that are not retracted and whose current version was output by one of
-    /// these jobs of `rule`.
+    /// Returns the current versions of `kind` that one of these jobs of `rule` output and that are not
+    /// retracted.
     fn facts_output_by(
         &mut self,
         partition: PartitionId,
@@ -196,6 +301,54 @@ pub trait Database {
         kind: KindId,
         versions: &[NewVersion<'_>],
     ) -> Result<(), DatabaseError>;
+    /// Marks the manual entries of these facts as no longer current.
+    fn withdraw_manual_entries(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<(), DatabaseError>;
+    fn insert_rerun_requests(
+        &mut self,
+        requests: &[NewRerunRequest<'_>],
+    ) -> Result<(), DatabaseError>;
+    /// Returns for each of these facts the version that counts among those of its jobs, whether or not
+    /// the user entered one.
+    fn jobs_versions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<Vec<Option<VersionId>>, DatabaseError>;
+    /// Returns the facts of these versions, in the same order. They need not be current, but must have
+    /// content.
+    fn versions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        versions: &[VersionId],
+    ) -> Result<FactBatch, DatabaseError>;
+    /// Returns the manual entries of `kind` in the order of their facts. A filter on a property outside
+    /// the key matches only entries with content.
+    fn manual_entries(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<ManualEntryPage, DatabaseError>;
+    /// Returns the facts of `kind` that have several live versions. `filter` has only key properties.
+    fn collisions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<StoredCollisionPage, DatabaseError>;
     fn current_page(
         &mut self,
         partition: PartitionId,

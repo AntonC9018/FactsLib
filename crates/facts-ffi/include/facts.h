@@ -110,6 +110,10 @@ enum FactsErrorCode
    */
   FACTS_ERROR_RUN_ALREADY_OPEN = 0x00020005,
   /**
+   * A rerun was requested of a job that does not exist. Sets `data.job_not_found`.
+   */
+  FACTS_ERROR_JOB_NOT_FOUND = 0x00020006,
+  /**
    * Sets `data.sqlite_too_old`.
    */
   FACTS_ERROR_SQLITE_TOO_OLD = 0x00030001,
@@ -324,7 +328,7 @@ typedef uint32_t FactsPropertyFlags;
 typedef struct FactsBatch FactsBatch;
 
 /**
- * Pending input fact changes owned by the caller and freed with `facts_change_set_free`.
+ * Pending changes owned by the caller and freed with `facts_change_set_free`.
  */
 typedef struct FactsChangeSet FactsChangeSet;
 
@@ -336,7 +340,8 @@ typedef struct FactsChangeSet FactsChangeSet;
  *
  * It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
  * getters find a value by its row and property. A page of current facts has only row set 0,
- * whose rows are the facts. The data of a claimed chunk has the facts that its jobs read:
+ * whose rows are the facts. In a page of a report, such as of collisions, row set 0 has a row for each
+ * of its items, whose getter tells where the other facts are. The data of a claimed chunk has the facts that its jobs read:
  * `facts_input_row` tells where they are.
  */
 typedef struct FactsData FactsData;
@@ -425,6 +430,23 @@ typedef struct {
 } FactsRunAlreadyOpen;
 
 /**
+ * Names a rule of a schema. Rules are numbered from 0 in the order they were added.
+ */
+typedef struct {
+  uint32_t number;
+} FactsRuleId;
+
+/**
+ * Set for `FACTS_ERROR_JOB_NOT_FOUND`.
+ */
+typedef struct {
+  /**
+   * The rule of the job.
+   */
+  FactsRuleId rule;
+} FactsJobNotFound;
+
+/**
  * Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
  */
 typedef struct {
@@ -442,6 +464,7 @@ typedef union {
   FactsSqliteTooOld sqlite_too_old;
   FactsDatabaseError database;
   FactsRunAlreadyOpen run_already_open;
+  FactsJobNotFound job_not_found;
   FactsFileError file;
   /**
    * Room for later errors.
@@ -526,7 +549,16 @@ typedef struct {
   uint32_t added;
   uint32_t changed;
   uint32_t retracted;
+  /**
+   * Changes that did nothing, such as withdrawing a manual entry that does not exist.
+   */
   uint32_t unchanged;
+  /**
+   * Manual entries that were added or replaced.
+   */
+  uint32_t manual_entries;
+  uint32_t withdrawn_entries;
+  uint32_t rerun_requests;
 } FactsChanges;
 
 /**
@@ -535,13 +567,6 @@ typedef struct {
 typedef struct {
   uint64_t id;
 } FactsAttemptId;
-
-/**
- * Names a rule of a schema. Rules are numbered from 0 in the order they were added.
- */
-typedef struct {
-  uint32_t number;
-} FactsRuleId;
 
 /**
  * Names an input of a rule. The inputs of each rule are numbered from 0 in the order they were
@@ -635,6 +660,86 @@ typedef struct {
 typedef struct {
   uint64_t id;
 } FactsQuery;
+
+/**
+ * A fact that the user entered.
+ */
+typedef struct {
+  /**
+   * Has only the key if the entry is a retraction.
+   */
+  FactsRow fact;
+  /**
+   * The entry says that there is no such fact.
+   */
+  bool is_retraction;
+  /**
+   * Empty if there is none.
+   */
+  FactsText note;
+  FactsTimestamp entered_at;
+} FactsManualEntry;
+
+/**
+ * A manual entry whose jobs now output something else than when it was entered.
+ */
+typedef struct {
+  FactsManualEntry entry;
+  /**
+   * Whether a job output the fact when it was entered.
+   */
+  bool has_then;
+  /**
+   * What the job output then. Row 0 of row set 0 if there was none.
+   */
+  FactsRow then;
+  /**
+   * Whether a job outputs the fact now.
+   */
+  bool has_now;
+  /**
+   * What the job outputs now. Row 0 of row set 0 if there is none.
+   */
+  FactsRow now;
+} FactsOutdatedManualEntry;
+
+/**
+ * A fact that several jobs output.
+ */
+typedef struct {
+  /**
+   * Has only the key of the fact.
+   */
+  FactsRow key;
+  /**
+   * At least 2.
+   */
+  uint32_t candidate_count;
+  /**
+   * Whether the candidates have different values.
+   */
+  bool differs;
+  /**
+   * Whether the user entered the fact, so that none of the candidates counts.
+   */
+  bool has_manual_entry;
+} FactsCollision;
+
+/**
+ * What one job says that a fact is.
+ */
+typedef struct {
+  FactsRuleId rule;
+  /**
+   * Whether the rule has an anchor.
+   */
+  bool has_key;
+  /**
+   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if the rule has none.
+   */
+  FactsRow key;
+  FactsRow fact;
+} FactsCandidate;
 
 /**
  * A rule to declare.
@@ -940,6 +1045,8 @@ FactsErrorCode facts_change_set_record(FactsChangeSet *changes,
 
 /**
  * @brief Copies keys to retract into `changes`.
+ *
+ * If a rule outputs the facts, this adds manual entries that say that there are no such facts.
  * @param changes Change set to update.
  * @param keys Batch containing only key properties of the rows to retract.
  * @param note Optional note as UTF-8, or empty.
@@ -979,16 +1086,84 @@ FactsErrorCode facts_change_set_rescan(FactsChangeSet *changes,
                                        FactsError *error);
 
 /**
+ * @brief Copies derived facts that the user entered into `changes`. Each counts instead of what jobs
+ * output for that fact, until it is withdrawn. Entering a fact again replaces the entry.
+ * @param changes Change set to update.
+ * @param facts Batch of facts of kinds that rules output. Files are not supported yet.
+ * @param note Optional note as UTF-8, or empty.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE `facts` is invalid for the schema, has a fact of a kind that no
+ * rule outputs, or has a file.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+ * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_change_set_add_manual_entries(FactsChangeSet *changes,
+                                                   const FactsBatch *facts,
+                                                   FactsText note,
+                                                   FactsError *error);
+
+/**
+ * @brief Copies the keys of manual entries to withdraw into `changes`. The facts are then what jobs
+ * output again. If a fact has no manual entry, nothing happens.
+ * @param changes Change set to update.
+ * @param keys Batch containing only key properties of facts of kinds that rules output.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer.
+ * @retval FACTS_ERROR_INVALID_VALUE `keys` is invalid for the schema, or has a key of a kind that no
+ * rule outputs.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+ * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_change_set_withdraw_manual_entries(FactsChangeSet *changes,
+                                                        const FactsBatch *keys,
+                                                        FactsError *error);
+
+/**
+ * @brief Adds a request to run jobs again to `changes`. The jobs are stale until an attempt that was
+ * claimed after the save is accepted.
+ *
+ * The jobs must exist once the other changes are saved. Otherwise `facts_change_set_save` returns
+ * `FACTS_ERROR_JOB_NOT_FOUND` and saves nothing.
+ * @param changes Change set to update.
+ * @param rule Rule id.
+ * @param keys Batch containing only the keys of the anchor facts of the jobs, or NULL for a rule
+ * without an anchor.
+ * @param note Optional note as UTF-8, or empty.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE `rule` or `keys` is invalid for the schema, or `keys` does not fit
+ * the anchor of the rule.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+ * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes,
+                                              FactsRuleId rule,
+                                              const FactsBatch *keys,
+                                              FactsText note,
+                                              FactsError *error);
+
+/**
  * @brief Saves `changes` in one transaction. Can be retried after failure; not after success.
  * @param changes Change set to save.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
- * @param[out] counts Receives the counts of added, changed, retracted, and unchanged facts.
+ * @param[out] counts Receives how many facts, manual entries and rerun requests were changed.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition/engine was closed.
  * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_JOB_NOT_FOUND A job to run again does not exist. Sets `data.job_not_found`.
  * @retval FACTS_ERROR_CANCELLED The save was cancelled.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
@@ -1659,6 +1834,77 @@ FactsErrorCode facts_query_current(FactsPartition partition,
                                    FactsError *error);
 
 /**
+ * @brief Opens a cursor over the manual entries of `kind` in `partition`, in the order of their
+ * facts.
+ *
+ * Read an entry with `facts_get_manual_entry`. There is one for each row of row set 0. A filter that
+ * uses a property outside the key leaves out retractions.
+ * @param partition Open partition handle.
+ * @param kind Fact kind id to query. There are no entries if the host records its facts.
+ * @param filter Optional filter built for `kind` on the same engine, or NULL.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_manual_entries(FactsPartition partition,
+                                          FactsKindId kind,
+                                          const FactsFilter *filter,
+                                          FactsQuery *query,
+                                          FactsError *error);
+
+/**
+ * @brief Like `facts_query_manual_entries`, but only for entries whose jobs now output something else
+ * than when they were entered, unless the jobs now agree with the entry.
+ *
+ * Read an entry with `facts_get_outdated_manual_entry`.
+ * @param partition Open partition handle.
+ * @param kind Fact kind id to query. There are no entries if the host records its facts.
+ * @param filter Optional filter built for `kind` on the same engine, or NULL.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_outdated_manual_entries(FactsPartition partition,
+                                                   FactsKindId kind,
+                                                   const FactsFilter *filter,
+                                                   FactsQuery *query,
+                                                   FactsError *error);
+
+/**
+ * @brief Opens a cursor over the facts of `kind` in `partition` that several jobs output.
+ *
+ * Read them with `facts_get_collision` and `facts_get_candidate`. There is a collision for each row of
+ * row set 0.
+ * @param partition Open partition handle.
+ * @param kind Fact kind id to query. There are no collisions if the host records its facts.
+ * @param filter Optional filter built for `kind` on the same engine, or NULL. It can only use
+ * properties of the key. Otherwise `facts_query_next` returns `FACTS_ERROR_INVALID_VALUE`.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_collisions(FactsPartition partition,
+                                      FactsKindId kind,
+                                      const FactsFilter *filter,
+                                      FactsQuery *query,
+                                      FactsError *error);
+
+/**
  * @brief Reads the next page of facts from `query`. Sets `*data` to NULL after the last page.
  * @param query Open query handle.
  * @param max_rows Maximum number of rows to return in this page.
@@ -1694,6 +1940,73 @@ FactsErrorCode facts_query_next(FactsQuery query,
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE FactsErrorCode facts_query_close(FactsQuery query, FactsError *error);
+
+/**
+ * @brief Reads a manual entry. Its note stays valid until `data` is freed.
+ * @param data Data of a query opened with `facts_query_manual_entries`.
+ * @param index Which entry, less than the `facts_row_count` of row set 0.
+ * @param[out] entry Receives the entry.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
+ * out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_manual_entry(const FactsData *data,
+                                      uint32_t index,
+                                      FactsManualEntry *entry);
+
+/**
+ * @brief Reads an outdated manual entry. Its note stays valid until `data` is freed.
+ * @param data Data of a query opened with `facts_query_outdated_manual_entries`.
+ * @param index Which entry, less than the `facts_row_count` of row set 0.
+ * @param[out] entry Receives the entry.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
+ * out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_outdated_manual_entry(const FactsData *data,
+                                               uint32_t index,
+                                               FactsOutdatedManualEntry *entry);
+
+/**
+ * @brief Reads a collision.
+ * @param data Data of a query opened with `facts_query_collisions`.
+ * @param index Which collision, less than the `facts_row_count` of row set 0.
+ * @param[out] collision Receives the collision.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
+ * out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_collision(const FactsData *data,
+                                   uint32_t index,
+                                   FactsCollision *collision);
+
+/**
+ * @brief Reads what one of the jobs of a collision outputs.
+ * @param data Data of a query opened with `facts_query_collisions`.
+ * @param collision Which collision, less than the `facts_row_count` of row set 0.
+ * @param index Which candidate, less than `candidate_count`. The first is the holder, whose fact
+ * counts unless there is a manual entry. The others follow in the order in which they would take over.
+ * @param[out] candidate Receives the candidate.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `collision`
+ * or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_candidate(const FactsData *data,
+                                   uint32_t collision,
+                                   uint32_t index,
+                                   FactsCandidate *candidate);
 
 /**
  * @brief Declares a rule on `schema`. It has one job for each fact of its anchor, or one job per

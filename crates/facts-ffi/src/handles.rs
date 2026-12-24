@@ -496,6 +496,15 @@ impl FolderRoots {
     }
 }
 
+/// What a query reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Queried {
+    Current,
+    ManualEntries,
+    OutdatedManualEntries,
+    Collisions,
+}
+
 #[derive(Debug)]
 pub(crate) struct QueryState {
     pub(crate) next_after: Option<FactId>,
@@ -507,6 +516,7 @@ pub(crate) struct QueryHandle {
     pub(crate) partition: Arc<PartitionHandle>,
     pub(crate) kind: KindId,
     pub(crate) filter: Option<Filter>,
+    pub(crate) reads: Queried,
     pub(crate) gate: Gate,
     pub(crate) state: Mutex<QueryState>,
 }

@@ -23,6 +23,7 @@ public sealed class Rule<TInputs, TOutput> : IRule where TInputs : notnull
     internal Rule(RuleSchema schema, OutputsShape<TOutput> shape)
     {
         Schema = schema;
+        schema.Rule = this;
         _shape = shape;
     }
 
@@ -63,6 +64,7 @@ public sealed class Rule : IRule
     internal Rule(RuleSchema schema)
     {
         Schema = schema;
+        schema.Rule = this;
     }
 
     /// <inheritdoc />

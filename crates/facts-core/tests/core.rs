@@ -7,9 +7,10 @@ use std::time::Duration;
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, ChangeCounts, ChangeSet, Database, DatabaseError, Engine,
     EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId,
-    NewAttempts, NewVersion, Page, PartitionId, PartitionMode, Projection, PropertyId,
-    PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, Schema, StoredFact, StoredJob,
-    StoredRun, Timestamp, Value, VersionContent, VersionId,
+    ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode,
+    Projection, PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId,
+    SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob, StoredRun, Timestamp, Value,
+    VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -204,7 +205,7 @@ impl Database for TestDb {
                     fact: version.fact,
                     note: version.note.to_owned(),
                     recorded_at: version.recorded_at,
-                    retracted: matches!(version.content, VersionContent::Retraction),
+                    retracted: matches!(version.content, VersionContent::Retraction(_)),
                 }));
         })?;
         if self.fault == Fault::InsertVersions {
@@ -230,6 +231,80 @@ impl Database for TestDb {
         }
         self.database
             .current_page(partition, kind, filter, after, max_rows, cancelled)
+    }
+
+    fn take_save_number(&mut self) -> Result<SaveNumber, DatabaseError> {
+        self.database.take_save_number()
+    }
+
+    fn find_facts(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        keys: &[&[Fingerprint]],
+    ) -> Result<Vec<Option<FactId>>, DatabaseError> {
+        self.database.find_facts(partition, kind, keys)
+    }
+
+    fn withdraw_manual_entries(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<(), DatabaseError> {
+        self.database
+            .withdraw_manual_entries(partition, kind, facts)
+    }
+
+    fn insert_rerun_requests(
+        &mut self,
+        requests: &[NewRerunRequest<'_>],
+    ) -> Result<(), DatabaseError> {
+        self.database.insert_rerun_requests(requests)
+    }
+
+    fn jobs_versions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<Vec<Option<VersionId>>, DatabaseError> {
+        self.database.jobs_versions(partition, kind, facts)
+    }
+
+    fn versions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        versions: &[VersionId],
+    ) -> Result<FactBatch, DatabaseError> {
+        self.database.versions(partition, kind, versions)
+    }
+
+    fn manual_entries(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<ManualEntryPage, DatabaseError> {
+        self.database
+            .manual_entries(partition, kind, filter, after, max_rows, cancelled)
+    }
+
+    fn collisions(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<StoredCollisionPage, DatabaseError> {
+        self.database
+            .collisions(partition, kind, filter, after, max_rows, cancelled)
     }
 
     fn facts_by_id(
@@ -929,6 +1004,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
             changed: 0,
             retracted: 0,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
 
@@ -955,6 +1031,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
             changed: 0,
             retracted: 0,
             unchanged: 1,
+            ..ChangeCounts::default()
         }
     );
     assert_eq!(read_trace(&trace)?.take_id_calls, take_calls_before);
@@ -981,6 +1058,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
             changed: 1,
             retracted: 0,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
     assert_eq!(read_trace(&trace)?.versions.len(), 3);
@@ -1022,6 +1100,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
             changed: 0,
             retracted: 1,
             unchanged: 1,
+            ..ChangeCounts::default()
         }
     );
 
@@ -1040,6 +1119,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
             changed: 0,
             retracted: 1,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
 
@@ -1055,6 +1135,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
             changed: 0,
             retracted: 0,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
     let last = read_trace(&trace)?;
@@ -1081,6 +1162,7 @@ fn save_retract_rescan_and_readd_reuse_fact_id() -> TestResult {
             changed: 0,
             retracted: 0,
             unchanged: 1,
+            ..ChangeCounts::default()
         }
     );
     Ok(())
@@ -1384,6 +1466,7 @@ fn save_plan_combinations() -> TestResult {
             changed: 0,
             retracted: 0,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
 
@@ -1404,6 +1487,7 @@ fn save_plan_combinations() -> TestResult {
             changed: 0,
             retracted: 0,
             unchanged: 1,
+            ..ChangeCounts::default()
         }
     );
 
@@ -1426,6 +1510,7 @@ fn save_plan_combinations() -> TestResult {
             changed: 0,
             retracted: 2,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
 
@@ -1441,6 +1526,7 @@ fn save_plan_combinations() -> TestResult {
             changed: 0,
             retracted: 1,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
     Ok(())

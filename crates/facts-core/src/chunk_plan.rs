@@ -2,46 +2,45 @@
 //! versions.
 
 use std::collections::HashSet;
-use std::collections::hash_map::{Entry, HashMap};
+use std::collections::hash_map::HashMap;
 
+use crate::batch::BatchRow;
 use crate::chunk::{EndedJob, Outcome};
-use crate::database::{MadeBy, StoredContent, StoredFact};
+use crate::database::{MadeBy, StoredContent, StoredFact, StoredVersion, VersionContent};
 use crate::error::EngineError;
-use crate::runs::{
-    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobId,
-};
-use crate::save_plan::{DesiredFact, KindPlan, PlannedWrite, check_one_per_key, key_of};
-use crate::schema::{KindId, Schema};
+use crate::runs::{AnchorId, AttemptEnding, AttemptId, ChunkCounts, JobId};
+use crate::save_plan::{PlannedWrite, check_count, key_of, values_equal};
+use crate::schema::{FactId, KindId, Schema};
 use crate::validation::fact_kind_of;
 use crate::value::Fingerprint;
 
-/// A fact in the result of a job, and what is stored under its key.
+type FactKey = (KindId, Vec<Fingerprint>);
+
+/// A fact in the result of a job.
 #[derive(Debug)]
 struct ResultFact<'a> {
     kind: KindId,
-    desired: DesiredFact<'a>,
-    stored: Option<StoredFact>,
+    key: Vec<Fingerprint>,
+    row: BatchRow<'a>,
 }
 
-/// A job at the end of its chunk, with its result compared to what is stored.
+/// A job at the end of its chunk, with what it output before.
 #[derive(Debug)]
 struct JobResult<'a> {
     job: JobId,
     attempt: AttemptId,
-    /// What the job ends with, unless its facts are refused.
     ending: AttemptEnding,
     facts: Vec<ResultFact<'a>>,
-    /// The facts that the job output before.
-    previous: Vec<(KindId, StoredFact)>,
+    previous: HashMap<FactKey, StoredFact>,
 }
-
-/// The job that outputs each fact that the plan has so far, or `None` if its job retracted it. The
-/// next job is planned as if this were saved already.
-type Makers = HashMap<(KindId, Vec<Fingerprint>), Option<JobId>>;
 
 /// The results of a chunk.
 #[derive(Debug)]
-pub(crate) struct ChunkResults<'a>(Vec<JobResult<'a>>);
+pub(crate) struct ChunkResults<'a> {
+    jobs: Vec<JobResult<'a>>,
+    /// The facts in the results that the job did not output before, but that are stored.
+    known: HashMap<FactKey, FactId>,
+}
 
 /// What finishing a chunk writes.
 #[derive(Debug, Default)]
@@ -57,11 +56,7 @@ impl<'a> ChunkResults<'a> {
         jobs: impl Iterator<Item = EndedJob<'a>>,
         changed: &HashSet<AnchorId>,
     ) -> Result<Self, EngineError> {
-        let results = jobs.map(|job| {
-            let made_by = MadeBy {
-                job: job.id,
-                attempt: job.attempt,
-            };
+        let jobs = jobs.map(|job| {
             let (ending, rows) = match job.outcome {
                 Outcome::Completed(_) if changed.contains(&job.id.anchor) => {
                     (AttemptEnding::Rejected, Vec::new())
@@ -73,14 +68,8 @@ impl<'a> ChunkResults<'a> {
                 let (kind_id, kind) = fact_kind_of(row).map_err(EngineError::internal)?;
                 Ok(ResultFact {
                     kind: kind_id,
-                    desired: DesiredFact {
-                        key: key_of(kind, row)?,
-                        row,
-                        retracted: false,
-                        note: "",
-                        made_by: Some(made_by),
-                    },
-                    stored: None,
+                    key: key_of(kind, row)?,
+                    row,
                 })
             });
             Ok(JobResult {
@@ -88,43 +77,18 @@ impl<'a> ChunkResults<'a> {
                 attempt: job.attempt,
                 ending,
                 facts: facts.collect::<Result<_, EngineError>>()?,
-                previous: Vec::new(),
+                previous: HashMap::new(),
             })
         });
-        Ok(Self(results.collect::<Result<_, EngineError>>()?))
-    }
-
-    /// The keys of all facts of `kind`, in the order that [`Self::set_stored`] expects.
-    pub(crate) fn keys(&self, kind: KindId) -> Vec<&[Fingerprint]> {
-        self.0
-            .iter()
-            .flat_map(|result| &result.facts)
-            .filter(|fact| fact.kind == kind)
-            .map(|fact| fact.desired.key.as_slice())
-            .collect()
-    }
-
-    /// Sets what is stored under each of [`Self::keys`].
-    pub(crate) fn set_stored(
-        &mut self,
-        kind: KindId,
-        stored: Vec<Option<StoredFact>>,
-    ) -> Result<(), EngineError> {
-        check_one_per_key(&stored, self.keys(kind).len())?;
-        let facts = self
-            .0
-            .iter_mut()
-            .flat_map(|result| &mut result.facts)
-            .filter(|fact| fact.kind == kind);
-        for (fact, stored) in facts.zip(stored) {
-            fact.stored = stored;
-        }
-        Ok(())
+        Ok(Self {
+            jobs: jobs.collect::<Result<_, EngineError>>()?,
+            known: HashMap::new(),
+        })
     }
 
     /// The anchors of the jobs whose results replace what they output before.
     pub(crate) fn accepted_anchors(&self) -> Vec<AnchorId> {
-        self.0
+        self.jobs
             .iter()
             .filter(|result| result.ending == AttemptEnding::Accepted)
             .map(|result| result.job.anchor)
@@ -138,135 +102,143 @@ impl<'a> ChunkResults<'a> {
         previous: Vec<StoredFact>,
     ) -> Result<(), EngineError> {
         let mut results: HashMap<JobId, &mut JobResult<'a>> = self
-            .0
+            .jobs
             .iter_mut()
             .filter(|result| result.ending == AttemptEnding::Accepted)
             .map(|result| (result.job, result))
             .collect();
         for fact in previous {
-            if fact.content == StoredContent::Retracted {
-                return Err(EngineError::internal(
-                    "facts_output_by returned a retracted fact",
-                ));
-            }
-            let result = fact
+            let version = fact
+                .version
+                .as_ref()
+                .filter(|version| version.content != StoredContent::Retracted)
+                .ok_or_else(|| {
+                    EngineError::internal("facts_output_by returned a fact without content")
+                })?;
+            let result = version
                 .made_by
                 .and_then(|made_by| results.get_mut(&made_by))
                 .ok_or_else(|| {
                     EngineError::internal("facts_output_by returned a fact of another job")
                 })?;
-            result.previous.push((kind, fact));
+            result.previous.insert((kind, fact.key.clone()), fact);
         }
         Ok(())
     }
 
-    /// Accepts or refuses each result as a whole.
+    /// The keys of the facts of `kind` that their jobs did not output before, in the order that
+    /// [`Self::set_known`] expects. Call it after [`Self::add_previous`].
+    pub(crate) fn new_keys(&self, kind: KindId) -> Vec<&[Fingerprint]> {
+        self.jobs
+            .iter()
+            .flat_map(|result| result.facts.iter().map(move |fact| (result, fact)))
+            .filter(|(result, fact)| {
+                fact.kind == kind && !result.previous.contains_key(&(kind, fact.key.clone()))
+            })
+            .map(|(_, fact)| fact.key.as_slice())
+            .collect()
+    }
+
+    /// Sets which fact has each of [`Self::new_keys`].
+    pub(crate) fn set_known(
+        &mut self,
+        kind: KindId,
+        facts: &[Option<FactId>],
+    ) -> Result<(), EngineError> {
+        let keys = self.new_keys(kind);
+        check_count(facts, keys.len())?;
+        let known: Vec<(FactKey, FactId)> = keys
+            .into_iter()
+            .zip(facts)
+            .filter_map(|(key, fact)| fact.map(|fact| ((kind, key.to_vec()), fact)))
+            .collect();
+        self.known.extend(known);
+        Ok(())
+    }
+
+    /// Plans what each result changes in the output of its own job. Several jobs can output the same
+    /// fact, and which of them counts is worked out on read.
     pub(crate) fn plan(self, schema: &Schema) -> Result<ChunkPlan<'a>, EngineError> {
         let mut plan = ChunkPlan::default();
-        let mut kinds: Vec<(KindId, KindPlan<'a>)> = Vec::new();
-        let mut makers = Makers::new();
-        for result in self.0 {
-            let attempt = result.attempt;
-            let taken = result.facts.iter().find_map(|fact| {
-                let planned = makers.get(&(fact.kind, fact.desired.key.clone())).copied();
-                let maker = planned.unwrap_or_else(|| maker_of_present(fact.stored.as_ref()));
-                maker
-                    .filter(|&maker| maker != result.job)
-                    .map(|maker| (fact.kind, maker))
-            });
-            let ending = match taken {
-                Some((kind, maker)) => key_taken(schema, kind, maker),
-                None => result.plan_writes(schema, &mut kinds, &mut makers)?,
-            };
-            plan.counts.add(&ending)?;
-            plan.endings.push((attempt, ending));
+        for result in self.jobs {
+            plan.counts.add(&result.ending)?;
+            plan.endings.push((result.attempt, result.ending.clone()));
+            for (kind, write) in result.plan_writes(schema, &self.known)? {
+                match plan.writes.iter_mut().find(|(other, _)| *other == kind) {
+                    Some((_, writes)) => writes.push(write),
+                    None => plan.writes.push((kind, vec![write])),
+                }
+            }
         }
-        plan.writes = kinds
-            .into_iter()
-            .map(|(kind, plan)| (kind, plan.writes))
-            .filter(|(_, writes)| !writes.is_empty())
-            .collect();
         Ok(plan)
     }
 }
 
 impl<'a> JobResult<'a> {
     /// Plans the facts of the result, and retracts those that the job output before and now left out.
-    /// Returns what the job ends with.
     fn plan_writes(
-        self,
+        mut self,
         schema: &Schema,
-        kinds: &mut Vec<(KindId, KindPlan<'a>)>,
-        makers: &mut Makers,
-    ) -> Result<AttemptEnding, EngineError> {
-        let made_by = MadeBy {
+        known: &HashMap<FactKey, FactId>,
+    ) -> Result<Vec<(KindId, PlannedWrite<'a>)>, EngineError> {
+        let made_by = Some(MadeBy {
             job: self.job,
             attempt: self.attempt,
-        };
+        });
+        let mut writes = Vec::new();
         for fact in self.facts {
             let kind = schema
                 .kind(fact.kind)
                 .ok_or_else(|| EngineError::internal("a result has an unknown kind"))?;
-            let id = (fact.kind, fact.desired.key.clone());
-            let mut stored = fact.stored;
-            if let (Some(stored), Some(None)) = (&mut stored, makers.get(&id)) {
-                stored.content = StoredContent::Retracted;
+            let id = (fact.kind, fact.key);
+            let previous = self.previous.remove(&id);
+            let version = previous.as_ref().and_then(|fact| fact.version.as_ref());
+            if let Some(StoredContent::Present(values)) = version.map(|version| &version.content)
+                && values_equal(kind, values, fact.row)?
+            {
+                continue;
             }
-            plan_of(kinds, fact.kind)?.add(kind, stored.as_ref(), &fact.desired)?;
-            makers.insert(id, Some(self.job));
+            let write = PlannedWrite {
+                fact: previous
+                    .as_ref()
+                    .map(|previous| previous.fact)
+                    .or_else(|| known.get(&id).copied()),
+                key: id.1,
+                content: VersionContent::Values(fact.row),
+                note: "",
+                made_by,
+                joined: version.and_then(StoredVersion::number_to_keep),
+                jobs_version: None,
+            };
+            writes.push((fact.kind, write));
         }
-        for (kind, fact) in self.previous {
-            if let Entry::Vacant(left_out) = makers.entry((kind, fact.key)) {
-                plan_of(kinds, kind)?.retract(fact.fact, "", Some(made_by))?;
-                left_out.insert(None);
-            }
-        }
-        Ok(self.ending)
+
+        let mut left_out: Vec<(FactKey, StoredFact)> = self.previous.into_iter().collect();
+        left_out.sort_unstable_by_key(|(_, fact)| fact.fact.0);
+        writes.extend(left_out.into_iter().map(|((kind, key), fact)| {
+            let write = PlannedWrite {
+                fact: Some(fact.fact),
+                key,
+                content: VersionContent::Retraction(None),
+                note: "",
+                made_by,
+                joined: fact
+                    .version
+                    .as_ref()
+                    .and_then(StoredVersion::number_to_keep),
+                jobs_version: None,
+            };
+            (kind, write)
+        }));
+        Ok(writes)
     }
-}
-
-fn plan_of<'a, 'b>(
-    kinds: &'b mut Vec<(KindId, KindPlan<'a>)>,
-    kind: KindId,
-) -> Result<&'b mut KindPlan<'a>, EngineError> {
-    let index = kinds
-        .iter()
-        .position(|(other, _)| *other == kind)
-        .unwrap_or_else(|| {
-            kinds.push((kind, KindPlan::default()));
-            kinds.len().saturating_sub(1)
-        });
-    kinds
-        .get_mut(index)
-        .map(|(_, plan)| plan)
-        .ok_or_else(|| EngineError::internal("the plan of a kind is missing"))
-}
-
-fn maker_of_present(stored: Option<&StoredFact>) -> Option<JobId> {
-    stored
-        .filter(|stored| matches!(stored.content, StoredContent::Present(_)))
-        .and_then(|stored| stored.made_by)
-}
-
-/// Letting jobs wait for a fact that they all output comes with #74. Until then, only the first of
-/// them succeeds, even if it was orphaned since.
-fn key_taken(schema: &Schema, kind: KindId, maker: JobId) -> AttemptEnding {
-    let kind = schema.kind(kind).map_or("", |kind| kind.name.as_str());
-    let rule = schema
-        .rule(maker.rule)
-        .map_or("", |rule| rule.name.as_str());
-    AttemptEnding::Failed(AttemptFailure {
-        kind: FailureKind::KeyTaken,
-        message: format!("Another job already outputs a fact of kind '{kind}' in the result"),
-        details: format!("rule '{rule}', anchor {}", maker.anchor.0),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::RuleId;
-    use crate::schema::FactId;
+    use crate::schema::SaveNumber;
 
     #[test]
     fn only_present_facts_of_accepted_jobs_can_be_retracted() -> Result<(), EngineError> {
@@ -276,18 +248,25 @@ mod tests {
         };
         let attempt = AttemptId(2);
         let add = |ending, content| {
-            let mut results = ChunkResults(vec![JobResult {
-                job,
-                attempt,
-                ending,
-                facts: Vec::new(),
-                previous: Vec::new(),
-            }]);
+            let mut results = ChunkResults {
+                jobs: vec![JobResult {
+                    job,
+                    attempt,
+                    ending,
+                    facts: Vec::new(),
+                    previous: HashMap::new(),
+                }],
+                known: HashMap::new(),
+            };
             let fact = StoredFact {
                 fact: FactId(3),
                 key: Vec::new(),
-                content,
-                made_by: Some(job),
+                version: Some(StoredVersion {
+                    content,
+                    made_by: Some(job),
+                    joined: SaveNumber(1),
+                    jobs_version: None,
+                }),
             };
             results.add_previous(KindId(0), vec![fact])
         };

@@ -49,6 +49,10 @@ pub struct FactId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VersionId(pub i64);
 
+/// Numbers the saves of a database, in the order that they happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SaveNumber(pub i64);
+
 /// The logical type of a property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyType {
@@ -223,6 +227,27 @@ impl Schema {
     pub fn kinds_with_ids(&self) -> impl Iterator<Item = (KindId, &Kind)> {
         // `add_kind` refuses more kinds than there are ids, so none is left out.
         (0..=u32::MAX).map(KindId).zip(&self.kinds)
+    }
+
+    /// Returns the kinds so that each comes after those that its facts are made from. Those that only
+    /// the host records come first.
+    pub(crate) fn kinds_in_order(&self) -> Result<Vec<(KindId, &Kind)>, DeclarationError> {
+        let mut derived = Vec::new();
+        for id in self.rules_in_order()?.into_iter().rev() {
+            for output in self.rule(id).map_or(&[][..], |rule| &rule.outputs) {
+                if !derived.contains(&output.kind) {
+                    derived.push(output.kind);
+                }
+            }
+        }
+        let recorded = self
+            .kinds_with_ids()
+            .filter(|(id, _)| !derived.contains(id));
+        let derived = derived
+            .iter()
+            .rev()
+            .filter_map(|&id| self.kind(id).map(|kind| (id, kind)));
+        Ok(recorded.chain(derived).collect())
     }
 
     /// Looks up a fact kind id by name.

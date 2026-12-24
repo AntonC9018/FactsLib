@@ -49,6 +49,19 @@ public sealed class RunAlreadyOpenException : FactsException
     public RunId Run { get; }
 }
 
+/// <summary>A job was asked to run again, but it does not exist, because its anchor is not a current fact.</summary>
+public sealed class JobNotFoundException : FactsException
+{
+    internal JobNotFoundException(IRule rule)
+        : base($"A job of rule '{rule.Name}' was requested to run again, but its anchor fact is not current.")
+    {
+        Rule = rule;
+    }
+
+    /// <summary>The rule of the job.</summary>
+    public IRule Rule { get; }
+}
+
 /// <summary>
 /// A SQLite operation failed, the database was busy, or it cannot be used with these options or
 /// declarations.

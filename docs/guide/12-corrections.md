@@ -46,10 +46,20 @@ Input facts have no manual entries: record a new version.
 
 ## When the job changes its mind
 
-An entry remembers what the jobs said when it was made. If that changes later, the drift report
-lists the entry, so the user can decide whether it is still needed. This includes when a job first
-outputs the fact, and when none does any more. It is not listed if the jobs now agree with the
-entry. Entering the value again clears the report.
+An entry remembers what the jobs said when it was made. If that changes later, the entry is
+**outdated**, and the user can decide whether it is still needed:
+
+```csharp
+await using var outdated = year.QueryOutdatedManualEntries<Classification>(ct);
+await foreach (var entry in outdated)
+    Console.WriteLine($"{entry.Entry}: was {entry.JobsThen}, is now {entry.JobsNow}");
+```
+
+- This includes when a job first outputs the fact, and when none does any more. `JobsThen` or
+  `JobsNow` is then null.
+- An entry is not outdated if the jobs now agree with it.
+- Entering the value again says that it is still right. If the jobs' output has not changed since
+  the entry was made, this does nothing, and a new note is not saved.
 
 ## Running a job again
 
@@ -65,10 +75,13 @@ then.
 - The call only marks the job. The next run executes it, or the host
   [runs just this one](13-running-part-of-the-work.md).
 - It can name several jobs of one rule, and works while a run is open. An attempt that was already
-  running does not answer it.
+  running does not answer it, but its result is still saved and counts.
 - If the new result is the same where others read it, nothing below runs.
 - It also ends the failed state, and works for a job whose output lies under a manual entry.
-- The job must exist when the change set is saved: its anchor has to be current.
+- For a rule without an anchor, leave out the key.
+- A job named twice in one call is requested once.
+- The job must exist once the other changes of the change set are saved: its anchor has to be
+  current. Otherwise `Save` throws a `JobNotFoundException` and saves nothing.
 
 ## What is saved
 

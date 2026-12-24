@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::batch::ValueError;
 use crate::database::DatabaseError;
+use crate::rules::RuleId;
 use crate::runs::RunId;
 use crate::schema::DeclarationError;
 
@@ -24,6 +25,8 @@ pub enum EngineError {
     PartitionExists,
     /// The partition has this run, which has not ended.
     RunAlreadyOpen(RunId),
+    /// A rerun was requested of a job of this rule that does not exist.
+    JobNotFound(RuleId),
     /// A file in the engine's own folder could not be used.
     EngineFile {
         path: PathBuf,
@@ -63,6 +66,9 @@ impl fmt::Display for EngineError {
             Self::RunAlreadyOpen(run) => {
                 write!(f, "run {} is still open in this partition", run.0)
             }
+            Self::JobNotFound(rule) => {
+                write!(f, "rule {} has no job for this key", rule.0)
+            }
             Self::EngineFile { path, cause } => {
                 write!(f, "cannot use '{}': {cause}", path.display())
             }
@@ -90,6 +96,7 @@ impl Error for EngineError {
             | Self::PartitionNotFound
             | Self::PartitionExists
             | Self::RunAlreadyOpen(_)
+            | Self::JobNotFound(_)
             | Self::Cancelled
             | Self::Internal(_) => None,
         }

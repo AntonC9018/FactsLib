@@ -23,13 +23,6 @@
 extern "C" {
 #endif
 
-/* Asks facts_query_drift, facts_query_manual_entries or facts_query_collisions about every kind. */
-#ifdef __cplusplus
-#define FACTS_ALL_KINDS (FactsKindId{UINT32_MAX})
-#else
-#define FACTS_ALL_KINDS ((FactsKindId){UINT32_MAX})
-#endif
-
 /* ---- Passing facts or keys in ---- */
 
 /* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
@@ -117,17 +110,6 @@ FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, FactsInputId input
 /* Planned for #76: FactsOpenOptions gets the member `uint64_t shuffle_seed` after `busy_timeout_ms`.
  * 0 gives sets in an arbitrary order, any other seed in the same order each time, for tests. */
 
-/* ---- Change sets: manual entries and rerun requests ---- */
-
-FactsErrorCode facts_change_set_add_manual_entries(FactsChangeSet *changes, const FactsBatch *facts,
-                                                   FactsText note, FactsError *error);
-FactsErrorCode facts_change_set_withdraw_manual_entries(FactsChangeSet *changes,
-                                                        const FactsBatch *keys, FactsError *error);
-/* `keys` are keys of the rule's anchor, or NULL for a rule without one. */
-FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes, FactsRuleId rule,
-                                              const FactsBatch *keys, FactsText note,
-                                              FactsError *error);
-
 /* ---- Running ---- */
 
 typedef enum { FACTS_UPSTREAM = 1, FACTS_DOWNSTREAM = 2 } FactsDirection;
@@ -192,13 +174,6 @@ FactsErrorCode facts_query_changed_files(FactsPartition partition, bool always_h
 /* The facts whose file is at `full_path`; an unknown path gives none. */
 FactsErrorCode facts_query_facts_by_file(FactsPartition partition, FactsText full_path,
                                          FactsQuery *query, FactsError *error);
-FactsErrorCode facts_query_drift(FactsPartition partition, FactsKindId kind, FactsQuery *query,
-                                 FactsError *error);
-FactsErrorCode facts_query_manual_entries(FactsPartition partition, FactsKindId kind,
-                                          FactsQuery *query, FactsError *error);
-FactsErrorCode facts_query_collisions(FactsPartition partition, FactsKindId kind, FactsQuery *query,
-                                      FactsError *error);
-
 FactsErrorCode facts_query_runs(FactsPartition partition, FactsQuery *query, FactsError *error);
 FactsErrorCode facts_query_run_attempts(FactsPartition partition, FactsRunId run_id,
                                         FactsQuery *query, FactsError *error);

@@ -26,11 +26,35 @@ internal sealed class NativeData(nint data, RunningCalls owner)
 }
 
 /// <summary>Facts of one kind in native memory: a page of query results, or what the jobs of a chunk read.</summary>
-internal sealed class DataPage(NativeData data, uint rowSet, KindSchema kindSchema)
+/// <param name="data">The memory.</param>
+/// <param name="rowSet">Which of the facts in it.</param>
+/// <param name="kindSchema">Their kind.</param>
+/// <param name="hasOnlyKeys">Whether the facts have no other properties than those of the key.</param>
+internal sealed class DataPage(NativeData data, uint rowSet, KindSchema kindSchema, bool hasOnlyKeys = false)
 {
     internal KindSchema KindSchema { get; } = kindSchema;
 
     internal uint RowSet { get; } = rowSet;
+
+    internal bool HasOnlyKeys { get; } = hasOnlyKeys;
+
+    /// <summary>The properties that a row has.</summary>
+    internal ReadOnlySpan<PropertySchema> Properties =>
+        HasOnlyKeys ? KindSchema.KeyProperties : KindSchema.AllProperties;
+
+    internal void CheckReadable(NativePropertyId property)
+    {
+        if (!HasOnlyKeys)
+        {
+            return;
+        }
+        var schema = KindSchema.AllProperties[(int) property.Number];
+        if (!schema.IsKey)
+        {
+            var message = $"'{schema.Name}' of '{KindSchema.Name}' cannot be read here, because this is only a key.";
+            throw new InvalidOperationException(message);
+        }
+    }
 
     internal void CheckAlive() => data.CheckAlive();
 

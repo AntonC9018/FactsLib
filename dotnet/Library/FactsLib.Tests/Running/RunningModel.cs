@@ -40,13 +40,28 @@ internal sealed record ModelPass(
 /// </summary>
 internal sealed class RunningModel
 {
-    private readonly List<ModelFact<string, Scan>> _scans = [];
-    private readonly List<ModelFact<PageKey, ScanPage>> _pages = [];
+    private const int SplitVersion = 1;
 
-    /// <summary>What "split" depends on in a scan. "classify" depends on the whole page.</summary>
-    private static object GetProjection(object fact) => fact is Scan scan ? scan.PageCount : fact;
+    private readonly List<ModelScan> _scans = [];
+    private readonly ModelKind<PageKey, ScanPage> _pages;
+    private readonly ModelKind<PageKey, Classification> _classifications;
 
-    private readonly Dictionary<PageKey, Classification> _classifications = [];
+    /// <summary>The latest attempt of each job, by its name. A request to run it again forgets it.</summary>
+    private readonly Dictionary<string, Tried> _latest = [];
+
+    private int _saveCount;
+
+    internal RunningModel()
+    {
+        _pages = new ModelKind<PageKey, ScanPage>(
+            job => _scans.Find(scan => scan.Value is not null && NameOfSplit(scan.Path) == job)
+                ?.Joined);
+        _classifications = new ModelKind<PageKey, Classification>(
+            job => _pages.Current
+                .Where(page => NameOf(page.Key) == job)
+                .Select(page => _pages.FindPlace(page.Key))
+                .FirstOrDefault());
+    }
 
     /// <summary>The names of the jobs whose code ran, in order.</summary>
     internal List<string> Ran { get; } = [];
@@ -59,22 +74,15 @@ internal sealed class RunningModel
 
     internal int ClassifyVersion { get; set; } = 1;
 
-    internal IEnumerable<ScanPage> Pages => CurrentPages.Select(static page => page.Value!);
+    internal ModelKind<PageKey, ScanPage> Pages => _pages;
 
-    internal IEnumerable<Classification> Classifications
-    {
-        get
-        {
-            return CurrentPages.Select(page => _classifications.GetValueOrDefault(page.Key))
-                .OfType<Classification>();
-        }
-    }
+    internal ModelKind<PageKey, Classification> Classifications => _classifications;
 
-    private IEnumerable<ModelFact<PageKey, ScanPage>> CurrentPages => _pages.Where(IsCurrent);
+    internal static string NameOf(Scan scan) => NameOfSplit(scan.Path);
 
-    internal static string NameOf(Scan scan) => $"split {scan.Path}";
+    private static string NameOfSplit(string path) => $"split({path})";
 
-    internal static string NameOf(PageKey page) => $"classify {page.Pdf} {page.Number}";
+    internal static string NameOf(PageKey page) => $"classify({page.Pdf}, {page.Number})";
 
     /// <summary>Changes what "split" depends on every other time.</summary>
     internal static Scan ChangeScan(Scan scan)
@@ -87,13 +95,15 @@ internal sealed class RunningModel
         return new Scan(Path: scan.Path, otherCount);
     }
 
+    /// <summary>Scans of one page output the same text, so that some collisions have equal values.</summary>
     internal static ScanPage[] SplitScan(Scan scan)
     {
         var pages = new ScanPage[scan.PageCount];
         for (var i = 0; i < pages.Length; i++)
         {
             var key = new PageKey(scan.Path[..1], Number: i + 1);
-            pages[i] = new ScanPage(key, $"{scan.Path}, {scan.PageCount} pages");
+            var text = pages.Length == 1 ? "single page" : $"{scan.Path}, {scan.PageCount} pages";
+            pages[i] = new ScanPage(key, text);
         }
         return pages;
     }
@@ -103,15 +113,65 @@ internal sealed class RunningModel
 
     internal void Record(Scan scan)
     {
-        var saved = FindOrAdd(_scans, scan.Path);
-        saved.Set(scan);
+        _saveCount++;
+        var saved = _scans.Find(other => other.Path == scan.Path);
+        if (saved is null)
+        {
+            saved = new ModelScan(scan.Path);
+            _scans.Add(saved);
+        }
+        if (saved.Value is null)
+        {
+            saved.Joined = _saveCount;
+        }
+        saved.Value = scan;
     }
 
     /// <summary>Does nothing if the scan was never recorded.</summary>
     internal void Retract(string path)
     {
-        var saved = _scans.Find(scan => scan.Key == path);
-        saved?.Set(null);
+        if (_scans.Find(scan => scan.Path == path) is { } saved)
+        {
+            saved.Value = null;
+        }
+    }
+
+    /// <param name="key">The page.</param>
+    /// <param name="page">Null retracts it.</param>
+    internal ChangeCounts EnterPage(PageKey key, ScanPage? page)
+    {
+        _saveCount++;
+        return _pages.Enter(key, page, _saveCount);
+    }
+
+    /// <param name="key">The page of the classification.</param>
+    /// <param name="value">Null retracts it.</param>
+    internal ChangeCounts EnterClassification(PageKey key, Classification? value)
+    {
+        _saveCount++;
+        return _classifications.Enter(key, value, _saveCount);
+    }
+
+    /// <summary>Returns whether the job exists.</summary>
+    internal bool RequestSplit(string path)
+    {
+        if (!_scans.Exists(scan => scan.Path == path && scan.Value is not null))
+        {
+            return false;
+        }
+        _latest.Remove(NameOfSplit(path));
+        return true;
+    }
+
+    /// <inheritdoc cref="RequestSplit" />
+    internal bool RequestClassify(PageKey page)
+    {
+        if (_pages.FindCurrent(page) is null)
+        {
+            return false;
+        }
+        _latest.Remove(NameOf(page));
+        return true;
     }
 
     /// <summary>Starts a run. If the process of the last one died, that one is now interrupted.</summary>
@@ -135,102 +195,157 @@ internal sealed class RunningModel
 
     internal PassEnding Execute(ModelPass pass)
     {
-        var splits = _scans.FindAll(scan => scan.MustRun(version: 1, run: pass.Run));
-        var splitDone = ExecuteRule(
-            pass,
-            splits,
-            rule: "split",
-            version: 1,
-            chunkSize: pass.SplitChunkSize,
-            getName: static scan => NameOf(scan.Value!),
-            change: static scan =>
-            {
-                var changed = ChangeScan(scan.Value!);
-                scan.Set(changed);
-            },
-            save: SaveSplit);
+        var splits = _scans.Where(static scan => scan.Value is not null)
+            .Select(NewSplitJob)
+            .Where(job => MustRun(job, pass.Run))
+            .ToList();
+        var splitDone = ExecuteRule(pass, splits, chunkSize: pass.SplitChunkSize);
         if (splitDone != PassEnding.ReachedEnd || pass.WithoutClassify)
         {
             return splitDone;
         }
 
-        var classifies = CurrentPages
-            .Where(page => page.MustRun(version: ClassifyVersion, run: pass.Run) && !IsBlocked(page))
+        var classifies = _pages.Current
+            .Where(page => !IsBlocked(page.Key))
+            .Select(page => NewClassifyJob(page.Value))
+            .Where(job => MustRun(job, pass.Run))
             .ToList();
-        var classifyDone = ExecuteRule(
-            pass,
-            classifies,
-            rule: "classify",
-            version: ClassifyVersion,
-            chunkSize: pass.ClassifyChunkSize,
-            getName: static page => NameOf(page.Key),
-            change: static _ => { },
-            save: SaveClassify);
-        return classifyDone;
+        return ExecuteRule(pass, classifies, chunkSize: pass.ClassifyChunkSize);
     }
 
-    /// <summary>A page needs the scan that it is from.</summary>
-    private bool IsCurrent(ModelFact<PageKey, ScanPage> page) =>
-        page.Value is not null && _scans.Exists(scan => scan.Key == page.MadeBy && scan.Value is not null);
-
-    /// <summary>A page waits for the scan it is from.</summary>
-    private bool IsBlocked(ModelFact<PageKey, ScanPage> page) =>
-        _scans.Exists(scan => scan.Key == page.MadeBy && scan.IsStale(version: 1));
-
-    private PassEnding ExecuteRule<TKey, TFact>(
-        ModelPass pass,
-        List<ModelFact<TKey, TFact>> anchors,
-        string rule,
-        int version,
-        int chunkSize,
-        Func<ModelFact<TKey, TFact>, string> getName,
-        Action<ModelFact<TKey, TFact>> change,
-        Func<ModelFact<TKey, TFact>, bool> save)
-        where TKey : notnull
-        where TFact : class
+    private ModelJob NewSplitJob(ModelScan scan)
     {
-        foreach (var chunk in anchors.Chunk(chunkSize))
+        var name = NameOfSplit(scan.Path);
+        return new ModelJob(
+            Name: name,
+            Rule: "split",
+            SplitVersion,
+            Observe: () => scan.Value!.PageCount,
+            Change: Change,
+            Save: Save);
+
+        void Change()
         {
-            var ending = FindEnding(chunk.Select(anchor => pass.ChooseAction(getName(anchor))));
-            var silentEnding = ending switch
+            var changed = ChangeScan(scan.Value!);
+            scan.Value = changed;
+        }
+
+        void Save(int save)
+        {
+            var pages = new Dictionary<PageKey, ScanPage>();
+            foreach (var page in SplitScan(scan.Value!))
             {
-                PassEnding.ReachedEnd => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.NoResult),
-                PassEnding.Threw => new ModelAttempt(rule, SavedEnding.Cancelled, Failure: null),
-                PassEnding.Crashed => new ModelAttempt(rule, Ending: null, Failure: null),
-                _ => throw new InvalidOperationException("Unknown ending."),
-            };
-            var stopped = false;
-            foreach (var anchor in chunk)
-            {
-                var observed = GetProjection(anchor.Value!);
-                var attempt = silentEnding;
-                if (!stopped)
-                {
-                    var name = getName(anchor);
-                    Ran.Add(name);
-                    var action = pass.ChooseAction(name);
-                    stopped = action is JobAction.Throw or JobAction.Crash;
-                    if (action == JobAction.ChangeAndComplete)
-                    {
-                        change(anchor);
-                    }
-                    if (ending != PassEnding.Crashed)
-                    {
-                        var current = GetProjection(anchor.Value!);
-                        var isChanged = !current.Equals(observed);
-                        attempt = Report(rule, action, isChanged: isChanged, () => save(anchor)) ?? silentEnding;
-                    }
-                }
-                Attempts.Add(attempt);
-                var isAccepted = attempt.Ending == SavedEnding.Accepted;
-                anchor.SetTried(run: pass.Run, ruleVersion: version, observed, isAccepted: isAccepted);
+                pages.Add(page.Key, page);
             }
+            _pages.SetOutputs(name, pages, save);
+        }
+    }
+
+    private ModelJob NewClassifyJob(ScanPage page)
+    {
+        var name = NameOf(page.Key);
+        return new ModelJob(
+            Name: name,
+            Rule: "classify",
+            ClassifyVersion,
+            Observe: () => page,
+            Change: static () => { },
+            Save: Save);
+
+        void Save(int save)
+        {
+            var classifications = new Dictionary<PageKey, Classification>
+            {
+                [page.Key] = ClassifyPage(page),
+            };
+            _classifications.SetOutputs(name, classifications, save);
+        }
+    }
+
+    /// <summary>A page waits for the job whose version counts, but not for the others that output it.</summary>
+    private bool IsBlocked(PageKey page)
+    {
+        var holder = _pages.FindHolder(page);
+        return _scans.Where(static scan => scan.Value is not null)
+            .Select(NewSplitJob)
+            .Any(job => job.Name == holder && IsStale(job));
+    }
+
+    private bool IsStale(ModelJob job) => FindSameTry(job) is not { IsAccepted: true };
+
+    /// <summary>Each run tries a job once, unless something changed since.</summary>
+    private bool MustRun(ModelJob job, int run)
+    {
+        var isTriedInRun = FindSameTry(job)?.Run == run;
+        return IsStale(job) && !isTriedInRun;
+    }
+
+    /// <summary>Returns the latest try if nothing that the job depends on changed since.</summary>
+    private Tried? FindSameTry(ModelJob job)
+    {
+        var latest = _latest.GetValueOrDefault(job.Name);
+        if (latest is null || latest.RuleVersion != job.Version)
+        {
+            return null;
+        }
+        var current = job.Observe();
+        if (!latest.Observed.Equals(current))
+        {
+            return null;
+        }
+        return latest;
+    }
+
+    private PassEnding ExecuteRule(ModelPass pass, List<ModelJob> jobs, int chunkSize)
+    {
+        foreach (var chunk in jobs.Chunk(chunkSize))
+        {
+            var ending = FindEnding(chunk.Select(job => pass.ChooseAction(job.Name)));
+            ExecuteChunk(pass, chunk, ending);
             if (ending != PassEnding.ReachedEnd)
             {
                 return ending;
             }
         }
         return PassEnding.ReachedEnd;
+    }
+
+    private void ExecuteChunk(ModelPass pass, ModelJob[] chunk, PassEnding ending)
+    {
+        // The results of the chunk are saved together.
+        _saveCount++;
+        var stopped = false;
+        foreach (var job in chunk)
+        {
+            var observed = job.Observe();
+            var attempt = NewSilentAttempt(job, ending);
+            if (!stopped)
+            {
+                Ran.Add(job.Name);
+                var action = pass.ChooseAction(job.Name);
+                stopped = action is JobAction.Throw or JobAction.Crash;
+                if (action == JobAction.ChangeAndComplete)
+                {
+                    job.Change();
+                }
+                if (ending != PassEnding.Crashed)
+                {
+                    var isChanged = !job.Observe().Equals(observed);
+                    attempt = Report(job, action, isChanged: isChanged) ?? attempt;
+                }
+            }
+            Attempts.Add(attempt);
+            var isAccepted = attempt.Ending == SavedEnding.Accepted;
+            if (isAccepted)
+            {
+                job.Save(_saveCount);
+            }
+            _latest[job.Name] = new Tried(
+                Run: pass.Run,
+                RuleVersion: job.Version,
+                observed,
+                IsAccepted: isAccepted);
+        }
     }
 
     /// <summary>The first job that stops the pass decides how.</summary>
@@ -250,113 +365,59 @@ internal sealed class RunningModel
         return PassEnding.ReachedEnd;
     }
 
+    /// <summary>Returns the attempt of a job that reports nothing.</summary>
+    private static ModelAttempt NewSilentAttempt(ModelJob job, PassEnding ending)
+    {
+        return ending switch
+        {
+            PassEnding.ReachedEnd => new ModelAttempt(job.Rule, SavedEnding.Failed, SavedFailure.NoResult),
+            PassEnding.Threw => new ModelAttempt(job.Rule, SavedEnding.Cancelled, Failure: null),
+            PassEnding.Crashed => new ModelAttempt(job.Rule, Ending: null, Failure: null),
+            _ => throw new InvalidOperationException("Unknown ending."),
+        };
+    }
+
     /// <summary>Returns null if the job reports nothing.</summary>
-    private static ModelAttempt? Report(string rule, JobAction action, bool isChanged, Func<bool> save)
+    private static ModelAttempt? Report(ModelJob job, JobAction action, bool isChanged)
     {
         return action switch
         {
             JobAction.Complete or JobAction.ChangeAndComplete when isChanged =>
-                new ModelAttempt(rule, SavedEnding.Rejected, Failure: null),
-            JobAction.Complete or JobAction.ChangeAndComplete when save() =>
-                new ModelAttempt(rule, SavedEnding.Accepted, Failure: null),
-            JobAction.Complete or JobAction.ChangeAndComplete => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.KeyTaken),
-            JobAction.Fail => new ModelAttempt(rule, SavedEnding.Failed, SavedFailure.Host),
+                new ModelAttempt(job.Rule, SavedEnding.Rejected, Failure: null),
+            JobAction.Complete or JobAction.ChangeAndComplete =>
+                new ModelAttempt(job.Rule, SavedEnding.Accepted, Failure: null),
+            JobAction.Fail => new ModelAttempt(job.Rule, SavedEnding.Failed, SavedFailure.Host),
             JobAction.ReportNothing or JobAction.Throw or JobAction.Crash => null,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
     }
 
-    /// <summary>
-    /// Returns false if another scan already output one of the pages, even if that scan was retracted since.
-    /// </summary>
-    private bool SaveSplit(ModelFact<string, Scan> scan)
-    {
-        var pages = SplitScan(scan.Value!);
-        var keys = pages.Select(static page => page.Key)
-            .ToHashSet();
-        var ofOthers = _pages.Where(page => page.Value is not null && page.MadeBy != scan.Key);
-        if (ofOthers.Any(page => keys.Contains(page.Key)))
-        {
-            return false;
-        }
-        foreach (var leftOut in _pages.Where(page => page.MadeBy == scan.Key && !keys.Contains(page.Key)))
-        {
-            leftOut.Set(null);
-        }
-        foreach (var page in pages)
-        {
-            var saved = FindOrAdd(_pages, page.Key);
-            saved.Set(page);
-            saved.MadeBy = scan.Key;
-        }
-        return true;
-    }
-
-    private bool SaveClassify(ModelFact<PageKey, ScanPage> page)
-    {
-        _classifications[page.Key] = ClassifyPage(page.Value!);
-        return true;
-    }
-
-    private static ModelFact<TKey, TFact> FindOrAdd<TKey, TFact>(List<ModelFact<TKey, TFact>> facts, TKey key)
-        where TKey : notnull
-        where TFact : class
-    {
-        var found = facts.Find(fact => EqualityComparer<TKey>.Default.Equals(fact.Key, key));
-        if (found is null)
-        {
-            found = new ModelFact<TKey, TFact>(key);
-            facts.Add(found);
-        }
-        return found;
-    }
-
     internal sealed record ModelAttempt(string Rule, SavedEnding? Ending, SavedFailure? Failure);
 
-    /// <summary>A fact, and the latest attempt of the job that it anchors.</summary>
-    private sealed class ModelFact<TKey, TFact>(TKey key)
-        where TKey : notnull
-        where TFact : class
+    private sealed class ModelScan(string path)
     {
-        private Tried? _latest;
+        internal string Path { get; } = path;
 
-        internal TKey Key { get; } = key;
+        /// <summary>Null while the scan is retracted.</summary>
+        internal Scan? Value { get; set; }
 
-        /// <summary>Null while the fact is retracted.</summary>
-        internal TFact? Value { get; private set; }
-
-        /// <summary>The path of the scan whose job output this fact.</summary>
-        internal string? MadeBy { get; set; }
-
-        internal void Set(TFact? value) => Value = value;
-
-        internal void SetTried(int run, int ruleVersion, object observed, bool isAccepted) =>
-            _latest = new Tried(Run: run, RuleVersion: ruleVersion, observed, IsAccepted: isAccepted);
-
-        internal bool IsStale(int version) => Value is not null && FindSameTry(version) is not { IsAccepted: true };
-
-        /// <summary>Each run tries a job once, unless something changed since.</summary>
-        internal bool MustRun(int version, int run)
-        {
-            var isTriedInRun = FindSameTry(version)?.Run == run;
-            return IsStale(version) && !isTriedInRun;
-        }
-
-        /// <summary>Returns the latest try if nothing that the job depends on changed since.</summary>
-        private Tried? FindSameTry(int version)
-        {
-            if (_latest is null || _latest.RuleVersion != version)
-            {
-                return null;
-            }
-            var current = GetProjection(Value!);
-            if (!_latest.Observed.Equals(current))
-            {
-                return null;
-            }
-            return _latest;
-        }
-
-        private sealed record Tried(int Run, int RuleVersion, object Observed, bool IsAccepted);
+        /// <summary>The number of the save since which it is current.</summary>
+        internal int Joined { get; set; }
     }
+
+    /// <param name="Name">What identifies the job.</param>
+    /// <param name="Rule">The name of the rule.</param>
+    /// <param name="Version">The version of the rule.</param>
+    /// <param name="Observe">Reads what the job depends on.</param>
+    /// <param name="Change">What <see cref="JobAction.ChangeAndComplete" /> does.</param>
+    /// <param name="Save">Saves what the job outputs, given the number of the save.</param>
+    private sealed record ModelJob(
+        string Name,
+        string Rule,
+        int Version,
+        Func<object> Observe,
+        Action Change,
+        Action<int> Save);
+
+    private sealed record Tried(int Run, int RuleVersion, object Observed, bool IsAccepted);
 }

@@ -6,9 +6,11 @@ mod batch;
 mod changes;
 mod chunk;
 mod chunk_plan;
+mod collisions;
 mod database;
 mod engine;
 mod error;
+mod manual_entries;
 mod projection;
 mod rules;
 mod run_lock;
@@ -19,25 +21,30 @@ mod schema;
 mod schema_difference;
 mod validation;
 mod value;
+mod version_writer;
 
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
+pub use collisions::{Candidate, Collision, CollisionPage, JobKey};
 pub use database::{
-    Database, DatabaseError, Filter, MadeBy, NewAttempt, NewAttempts, NewVersion, Page,
-    PartitionMode, StoredContent, StoredFact, StoredValue, VersionContent,
+    Database, DatabaseError, Filter, MadeBy, ManualEntryPage, NewAttempt, NewAttempts,
+    NewRerunRequest, NewVersion, Page, PartitionMode, StoredCandidate, StoredCollision,
+    StoredCollisionPage, StoredContent, StoredFact, StoredManualEntry, StoredValue, StoredVersion,
+    VersionContent,
 };
 pub use engine::Engine;
 pub use error::EngineError;
+pub use manual_entries::{OutdatedManualEntry, OutdatedManualEntryPage};
 pub use projection::{Projection, hash_projection};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
 pub use running::Frontier;
 pub use runs::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
-    Observation, RunEnding, RunId, StoredAttempt, StoredJob, StoredRun,
+    Observation, RerunRequest, RunEnding, RunId, StoredAttempt, StoredJob, StoredRun,
 };
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, PartitionId, Property, PropertyId,
-    PropertyRole, PropertyType, Schema, VersionId, properties_with_ids,
+    PropertyRole, PropertyType, SaveNumber, Schema, VersionId, properties_with_ids,
 };
 pub use value::{FileMeta, Fingerprint, Hash, Hasher, Timestamp, Value};

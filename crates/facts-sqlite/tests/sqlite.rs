@@ -587,6 +587,7 @@ fn run_version_lifecycle(
             changed: 0,
             retracted: 0,
             unchanged: 0,
+            ..ChangeCounts::default()
         }
     );
 
@@ -1157,10 +1158,10 @@ fn tampering_triggers_damaged_error() -> TestResult {
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
-    // Dangling current_version_id must return Damaged instead of hiding the fact.
-    let (temp, part) = seed_simple_db("dangling_ver", &simple)?;
+    // A fact whose version is not marked must return Damaged instead of being hidden.
+    let (temp, part) = seed_simple_db("unmarked_ver", &simple)?;
     Connection::open(temp.path_str()?)?
-        .execute("UPDATE facts_k0_facts SET current_version_id = 999999", [])?;
+        .execute("UPDATE facts_k0_versions SET is_current = 0", [])?;
     let mut engine = Engine::open(
         open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
@@ -1207,10 +1208,9 @@ fn a_value_in_a_retracted_version_is_damage() -> TestResult {
 
 fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
     let cancel = AtomicBool::new(false);
-    // NULL current_version_id must return Damaged instead of hiding the fact.
-    let (temp, part) = seed_simple_db("null_ver", simple)?;
-    Connection::open(temp.path_str()?)?
-        .execute("UPDATE facts_k0_facts SET current_version_id = NULL", [])?;
+    // A missing version must return Damaged instead of hiding the fact.
+    let (temp, part) = seed_simple_db("missing_ver", simple)?;
+    Connection::open(temp.path_str()?)?.execute("DELETE FROM facts_k0_versions", [])?;
     let mut engine = Engine::open(
         open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
@@ -1234,42 +1234,14 @@ fn verify_damaged_version_flags(simple: &SimpleSchema) -> TestResult {
     ));
 
     let (temp, part) = seed_simple_db("bad_retracted_null", simple)?;
-    {
-        let conn = Connection::open(temp.path_str()?)?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             DROP VIEW facts_k0_current;
-             DROP INDEX facts_idx_k0_versions_fact;
-             DROP INDEX facts_idx_k0_versions_job;
-             CREATE TABLE facts_k0_versions_tmp (
-                 version_id INTEGER PRIMARY KEY,
-                 fact_id INTEGER NOT NULL REFERENCES facts_k0_facts(fact_id),
-                 partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id),
-                 retracted INTEGER,
-                 note TEXT NOT NULL,
-                 recorded_at INTEGER NOT NULL,
-                 attempt_id INTEGER,
-                 made_by_rule INTEGER,
-                 made_by_anchor_id INTEGER,
-                 integrity BLOB NOT NULL,
-                 p0 INTEGER,
-                 p1 TEXT,
-                 p1_fp BLOB
-             );
-             INSERT INTO facts_k0_versions_tmp SELECT * FROM facts_k0_versions;
-             UPDATE facts_k0_versions_tmp SET retracted = NULL;
-             DROP TABLE facts_k0_versions;
-             ALTER TABLE facts_k0_versions_tmp RENAME TO facts_k0_versions;
-             CREATE INDEX facts_idx_k0_versions_fact ON facts_k0_versions(fact_id);
-             CREATE INDEX facts_idx_k0_versions_job
-                 ON facts_k0_versions(made_by_rule, made_by_anchor_id, fact_id);
-             CREATE VIEW facts_k0_current AS
-                 SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
-                 FROM facts_k0_facts f
-                 JOIN facts_k0_versions v ON v.version_id = f.current_version_id
-                 WHERE v.retracted = 0;",
-        )?;
-    }
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_master
+         SET sql = replace(sql, 'retracted INTEGER NOT NULL', 'retracted INTEGER')
+         WHERE name = 'facts_k0_versions';",
+    )?;
+    Connection::open(temp.path_str()?)?
+        .execute("UPDATE facts_k0_versions SET retracted = NULL", [])?;
     let mut engine = Engine::open(
         open_database(temp.path_str()?, OpenMode::OpenExisting)?,
         simple.schema.clone(),
@@ -1412,8 +1384,22 @@ fn verify_round2_structure_damage(simple: &SimpleSchema) -> TestResult {
          CREATE VIEW facts_k0_current AS
              SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
              FROM facts_k0_facts f
-             JOIN facts_k0_versions v ON v.version_id = f.current_version_id
+             JOIN facts_k0_versions v ON v.fact_id = f.fact_id AND v.is_current = 1
              WHERE 1 = 0;",
+    )?;
+    let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
+    assert!(matches!(
+        Engine::open(db, simple.schema.clone()),
+        Err(EngineError::Database(DatabaseError::Damaged { .. }))
+    ));
+
+    // An index of current versions with another condition fails with Damaged.
+    let (temp, _) = seed_simple_db("other_condition", simple)?;
+    Connection::open(temp.path_str()?)?.execute_batch(
+        "DROP INDEX facts_idx_k0_versions_job;
+         CREATE INDEX facts_idx_k0_versions_job
+             ON facts_k0_versions(made_by_rule, made_by_anchor_id, fact_id)
+             WHERE is_current = 0;",
     )?;
     let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
     assert!(matches!(
@@ -1541,8 +1527,8 @@ fn moved_value_and_fact_id_collision_are_rejected() -> TestResult {
         |r| r.get(0),
     )?;
     conn.execute(
-        "INSERT INTO facts_k0_facts (fact_id, partition_id, p0, current_version_id)
-         VALUES (?1, ?2, 999, NULL)",
+        "INSERT INTO facts_k0_facts (fact_id, partition_id, p0)
+         VALUES (?1, ?2, 999)",
         rusqlite::params![next_id, pid.0],
     )?;
     let db = open_database(temp.path_str()?, OpenMode::OpenExisting)?;
@@ -1566,7 +1552,7 @@ fn pages_are_read_in_index_order() -> TestResult {
     let mut stmt = conn.prepare(
         "EXPLAIN QUERY PLAN
          SELECT f.fact_id FROM facts_k0_facts f
-         LEFT JOIN facts_k0_versions v ON v.version_id = f.current_version_id
+         LEFT JOIN facts_k0_versions v ON v.fact_id = f.fact_id AND v.is_current = 1
          WHERE f.partition_id = ?1 AND f.fact_id > ?2
          ORDER BY f.fact_id ASC LIMIT 10",
     )?;
@@ -1647,8 +1633,8 @@ fn file_missing_filter_catches_null_size_and_mtime_and_duplicate_keys() -> TestR
     conn.execute_batch(
         "UPDATE facts_k0_versions SET p1_size = 10;
          DROP INDEX facts_idx_k0_facts_part_key;
-         INSERT INTO facts_k0_facts (fact_id, partition_id, p0, current_version_id)
-         VALUES (99, 1, 1, 2);",
+         INSERT INTO facts_k0_facts (fact_id, partition_id, p0)
+         VALUES (99, 1, 1);",
     )?;
     let mut rec = FactBatch::new(&schema);
     rec.add(RowKind::Kind(k))?;

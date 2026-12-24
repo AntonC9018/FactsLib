@@ -5,9 +5,28 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
+/// <param name="Pushable">What the engine checks. Null accepts every fact.</param>
+/// <param name="Residual">What the engine cannot check. Null accepts every fact.</param>
+/// <param name="ResidualUsesOnlyKey">Whether the residual can be checked with only the key of a fact.</param>
 internal readonly record struct CompiledLambdaFilter<TFact>(
     FilterNode? Pushable,
-    Func<Accessor<TFact>, bool>? Residual) where TFact : notnull;
+    Func<Accessor<TFact>, bool>? Residual,
+    bool ResidualUsesOnlyKey) where TFact : notnull
+{
+    /// <summary>Returns the residual for manual entries. If it needs more than the key, no retraction matches.</summary>
+    internal Func<ManualEntry<TFact>, bool>? GetEntryFilter()
+    {
+        if (Residual is not { } matches)
+        {
+            return null;
+        }
+        if (ResidualUsesOnlyKey)
+        {
+            return entry => matches(entry.Key);
+        }
+        return entry => entry.Fact is { } fact && matches(fact);
+    }
+}
 
 internal static class LambdaFilterCompiler
 {
@@ -43,7 +62,7 @@ internal static class LambdaFilterCompiler
 
         if (residuals.Count == 0)
         {
-            return new CompiledLambdaFilter<TFact>(pushable, Residual: null);
+            return new CompiledLambdaFilter<TFact>(pushable, Residual: null, ResidualUsesOnlyKey: true);
         }
 
         var residualBody = residuals[0];
@@ -67,7 +86,7 @@ internal static class LambdaFilterCompiler
         }
         var lambda = Expression.Lambda<Func<Accessor<TFact>, bool>>(body, accessorParam);
         var compiled = lambda.Compile();
-        return new CompiledLambdaFilter<TFact>(pushable, compiled);
+        return new CompiledLambdaFilter<TFact>(pushable, compiled, rewriter.UsesOnlyKey);
     }
 
     private static void CollectAndConjuncts(Expression expr, List<Expression> target)
@@ -546,6 +565,49 @@ internal static class LambdaFilterCompiler
     {
         internal ParameterExpression FactVariable { get; } = Expression.Variable(typeof(TFact), name: "fact");
         internal bool UsesFactValue { get; private set; }
+        internal bool UsesOnlyKey { get; private set; } = true;
+
+        /// <summary>
+        /// Reads members of the key from the accessor, since there can be facts of which only the key is known.
+        /// </summary>
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (GetMemberPath(node, factParam, skipNullableValue: false) is { } path
+                && FindKeyMember(path) is { } position)
+            {
+                var read = typeof(Accessor<TFact>)
+                    .GetMethod(nameof(Accessor<TFact>.ReadMember), BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .MakeGenericMethod(node.Type);
+                var pathArgument = Expression.Constant(path);
+                var positionArgument = Expression.Constant(position);
+                return Expression.Call(accessorParam, read, pathArgument, positionArgument);
+            }
+            return base.VisitMember(node);
+        }
+
+        /// <summary>
+        /// Returns the position of the first property of a member, or null if it is no property, or has others than
+        /// those of the key.
+        /// </summary>
+        private int? FindKeyMember(string path)
+        {
+            int? first = null;
+            foreach (var property in kind.AllProperties)
+            {
+                var isPart = property.Name == path
+                    || property.Name.StartsWith($"{path}.", StringComparison.Ordinal);
+                if (!isPart || !property.IsClrMapped)
+                {
+                    continue;
+                }
+                if (!property.IsKey)
+                {
+                    return null;
+                }
+                first ??= property.Index;
+            }
+            return first;
+        }
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
@@ -553,8 +615,9 @@ internal static class LambdaFilterCompiler
             {
                 var receiver = UnwrapConvert(node.Arguments[0], comparingToNull: false);
                 var isMatch = receiver == factParam && !ContainsParameter(node.Arguments[1], factParam);
-                if (isMatch && TryExtractPropertyId(node.Arguments[1], kind, out _))
+                if (isMatch && TryExtractPropertyId(node.Arguments[1], kind, out var property))
                 {
+                    UsesOnlyKey &= property.IsKey;
                     var propType = node.Arguments[1].Type;
                     var def = propType.GetGenericTypeDefinition();
                     if (def == typeof(PropertyId<,>))
@@ -589,6 +652,7 @@ internal static class LambdaFilterCompiler
             if (node == factParam)
             {
                 UsesFactValue = true;
+                UsesOnlyKey = false;
                 return FactVariable;
             }
             return base.VisitParameter(node);

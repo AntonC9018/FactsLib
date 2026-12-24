@@ -2,6 +2,16 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
+/// <summary>A function of the engine that opens a query on the facts of a kind.</summary>
+#pragma warning disable CR1000 // The engine decides the parameters.
+internal delegate FactsErrorCode OpenQuery(
+    PartitionHandle partition,
+    NativeKindId kind,
+    nint filter,
+    out nint query,
+    out NativeError error);
+#pragma warning restore CR1000
+
 /// <summary>The pages of a query, read when they are needed and kept until this is disposed.</summary>
 internal sealed class QueryPages : IAsyncDisposable
 {
@@ -9,23 +19,26 @@ internal sealed class QueryPages : IAsyncDisposable
 
     private readonly string _name;
     private readonly Partition _partition;
+    private readonly OpenQuery _open;
     private readonly KindSchema _kind;
     private readonly FilterNode? _filter;
     private readonly QueryHandle _handle = new();
     private readonly RunningCalls _calls;
     /// <summary>Guards the pages, so that several enumerations do not read the same one.</summary>
     private readonly SemaphoreSlim _gate = new(initialCount: 1);
-    private List<DataPage> _pages = [];
+    private List<QueryPage> _pages = [];
     private bool _hasAll;
 
     /// <param name="name">The method that the host called.</param>
     /// <param name="partition">What the query reads. It must stay open to enumerate, but not to read results.</param>
+    /// <param name="open">Opens the query in the engine.</param>
     /// <param name="kind">The kind of the facts.</param>
     /// <param name="filter">What the engine checks, or null for all facts of the kind.</param>
-    internal QueryPages(string name, Partition partition, KindSchema kind, FilterNode? filter)
+    internal QueryPages(string name, Partition partition, OpenQuery open, KindSchema kind, FilterNode? filter)
     {
         _name = name;
         _partition = partition;
+        _open = open;
         _kind = kind;
         _filter = filter;
         // Not below the partition, since results stay readable without it. So a call counts for both.
@@ -41,7 +54,7 @@ internal sealed class QueryPages : IAsyncDisposable
     /// <summary>Returns the page at <paramref name="index" />, or null after the last one.</summary>
     /// <param name="index">At most one after the last page that this returned.</param>
     /// <param name="ct">Stops reading the page. Another call can then read it.</param>
-    internal async Task<DataPage?> Get(int index, CancellationToken ct)
+    internal async Task<QueryPage?> Get(int index, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         _partition.Calls.ThrowIfClosed();
@@ -93,7 +106,7 @@ internal sealed class QueryPages : IAsyncDisposable
     }
 
     /// <summary>Reads the next page, or returns null and closes the query if there is none.</summary>
-    private DataPage? Read(CancellationToken ct)
+    private QueryPage? Read(CancellationToken ct)
     {
         _calls.ThrowIfClosed();
         if (_handle.IsInvalid)
@@ -114,7 +127,7 @@ internal sealed class QueryPages : IAsyncDisposable
             _handle.Dispose();
             return null;
         }
-        return new DataPage(new NativeData(data, _calls), rowSet: 0, _kind);
+        return new QueryPage(new NativeData(data, _calls), _kind);
     }
 
     private void Open()
@@ -126,7 +139,7 @@ internal sealed class QueryPages : IAsyncDisposable
         }
         try
         {
-            var code = NativeMethods.QueryCurrent(
+            var code = _open(
                 _partition.RequireHandle(),
                 kind: _kind.NativeId,
                 filter: filter,

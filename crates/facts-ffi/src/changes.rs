@@ -11,9 +11,9 @@ use crate::guard;
 use crate::handles::{
     CLOSED_PARTITION, FactsCancel, FactsPartition, NO_CANCEL, PartitionHandle, get_partition,
 };
-use crate::types::{FactsChanges, FactsKindId, now, text_as_str};
+use crate::types::{FactsChanges, FactsKindId, FactsRuleId, now, text_as_str};
 
-/// Pending input fact changes owned by the caller and freed with `facts_change_set_free`.
+/// Pending changes owned by the caller and freed with `facts_change_set_free`.
 pub struct FactsChangeSet {
     partition: Arc<PartitionHandle>,
     inner: ChangeSet,
@@ -59,16 +59,14 @@ pub extern "C" fn facts_change_set_create(
     })
 }
 
-fn add_change(
+/// Does the work of a function that adds to a change set.
+fn edit(
     changes: Option<&mut FactsChangeSet>,
-    (batch_is_null, batch): (&'static str, Option<&FactsBatch>),
-    note: FactsText,
     error: Option<&mut MaybeUninit<FactsError>>,
-    add: impl FnOnce(&mut ChangeSet, &FactBatch, &str) -> Result<(), ValueError>,
+    add: impl FnOnce(&mut ChangeSet) -> Result<(), Failure>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
-        let batch = batch.ok_or_else(|| Failure::invalid_argument(batch_is_null))?;
         let engine = Arc::clone(&changes.partition.engine);
         // Not a call on the engine: closing it does not wait for this. Check before `call_engine`
         // so a poisoned-then-closed engine reports `INVALID_HANDLE`.
@@ -79,12 +77,27 @@ fn add_change(
             if changes.saved {
                 return Err(Failure::already_saved());
             }
-            // SAFETY: C callers pass a readable `FactsText` valid for the call.
-            let note =
-                unsafe { text_as_str(note, "`note.data` is NULL", "`note` is not valid UTF-8") }?;
-            add(&mut changes.inner, &batch.inner, note)?;
-            Ok(())
+            add(&mut changes.inner)
         })
+    })
+}
+
+fn read_note(note: &FactsText) -> Result<&str, Failure> {
+    // SAFETY: C callers pass a readable `FactsText` valid for the call.
+    unsafe { text_as_str(*note, "`note.data` is NULL", "`note` is not valid UTF-8") }
+}
+
+fn add_change(
+    changes: Option<&mut FactsChangeSet>,
+    (batch_is_null, batch): (&'static str, Option<&FactsBatch>),
+    note: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
+    add: impl FnOnce(&mut ChangeSet, &FactBatch, &str) -> Result<(), ValueError>,
+) -> FactsErrorCode {
+    edit(changes, error, |changes| {
+        let batch = batch.ok_or_else(|| Failure::invalid_argument(batch_is_null))?;
+        add(changes, &batch.inner, read_note(&note)?)?;
+        Ok(())
     })
 }
 
@@ -117,6 +130,8 @@ pub extern "C" fn facts_change_set_record(
 }
 
 /// @brief Copies keys to retract into `changes`.
+///
+/// If a rule outputs the facts, this adds manual entries that say that there are no such facts.
 /// @param changes Change set to update.
 /// @param keys Batch containing only key properties of the rows to retract.
 /// @param note Optional note as UTF-8, or empty.
@@ -174,16 +189,107 @@ pub extern "C" fn facts_change_set_rescan(
     )
 }
 
+/// @brief Copies derived facts that the user entered into `changes`. Each counts instead of what jobs
+/// output for that fact, until it is withdrawn. Entering a fact again replaces the entry.
+/// @param changes Change set to update.
+/// @param facts Batch of facts of kinds that rules output. Files are not supported yet.
+/// @param note Optional note as UTF-8, or empty.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+/// @retval FACTS_ERROR_INVALID_VALUE `facts` is invalid for the schema, has a fact of a kind that no
+/// rule outputs, or has a file.
+/// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+/// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_change_set_add_manual_entries(
+    changes: Option<&mut FactsChangeSet>,
+    facts: Option<&FactsBatch>,
+    note: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    add_change(
+        changes,
+        ("`facts` is NULL", facts),
+        note,
+        error,
+        ChangeSet::add_manual_entries,
+    )
+}
+
+/// @brief Copies the keys of manual entries to withdraw into `changes`. The facts are then what jobs
+/// output again. If a fact has no manual entry, nothing happens.
+/// @param changes Change set to update.
+/// @param keys Batch containing only key properties of facts of kinds that rules output.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer.
+/// @retval FACTS_ERROR_INVALID_VALUE `keys` is invalid for the schema, or has a key of a kind that no
+/// rule outputs.
+/// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+/// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_change_set_withdraw_manual_entries(
+    changes: Option<&mut FactsChangeSet>,
+    keys: Option<&FactsBatch>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    edit(changes, error, |changes| {
+        let keys = keys.ok_or_else(|| Failure::invalid_argument("`keys` is NULL"))?;
+        changes.withdraw_manual_entries(&keys.inner)?;
+        Ok(())
+    })
+}
+
+/// @brief Adds a request to run jobs again to `changes`. The jobs are stale until an attempt that was
+/// claimed after the save is accepted.
+///
+/// The jobs must exist once the other changes are saved. Otherwise `facts_change_set_save` returns
+/// `FACTS_ERROR_JOB_NOT_FOUND` and saves nothing.
+/// @param changes Change set to update.
+/// @param rule Rule id.
+/// @param keys Batch containing only the keys of the anchor facts of the jobs, or NULL for a rule
+/// without an anchor.
+/// @param note Optional note as UTF-8, or empty.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+/// @retval FACTS_ERROR_INVALID_VALUE `rule` or `keys` is invalid for the schema, or `keys` does not fit
+/// the anchor of the rule.
+/// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+/// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_change_set_request_rerun(
+    changes: Option<&mut FactsChangeSet>,
+    rule: FactsRuleId,
+    keys: Option<&FactsBatch>,
+    note: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    edit(changes, error, |changes| {
+        let keys = keys.map(|keys| &keys.inner);
+        changes.request_rerun(rule.into(), keys, read_note(&note)?)?;
+        Ok(())
+    })
+}
+
 /// @brief Saves `changes` in one transaction. Can be retried after failure; not after success.
 /// @param changes Change set to save.
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
-/// @param[out] counts Receives the counts of added, changed, retracted, and unchanged facts.
+/// @param[out] counts Receives how many facts, manual entries and rerun requests were changed.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition/engine was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_JOB_NOT_FOUND A job to run again does not exist. Sets `data.job_not_found`.
 /// @retval FACTS_ERROR_CANCELLED The save was cancelled.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
@@ -218,6 +324,9 @@ pub extern "C" fn facts_change_set_save(
                 changed: saved_counts.changed,
                 retracted: saved_counts.retracted,
                 unchanged: saved_counts.unchanged,
+                manual_entries: saved_counts.manual_entries,
+                withdrawn_entries: saved_counts.withdrawn_entries,
+                rerun_requests: saved_counts.rerun_requests,
             });
             Ok(())
         })

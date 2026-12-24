@@ -40,10 +40,12 @@ await foreach (var collision in collisions)
     Console.WriteLine($"{collision.Key}: {collision.Holder}, values differ: {collision.Differs}");
 ```
 
-`collision.Key` is an accessor from which only the key can be read.
-
-The report names the holder and the held-back candidates, and says whether their values differ and
-whether a manual entry covers them.
+- `Key` is an accessor from which only the key can be read.
+- `Holder` has the job and the fact as the job made it. The job prints as `title(ivanov.pdf)`, and
+  its `Rule` is the object that you declared.
+- `HeldBack` has the others, in the order in which they would take over.
+- `Differs` says whether the jobs made different values, and `HasManualEntry` whether a manual entry
+  counts instead.
 
 ## What is saved
 

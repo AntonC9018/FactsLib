@@ -68,8 +68,8 @@ public sealed class Job
     /// <summary>Reads an input in place, until the chunk ends.</summary>
     public Accessor GetInput(InputId input)
     {
-        var row = _state.GetInputRow(input);
-        return new Accessor(row.Page, row.Row);
+        return _state.GetInputRow(input)
+            .ToFact();
     }
 
     /// <summary>Reports the whole result of the job: facts of the kinds that the rule outputs.</summary>
@@ -122,8 +122,8 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
 
     internal Accessor<TFact> GetInput<TFact>(InputId input) where TFact : notnull
     {
-        var row = GetInputRow(input);
-        return new Accessor<TFact>(row.Page, row: row.Row, property: default, AccessorKind.Fact);
+        return GetInputRow(input)
+            .ToFact<TFact>();
     }
 
     internal void Complete<TResult>(TResult result, ChunkState.ResultWriter<TResult> write)
