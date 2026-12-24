@@ -327,7 +327,9 @@ impl ComparedJob {
     }
 
     fn is_stale(&self, rule: &Rule) -> bool {
+        // A job that ran before its rule had to wait for a fact is stale until the fact is there.
         self.stored.rerun_request.is_some()
+            || self.reading.lacks_required(rule)
             || self
                 .stored
                 .latest_attempt

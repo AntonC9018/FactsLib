@@ -10,9 +10,9 @@ use facts_core::{
 use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query, read_rows};
-use crate::counting::{Joined, check_maker, is_current, join_condition};
+use crate::counting::{Joined, check_maker, is_current, is_lost, join_condition};
 use crate::error::{damaged, internal, map_sqlite_error};
-use crate::schema_sql::{kind_facts_table, kind_versions_table};
+use crate::schema_sql::{compared_columns, kind_facts_table, kind_versions_table};
 
 const RUN_FINISHED: i64 = 1;
 const RUN_CANCELLED: i64 = 2;
@@ -113,9 +113,9 @@ pub(crate) fn read_jobs(
     anchors: Option<&[AnchorId]>,
 ) -> Result<Vec<StoredJob>, DatabaseError> {
     let sql = select_jobs(schema, rule)?;
-    let input = rule.anchor().map_or(InputId(0), |(input, _)| input);
+    let anchor_input = rule.anchor().map(|(input, _)| input);
     let read_job = |columns: Columns<'_>| {
-        let job = read_job(columns, input)?;
+        let job = read_job(columns, anchor_input)?;
         if let Some((_, input)) = rule.anchor()
             && let Some(made_by) = job.anchor_fact.and_then(|fact| fact.made_by)
         {
@@ -130,16 +130,16 @@ pub(crate) fn read_jobs(
     let mut jobs = match anchors {
         None => read_rows(
             &mut statement(" ORDER BY j.anchor_id ASC")?,
-            params![partition.0, rule_id.0, input.0],
+            params![partition.0, rule_id.0],
             read_job,
         )?,
         Some(anchors) => {
-            let mut statement = statement(" AND j.anchor_id = ?4")?;
+            let mut statement = statement(" AND j.anchor_id = ?3")?;
             let mut jobs = Vec::with_capacity(anchors.len());
             for anchor in anchors {
                 jobs.extend(read_rows(
                     &mut statement,
-                    params![partition.0, rule_id.0, input.0, anchor.0],
+                    params![partition.0, rule_id.0, anchor.0],
                     read_job,
                 )?);
             }
@@ -157,10 +157,56 @@ pub(crate) fn read_jobs(
     }
     for (input, declared) in rule.inputs_with_ids() {
         if declared.lookup().is_some() {
+            // Before single jobs are read, all were read once.
+            if anchors.is_none() {
+                check_searched_facts(conn, partition, schema, declared.kind)?;
+            }
             read_searches(conn, input, declared.kind, &mut jobs)?;
         }
     }
     Ok(jobs)
+}
+
+/// Checks the facts of `kind` that a search would miss because of damage. Otherwise jobs would run
+/// without them.
+fn check_searched_facts(
+    conn: &Connection,
+    partition: PartitionId,
+    schema: &Schema,
+    kind: KindId,
+) -> Result<(), DatabaseError> {
+    let declared = schema
+        .kind(kind)
+        .ok_or_else(|| internal(format!("unknown kind id: {}", kind.0)))?;
+    let differences = compared_columns(declared.key_properties())?
+        .iter()
+        .map(|(column, _, _)| format!(" OR v.{column} IS NOT f.{column}"))
+        .collect::<Vec<_>>()
+        .concat();
+    let found = query(
+        conn,
+        &format!(
+            "SELECT f.fact_id
+             FROM {} f
+             LEFT JOIN {} v ON {}
+             WHERE f.partition_id = ?1
+                 AND (({}) OR (v.version_id IS NOT NULL AND v.retracted IS NOT 1
+                     AND (v.retracted IS NOT 0{differences})))
+             LIMIT 1",
+            kind_facts_table(kind),
+            kind_versions_table(kind),
+            join_condition(schema, kind, Joined::Counted)?,
+            is_lost(schema, kind)
+        ),
+        params![partition.0],
+        |mut columns| columns.integer("fact_id"),
+    )?;
+    match found.first() {
+        None => Ok(()),
+        Some(fact) => Err(damaged(format!(
+            "the current version of fact {fact} is missing, or has an invalid retracted flag or key"
+        ))),
+    }
 }
 
 /// Adds what the latest attempts of `jobs` found in the lookup `input`, which finds facts of `kind`.
@@ -221,7 +267,8 @@ fn read_searches(
     Ok(())
 }
 
-/// Selects the jobs in partition `?1` of rule `?2`, whose anchor is input `?3`.
+/// Selects the jobs in partition `?1` of rule `?2`, with what the latest attempt read as the anchor.
+/// Without an anchor, that is an observation which no search made, and so damage.
 fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
     let anchors = match rule.anchor() {
         // An anchor fact without a valid version stays, so that reading it reports damage.
@@ -240,6 +287,14 @@ fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
                         NULL AS made_by_rule, NULL AS made_by_anchor_id"
             .to_owned(),
     };
+    let is_of_anchor = match rule.anchor() {
+        Some((input, _)) => format!("o.input_position = {}", input.0),
+        None => "NOT EXISTS (
+             SELECT 1 FROM facts_searches s
+             WHERE s.attempt_id = o.attempt_id AND s.input_position = o.input_position
+         )"
+        .to_owned(),
+    };
     // Only the latest request matters: an attempt that answers it answers the earlier ones too.
     Ok(format!(
         "SELECT j.anchor_id, j.is_damaged, j.version_id,
@@ -252,7 +307,7 @@ fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
              SELECT MAX(latest.attempt_id) FROM facts_attempts latest
              WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
          )
-         LEFT JOIN facts_observations o ON o.attempt_id = a.attempt_id AND o.input_position = ?3
+         LEFT JOIN facts_observations o ON o.attempt_id = a.attempt_id AND {is_of_anchor}
          LEFT JOIN facts_rerun_requests r ON r.request_id = (
              SELECT MAX(latest.request_id) FROM facts_rerun_requests latest
              WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
@@ -266,7 +321,10 @@ fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
     ))
 }
 
-fn read_job(mut columns: Columns<'_>, input: InputId) -> Result<StoredJob, DatabaseError> {
+fn read_job(
+    mut columns: Columns<'_>,
+    anchor_input: Option<InputId>,
+) -> Result<StoredJob, DatabaseError> {
     let anchor = AnchorId(columns.integer("anchor_id")?);
     if columns.integer("is_damaged")? != 0 {
         return Err(damaged(format!(
@@ -286,29 +344,31 @@ fn read_job(mut columns: Columns<'_>, input: InputId) -> Result<StoredJob, Datab
     let run = columns.optional_integer("run_id")?;
     let implementation_version = columns.optional_integer("implementation_version")?;
     let ending = columns.optional_integer("ending")?;
-    let observed = match (
+    let outcome = match (
         columns.optional_integer("version_id")?,
         columns.optional_hash("projection")?,
     ) {
-        (Some(version), Some(projection)) => vec![Observation {
-            input,
-            outcome: Observed::Found {
-                fact: FactId(anchor.0),
-                version: VersionId(version),
-                projection,
-            },
-        }],
-        (None, None) => Vec::new(),
+        (Some(version), Some(projection)) => Some(Observed::Found {
+            fact: FactId(anchor.0),
+            version: VersionId(version),
+            projection,
+        }),
+        (None, None) => None,
         (Some(_), None) | (None, Some(_)) => {
             return Err(damaged("an observation has no version or projection"));
         }
     };
-    if attempt.is_some() && observed.is_empty() == anchor_fact.is_some() {
+    if attempt.is_some() && outcome.is_some() != anchor_fact.is_some() {
         return Err(damaged(format!(
             "the latest attempt on anchor {} has a missing or unexpected observation",
             anchor.0
         )));
     }
+    let observed = anchor_input
+        .zip(outcome)
+        .map(|(input, outcome)| Observation { input, outcome })
+        .into_iter()
+        .collect();
     let latest_attempt = match (attempt, run, implementation_version) {
         (Some(attempt), Some(run), Some(version)) => Some(StoredAttempt {
             attempt: AttemptId(attempt),

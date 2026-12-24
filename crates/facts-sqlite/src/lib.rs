@@ -852,6 +852,11 @@ impl Database for SqliteDatabase {
                 push_key_params(&compared, values, &mut params)?;
                 read_rows(&mut statement, params_from_iter(params), |mut columns| {
                     let fact = columns.integer("fact_id")?;
+                    if columns.integer("is_damaged")? != 0 {
+                        return Err(damaged(format!(
+                            "the current version of fact {fact} has an invalid retracted flag"
+                        )));
+                    }
                     let version = VersionId(columns.integer("version_id")?);
                     let (made_by, made_in) = runs::read_maker(&mut columns, fact)?;
                     if let Some(made_by) = made_by {
@@ -1003,7 +1008,8 @@ fn select_matches(
     // Starts with the versions, which have an index for these properties. A retracted version has only
     // its key.
     Ok(format!(
-        "SELECT f.fact_id, v.version_id, v.attempt_id, v.made_by_rule, v.made_by_anchor_id, m.run_id
+        "SELECT f.fact_id, v.retracted IS NOT 0 AS is_damaged, v.version_id,
+                v.attempt_id, v.made_by_rule, v.made_by_anchor_id, m.run_id
          FROM {} v
          CROSS JOIN {} f ON f.fact_id = v.fact_id
          LEFT JOIN facts_attempts m ON m.attempt_id = v.attempt_id

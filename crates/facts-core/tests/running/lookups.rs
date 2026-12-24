@@ -685,3 +685,91 @@ fn damage_to_lookups_is_found() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_rule_without_an_anchor_reads_what_its_lookup_found() -> TestResult {
+    let mut schema = kinds()?;
+    let rule = schema.add_rule("latest", 1)?;
+    schema.add_output(rule, PACKAGE, Cardinality::One)?;
+    schema.add_lookup(rule, "Latest", SUBMISSION)?;
+    let mut test = Fixture::with_schema(schema)?;
+    test.record_rows(SUBMISSION, &[row("1", "")])?;
+    let run = test.start()?;
+    let mut chunk = test.claim(run, rule)?.ok_or("no jobs")?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    chunk.complete(attempt, &test.rows(PACKAGE, &[row("1", "")])?)?;
+    assert_eq!(test.finish(&mut chunk)?, accepted(1));
+    assert_eq!(test.counts(run, rule)?.up_to_date, 1);
+    test.record_rows(SUBMISSION, &[row("1", "new")])?;
+    assert_eq!(test.counts(run, rule)?.to_run, 1);
+
+    let conn = Connection::open(test.file.path_str()?)?;
+    conn.execute("DELETE FROM facts_searches", [])?;
+    assert!(message(test.frontier(run, rule)).contains("unexpected observation"));
+    Ok(())
+}
+
+#[test]
+fn a_finished_job_waits_if_its_rule_now_requires_what_it_lacked() -> TestResult {
+    let mut test = Fixture::with_lookups(&[])?;
+    test.record_rows(STUDENT, &[row("ion", "popa")])?;
+    test.record_rows(SUBMISSION, &[row("7", "ion")])?;
+    let run = test.start()?;
+    assert_eq!(test.pack(run)?, [["ion", "7", "-"]]);
+
+    let mut stricter = schema(&[])?;
+    stricter.block_if_missing(PACK, SUPERVISOR_INPUT)?;
+    test.engine = open(stricter, &test.file)?;
+    let run = test.start()?;
+    let counts = test.counts(run, PACK)?;
+    assert_eq!((counts.blocked, counts.up_to_date), (1, 0));
+    test.record_rows(SUPERVISOR, &[row("popa", "")])?;
+    assert_eq!(test.pack(run)?, [["ion", "7", "popa"]]);
+    Ok(())
+}
+
+#[test]
+fn a_damaged_fact_is_not_taken_for_a_missing_one() -> TestResult {
+    for damage in [
+        "UPDATE facts_k2_versions SET is_current = 0",
+        "UPDATE facts_k2_versions SET retracted = 2",
+        "UPDATE facts_k2_versions SET p0_fp = x'00'",
+        "DELETE FROM facts_k2_versions",
+    ] {
+        let mut test = Fixture::with_lookups(&[])?;
+        test.record_rows(STUDENT, &[row("ion", "popa")])?;
+        test.record_rows(SUBMISSION, &[row("7", "ion")])?;
+        test.record_rows(SUPERVISOR, &[row("popa", "")])?;
+        // A retracted one is fine.
+        test.record_rows(SUPERVISOR, &[row("gone", "")])?;
+        test.retract(SUPERVISOR, "gone")?;
+        let run = test.start()?;
+        assert_eq!(test.pack(run)?, [["ion", "7", "popa"]]);
+        let conn = Connection::open(test.file.path_str()?)?;
+        conn.pragma_update(None, "foreign_keys", false)?;
+        conn.execute(damage, [])?;
+        assert!(
+            matches!(
+                test.frontier(run, PACK),
+                Err(EngineError::Database(DatabaseError::Damaged { .. }))
+            ),
+            "{damage}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lookup_finds_only_facts_of_its_partition() -> TestResult {
+    let mut test = Fixture::with_lookups(&[])?;
+    let first = test.partition;
+    test.partition = open_year(&mut test.engine, 2027)?;
+    test.record_rows(SUPERVISOR, &[row("popa", "")])?;
+    test.record_rows(SUBMISSION, &[row("8", "ion")])?;
+    test.partition = first;
+    test.record_rows(STUDENT, &[row("ion", "popa")])?;
+    test.record_rows(SUBMISSION, &[row("7", "ion")])?;
+    let run = test.start()?;
+    assert_eq!(test.pack(run)?, [["ion", "7", "-"]]);
+    Ok(())
+}
