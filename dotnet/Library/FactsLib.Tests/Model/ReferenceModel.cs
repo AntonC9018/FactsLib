@@ -624,7 +624,7 @@ internal sealed class ModelChangeSet
 
         _partition.CommitFacts(stagedFacts, nextId);
         Saved = true;
-        return new ChangeCounts(Added: added, Changed: changed, Retracted: retracted, Unchanged: unchanged);
+        return Counts.Of(added: added, changed: changed, retracted: retracted, unchanged: unchanged);
     }
 
     private void EnsureNotSaved()

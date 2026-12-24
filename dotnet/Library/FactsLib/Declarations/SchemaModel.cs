@@ -180,6 +180,8 @@ internal sealed class SchemaModel
         return rule;
     }
 
+    internal RuleSchema GetRule(NativeRuleId rule) => _rules[checked((int) rule.Number)];
+
     internal void EnsureRuleOwned(RuleSchema rule, string paramName)
     {
         if (!ReferenceEquals(objA: rule.OwnerSchema, objB: this))

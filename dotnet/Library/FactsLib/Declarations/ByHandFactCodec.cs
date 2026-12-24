@@ -7,10 +7,12 @@ namespace FactsLib;
 internal sealed class ByHandFactCodec
 {
     private readonly ObjectNode _root;
+    private readonly IReadOnlyDictionary<string, ObjectNode> _nestedByPath;
 
-    private ByHandFactCodec(ObjectNode root)
+    private ByHandFactCodec(ObjectNode root, IReadOnlyDictionary<string, ObjectNode> nestedByPath)
     {
         _root = root;
+        _nestedByPath = nestedByPath;
     }
 
     internal static ByHandFactCodec Build(Type type, KindSchema kind)
@@ -18,12 +20,14 @@ internal sealed class ByHandFactCodec
         var builder = new NodeBuilder(kind);
         var root = builder.BuildNode(type, prefix: string.Empty, parentOptional: false);
         builder.ThrowIfMissing(type);
-        return new ByHandFactCodec(root);
+        return new ByHandFactCodec(root, builder.NestedByPath);
     }
 
     internal void Write(object instance, IShapeTarget target) => WriteNode(_root, instance, target);
 
     internal object Read(RowLocation row) => ReadNode(_root, row);
+
+    internal object ReadNested(RowLocation row, string path) => ReadNode(_nestedByPath[path], row);
 
     private static void WriteNode(ObjectNode node, object? instance, IShapeTarget target)
     {
@@ -101,6 +105,9 @@ internal sealed class ByHandFactCodec
         private readonly NullabilityInfoContext _nullability = new();
         private readonly NestingGuard _nesting = new();
         private readonly List<string> _missing = [];
+        private readonly Dictionary<string, ObjectNode> _nestedByPath = new(StringComparer.Ordinal);
+
+        internal IReadOnlyDictionary<string, ObjectNode> NestedByPath => _nestedByPath;
 
         internal ObjectNode BuildNode(Type type, string prefix, bool parentOptional)
         {
@@ -162,6 +169,7 @@ internal sealed class ByHandFactCodec
                 var message = $"Member '{path}' on kind '{kind.Name}' has nested type '{type.FullName}' with no supported properties.";
                 throw new ArgumentException(message);
             }
+            _nestedByPath.Add(path, child);
             return new MemberPlan(member.Member, isOptional, Leaf: null, child);
         }
 

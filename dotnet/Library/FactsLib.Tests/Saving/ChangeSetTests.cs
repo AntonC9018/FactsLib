@@ -75,7 +75,7 @@ public sealed class ChangeSetTests
             changes.Record(c2);
 
             ChangeCounts counts = await changes.Save(ct);
-            Assert.Equal(new ChangeCounts(Added: 7, Changed: 0, Retracted: 0, Unchanged: 0), counts);
+            Assert.Equal(Counts.Of(added: 7), counts);
         }
 
         // Idempotence: re-recording identical values with a different note adds nothing.
@@ -83,7 +83,7 @@ public sealed class ChangeSetTests
         {
             changes.Record(new Pdf("ion.pdf", ionFile), note: "second pass, different note");
             ChangeCounts counts = await changes.Save(ct);
-            Assert.Equal(new ChangeCounts(Added: 0, Changed: 0, Retracted: 0, Unchanged: 1), counts);
+            Assert.Equal(Counts.Of(unchanged: 1), counts);
         }
 
         // Update changes current value.
@@ -91,7 +91,7 @@ public sealed class ChangeSetTests
         {
             changes.Record(new Pdf("ada.pdf", ionFile), note: "replaced content");
             ChangeCounts counts = await changes.Save(ct);
-            Assert.Equal(new ChangeCounts(Added: 0, Changed: 1, Retracted: 0, Unchanged: 0), counts);
+            Assert.Equal(Counts.Of(changed: 1), counts);
         }
 
         // Retract clears current fact.
@@ -99,7 +99,7 @@ public sealed class ChangeSetTests
         {
             changes.Retract(Pdf.NewKey("old.pdf"), note: "removed");
             ChangeCounts counts = await changes.Save(ct);
-            Assert.Equal(new ChangeCounts(Added: 0, Changed: 0, Retracted: 1, Unchanged: 0), counts);
+            Assert.Equal(Counts.Of(retracted: 1), counts);
         }
 
         // Rescan adds new, retracts omitted, and leaves unchanged.
@@ -109,7 +109,7 @@ public sealed class ChangeSetTests
             var unchangedPdf = new Pdf("ion.pdf", ionFile);
             changes.Rescan([unchangedPdf, newPdf], note: "rescan");
             ChangeCounts counts = await changes.Save(ct);
-            Assert.Equal(new ChangeCounts(Added: 1, Changed: 0, Retracted: 1, Unchanged: 1), counts);
+            Assert.Equal(Counts.Of(added: 1, retracted: 1, unchanged: 1), counts);
         }
 
         // RetractRange removes multiple keys.
@@ -118,7 +118,7 @@ public sealed class ChangeSetTests
             FactKey<Pdf, string> k = Pdf.NewKey("new.pdf");
             changes.RetractRange([k], note: "cleanup");
             ChangeCounts counts = await changes.Save(ct);
-            Assert.Equal(new ChangeCounts(Added: 0, Changed: 0, Retracted: 1, Unchanged: 0), counts);
+            Assert.Equal(Counts.Of(retracted: 1), counts);
         }
 
         // Lambda query on Page with nested key and Facts.GetValue for extra properties.
@@ -237,7 +237,7 @@ public sealed class ChangeSetTests
             Assert.True(caughtInner);
 
             ChangeCounts counts = await cs.Save(ct);
-            Assert.Equal(expected: new ChangeCounts(Added: 3, Changed: 0, Retracted: 0, Unchanged: 0), actual: counts);
+            Assert.Equal(expected: Counts.Of(added: 3), actual: counts);
         }
 
         var ids = new List<int>();

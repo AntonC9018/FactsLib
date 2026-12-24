@@ -3,31 +3,33 @@ namespace FactsLib.Tests;
 /// <summary>Changes facts and runs rules at random, and compares the results with <see cref="RunningModel" />.</summary>
 public sealed class RunningModelTests
 {
-    private const int StepCount = 100;
+    private const int StepCount = 200;
 
-    private static readonly string[] Paths = ["a1", "a2", "b1", "c1", "d1"];
+    private static readonly string[] Paths = ["a1", "a2", "a3", "b1", "b2", "c1"];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
     [InlineData(6)]
+    [InlineData(7)]
     public async Task RandomRunsMatchTheModel(int seed)
     {
         var random = new Random(seed);
         var model = new RunningModel();
         var ran = new List<string>();
         var runCount = 0;
+        var collisionCount = 0;
+        var outdatedCount = 0;
         var database = await ThesisRules.CreateDatabase();
         try
         {
             for (var step = 0; step < StepCount; step++)
             {
-                switch (random.Next(10))
+                switch (random.Next(16))
                 {
                     case < 4:
                         var path = Pick(random);
@@ -45,6 +47,15 @@ public sealed class RunningModelTests
                         database = await database.Reopen(
                             facts => new ThesisRules(facts, classifyVersion: model.ClassifyVersion));
                         break;
+                    case < 9:
+                        await ChangePage(database, model, random);
+                        break;
+                    case 9:
+                        await ChangeClassification(database, model, random);
+                        break;
+                    case 10:
+                        await RequestRerun(database, model, random);
+                        break;
                     default:
                         runCount++;
                         if (await RunTwice(database, model, ran, random, runCount) is { } copy)
@@ -56,6 +67,8 @@ public sealed class RunningModelTests
                         break;
                 }
                 await AssertSame(database, model, ran);
+                collisionCount += model.Pages.Collisions.Count();
+                outdatedCount += model.Pages.OutdatedEntries.Count();
             }
         }
         finally
@@ -67,7 +80,9 @@ public sealed class RunningModelTests
         var endings = model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure))
             .Where(static attempt => attempt.Ending is not null)
             .Distinct();
-        Assert.Equal(expected: 7, actual: endings.Count());
+        Assert.Equal(expected: 6, actual: endings.Count());
+        Assert.NotEqual(expected: 0, actual: collisionCount);
+        Assert.NotEqual(expected: 0, actual: outdatedCount);
     }
 
     private static string Pick(Random random) => Paths[random.Next(Paths.Length)];
@@ -78,6 +93,97 @@ public sealed class RunningModelTests
         using var changes = database.Partition.NewChangeSet();
         changes.Retract(Scan.NewKey(path));
         await changes.Save(Ct);
+    }
+
+    private static PageKey PickPage(Random random)
+    {
+        var pdf = Pick(random)[..1];
+        var number = random.Next(minValue: 1, maxValue: 4);
+        return new PageKey(pdf, number);
+    }
+
+    /// <summary>Enters a page, retracts it, or withdraws that.</summary>
+    private static async Task ChangePage(RuleDatabase<ThesisRules> database, RunningModel model, Random random)
+    {
+        var key = PickPage(random);
+        using var changes = database.Partition.NewChangeSet();
+        ChangeCounts expected;
+        switch (random.Next(4))
+        {
+            case < 2:
+                // The first is also what a job can output.
+                var text = random.Next(2) == 0 ? "single page" : "typed";
+                var page = new ScanPage(key, text);
+                expected = model.EnterPage(key, page);
+                changes.AddManualEntry(page);
+                break;
+            case 2:
+                expected = model.EnterPage(key, page: null);
+                changes.Retract(ScanPage.NewKey(key));
+                break;
+            default:
+                expected = model.Pages.Withdraw(key);
+                changes.WithdrawManualEntry(ScanPage.NewKey(key));
+                break;
+        }
+        Assert.Equal(expected: expected, actual: await changes.Save(Ct));
+    }
+
+    /// <inheritdoc cref="ChangePage" />
+    private static async Task ChangeClassification(
+        RuleDatabase<ThesisRules> database,
+        RunningModel model,
+        Random random)
+    {
+        var key = PickPage(random);
+        using var changes = database.Partition.NewChangeSet();
+        ChangeCounts expected;
+        switch (random.Next(3))
+        {
+            case 0:
+                var entered = new Classification(key, DocType.Title, Name: "typed", Count: null);
+                expected = model.EnterClassification(key, entered);
+                changes.AddManualEntry(entered);
+                break;
+            case 1:
+                expected = model.EnterClassification(key, value: null);
+                changes.Retract(Classification.NewKey(key));
+                break;
+            default:
+                expected = model.Classifications.Withdraw(key);
+                changes.WithdrawManualEntry(Classification.NewKey(key));
+                break;
+        }
+        Assert.Equal(expected: expected, actual: await changes.Save(Ct));
+    }
+
+    private static async Task RequestRerun(RuleDatabase<ThesisRules> database, RunningModel model, Random random)
+    {
+        using var changes = database.Partition.NewChangeSet();
+        bool exists;
+        IRule rule;
+        if (random.Next(2) == 0)
+        {
+            var path = Pick(random);
+            exists = model.RequestSplit(path);
+            rule = database.Declarations.Split;
+            changes.RequestRerun(rule, Scan.NewKey(path));
+        }
+        else
+        {
+            var page = PickPage(random);
+            exists = model.RequestClassify(page);
+            rule = database.Declarations.Classify;
+            changes.RequestRerun(rule, ScanPage.NewKey(page));
+        }
+        if (!exists)
+        {
+            var error = await Assert.ThrowsAsync<JobNotFoundException>(() => changes.Save(Ct));
+            Assert.Same(expected: rule, actual: error.Rule);
+            return;
+        }
+        var counts = await changes.Save(Ct);
+        Assert.Equal(expected: Counts.Of(rerunRequests: 1), actual: counts);
     }
 
     /// <summary>
@@ -229,10 +335,54 @@ public sealed class RunningModelTests
         Assert.Equal(expected: expectedAttempts, actual: attempts);
 
         var pages = await database.ReadCurrent<ScanPage>();
-        Assert.Equal(expected: model.Pages.ToHashSet(), actual: pages.ToHashSet());
+        Assert.Equal(expected: Values(model.Pages), actual: pages);
         Assert.Equal(expected: pages, actual: database.ReadPagesInView());
+        await AssertSameReports(database, model.Pages, static page => page.Key.GetValue());
+
         var classifications = await database.ReadCurrent<Classification>();
-        Assert.Equal(expected: model.Classifications.ToHashSet(), actual: classifications.ToHashSet());
+        Assert.Equal(expected: Values(model.Classifications), actual: classifications);
         Assert.Equal(expected: classifications.Select(static c => c.Page), actual: database.ReadClassifiedPagesInView());
+        await AssertSameReports(database, model.Classifications, static fact => fact.Page.GetValue());
+    }
+
+    private static IEnumerable<TFact> Values<TFact>(ModelKind<PageKey, TFact> model) where TFact : class =>
+        model.Current.Select(static fact => fact.Value);
+
+    private static async Task AssertSameReports<TFact>(
+        RuleDatabase<ThesisRules> database,
+        ModelKind<PageKey, TFact> model,
+        Func<Accessor<TFact>, PageKey> readKey) where TFact : class
+    {
+        await using var entries = database.Partition.QueryManualEntries<TFact>(Ct);
+        var readEntries = entries.Select(ToModel);
+        Assert.Equal(expected: model.Entries, actual: await readEntries.ToListAsync(Ct));
+
+        await using var outdated = database.Partition.QueryOutdatedManualEntries<TFact>(Ct);
+        var readOutdated = outdated.Select(
+            entry => new ModelOutdatedEntry(
+                ToModel(entry.Entry),
+                JobsThen: entry.JobsThen?.GetValue(),
+                JobsNow: entry.JobsNow?.GetValue()));
+        Assert.Equal(expected: model.OutdatedEntries, actual: await readOutdated.ToListAsync(Ct));
+
+        await using var collisions = database.Partition.QueryCollisions<TFact>(Ct);
+        var expected = model.Collisions.ToList();
+        var count = 0;
+        await foreach (var collision in collisions)
+        {
+            var same = expected[count];
+            count++;
+            Assert.Equal(expected: same.Key, actual: readKey(collision.Key));
+            Assert.Equal(expected: same.Differs, actual: collision.Differs);
+            Assert.Equal(expected: same.HasManualEntry, actual: collision.HasManualEntry);
+            var candidates = collision.HeldBack
+                .Prepend(collision.Holder)
+                .Select(static it => new ModelCandidate(it.Job.ToString(), it.Fact.GetValue()));
+            Assert.Equal(expected: same.Candidates, actual: candidates);
+        }
+        Assert.Equal(expected: expected.Count, actual: count);
+
+        ModelEntry ToModel(ManualEntry<TFact> entry) =>
+            new(Key: readKey(entry.Key), Value: entry.Fact?.GetValue());
     }
 }

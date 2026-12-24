@@ -13,16 +13,8 @@ public sealed class RemovalTests
         var ion = new Scan(Ion, PageCount: 10);
         var ada = new Scan("ada.pdf", PageCount: 1);
         await database.Record(ion, ada);
-        await RunBoth(database);
+        await database.RunBoth();
         return database;
-    }
-
-    private static Task RunBoth(RuleDatabase<ThesisRules> database)
-    {
-        var rules = database.Declarations;
-        return database.RunOnce(
-            rules.Split.RunWith(ThesisJobs.Split, chunkSize: 10),
-            rules.Classify.RunWith(ThesisJobs.Classify, chunkSize: 10));
     }
 
     private static async Task Retract(RuleDatabase<ThesisRules> database, string path)
@@ -69,7 +61,7 @@ public sealed class RemovalTests
 
         await database.Record(new Scan(Ion, PageCount: 8));
         await AssertPages(database, Ion, count: 10);
-        await RunBoth(database);
+        await database.RunBoth();
 
         await AssertPages(database, Ion, count: 8);
         await AssertPages(database, "ada.pdf", count: 1);
@@ -95,11 +87,11 @@ public sealed class RemovalTests
         await using var database = await CreateDatabase();
         var attemptCount = database.ReadAttempts().Count;
         await Retract(database, Ion);
-        await RunBoth(database);
+        await database.RunBoth();
 
         await database.Record(new Scan(Ion, PageCount: 10));
         await AssertPages(database, Ion, count: 10);
-        await RunBoth(database);
+        await database.RunBoth();
         Assert.Equal(expected: attemptCount, actual: database.ReadAttempts().Count);
     }
 

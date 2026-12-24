@@ -3,13 +3,30 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
-/// <summary>Counts of changes saved by a <see cref="ChangeSet" />.</summary>
-public readonly record struct ChangeCounts(int Added, int Changed, int Retracted, int Unchanged);
+/// <summary>What the changes of a <see cref="ChangeSet" /> did.</summary>
+/// <param name="Added">Input facts that were not current before.</param>
+/// <param name="Changed">Input facts that got a new version.</param>
+/// <param name="Retracted">Input facts that are no longer current.</param>
+/// <param name="Unchanged">
+/// Changes that did nothing, such as recording what was current already, or withdrawing a manual entry that does not
+/// exist.
+/// </param>
+/// <param name="ManualEntries">Manual entries that were added or replaced.</param>
+/// <param name="WithdrawnEntries">Manual entries that were withdrawn.</param>
+/// <param name="RerunRequests">Jobs that will run again.</param>
+public readonly record struct ChangeCounts(
+    int Added,
+    int Changed,
+    int Retracted,
+    int Unchanged,
+    int ManualEntries,
+    int WithdrawnEntries,
+    int RerunRequests);
 
 // Collects changes; Save writes them in one transaction.
 // Each overload takes the same thing in a different form, so CR1001 does not apply.
 #pragma warning disable CR1001
-/// <summary>Collects input fact changes and saves them in one transaction.</summary>
+/// <summary>Collects changes and saves them in one transaction.</summary>
 public sealed class ChangeSet : IDisposable
 {
     // An object, since Lock has no Wait.
@@ -46,58 +63,58 @@ public sealed class ChangeSet : IDisposable
     public void Record<TFact>(TFact fact, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(fact);
-        Change(Operation.Record, fact, note, static (batch, item) => batch.AddObject(item));
+        Change(NativeMethods.ChangeSetRecord, fact, note, static (batch, item) => batch.AddObject(item));
     }
 
     /// <summary>Records a fact with optional extra properties.</summary>
     public void Record<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull
     {
-        Change(Operation.Record, fact, note, static (batch, item) => batch.AddFact(item));
+        Change(NativeMethods.ChangeSetRecord, fact, note, static (batch, item) => batch.AddFact(item));
     }
 
     /// <summary>Records an untyped fact.</summary>
     public void Record(Fact fact, string? note = null)
     {
-        Change(Operation.Record, fact, note, static (batch, item) => batch.AddFact(item));
+        Change(NativeMethods.ChangeSetRecord, fact, note, static (batch, item) => batch.AddFact(item));
     }
 
     /// <summary>Records multiple facts.</summary>
     public void RecordRange<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        Change(Operation.Record, facts, note, static (batch, items) => batch.AddObjects(items));
+        Change(NativeMethods.ChangeSetRecord, facts, note, static (batch, items) => batch.AddObjects(items));
     }
 
     /// <summary>Records multiple facts with optional extra properties.</summary>
     public void RecordRange<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
         ArgumentNullException.ThrowIfNull(facts);
-        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
+        Change(NativeMethods.ChangeSetRecord, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Records multiple untyped facts.</summary>
     public void RecordRange(IEnumerable<Fact> facts, string? note = null)
     {
         ArgumentNullException.ThrowIfNull(facts);
-        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
+        Change(NativeMethods.ChangeSetRecord, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Records multiple facts from a span.</summary>
     public void RecordRange<TFact>(ReadOnlySpan<TFact> facts, string? note = null) where TFact : notnull
     {
-        Change(Operation.Record, facts, note, static (batch, items) => batch.AddObjects(items));
+        Change(NativeMethods.ChangeSetRecord, facts, note, static (batch, items) => batch.AddObjects(items));
     }
 
     /// <summary>Records multiple facts with optional extra properties from a span.</summary>
     public void RecordRange<TFact>(ReadOnlySpan<Fact<TFact>> facts, string? note = null) where TFact : notnull
     {
-        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
+        Change(NativeMethods.ChangeSetRecord, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Records multiple untyped facts from a span.</summary>
     public void RecordRange(ReadOnlySpan<Fact> facts, string? note = null)
     {
-        Change(Operation.Record, facts, note, static (batch, items) => batch.AddFacts(items));
+        Change(NativeMethods.ChangeSetRecord, facts, note, static (batch, items) => batch.AddFacts(items));
     }
 
     /// <summary>Replaces all current input facts of kind <typeparamref name="TFact" />.</summary>
@@ -164,22 +181,150 @@ public sealed class ChangeSet : IDisposable
     }
 
     /// <summary>Retracts the fact identified by <paramref name="key" />.</summary>
+    /// <remarks>
+    /// If jobs output the fact, this is a manual entry which says that there is no such fact. It counts until
+    /// <see cref="WithdrawManualEntry" />.
+    /// </remarks>
     public void Retract<TKey>(TKey key, string? note = null) where TKey : IFactKey
     {
-        Change(Operation.Retract, key, note, static (batch, item) => batch.AddKey(item));
+        Change(NativeMethods.ChangeSetRetract, key, note, static (batch, item) => batch.AddKey(item));
     }
 
     /// <summary>Retracts the facts identified by <paramref name="keys" />.</summary>
+    /// <inheritdoc cref="Retract" path="/remarks" />
     public void RetractRange<TKey>(IEnumerable<TKey> keys, string? note = null) where TKey : IFactKey
     {
         ArgumentNullException.ThrowIfNull(keys);
-        Change(Operation.Retract, keys, note, static (batch, items) => batch.AddKeys(items));
+        Change(NativeMethods.ChangeSetRetract, keys, note, static (batch, items) => batch.AddKeys(items));
     }
 
     /// <summary>Retracts the facts identified by <paramref name="keys" />.</summary>
+    /// <inheritdoc cref="Retract" path="/remarks" />
     public void RetractRange<TKey>(ReadOnlySpan<TKey> keys, string? note = null) where TKey : IFactKey
     {
-        Change(Operation.Retract, keys, note, static (batch, items) => batch.AddKeys(items));
+        Change(NativeMethods.ChangeSetRetract, keys, note, static (batch, items) => batch.AddKeys(items));
+    }
+
+    /// <summary>Enters a derived fact by hand.</summary>
+    /// <remarks>
+    /// It counts instead of what jobs output for that fact, until <see cref="WithdrawManualEntry" />. Entering the fact
+    /// again replaces the entry. It cannot have a file yet.
+    /// </remarks>
+    public void AddManualEntry<TFact>(TFact fact, string? note = null) where TFact : notnull
+    {
+        ArgumentNullException.ThrowIfNull(fact);
+        Change(NativeMethods.ChangeSetAddManualEntries, fact, note, static (batch, item) => batch.AddObject(item));
+    }
+
+    /// <summary>Enters a derived fact by hand, with optional extra properties.</summary>
+    public void AddManualEntry<TFact>(Fact<TFact> fact, string? note = null) where TFact : notnull
+    {
+        Change(NativeMethods.ChangeSetAddManualEntries, fact, note, static (batch, item) => batch.AddFact(item));
+    }
+
+    /// <summary>Enters an untyped derived fact by hand.</summary>
+    public void AddManualEntry(Fact fact, string? note = null)
+    {
+        Change(NativeMethods.ChangeSetAddManualEntries, fact, note, static (batch, item) => batch.AddFact(item));
+    }
+
+    /// <summary>Enters several derived facts by hand.</summary>
+    public void AddManualEntryRange<TFact>(IEnumerable<TFact> facts, string? note = null) where TFact : notnull
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        Change(NativeMethods.ChangeSetAddManualEntries, facts, note, static (batch, items) => batch.AddObjects(items));
+    }
+
+    /// <summary>Enters several derived facts by hand, with optional extra properties.</summary>
+    public void AddManualEntryRange<TFact>(IEnumerable<Fact<TFact>> facts, string? note = null) where TFact : notnull
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        Change(NativeMethods.ChangeSetAddManualEntries, facts, note, static (batch, items) => batch.AddFacts(items));
+    }
+
+    /// <summary>Enters several untyped derived facts by hand.</summary>
+    public void AddManualEntryRange(IEnumerable<Fact> facts, string? note = null)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        Change(NativeMethods.ChangeSetAddManualEntries, facts, note, static (batch, items) => batch.AddFacts(items));
+    }
+
+    /// <summary>Enters several derived facts by hand from a span.</summary>
+    public void AddManualEntryRange<TFact>(ReadOnlySpan<TFact> facts, string? note = null) where TFact : notnull
+    {
+        Change(NativeMethods.ChangeSetAddManualEntries, facts, note, static (batch, items) => batch.AddObjects(items));
+    }
+
+    /// <summary>Enters several derived facts by hand, with optional extra properties from a span.</summary>
+    public void AddManualEntryRange<TFact>(ReadOnlySpan<Fact<TFact>> facts, string? note = null) where TFact : notnull
+    {
+        Change(NativeMethods.ChangeSetAddManualEntries, facts, note, static (batch, items) => batch.AddFacts(items));
+    }
+
+    /// <summary>Enters several untyped derived facts by hand from a span.</summary>
+    public void AddManualEntryRange(ReadOnlySpan<Fact> facts, string? note = null)
+    {
+        Change(NativeMethods.ChangeSetAddManualEntries, facts, note, static (batch, items) => batch.AddFacts(items));
+    }
+
+    /// <summary>
+    /// Withdraws the manual entry of the fact identified by <paramref name="key" />, also if it is a retraction. What
+    /// the jobs output counts again. Does nothing if there is no entry.
+    /// </summary>
+    public void WithdrawManualEntry<TKey>(TKey key) where TKey : IFactKey
+    {
+        Change(Withdraw, key, note: null, static (batch, item) => batch.AddKey(item));
+    }
+
+    /// <summary>Withdraws the manual entries of the facts identified by <paramref name="keys" />.</summary>
+    public void WithdrawManualEntryRange<TKey>(IEnumerable<TKey> keys) where TKey : IFactKey
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        Change(Withdraw, keys, note: null, static (batch, items) => batch.AddKeys(items));
+    }
+
+    /// <summary>Withdraws the manual entries of the facts identified by <paramref name="keys" />.</summary>
+    public void WithdrawManualEntryRange<TKey>(ReadOnlySpan<TKey> keys) where TKey : IFactKey
+    {
+        Change(Withdraw, keys, note: null, static (batch, items) => batch.AddKeys(items));
+    }
+
+    /// <summary>Makes the job of a rule without an anchor run again, although nothing that it reads changed.</summary>
+    /// <remarks>
+    /// <see cref="Save" /> throws a <see cref="JobNotFoundException" /> and saves nothing if a job does not exist
+    /// after the other changes. The job is stale until an attempt that started after the save is accepted.
+    /// </remarks>
+    public void RequestRerun(IRule rule, string? note = null)
+    {
+        var request = NewRerunRequest(rule, hasKeys: false);
+        Change(request, rule, note, static (_, _) => { });
+    }
+
+    /// <summary>Makes the job of the anchor fact <paramref name="key" /> run again.</summary>
+    /// <inheritdoc cref="RequestRerun(IRule, string?)" path="/remarks" />
+    public void RequestRerun<TKey>(IRule rule, TKey key, string? note = null) where TKey : IFactKey
+    {
+        var request = NewRerunRequest(rule, hasKeys: true);
+        Change(request, key, note, static (batch, item) => batch.AddKey(item));
+    }
+
+    /// <summary>Makes the jobs of the anchor facts <paramref name="keys" /> run again.</summary>
+    /// <inheritdoc cref="RequestRerun(IRule, string?)" path="/remarks" />
+    public void RequestRerunRange<TKey>(IRule rule, IEnumerable<TKey> keys, string? note = null)
+        where TKey : IFactKey
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        var request = NewRerunRequest(rule, hasKeys: true);
+        Change(request, keys, note, static (batch, items) => batch.AddKeys(items));
+    }
+
+    /// <summary>Makes the jobs of the anchor facts <paramref name="keys" /> run again.</summary>
+    /// <inheritdoc cref="RequestRerun(IRule, string?)" path="/remarks" />
+    public void RequestRerunRange<TKey>(IRule rule, ReadOnlySpan<TKey> keys, string? note = null)
+        where TKey : IFactKey
+    {
+        var request = NewRerunRequest(rule, hasKeys: true);
+        Change(request, keys, note, static (batch, items) => batch.AddKeys(items));
     }
 
     /// <summary>Saves all pending changes in one transaction.</summary>
@@ -209,12 +354,20 @@ public sealed class ChangeSet : IDisposable
             {
                 throw NewDisposedException();
             }
+            if (code == FactsErrorCode.JobNotFound)
+            {
+                var rule = _schema.GetRule(error.Data.JobNotFound.Rule);
+                throw new JobNotFoundException(rule.Rule);
+            }
             NativeCall.ThrowIfError(code, in error, ct);
             return new ChangeCounts(
                 Added: checked((int) counts.Added),
                 Changed: checked((int) counts.Changed),
                 Retracted: checked((int) counts.Retracted),
-                Unchanged: checked((int) counts.Unchanged));
+                Unchanged: checked((int) counts.Unchanged),
+                ManualEntries: checked((int) counts.ManualEntries),
+                WithdrawnEntries: checked((int) counts.WithdrawnEntries),
+                RerunRequests: checked((int) counts.RerunRequests));
         }
         finally
         {
@@ -272,12 +425,10 @@ public sealed class ChangeSet : IDisposable
     private delegate void BatchWriter<TItems>(FactBatch batch, TItems items)
         where TItems : allows ref struct;
 
-    private enum Operation
-    {
-        Record,
-        Retract,
-        Rescan,
-    }
+    /// <summary>Copies the batch into the changes of the engine.</summary>
+#pragma warning disable CR1000 // The engine decides the parameters.
+    private delegate FactsErrorCode NativeChange(nint changes, nint batch, NativeText note, out NativeError error);
+#pragma warning restore CR1000
 
     /// <summary>A method that the host called, until it is disposed.</summary>
     private readonly struct RunningOperation(ChangeSet changes) : IDisposable
@@ -286,7 +437,7 @@ public sealed class ChangeSet : IDisposable
     }
 
     private void Change<TItems>(
-        Operation operation,
+        NativeChange change,
         TItems items,
         string? note,
         BatchWriter<TItems> write,
@@ -296,7 +447,7 @@ public sealed class ChangeSet : IDisposable
         using var running = Begin(method);
         NativeMethods.BatchClear(_batch);
         write(new FactBatch(_batch, _schema), items);
-        Commit(operation, note);
+        Commit(change, note);
     }
 
     private void ReplaceAll<TItems>(
@@ -310,7 +461,40 @@ public sealed class ChangeSet : IDisposable
         var kind = requireKind(this);
         NativeMethods.BatchClear(_batch);
         write(new FactBatch(_batch, _schema), items);
-        Commit(Operation.Rescan, note, rescanKindId: kind.NativeId);
+        Commit(ReplaceKind, note);
+
+        FactsErrorCode ReplaceKind(nint changes, nint batch, NativeText noteText, out NativeError error)
+        {
+            return NativeMethods.ChangeSetRescan(
+                changes: changes,
+                kind: kind.NativeId,
+                facts: batch,
+                noteText,
+                out error);
+        }
+    }
+
+    /// <summary>The note is not saved, since nothing of the entry stays.</summary>
+    private static FactsErrorCode Withdraw(nint changes, nint batch, NativeText note, out NativeError error) =>
+        NativeMethods.ChangeSetWithdrawManualEntries(changes: changes, keys: batch, out error);
+
+    private NativeChange NewRerunRequest(IRule rule, bool hasKeys)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        _schema.EnsureRuleOwned(rule.Schema, nameof(rule));
+        var id = rule.Schema.NativeId;
+        return RequestReruns;
+
+        FactsErrorCode RequestReruns(nint changes, nint batch, NativeText note, out NativeError error)
+        {
+            var keys = hasKeys ? batch : 0;
+            return NativeMethods.ChangeSetRequestRerun(
+                changes: changes,
+                rule: id,
+                keys: keys,
+                note,
+                out error);
+        }
     }
 
     private void ThrowIfDisposedLocked()
@@ -362,7 +546,7 @@ public sealed class ChangeSet : IDisposable
         _handle = 0;
     }
 
-    private unsafe void Commit(Operation operation, string? note, NativeKindId rescanKindId = default)
+    private unsafe void Commit(NativeChange change, string? note)
     {
         lock (_gate)
         {
@@ -373,35 +557,7 @@ public sealed class ChangeSet : IDisposable
         fixed (byte* ptr = utf8.Bytes)
         {
             var noteText = NativeText.FromBytes(ptr, utf8.Bytes.Length);
-            FactsErrorCode code;
-            NativeError error;
-            switch (operation)
-            {
-                case Operation.Record:
-                    code = NativeMethods.ChangeSetRecord(
-                        changes: _handle,
-                        facts: _batch,
-                        noteText,
-                        out error);
-                    break;
-                case Operation.Retract:
-                    code = NativeMethods.ChangeSetRetract(
-                        changes: _handle,
-                        keys: _batch,
-                        noteText,
-                        out error);
-                    break;
-                case Operation.Rescan:
-                    code = NativeMethods.ChangeSetRescan(
-                        changes: _handle,
-                        kind: rescanKindId,
-                        facts: _batch,
-                        noteText,
-                        out error);
-                    break;
-                default:
-                    throw new InvalidOperationException("Unknown operation.");
-            }
+            var code = change(changes: _handle, batch: _batch, noteText, out var error);
             NativeCall.ThrowIfError(code, in error);
         }
     }

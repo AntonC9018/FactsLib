@@ -27,7 +27,7 @@ public sealed class PartitionOptions
 }
 
 /// <summary>An open partition of a <see cref="FactsEngine" />.</summary>
-public sealed class Partition : IAsyncDisposable
+public sealed partial class Partition : IAsyncDisposable
 {
     private readonly PartitionHandle _handle;
     private readonly FactsEngine _engine;
@@ -199,8 +199,8 @@ public sealed class Partition : IAsyncDisposable
         CancellationToken ct) where TFact : notnull
     {
         return new QueryResult<Accessor<TFact>>(
-            new QueryPages(name, this, kind, filterNode),
-            readRow: static (page, row) => new Accessor<TFact>(page, row: row, property: default, AccessorKind.Fact),
+            new QueryPages(name, this, NativeMethods.QueryCurrent, kind, filterNode),
+            readRow: static (page, row) => new RowLocation(page.Facts, row).ToFact<TFact>(),
             residual,
             ct);
     }
@@ -212,8 +212,8 @@ public sealed class Partition : IAsyncDisposable
         CancellationToken ct)
     {
         return new QueryResult<Accessor>(
-            new QueryPages(name, this, kind, filterNode),
-            readRow: static (page, row) => new Accessor(page, row),
+            new QueryPages(name, this, NativeMethods.QueryCurrent, kind, filterNode),
+            readRow: static (page, row) => new RowLocation(page.Facts, row).ToFact(),
             filter: null,
             ct);
     }

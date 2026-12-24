@@ -8,6 +8,7 @@ internal sealed class KindSchema
 {
     private readonly List<PropertySchema> _properties = [];
     private readonly Dictionary<string, PropertySchema> _propertiesByName = new(StringComparer.Ordinal);
+    private readonly List<PropertySchema> _keyProperties = [];
     private int[] _keyPropertyIndices = [];
     private ByHandFactCodec? _byHandCodec;
 
@@ -55,11 +56,14 @@ internal sealed class KindSchema
         {
             Array.Resize(ref _keyPropertyIndices, _keyPropertyIndices.Length + 1);
             _keyPropertyIndices[^1] = prop.Index;
+            _keyProperties.Add(prop);
         }
         return prop;
     }
 
     internal ReadOnlySpan<PropertySchema> AllProperties => CollectionsMarshal.AsSpan(_properties);
+
+    internal ReadOnlySpan<PropertySchema> KeyProperties => CollectionsMarshal.AsSpan(_keyProperties);
 
     internal ReadOnlySpan<PropertySchema> GetPropertyRange(NativePropertyId start, int count)
     {
@@ -149,12 +153,25 @@ internal sealed class KindSchema
 
     internal object ReadByHand(RowLocation row)
     {
+        return RequireByHandCodec()
+            .Read(row);
+    }
+
+    /// <summary>Reads a nested object, whose path is such as "Page".</summary>
+    internal object ReadNestedByHand(RowLocation row, string path)
+    {
+        return RequireByHandCodec()
+            .ReadNested(row, path);
+    }
+
+    private ByHandFactCodec RequireByHandCodec()
+    {
         if (_byHandCodec is null)
         {
             var message = $"Kind '{Name}' has no by-hand reader.";
             throw new InvalidOperationException(message);
         }
-        return _byHandCodec.Read(row);
+        return _byHandCodec;
     }
 
     internal bool HasByHandReader => _byHandCodec is not null;

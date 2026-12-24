@@ -14,6 +14,7 @@ internal readonly ref struct PropertyCell : IDisposable
 
     internal PropertyCell(DataPage page, uint row, NativePropertyId property, bool isFilePath)
     {
+        page.CheckReadable(property);
         _page = page;
         _data = page.GetData();
         _row = new NativeRow(RowSet: page.RowSet, Row: row);

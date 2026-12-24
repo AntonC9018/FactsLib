@@ -72,6 +72,15 @@ internal static class ThesisViews
 /// <summary>The code of the rules. It works like the one in chapter 4, but on text instead of images.</summary>
 internal static class ThesisJobs
 {
+    /// <summary>Goes through both rules once, in a run of its own.</summary>
+    internal static Task RunBoth(this RuleDatabase<ThesisRules> database)
+    {
+        var rules = database.Declarations;
+        return database.RunOnce(
+            rules.Split.RunWith(Split, chunkSize: 10),
+            rules.Classify.RunWith(Classify, chunkSize: 10));
+    }
+
     internal static Task Split(Chunk<SplitInputs, ScanPage[]> chunk, CancellationToken ct)
     {
         foreach (var job in chunk.Jobs)

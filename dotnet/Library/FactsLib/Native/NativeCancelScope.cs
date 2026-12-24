@@ -98,6 +98,7 @@ internal static class NativeCall
             FactsErrorCode.PartitionExists => new PartitionExistsException("The partition already exists."),
             FactsErrorCode.MigrationRefused => new MigrationRefusedException("The database schema cannot be migrated."),
             FactsErrorCode.RunAlreadyOpen => new RunAlreadyOpenException("The partition has an open run.", default),
+            FactsErrorCode.JobNotFound => new EngineBugException("A job to run again was not found."),
             FactsErrorCode.Database => new DatabaseException("A database error occurred.", 0),
             FactsErrorCode.DatabaseBusy => new DatabaseException("The database is busy.", 0),
             FactsErrorCode.DamagedData => new DamagedDataException("The database data is damaged."),

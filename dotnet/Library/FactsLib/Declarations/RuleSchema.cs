@@ -47,6 +47,22 @@ internal sealed class RuleSchema(
     IReadOnlyList<string> requiredInputs)
 {
     private readonly List<InputSchema> _inputs = [];
+    private IRule? _rule;
+
+    /// <summary>The object that the host has, for errors and reports that name the rule.</summary>
+    internal IRule Rule
+    {
+        get
+        {
+            if (_rule is null)
+            {
+                var message = $"Rule '{Name}' was not set.";
+                throw new EngineBugException(message);
+            }
+            return _rule;
+        }
+        set => _rule = value;
+    }
 
     internal SchemaModel OwnerSchema { get; } = ownerSchema;
     internal NativeRuleId NativeId { get; } = nativeId;
@@ -70,6 +86,17 @@ internal sealed class RuleSchema(
         var input = new InputSchema(this, id, inputName, kind);
         _inputs.Add(input);
         return input;
+    }
+
+    /// <summary>Returns the input whose facts decide which jobs exist.</summary>
+    internal InputSchema RequireAnchor()
+    {
+        if (_inputs.Count == 0)
+        {
+            var message = $"Rule '{Name}' has no anchor.";
+            throw new EngineBugException(message);
+        }
+        return _inputs[0];
     }
 
     /// <summary>Finds an input by the name of its member. Rules have few inputs, so this compares them all.</summary>

@@ -77,7 +77,7 @@ public sealed class FactKeyTests
             cs.Retract(snapTyped);
             cs.Retract(snapUntyped);
             var counts = await cs.Save(Ct);
-            Assert.Equal(expected: new ChangeCounts(Added: 0, Changed: 0, Retracted: 4, Unchanged: 0), actual: counts);
+            Assert.Equal(expected: Counts.Of(retracted: 4), actual: counts);
         }
     }
 }

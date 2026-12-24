@@ -257,7 +257,7 @@ public sealed class RuleDeclarationTests
     }
 
     [Fact]
-    public async Task TwoJobsCannotOutputTheSameKey()
+    public async Task TwoJobsCanOutputTheSameKey()
     {
         await using var database = await ThesisRules.CreateDatabase();
         var rules = database.Declarations;
@@ -280,7 +280,6 @@ public sealed class RuleDeclarationTests
         var page = Assert.Single(await database.ReadCurrent<ScanPage>());
         Assert.Equal(expected: "ada.pdf", actual: page.Text);
         var second = database.ReadAttempts()[1];
-        Assert.Equal(expected: SavedEnding.Failed, actual: second.Ending);
-        Assert.Equal(expected: SavedFailure.KeyTaken, actual: second.Failure);
+        Assert.Equal(expected: SavedEnding.Accepted, actual: second.Ending);
     }
 }
