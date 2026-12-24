@@ -155,11 +155,13 @@ pub(crate) fn read_jobs(
             )));
         }
     }
+    let mut checked = Vec::new();
     for (input, declared) in rule.inputs_with_ids() {
         if declared.lookup().is_some() {
             // Before single jobs are read, all were read once.
-            if anchors.is_none() {
+            if anchors.is_none() && !checked.contains(&declared.kind) {
                 check_searched_facts(conn, partition, schema, declared.kind)?;
+                checked.push(declared.kind);
             }
             read_searches(conn, input, declared.kind, &mut jobs)?;
         }
@@ -191,7 +193,7 @@ fn check_searched_facts(
              LEFT JOIN {} v ON {}
              WHERE f.partition_id = ?1
                  AND (({}) OR (v.version_id IS NOT NULL AND v.retracted IS NOT 1
-                     AND (v.retracted IS NOT 0{differences})))
+                     AND (v.retracted IS NOT 0 OR v.partition_id IS NOT f.partition_id{differences})))
              LIMIT 1",
             kind_facts_table(kind),
             kind_versions_table(kind),
@@ -204,7 +206,7 @@ fn check_searched_facts(
     match found.first() {
         None => Ok(()),
         Some(fact) => Err(damaged(format!(
-            "the current version of fact {fact} is missing, or has an invalid retracted flag or key"
+            "the current version of fact {fact} is missing, or has an invalid retracted flag, partition or key"
         ))),
     }
 }
@@ -219,11 +221,12 @@ fn read_searches(
     let mut statement = conn
         .prepare(&format!(
             "SELECT s.outcome, v.fact_id, o.version_id, o.projection
-             FROM facts_searches s
+             FROM (SELECT ?1 AS attempt_id, ?2 AS input_position) i
+             LEFT JOIN facts_searches s
+                 ON s.attempt_id = i.attempt_id AND s.input_position = i.input_position
              LEFT JOIN facts_observations o
-                 ON o.attempt_id = s.attempt_id AND o.input_position = s.input_position
-             LEFT JOIN {} v ON v.version_id = o.version_id
-             WHERE s.attempt_id = ?1 AND s.input_position = ?2",
+                 ON o.attempt_id = i.attempt_id AND o.input_position = i.input_position
+             LEFT JOIN {} v ON v.version_id = o.version_id",
             kind_versions_table(kind)
         ))
         .map_err(map_sqlite_error)?;
@@ -233,29 +236,31 @@ fn read_searches(
     {
         let id = attempt.attempt.0;
         let found = read_rows(&mut statement, params![id, input.0], |mut columns| {
-            let outcome = columns.integer("outcome")?;
+            let outcome = columns.optional_integer("outcome")?;
             let fact = columns.optional_integer("fact_id")?;
             let version = columns.optional_integer("version_id")?;
             let projection = columns.optional_hash("projection")?;
             match (outcome, fact, version, projection) {
-                (SEARCH_FOUND_NOTHING, None, None, None) => Ok(Observed::Nothing),
-                (SEARCH_FOUND_SEVERAL, None, None, None) => Ok(Observed::Several),
-                (SEARCH_FOUND_ONE, Some(fact), Some(version), Some(projection)) => {
-                    Ok(Observed::Found {
+                // The attempt did not search, because of what an earlier lookup found.
+                (None, None, None, None) => Ok(None),
+                (Some(SEARCH_FOUND_NOTHING), None, None, None) => Ok(Some(Observed::Nothing)),
+                (Some(SEARCH_FOUND_SEVERAL), None, None, None) => Ok(Some(Observed::Several)),
+                (Some(SEARCH_FOUND_ONE), Some(fact), Some(version), Some(projection)) => {
+                    Ok(Some(Observed::Found {
                         fact: FactId(fact),
                         version: VersionId(version),
                         projection,
-                    })
+                    }))
                 }
                 _ => Err(damaged(format!(
-                    "what attempt {id} found for input {} does not fit its outcome {outcome}",
+                    "what attempt {id} found for input {} does not fit its outcome {outcome:?}",
                     input.0
                 ))),
             }
         })?;
         match *found {
-            [] => {}
-            [outcome] => attempt.observed.push(Observation { input, outcome }),
+            [None] => {}
+            [Some(outcome)] => attempt.observed.push(Observation { input, outcome }),
             _ => {
                 return Err(damaged(format!(
                     "attempt {id} found several facts for input {}",

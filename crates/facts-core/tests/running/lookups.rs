@@ -648,6 +648,7 @@ fn damage_to_lookups_is_found() -> TestResult {
     for damage in [
         "UPDATE facts_searches SET outcome = 9",
         "UPDATE facts_searches SET outcome = 0",
+        "DELETE FROM facts_searches WHERE input_position = 1",
         "DELETE FROM facts_observations WHERE input_position = 1",
         "INSERT INTO facts_observations
          SELECT attempt_id, input_position, 999999, projection FROM facts_observations
@@ -734,6 +735,7 @@ fn a_damaged_fact_is_not_taken_for_a_missing_one() -> TestResult {
         "UPDATE facts_k2_versions SET is_current = 0",
         "UPDATE facts_k2_versions SET retracted = 2",
         "UPDATE facts_k2_versions SET p0_fp = x'00'",
+        "UPDATE facts_k2_versions SET partition_id = 999999",
         "DELETE FROM facts_k2_versions",
     ] {
         let mut test = Fixture::with_lookups(&[])?;
@@ -771,5 +773,57 @@ fn a_lookup_finds_only_facts_of_its_partition() -> TestResult {
     test.record_rows(SUBMISSION, &[row("7", "ion")])?;
     let run = test.start()?;
     assert_eq!(test.pack(run)?, [["ion", "7", "-"]]);
+    Ok(())
+}
+
+#[test]
+fn derived_facts_that_do_not_count_are_not_damage() -> TestResult {
+    let mut schema = kinds()?;
+    let mark = schema.add_rule("mark", 1)?;
+    schema.add_output(mark, GRADE, Cardinality::Many)?;
+    schema.add_anchor(mark, "Submission", SUBMISSION)?;
+    let report = schema.add_rule("report", 1)?;
+    schema.add_output(report, PACKAGE, Cardinality::One)?;
+    schema.add_anchor(report, "Student", STUDENT)?;
+    let grade = schema.add_lookup(report, "Grade", GRADE)?;
+    schema.add_condition(report, grade, equals_input(OTHER, STUDENT_INPUT, KEY))?;
+    let mut test = Fixture::with_schema(schema)?;
+    test.record_rows(STUDENT, &[row("ion", "")])?;
+    test.record_rows(SUBMISSION, &[row("omitted", ""), row("orphan", "")])?;
+    let run = test.start()?;
+    let mark_all = |test: &mut Fixture, has_grade: bool| -> TestResult {
+        let mut chunk = test.require_claim(run, mark)?;
+        for (name, attempt) in named_attempts(&chunk)? {
+            let grades = [row(&name, "ion")];
+            let grades = if has_grade { &grades[..] } else { &[] };
+            chunk.complete(attempt, &test.rows(GRADE, grades)?)?;
+        }
+        test.finish(&mut chunk)?;
+        Ok(())
+    };
+    mark_all(&mut test, true)?;
+    assert_eq!(test.counts(run, report)?.several_found, 1);
+
+    // `keys_read` shows "-" for the third input, which this rule does not have.
+    // One job no longer outputs its grade, and the other lost its anchor.
+    test.retract(SUBMISSION, "orphan")?;
+    test.record_rows(SUBMISSION, &[row("omitted", "changed")])?;
+    mark_all(&mut test, false)?;
+    // The user entered a grade and withdrew it.
+    let mut changes = ChangeSet::new(test.engine.schema());
+    changes.add_manual_entries(&test.rows(GRADE, &[row("typed", "ion")])?, "")?;
+    test.engine.save(test.partition, &changes, NOW, &NEVER)?;
+    assert_eq!(
+        keys_read(&test.require_claim(run, report)?, 0)?,
+        ["ion", "typed", "-"]
+    );
+    test.engine.cancel_run(run, NOW)?;
+    test.withdraw(GRADE, "typed")?;
+
+    let run = test.start()?;
+    assert_eq!(
+        keys_read(&test.require_claim(run, report)?, 0)?,
+        ["ion", "-", "-"]
+    );
     Ok(())
 }
