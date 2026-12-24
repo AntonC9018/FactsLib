@@ -28,15 +28,19 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     /// Reads an input in place, until the chunk ends. Use <see cref="TryGetInput" /> for one that a job can run without.
     /// </summary>
     public Accessor<TFact> GetInput<TFact>(InputId<TInputs, TFact> input) where TFact : notnull =>
-        _state.GetInput<TFact>(input);
+        _state.GetInput<TFact>(InputSchema.Require(input));
 
     /// <summary>Reads an input in place, until the chunk ends, unless the lookup found nothing.</summary>
     public bool TryGetInput<TFact>(InputId<TInputs, TFact> input, out Accessor<TFact> fact) where TFact : notnull
     {
-        var found = _state.FindInput<TFact>(input);
+        var found = _state.FindInput<TFact>(InputSchema.Require(input));
         fact = found.GetValueOrDefault();
         return found is not null;
     }
+
+    /// <summary>Reads the facts of a set lookup in place, until the chunk ends.</summary>
+    public FactCollection<TFact> GetInputSet<TFact>(InputSetId<TInputs, TFact> input) where TFact : notnull =>
+        _state.GetInputSet<TFact>(InputSchema.Require(input));
 
     /// <summary>Reports the whole result of the job.</summary>
     [OverloadResolutionPriority(1)]
@@ -78,16 +82,23 @@ public sealed class Job
     /// <inheritdoc cref="Job{TInputs, TOutput}.GetInput" />
     public Accessor GetInput(InputId input)
     {
-        return _state.GetInputRow(input)
+        return _state.GetInputRow(InputSchema.Require(input))
             .ToFact();
     }
 
     /// <inheritdoc cref="Job{TInputs, TOutput}.TryGetInput" />
     public bool TryGetInput(InputId input, out Accessor fact)
     {
-        var row = _state.FindInputRow(input);
+        var row = _state.FindInputRow(InputSchema.Require(input));
         fact = row?.ToFact() ?? default;
         return row is not null;
+    }
+
+    /// <inheritdoc cref="Job{TInputs, TOutput}.GetInputSet" />
+    public FactCollection GetInputSet(InputSetId input)
+    {
+        var rows = _state.GetInputRows(InputSchema.Require(input));
+        return new FactCollection(rows);
     }
 
     /// <summary>Reports the whole result of the job: facts of the kinds that the rule outputs.</summary>
@@ -125,6 +136,12 @@ public readonly struct Inputs<TInputs> where TInputs : notnull
         return job.FindInput<TFact>(job.RequireInput(name));
     }
 
+    internal FactCollection<TFact> GetSet<TFact>(string name) where TFact : notnull
+    {
+        var job = RequireJob();
+        return job.GetInputSet<TFact>(job.RequireInput(name));
+    }
+
     private JobState RequireJob()
     {
         if (_job is null)
@@ -140,11 +157,16 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
 {
     internal Attempt Attempt { get; } = attempt;
 
-    internal InputId RequireInput(string name) => new(chunk.RequireInput(name));
+    internal InputSchema RequireInput(string name) => chunk.RequireInput(name);
 
-    internal RowLocation? FindInputRow(InputId input) => chunk.FindInput(index, InputSchema.Require(input));
+    internal RowLocation? FindInputRow(InputSchema input) => chunk.FindInput(index, input);
 
-    internal RowLocation GetInputRow(InputId input)
+    internal InputRows GetInputRows(InputSchema input) => new(chunk, index, input);
+
+    internal FactCollection<TFact> GetInputSet<TFact>(InputSchema input) where TFact : notnull =>
+        new(GetInputRows(input));
+
+    internal RowLocation GetInputRow(InputSchema input)
     {
         if (FindInputRow(input) is { } row)
         {
@@ -154,13 +176,13 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
         throw new InvalidOperationException(message);
     }
 
-    internal Accessor<TFact>? FindInput<TFact>(InputId input) where TFact : notnull
+    internal Accessor<TFact>? FindInput<TFact>(InputSchema input) where TFact : notnull
     {
         return FindInputRow(input)
             ?.ToFact<TFact>();
     }
 
-    internal Accessor<TFact> GetInput<TFact>(InputId input) where TFact : notnull
+    internal Accessor<TFact> GetInput<TFact>(InputSchema input) where TFact : notnull
     {
         return GetInputRow(input)
             .ToFact<TFact>();

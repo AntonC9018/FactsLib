@@ -178,7 +178,7 @@ public sealed class RuleDeclarationTests
         var connectionString = $"Data Source={path}";
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => facts.Open(connectionString, Ct));
         Assert.Equal(
-            expected: "Input 'Pdf' of rule 'split' has no source. Declare it with Anchor or Lookup.",
+            expected: "Input 'Pdf' of rule 'split' has no source. Declare it with Anchor, Lookup or LookupSet.",
             actual: error.Message);
     }
 

@@ -124,7 +124,7 @@ public sealed class ChangeSetTests
         // Lambda query on Page with nested key and Facts.GetValue for extra properties.
         var matchedPages = new List<MatchedPage>();
         await using var found = year.QueryCurrent<Page>(
-            p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) > 200,
+            p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) != 200,
             ct);
         await foreach (Accessor<Page> p in found)
         {

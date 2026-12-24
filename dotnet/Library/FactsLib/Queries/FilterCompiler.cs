@@ -30,6 +30,12 @@ internal sealed class BinaryFilterNode(FilterNode left, FilterNode right, bool i
     internal override bool UsesOnlyKey { get; } = left.UsesOnlyKey && right.UsesOnlyKey;
 }
 
+internal sealed class NotFilterNode(FilterNode negated) : FilterNode
+{
+    internal FilterNode Negated { get; } = negated;
+    internal override bool UsesOnlyKey { get; } = negated.UsesOnlyKey;
+}
+
 internal static class FilterCompiler
 {
     internal static unsafe nint Compile(EngineHandle engine, KindSchema kind, FilterNode node)
@@ -69,6 +75,10 @@ internal static class FilterCompiler
                     ? NativeMethods.FilterAnd(filter, out var combineError)
                     : NativeMethods.FilterOr(filter, out combineError);
                 NativeCall.ThrowIfError(combineCode, in combineError);
+                return;
+            case NotFilterNode not:
+                EmitNode(filter, not.Negated);
+                NativeCall.ThrowIfError(NativeMethods.FilterNot(filter, out var notError), in notError);
                 return;
             default:
                 var message = $"Unknown filter node type: {node.GetType().Name}.";

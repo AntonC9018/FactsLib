@@ -16,4 +16,5 @@ public static class DiagnosticIds
     public const string InvalidFactKind = "FL0010";
     public const string NoAccessibleConstructor = "FL0011";
     public const string QueryResultNotDisposed = "FL0012";
+    public const string UnsupportedCondition = "FL0013";
 }

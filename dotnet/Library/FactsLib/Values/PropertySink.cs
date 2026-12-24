@@ -3,22 +3,22 @@ using FactsLib.Native;
 namespace FactsLib;
 
 /// <summary>
-/// Takes one property value: sets it in the current row of a batch, or adds an equality to a filter or a lookup.
+/// Takes one property value: sets it in the current row of a batch, adds an equality to a filter, or a condition to a lookup.
 /// </summary>
 internal readonly unsafe struct PropertySink
 {
     private readonly nint _handle;
     private readonly NativePropertyId _property;
     private readonly Target _target;
-    /// <summary>The lookup, if it is one.</summary>
-    private readonly NativeInputId _input;
+    /// <summary>What is compared with the value, if it is for a lookup.</summary>
+    private readonly NativeCondition _condition;
 
-    private PropertySink(nint handle, NativePropertyId property, Target target, NativeInputId input = default)
+    private PropertySink(nint handle, NativePropertyId property, Target target, NativeCondition condition = default)
     {
         _handle = handle;
         _property = property;
         _target = target;
-        _input = input;
+        _condition = condition;
     }
 
     private enum Target
@@ -34,8 +34,8 @@ internal readonly unsafe struct PropertySink
     internal static PropertySink ForFilter(nint filter, NativePropertyId property) =>
         new(filter, property, Target.Filter);
 
-    internal static PropertySink ForLookup(nint schema, NativeInputId input, NativePropertyId property) =>
-        new(schema, property, Target.Lookup, input);
+    internal static PropertySink ForLookup(nint schema, NativeCondition condition) =>
+        new(schema, condition.Property, Target.Lookup, condition);
 
     internal void SetInteger(long value)
     {
@@ -44,7 +44,7 @@ internal readonly unsafe struct PropertySink
         {
             Target.Batch => NativeMethods.BatchSetInteger(_handle, _property, value, out error),
             Target.Filter => NativeMethods.FilterInteger(_handle, _property, value, out error),
-            _ => NativeMethods.InputWhereInteger(_handle, _input, _property, value, out error),
+            _ => NativeMethods.InputWhereInteger(_handle, in _condition, value, out error),
         };
         NativeCall.ThrowIfError(code, in error);
     }
@@ -56,7 +56,7 @@ internal readonly unsafe struct PropertySink
         {
             Target.Batch => NativeMethods.BatchSetTimestamp(_handle, _property, value, out error),
             Target.Filter => NativeMethods.FilterTimestamp(_handle, _property, value, out error),
-            _ => NativeMethods.InputWhereTimestamp(_handle, _input, _property, value, out error),
+            _ => NativeMethods.InputWhereTimestamp(_handle, in _condition, value, out error),
         };
         NativeCall.ThrowIfError(code, in error);
     }
@@ -72,7 +72,7 @@ internal readonly unsafe struct PropertySink
             {
                 Target.Batch => NativeMethods.BatchSetText(_handle, _property, text, out error),
                 Target.Filter => NativeMethods.FilterText(_handle, _property, text, out error),
-                _ => NativeMethods.InputWhereText(_handle, _input, _property, text, out error),
+                _ => NativeMethods.InputWhereText(_handle, in _condition, text, out error),
             };
             NativeCall.ThrowIfError(code, in error);
         }
@@ -85,7 +85,7 @@ internal readonly unsafe struct PropertySink
         {
             Target.Batch => NativeMethods.BatchSetHash(_handle, _property, in value, out error),
             Target.Filter => NativeMethods.FilterHash(_handle, _property, in value, out error),
-            _ => NativeMethods.InputWhereHash(_handle, _input, _property, in value, out error),
+            _ => NativeMethods.InputWhereHash(_handle, in _condition, in value, out error),
         };
         NativeCall.ThrowIfError(code, in error);
     }
@@ -100,7 +100,7 @@ internal readonly unsafe struct PropertySink
             {
                 Target.Batch => NativeMethods.BatchSetFingerprint(_handle, _property, text, out error),
                 Target.Filter => NativeMethods.FilterFingerprint(_handle, _property, text, out error),
-                _ => NativeMethods.InputWhereFingerprint(_handle, _input, _property, text, out error),
+                _ => NativeMethods.InputWhereFingerprint(_handle, in _condition, text, out error),
             };
             NativeCall.ThrowIfError(code, in error);
         }

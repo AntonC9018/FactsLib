@@ -120,19 +120,28 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (expr is BinaryExpression { NodeType: ExpressionType.Equal } eq)
+        if (expr is UnaryExpression { NodeType: ExpressionType.Not } not)
         {
-            if (TryMatchComparison(propertySide: eq.Left, valueSide: eq.Right, param, kind, out node))
+            if (TryBuildPushable(not.Operand, param, kind, out var negated))
             {
+                node = new NotFilterNode(negated);
                 return true;
             }
-            if (TryMatchComparison(propertySide: eq.Right, valueSide: eq.Left, param, kind, out node))
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        if (expr is not BinaryExpression { NodeType: ExpressionType.Equal or ExpressionType.NotEqual } comparison)
+        {
+            return false;
+        }
+        var isComparison =
+            TryMatchComparison(propertySide: comparison.Left, valueSide: comparison.Right, param, kind, out node)
+            || TryMatchComparison(propertySide: comparison.Right, valueSide: comparison.Left, param, kind, out node);
+        if (isComparison && comparison.NodeType == ExpressionType.NotEqual)
+        {
+            node = new NotFilterNode(node);
+        }
+        return isComparison;
     }
 
     private static bool TryMatchComparison(

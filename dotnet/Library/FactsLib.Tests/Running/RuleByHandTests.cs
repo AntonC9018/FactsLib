@@ -112,13 +112,13 @@ public sealed class RuleByHandTests
             Last = last;
             Page = last.Anchor("Page", Ids.Page);
             Title = last.Lookup("Title", Ids.Classification)
-                .Where(Ids.OfPdf, Page, Ids.Pdf)
+                .Where(Page, [(Ids.OfPdf, Ids.Pdf)])
                 .Where(Ids.Type.EqualTo(DocType.Title) & Ids.Name.EqualTo("ion"))
                 .PickMinBy(Ids.Type)
                 .ThenMaxBy(Ids.OfNumber)
                 .InvalidatedWhenAnyOfTheseChange(Ids.Name);
             Other = last.LookupOptional("Other", Ids.Page)
-                .Where(Ids.Number, Title, Ids.OfNumber)
+                .Where(Title, [(Ids.Number, Ids.OfNumber)])
                 .Where(Ids.Pdf.EqualTo("other.pdf"));
         }
 
@@ -212,12 +212,16 @@ public sealed class RuleByHandTests
 
         var either = ids.Type.EqualTo(DocType.Title) | ids.Type.EqualTo(DocType.Other);
         Assert.Throws<ArgumentException>(() => lookup.Where(either));
-        Assert.Throws<ArgumentException>(() => lookup.Where(ids.Name.IsMissing()));
+        Assert.Throws<ArgumentException>(() => lookup.Where(!either));
+        Assert.Throws<ArgumentException>(() => lookup.Where(!(ids.Name.IsMissing() & ids.Name.EqualTo("ion"))));
         Assert.Throws<ArgumentException>(() => lookup.Where(ids.Pdf.EqualTo("ion.pdf")));
-        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, page, ids.Number));
-        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, page, ids.OfPdf));
-        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, self, ids.OfPdf));
-        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, default, ids.Pdf));
+        Assert.Throws<ArgumentException>(() => lookup.Where(page, [(ids.OfPdf, ids.Number)]));
+        Assert.Throws<ArgumentException>(() => lookup.Where(page, [(ids.OfPdf, ids.OfPdf)]));
+        Assert.Throws<ArgumentException>(() => lookup.Where(self, [(ids.OfPdf, ids.OfPdf)]));
+        Assert.Throws<ArgumentException>(() => lookup.Where(default, [(ids.OfPdf, ids.Pdf)]));
+        Assert.Throws<ArgumentException>(() => lookup.Where(page, equalities: []));
+        const Comparison unknown = (Comparison) 2;
+        Assert.Throws<ArgumentOutOfRangeException>(() => lookup.Where(page, [(ids.OfPdf, unknown, ids.Pdf)]));
         Assert.Throws<ArgumentException>(() => lookup.PickMaxBy(ids.Number));
         Assert.Throws<InvalidOperationException>(() => lookup.ThenMinBy(ids.OfNumber));
     }

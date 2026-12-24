@@ -145,7 +145,7 @@ internal sealed class ByHandFactCodec
         private MemberPlan BuildMember(LayoutMember member, string prefix, bool parentOptional)
         {
             var path = prefix.Length == 0 ? member.Member.Name : $"{prefix}.{member.Member.Name}";
-            var isMemberNullable = IsNullable(member);
+            var isMemberNullable = member.IsNullable(_nullability);
             var isOptional = parentOptional || isMemberNullable;
             if (PropertyCodec.Find(member.Type) is { } codec)
             {
@@ -171,26 +171,6 @@ internal sealed class ByHandFactCodec
             }
             _nestedByPath.Add(path, child);
             return new MemberPlan(member.Member, isOptional, Leaf: null, child);
-        }
-
-        private bool IsNullable(LayoutMember member)
-        {
-            if (member.Type.IsValueType)
-            {
-                var isNullableValue = Nullable.GetUnderlyingType(member.Type) is not null;
-                return isNullableValue;
-            }
-            if (member.Member.IsNullableReference(_nullability))
-            {
-                return true;
-            }
-            if (member.Parameter is null)
-            {
-                return false;
-            }
-            var nullability = _nullability.Create(member.Parameter);
-            var isNullableParameter = nullability.ReadState == NullabilityState.Nullable;
-            return isNullableParameter;
         }
 
         /// <summary>If the property is missing, the result must not be used: <see cref="ThrowIfMissing" /> will throw.</summary>

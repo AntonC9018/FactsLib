@@ -15,6 +15,13 @@ public static class MetadataNames
     public const string FactKindBuilderGeneric = "FactsLib.FactKindBuilder`1";
     public const string Accessor = "FactsLib.Accessor";
     public const string AccessorGeneric = "FactsLib.Accessor`1";
+    public const string FactCollectionGeneric = "FactsLib.FactCollection`1";
+    public const string LookupBuilderGeneric = "FactsLib.LookupBuilder`2";
+    public const string SetLookupBuilderGeneric = "FactsLib.SetLookupBuilder`2";
+    public const string Partition = "FactsLib.Partition";
+    public const string Facts = "FactsLib.Facts";
+    public const string OptionalStructFacts = "FactsLib.OptionalStructFacts";
+    public const string OptionalClassFacts = "FactsLib.OptionalClassFacts";
     public const string IFactKey = "FactsLib.IFactKey";
     public const string FileContent = "FactsLib.FileContent";
     public const string HashGeneric = "FactsLib.Hash`1";

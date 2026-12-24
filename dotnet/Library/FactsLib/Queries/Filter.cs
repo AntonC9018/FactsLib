@@ -53,6 +53,18 @@ public readonly struct Filter
     public static Filter operator |(Filter left, Filter right) =>
         Combine(left: left, right: right, isAnd: false);
 
+    /// <summary>
+    /// Matches the facts that a filter does not match. <c>!name.EqualTo("Ion")</c> also matches those without a name.
+    /// </summary>
+    public static Filter operator !(Filter filter)
+    {
+        if (filter.Owner is null || filter.Node is null)
+        {
+            throw new ArgumentException("Filter is not initialized.");
+        }
+        return new Filter(filter.Owner, new NotFilterNode(filter.Node));
+    }
+
     private static Filter Combine(Filter left, Filter right, bool isAnd)
     {
         if (left.Owner is null || left.Node is null)
@@ -91,4 +103,7 @@ public readonly struct Filter<TFact> where TFact : notnull
     /// <summary>Combines two filters with logical OR.</summary>
     public static Filter<TFact> operator |(Filter<TFact> left, Filter<TFact> right) =>
         new(left._filter | right._filter);
+
+    /// <inheritdoc cref="Filter.op_LogicalNot" />
+    public static Filter<TFact> operator !(Filter<TFact> filter) => new(!filter._filter);
 }

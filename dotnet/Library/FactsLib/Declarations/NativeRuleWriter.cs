@@ -25,9 +25,9 @@ internal static class NativeRuleWriter
             {
                 AddInvalidation(schema, input.NativeId, properties);
             }
-            if (input.Lookup is { } lookup)
+            if (input.Search is { } search)
             {
-                AddLookup(schema, input.NativeId, lookup);
+                AddSearch(schema, input.NativeId, search);
             }
         }
     }
@@ -57,7 +57,7 @@ internal static class NativeRuleWriter
             {
                 Name = NativeText.FromBytes(namePtr, nameBytes.Length),
                 Kind = input.Kind.NativeId,
-                Role = input.Lookup is null ? FactsInputRole.Anchor : FactsInputRole.Lookup,
+                Role = GetRole(input.Search),
             };
             var code = NativeMethods.RuleAddInput(
                 schema,
@@ -68,6 +68,16 @@ internal static class NativeRuleWriter
             NativeCall.ThrowIfError(code, in error);
             FactsBuilder.EnsureSameId(found: id, expected: input.NativeId, what: "input");
         }
+    }
+
+    private static FactsInputRole GetRole(SearchSchema? search)
+    {
+        return search switch
+        {
+            null => FactsInputRole.Anchor,
+            SetLookupSchema => FactsInputRole.LookupSet,
+            _ => FactsInputRole.Lookup,
+        };
     }
 
     private static unsafe void AddInvalidation(
@@ -96,12 +106,28 @@ internal static class NativeRuleWriter
         }
     }
 
-    private static void AddLookup(nint schema, NativeInputId input, LookupSchema lookup)
+    private static void AddSearch(nint schema, NativeInputId input, SearchSchema search)
     {
-        foreach (var condition in lookup.Conditions)
+        foreach (var condition in search.Conditions)
         {
             AddCondition(schema, input, condition);
         }
+        switch (search)
+        {
+            case LookupSchema lookup:
+                AddLookup(schema, input, lookup);
+                return;
+            case SetLookupSchema lookup:
+                AddSetLookup(schema, input, lookup);
+                return;
+            default:
+                var message = $"Unknown search type: {search.GetType().Name}.";
+                throw new EngineBugException(message);
+        }
+    }
+
+    private static void AddLookup(nint schema, NativeInputId input, LookupSchema lookup)
+    {
         foreach (var pick in lookup.Picks)
         {
             var order = pick.Order == PickOrder.Min ? FactsPickOrder.Min : FactsPickOrder.Max;
@@ -110,31 +136,99 @@ internal static class NativeRuleWriter
         }
         if (lookup.IsRequired)
         {
-            var code = NativeMethods.InputBlockedIf(schema, input, FactsBlockedIf.Missing, out var error);
-            NativeCall.ThrowIfError(code, in error);
+            AddBlockedIf(schema, input, FactsBlockedIf.Missing);
+        }
+    }
+
+    private static void AddSetLookup(nint schema, NativeInputId input, SetLookupSchema lookup)
+    {
+        foreach (var match in lookup.Matches)
+        {
+            AddMatch(schema, input, match);
+        }
+        if (lookup.IsBlockedIfEmpty)
+        {
+            AddBlockedIf(schema, input, FactsBlockedIf.Empty);
+        }
+    }
+
+    private static void AddBlockedIf(nint schema, NativeInputId input, FactsBlockedIf condition)
+    {
+        var code = NativeMethods.InputBlockedIf(schema, input, condition, out var error);
+        NativeCall.ThrowIfError(code, in error);
+    }
+
+    private static unsafe void AddMatch(nint schema, NativeInputId input, MatchSchema match)
+    {
+        NativeMatchCondition[] conditions =
+        [
+            .. match.Conditions.Select(static condition => new NativeMatchCondition(
+                Property: condition.Searched.NativeId,
+                condition.Comparison.ToNative(),
+                SetProperty: condition.SourceProperty.NativeId)),
+        ];
+        NativeMatchNullCheck[] nullChecks =
+        [
+            .. match.NullChecks.Select(static check => new NativeMatchNullCheck(
+                check.SourceProperty.NativeId,
+                check.Comparison.ToNative())),
+        ];
+        fixed (NativeMatchCondition* conditionsPtr = conditions)
+        {
+            fixed (NativeMatchNullCheck* nullChecksPtr = nullChecks)
+            {
+                var declaration = new NativeMatch
+                {
+                    Set = match.Set.NativeId,
+                    Conditions = conditionsPtr,
+                    ConditionCount = (nuint) conditions.Length,
+                    NullChecks = nullChecksPtr,
+                    NullCheckCount = (nuint) nullChecks.Length,
+                    Blocks = match.Blocks,
+                };
+                var code = NativeMethods.InputMatch(schema, input, in declaration, out var error);
+                NativeCall.ThrowIfError(code, in error);
+            }
         }
     }
 
     private static void AddCondition(nint schema, NativeInputId input, LookupCondition condition)
     {
+        var comparison = condition.Comparison.ToNative();
+        FactsErrorCode code;
+        NativeError error;
         switch (condition)
         {
             case ConstantCondition constant:
-                constant.Value.WriteTo(PropertySink.ForLookup(schema, input, constant.Searched.NativeId));
+                var equalTo = new NativeCondition(input, constant.Searched.NativeId, comparison);
+                constant.Value.WriteTo(PropertySink.ForLookup(schema, equalTo));
                 return;
+            case NullCondition missing:
+                var equalToNull = new NativeCondition(input, missing.Searched.NativeId, comparison);
+                code = NativeMethods.InputWhereMissing(schema, in equalToNull, out error);
+                break;
             case SourceCondition source:
-                var code = NativeMethods.InputWhereInput(
+                var equalToSource = new NativeCondition(input, source.Searched.NativeId, comparison);
+                code = NativeMethods.InputWhereInput(
                     schema,
-                    input: input,
-                    property: source.Searched.NativeId,
+                    in equalToSource,
                     sourceInput: source.Source.NativeId,
                     sourceProperty: source.SourceProperty.NativeId,
-                    out var error);
-                NativeCall.ThrowIfError(code, in error);
-                return;
+                    out error);
+                break;
+            case SourceNullCondition check:
+                code = NativeMethods.InputWhereEarlierMissing(
+                    schema,
+                    input: input,
+                    sourceInput: check.Source.NativeId,
+                    sourceProperty: check.SourceProperty.NativeId,
+                    comparison,
+                    out error);
+                break;
             default:
                 var message = $"Unknown condition type: {condition.GetType().Name}.";
                 throw new EngineBugException(message);
         }
+        NativeCall.ThrowIfError(code, in error);
     }
 }

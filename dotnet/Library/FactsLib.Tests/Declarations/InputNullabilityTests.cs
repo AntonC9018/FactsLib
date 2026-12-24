@@ -71,7 +71,7 @@ public sealed class InputNullabilityTests
         await using var engine = await facts.Open($"Data Source={path}", Ct);
 
         Rule<Seen, ScanPage> declared = rule;
-        var required = declared.Schema.Inputs.Select(static input => input.Lookup?.IsRequired);
+        var required = declared.Schema.Inputs.Select(static input => (input.Search as LookupSchema)?.IsRequired);
         Assert.Equal(expected: [null, true, false, true, false], actual: required);
     }
 

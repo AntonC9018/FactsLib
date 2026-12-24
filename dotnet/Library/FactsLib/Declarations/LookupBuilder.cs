@@ -15,7 +15,7 @@ public sealed class LookupBuilder<TInputs, TFact> where TInputs : notnull where 
     internal LookupBuilder(InputSchema input)
     {
         _schema = input;
-        _lookup = input.RequireLookup();
+        _lookup = input.RequireSearch<LookupSchema>();
     }
 
     /// <summary>
@@ -23,13 +23,14 @@ public sealed class LookupBuilder<TInputs, TFact> where TInputs : notnull where 
     /// </summary>
     /// <param name="condition">
     /// Compares properties of the fact with constants, variables, or properties of the inputs declared before, such
-    /// as <c>(i, s) => s.Student == i.Student.Id</c>. It can use only <c>==</c>, <c>&amp;&amp;</c> and
-    /// <see cref="Facts" />. It is read once, now. A missing value matches nothing.
+    /// as <c>(inputs, student) => student.Id == inputs.Thesis.Student</c>. It can also compare a property of such an
+    /// input with <c>null</c>. It can use only <c>==</c>, <c>!=</c>, <c>&amp;&amp;</c> and <see cref="Facts" />.
+    /// It is read once, now. Null equals null, and differs from any value.
     /// </param>
     public LookupBuilder<TInputs, TFact> Where(Expression<Func<TInputs, TFact, bool>> condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
-        _lookup.AddConditions(LookupConditionReader.Read(_schema, condition));
+        _lookup.AddConditions(LookupConditionReader.ReadWhere(_schema, condition));
         return this;
     }
 
@@ -130,63 +131,55 @@ public sealed class LookupBuilder
     internal LookupBuilder(InputSchema input)
     {
         _schema = input;
-        _lookup = input.RequireLookup();
+        _lookup = input.RequireSearch<LookupSchema>();
+    }
+
+    // Without classes, a comparison is written as a tuple, so that a list of them stays short.
+#pragma warning disable CR0900
+    /// <summary>
+    /// Finds only the facts with the same values as an input that was declared before. Null equals null, and differs
+    /// from any value. The facts must also meet the conditions of all other calls.
+    /// </summary>
+    /// <param name="input">The input that has the values.</param>
+    /// <param name="equalities">
+    /// The properties of the fact to find, each with the property of the input that it must equal. The two must have
+    /// the same type.
+    /// </param>
+    public LookupBuilder Where(
+        InputId input,
+        ReadOnlySpan<(PropertyId Searched, PropertyId Earlier)> equalities)
+    {
+        return Where(input, ByHandConditions.ToComparisons(equalities));
     }
 
     /// <summary>
-    /// Finds only the facts with the same value as an input that was declared before. A missing value matches
-    /// nothing. The facts must also meet the conditions of all other calls.
+    /// Finds only the facts whose values compare like this with those of an input that was declared before. Null
+    /// equals null, and differs from any value. The facts must also meet the conditions of all other calls.
     /// </summary>
-    /// <param name="searchedProperty">A property of the fact to find.</param>
-    /// <param name="sourceInput">The input that has the value.</param>
-    /// <param name="sourceProperty">The property of that input. It must have the type of the other.</param>
-    public LookupBuilder Where(PropertyId searchedProperty, InputId sourceInput, PropertyId sourceProperty)
+    /// <param name="input">The input that has the values.</param>
+    /// <param name="comparisons">
+    /// The properties of the fact to find, each with the property of the input that it is compared with. The two must
+    /// have the same type.
+    /// </param>
+    public LookupBuilder Where(
+        InputId input,
+        ReadOnlySpan<(PropertyId Searched, Comparison Comparison, PropertyId Earlier)> comparisons)
     {
-        var searched = PropertySchema.Require(searchedProperty.Property, _schema.Kind);
-        var source = InputSchema.Require(sourceInput);
-        if (!_schema.CanUse(source))
-        {
-            var message = $"Input '{source.Name}' must be declared before '{_schema.Name}', in the same rule.";
-            throw new ArgumentException(message: message, paramName: nameof(sourceInput));
-        }
-        var found = PropertySchema.Require(sourceProperty.Property, source.Kind);
-        if (LookupConditionReader.FindMismatch(searched: searched, source: found) is { } mismatch)
-        {
-            var message = $"The properties cannot be compared: {mismatch}.";
-            throw new ArgumentException(message: message, paramName: nameof(sourceProperty));
-        }
-        _lookup.AddConditions([new SourceCondition(Searched: searched, source, SourceProperty: found)]);
+        var source = InputSchema.Require(input);
+        _lookup.AddConditions(ByHandConditions.FromComparisons(input: _schema, source: source, comparisons));
         return this;
     }
+#pragma warning restore CR0900
 
     /// <summary>
     /// Finds only the facts that match a filter, such as <c>type.EqualTo(DocType.Title)</c>. It can use only
-    /// <c>EqualTo</c> and <c>&amp;</c>. The facts must also meet the conditions of all other calls.
+    /// <c>EqualTo</c>, <c>IsMissing</c>, <c>&amp;</c>, and <c>!</c> before one of the first two. The facts must also
+    /// meet the conditions of all other calls.
     /// </summary>
     public LookupBuilder Where(Filter filter)
     {
-        var conditions = new List<LookupCondition>();
-        AddConditions(filter.RequireFor(_schema.Kind), conditions);
-        _lookup.AddConditions(conditions);
+        _lookup.AddConditions(ByHandConditions.FromFilter(_schema, filter));
         return this;
-    }
-
-    private static void AddConditions(FilterNode node, List<LookupCondition> conditions)
-    {
-        switch (node)
-        {
-            case EqualsFilterNode equal:
-                var condition = new ConstantCondition(equal.Property, equal.Value);
-                conditions.Add(condition);
-                return;
-            case BinaryFilterNode { IsAnd: true } and:
-                AddConditions(node: and.Left, conditions);
-                AddConditions(node: and.Right, conditions);
-                return;
-            default:
-                const string message = "A lookup can use only filters made with EqualTo and joined with `&`.";
-                throw new ArgumentException(message: message, paramName: "filter");
-        }
     }
 
     /// <inheritdoc cref="LookupBuilder{TInputs, TFact}.PickBy" />

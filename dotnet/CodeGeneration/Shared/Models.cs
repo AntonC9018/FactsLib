@@ -105,10 +105,18 @@ public sealed record PartitionKeyModel(
 /// <param name="Name">The name of the member.</param>
 /// <param name="GlobalTypeName">The type of the fact, without <c>?</c>.</param>
 /// <param name="IsPublic">Whether both the member and the type are public.</param>
-/// <param name="MayBeNull">Null if it is unknown, because nullable reference types are disabled.</param>
-public sealed record InputMemberModel(string Name, string GlobalTypeName, bool IsPublic, bool? MayBeNull);
+/// <param name="Count">How many facts it reads. Null if it is unknown whether it may read none, because nullable
+/// reference types are disabled.</param>
+public sealed record InputMemberModel(string Name, string GlobalTypeName, bool IsPublic, InputCount? Count);
 
-/// <summary>What the jobs of a rule read, with the members that are a single fact.</summary>
+public enum InputCount
+{
+    One,
+    Optional,
+    Set,
+}
+
+/// <summary>What the jobs of a rule read, with the members that are a fact or a set of facts.</summary>
 public sealed record InputsModel(
     string GlobalTypeName,
     string Namespace,

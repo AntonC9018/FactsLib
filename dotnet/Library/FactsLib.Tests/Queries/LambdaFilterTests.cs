@@ -129,7 +129,9 @@ public sealed class LambdaFilterTests
         });
 
         // C# computed property `Scanner` (int => 42) must not collide with extra string property `"Scanner"`.
+#pragma warning disable FL0013
         var computedMatches = await CollectIds(part.QueryCurrent<ComputedCollisionFact>(x => x.Scanner == 42, Ct));
+#pragma warning restore FL0013
         Assert.Equal(expected: [1, 3, 4], actual: computedMatches);
 
         // Extra property read through Facts.GetValue must filter properly.
@@ -138,7 +140,9 @@ public sealed class LambdaFilterTests
         Assert.Equal(expected: [1, 4], actual: extraMatches);
 
         // Unrelated static method named GetValue must not be rewritten as Facts.GetValue.
+#pragma warning disable FL0013
         var unrelatedQuery = part.QueryCurrent<ComputedCollisionFact>(x => UnrelatedHelper.GetValue(x, 10) == 13, Ct);
+#pragma warning restore FL0013
         var unrelatedMatches = await CollectIds(unrelatedQuery);
         Assert.Equal(expected: [3], actual: unrelatedMatches);
     }

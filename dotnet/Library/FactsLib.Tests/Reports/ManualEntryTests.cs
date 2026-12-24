@@ -225,9 +225,11 @@ public sealed class ManualEntryTests
         await AssertPages([First, Unknown], year.QueryManualEntries<Classification>(c => c.Name == "Ion", Ct));
         await AssertPages([First, Second], year.QueryManualEntries<Classification>(c => c.Page.Pdf == "ion.pdf", Ct));
         // The engine cannot check these. Nothing but the key is known of the retracted fact.
+#pragma warning disable FL0013
         await AssertPages([Second], year.QueryManualEntries<Classification>(c => c.Page.Number > 1, Ct));
         await AssertPages([Second], year.QueryManualEntries<Classification>(c => c.Page == Second, Ct));
         await AssertPages([First, Unknown], year.QueryManualEntries<Classification>(c => c.Name!.Length > 1, Ct));
+#pragma warning restore FL0013
         await AssertPages([First, Unknown], year.QueryManualEntries<Classification>(c => c.Count == null, Ct));
 
         static async Task AssertPages(PageKey[] expected, QueryResult<ManualEntry<Classification>> entries)
@@ -267,7 +269,9 @@ public sealed class ManualEntryTests
         Assert.Equal(expected: [1, 2], actual: numbers);
 
         // Such a kind reads its keys in another way than generated code.
+#pragma warning disable FL0013
         await using var second = database.Partition.QueryManualEntries<Classification>(c => c.Page == Second, Ct);
+#pragma warning restore FL0013
         var found = await second.SingleAsync(Ct);
         Assert.Null(found.Fact);
 
@@ -291,7 +295,7 @@ public sealed class ManualEntryTests
         await Save(database, static changes => changes.AddManualEntry(new ScanPage(First, "body")));
         await database.RunBoth();
 
-        await using (var outdated = year.QueryOutdatedManualEntries<Classification>(c => c.Page.Number < 2, Ct))
+        await using (var outdated = year.QueryOutdatedManualEntries<Classification>(c => c.Page.Number == 1, Ct))
         {
             var found = await outdated.SingleAsync(Ct);
             Assert.Equal(expected: Typed(First), actual: found.Entry.Fact?.GetValue());
