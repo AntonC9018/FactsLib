@@ -43,6 +43,8 @@ flag.
   opened from.
 - Only whole calls are counted, such as a save or the fetch of a page. Filling a batch is not
   checked at all. Recording it is checked once per batch.
+- In C#, a query returns an object that the host must dispose, and an analyzer warns if it never
+  does. Once it is disposed, its rows throw, like those of a closed engine.
 - Closing frees no memory that the host can still read. A page of results is freed by its owner, in
   C# by the garbage collector. So a read during a close on another thread returns the right value or
   fails.

@@ -122,8 +122,9 @@ never appears in errors or logs.
 
 ## Disposing in C#
 
-Await every call before you dispose what it was made on. Disposing an engine, a partition or a
-change set stops the calls on it that still run, and then throws an `InvalidOperationException`:
+Await every call before you dispose what it was made on. Disposing an engine, a partition, a query
+result or a change set stops the calls on it that still run, and then throws an
+`InvalidOperationException`:
 
 > `Save` was still running when the engine was disposed. Did you forget to await it?
 
@@ -151,12 +152,12 @@ engine. It needs C# 14.
   reference to the C# object that owns the engine's memory, and the position of the value. Reading
   one value takes about 20 ns.
 - `GetValue()` builds the whole plain object, which holds ordinary strings and arrays.
-- Disposing the engine makes all its accessors throw, and ending a chunk those of the chunk. What
-  `GetValue()` returned keeps working.
-- The memory of query results is freed once nothing refers to it, and not by disposing the engine.
-  So an accessor can never read freed memory, even while another thread disposes the engine.
-- Dispose engines and partitions. One that is never disposed is closed some time after nothing
-  refers to it, and until then its database file stays open.
+- Disposing a query result makes its accessors throw, and so does ending a chunk. Disposing the
+  engine does it to all of them. What `GetValue()` returned keeps working.
+- The memory of query results is freed some time after the result was disposed, once nothing refers
+  to it. So an accessor can never read freed memory, even while another thread disposes the result.
+- Dispose engines, partitions and query results. One that is never disposed is closed some time
+  after nothing refers to it. Until then, an engine keeps its database file open.
 - Accessors compare by content, so they work as keys of a dictionary.
 - The lambda of a computed property is called through one native function. An exception in it
   becomes an error of the query.
@@ -177,7 +178,7 @@ For `Accessor<byte[]>`, `GetRawBytes()` gives the bytes in place and `GetValue()
 `byte[]`.
 
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
-  ended or the engine was disposed.
+  ended, or their query result or the engine was disposed.
 - The spans of `GetRawUtf8()` and `GetRawBytes()` are the one thing here that is not checked. Do not
   use them after that. The compiler already refuses to keep them across an `await`, in a field or in
   a lambda.

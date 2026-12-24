@@ -41,10 +41,12 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     [Fact]
     public async Task AccessorsThrow()
     {
-        var row = await ReadFirst();
+        await using var items = QueryItems();
+        var row = await items.FirstAsync(Ct);
         var text = row.Text;
         var payload = row.Payload;
-        var untyped = await ReadFirstUntyped();
+        await using var untypedItems = QueryUntypedItems();
+        var untyped = await untypedItems.FirstAsync(Ct);
         var copy = row.GetValue();
 
         await _engine.DisposeAsync();
@@ -73,7 +75,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     {
         using var changes = _partition.NewChangeSet();
         changes.Record(NewItem(3));
-        var query = _partition.QueryAllCurrent<BulkItem>(Ct);
+        await using var query = QueryItems();
 
         await _engine.DisposeAsync();
 
@@ -90,8 +92,8 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     [Fact]
     public async Task ARunningQueryThrowsAtTheNextRow()
     {
-        await using var rows = _partition.QueryAllCurrent<BulkItem>(Ct)
-            .GetAsyncEnumerator(Ct);
+        await using var items = QueryItems();
+        await using var rows = items.GetAsyncEnumerator(Ct);
         Assert.True(await rows.MoveNextAsync());
 
         await _engine.DisposeAsync();
@@ -102,14 +104,13 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     [Fact]
     public async Task ARunningQueryThrowsAtTheNextRowWhenItsPartitionIsDisposed()
     {
-        await using var typedRows = _partition.QueryAllCurrent<BulkItem>(Ct)
-            .GetAsyncEnumerator(Ct);
+        await using var typedItems = QueryItems();
+        await using var typedRows = typedItems.GetAsyncEnumerator(Ct);
         Assert.True(await typedRows.MoveNextAsync());
         var typedFirst = typedRows.Current;
 
-        var kind = new FactKind(_engine.Schema.RequireKindByType(typeof(BulkItem)));
-        await using var untypedRows = _partition.QueryAllCurrent(kind, Ct)
-            .GetAsyncEnumerator(Ct);
+        await using var untypedItems = QueryUntypedItems();
+        await using var untypedRows = untypedItems.GetAsyncEnumerator(Ct);
         Assert.True(await untypedRows.MoveNextAsync());
         var untypedFirst = untypedRows.Current;
 
@@ -133,7 +134,8 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     [Fact]
     public async Task ARunningReadIsNotDisturbed()
     {
-        var row = await ReadFirst();
+        await using var items = QueryItems();
+        var row = await items.FirstAsync(Ct);
         AssertReadableWhileDisposing(row.Text);
         AssertEnded(() => row.Text);
     }
@@ -166,7 +168,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
             for (var i = 0; i < readers.Length; i++)
             {
                 // Each has a page of its own, which nothing else refers to.
-                var row = await ReadFirst(partition);
+                var row = await ReadFirstAndForgetTheRest(partition);
                 readers[i] = Task.Run(() => ReadUntilDisposed(row, started), Ct);
             }
             var collecting = Task.Run(() => CollectGarbageUntilDisposed(engine), Ct);
@@ -227,25 +229,26 @@ public sealed class DisposedEngineTests : IAsyncLifetime
         return new BulkItem(id, $"item-{id}", payload);
     }
 
-    private ValueTask<Accessor<BulkItem>> ReadFirst() => ReadFirst(_partition);
+    private QueryResult<Accessor<BulkItem>> QueryItems() => _partition.QueryAllCurrent<BulkItem>(Ct);
 
-    private static ValueTask<Accessor<BulkItem>> ReadFirst(Partition partition)
-    {
-        var rows = partition.QueryAllCurrent<BulkItem>(Ct);
-        return rows.FirstAsync(row => row.Id == 0, Ct);
-    }
-
-    private async Task<Accessor> ReadFirstUntyped()
+    private QueryResult<Accessor> QueryUntypedItems()
     {
         var kind = new FactKind(_engine.Schema.RequireKindByType(typeof(BulkItem)));
-        return await _partition.QueryAllCurrent(kind, Ct)
-            .FirstAsync(Ct);
+        return _partition.QueryAllCurrent(kind, Ct);
+    }
+
+    private static ValueTask<Accessor<BulkItem>> ReadFirstAndForgetTheRest(Partition partition)
+    {
+#pragma warning disable FL0012 // Disposing the result would make the row unreadable, and keeping it would keep the page.
+        var items = partition.QueryAllCurrent<BulkItem>(Ct);
+#pragma warning restore FL0012
+        return items.FirstAsync(Ct);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<WeakReference> ReadPageAndForgetIt()
     {
-        var row = await ReadFirst();
+        var row = await ReadFirstAndForgetTheRest(_partition);
         return new WeakReference(row.RequireAlive().Page);
     }
 

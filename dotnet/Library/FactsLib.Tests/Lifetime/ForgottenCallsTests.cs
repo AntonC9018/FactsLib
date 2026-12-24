@@ -143,8 +143,8 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     public async Task EveryCallIsNamedOnce()
     {
         using var changes = _partition.NewChangeSet();
-        await using var rows = _partition.QueryAllCurrent<BulkItem>(Ct)
-            .GetAsyncEnumerator(Ct);
+        await using var items = _partition.QueryAllCurrent<BulkItem>(Ct);
+        await using var rows = items.GetAsyncEnumerator(Ct);
 
         Task[] calls;
         Task disposing;
@@ -171,6 +171,29 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         {
             await Assert.ThrowsAsync<ObjectDisposedException>(() => call);
         }
+    }
+
+    [Fact]
+    public async Task DisposingAQueryResultWhileAPageIsReadIsReported()
+    {
+        var items = _partition.QueryAllCurrent<BulkItem>(Ct);
+        await using var rows = items.GetAsyncEnumerator(Ct);
+        Task reading;
+        Task disposing;
+        using (new BusyThreadPool())
+        {
+            reading = rows.MoveNextAsync()
+                .AsTask();
+            disposing = items.DisposeAsync()
+                .AsTask();
+        }
+
+        await AssertNotAwaited(
+            disposing,
+            "`QueryAllCurrent` was still running when the query result was disposed. Did you forget to await it?");
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => reading);
+        // The read ended for the partition too.
+        await _partition.DisposeAsync();
     }
 
     [Fact]
@@ -589,8 +612,8 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     {
         await using var engine = await OpenEngine();
         await using var partition = await OpenPartition(engine);
-        return await partition.QueryAllCurrent<BulkItem>(Ct)
-            .CountAsync(Ct);
+        await using var items = partition.QueryAllCurrent<BulkItem>(Ct);
+        return await items.CountAsync(Ct);
     }
 
     private Task<FactsEngine> OpenEngine()

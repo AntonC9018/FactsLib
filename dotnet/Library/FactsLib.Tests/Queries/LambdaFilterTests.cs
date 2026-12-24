@@ -64,10 +64,11 @@ public sealed class LambdaFilterTests
         Assert.Equal(["full"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptTextFp == targetFp, ct)));
         Assert.Equal(["empty"], await QueryKeys(part.QueryCurrent<OptionalFilterFact>(x => x.OptDate == null, ct)));
 
-        static async Task<List<string>> QueryKeys(IAsyncEnumerable<Accessor<OptionalFilterFact>> query)
+        static async Task<List<string>> QueryKeys(QueryResult<Accessor<OptionalFilterFact>> query)
         {
+            await using var rows = query;
             var keys = new List<string>();
-            await foreach (Accessor<OptionalFilterFact> row in query)
+            await foreach (Accessor<OptionalFilterFact> row in rows)
             {
                 keys.Add(row.GetValue().Key);
             }
@@ -121,7 +122,8 @@ public sealed class LambdaFilterTests
         int? nullInt = null;
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
-            await foreach (var _ in part.QueryCurrent<ComputedCollisionFact>(x => x.OptId == (int) nullInt!, Ct))
+            await using var found = part.QueryCurrent<ComputedCollisionFact>(x => x.OptId == (int) nullInt!, Ct);
+            await foreach (var _ in found)
             {
             }
         });
@@ -141,10 +143,11 @@ public sealed class LambdaFilterTests
         Assert.Equal(expected: [3], actual: unrelatedMatches);
     }
 
-    private static async Task<List<int>> CollectIds(IAsyncEnumerable<Accessor<ComputedCollisionFact>> query)
+    private static async Task<List<int>> CollectIds(QueryResult<Accessor<ComputedCollisionFact>> query)
     {
+        await using var rows = query;
         var ids = new List<int>();
-        await foreach (var row in query)
+        await foreach (var row in rows)
         {
             ids.Add(row.Id);
         }

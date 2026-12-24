@@ -24,6 +24,7 @@ public static class MetadataNames
     public const string PartitionKeyBuilder = "FactsLib.PartitionKeyBuilder";
     public const string PartitionKeyValueBuilder = "FactsLib.PartitionKeyValueBuilder";
     public const string InputFolder = "FactsLib.InputFolder";
+    public const string QueryResultGeneric = "FactsLib.QueryResult`1";
     public const string PropertyId = "FactsLib.PropertyId";
     public const string PropertyId1 = "FactsLib.PropertyId`1";
     public const string PropertyId2 = "FactsLib.PropertyId`2";
@@ -39,5 +40,6 @@ public static class MetadataNames
     public const string Span = "System.Span`1";
     public const string ReadOnlySpan = "System.ReadOnlySpan`1";
     public const string IEnumerableGeneric = "System.Collections.Generic.IEnumerable`1";
+    public const string IAsyncEnumerableGeneric = "System.Collections.Generic.IAsyncEnumerable`1";
     public const string SetsRequiredMembersAttribute = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
 }

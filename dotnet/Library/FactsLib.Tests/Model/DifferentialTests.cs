@@ -682,7 +682,8 @@ public sealed class DifferentialTests
                 .Select(static r => TestHarness.FormatRow(ToLambdaRowDictionary(r)))
                 .ToList();
             var actual = new List<string>();
-            await foreach (var row in p.QueryCurrent(expr, token))
+            await using var found = p.QueryCurrent(expr, token);
+            await foreach (var row in found)
             {
                 var dict = ToLambdaRowDictionary(row.GetValue());
                 actual.Add(TestHarness.FormatRow(dict));
@@ -1575,7 +1576,8 @@ public sealed class DifferentialTests
         internal async Task AssertAllCurrentEqual(PartitionPair pair, CancellationToken ct)
         {
             var realAll = new List<string>();
-            await foreach (var row in pair.Real.QueryAllCurrent(AllTypesKind, ct))
+            await using var matchingRows = pair.Real.QueryAllCurrent(AllTypesKind, ct);
+            await foreach (var row in matchingRows)
             {
                 var read = ReadAllTypesRow(row);
                 realAll.Add(FormatRow(read));
@@ -1586,7 +1588,8 @@ public sealed class DifferentialTests
             AssertCanonicalSetEqual(expected: modelAll, actual: realAll, "AllTypes.QueryAllCurrent");
 
             var realNotes = new List<string>();
-            await foreach (var row in pair.Real.QueryAllCurrent(NoteKind, ct))
+            await using var found = pair.Real.QueryAllCurrent(NoteKind, ct);
+            await foreach (var row in found)
             {
                 var read = ReadNoteRow(row);
                 realNotes.Add(FormatRow(read));
@@ -1604,7 +1607,8 @@ public sealed class DifferentialTests
             CancellationToken ct)
         {
             var realRows = new List<string>();
-            await foreach (var row in pair.Real.QueryCurrent(AllTypesKind, realFilter, ct))
+            await using var currentRows = pair.Real.QueryCurrent(AllTypesKind, realFilter, ct);
+            await foreach (var row in currentRows)
             {
                 var read = ReadAllTypesRow(row);
                 realRows.Add(FormatRow(read));
@@ -1622,7 +1626,8 @@ public sealed class DifferentialTests
             CancellationToken ct)
         {
             var realRows = new List<string>();
-            await foreach (var row in pair.Real.QueryCurrent(NoteKind, realFilter, ct))
+            await using var savedRows = pair.Real.QueryCurrent(NoteKind, realFilter, ct);
+            await foreach (var row in savedRows)
             {
                 var read = ReadNoteRow(row);
                 realRows.Add(FormatRow(read));

@@ -35,7 +35,8 @@ choose.
 ## Finding collisions
 
 ```csharp
-await foreach (var collision in year.QueryCollisions<Title>(ct))
+await using var collisions = year.QueryCollisions<Title>(ct);
+await foreach (var collision in collisions)
     Console.WriteLine($"{collision.Key}: {collision.Holder}, values differ: {collision.Differs}");
 ```
 

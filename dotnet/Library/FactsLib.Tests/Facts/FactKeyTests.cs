@@ -58,7 +58,8 @@ public sealed class FactKeyTests
 
         // Retract using: composite value NewKey, in-place Accessor NewKey, multi-key NewKey, and snapshotted FactKey.
         Accessor<FactWithCompositeRefKey> secondAccessor = default;
-        await foreach (var item in part.QueryAllCurrent<FactWithCompositeRefKey>(Ct))
+        await using var found = part.QueryAllCurrent<FactWithCompositeRefKey>(Ct);
+        await foreach (var item in found)
         {
             if (item.Key.B == 2)
             {

@@ -54,7 +54,8 @@ public sealed class AccessorTests
         bool firstPageReadableOnSecondPage = false;
 
         int seen = 0;
-        await foreach (Accessor<BulkItem> row in part.QueryAllCurrent<BulkItem>(ct))
+        await using var found = part.QueryAllCurrent<BulkItem>(ct);
+        await foreach (Accessor<BulkItem> row in found)
         {
             if (seen == 0)
             {
@@ -181,12 +182,14 @@ public sealed class AccessorTests
         }
 
         Accessor<ComputedCollisionFact> a1 = default;
-        await foreach (var x in p1.QueryAllCurrent<ComputedCollisionFact>(Ct))
+        await using var matchingFacts = p1.QueryAllCurrent<ComputedCollisionFact>(Ct);
+        await foreach (var x in matchingFacts)
         {
             a1 = x;
         }
         Accessor<ComputedCollisionFact> a2 = default;
-        await foreach (var x in p2.QueryAllCurrent<ComputedCollisionFact>(Ct))
+        await using var found = p2.QueryAllCurrent<ComputedCollisionFact>(Ct);
+        await foreach (var x in found)
         {
             a2 = x;
         }

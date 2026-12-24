@@ -81,7 +81,8 @@ public sealed class StoredValueTests
         await reopened.Migrate(Ct);
         await using var reopenedPart = await reopened.OpenPartition(afterYears, new Year(2026), openOpts, Ct);
         var values = new List<TRead>();
-        await foreach (var row in reopenedPart.QueryAllCurrent(afterKind, Ct))
+        await using var rows = reopenedPart.QueryAllCurrent(afterKind, Ct);
+        await foreach (var row in rows)
         {
             values.Add(row.GetValue(read));
         }

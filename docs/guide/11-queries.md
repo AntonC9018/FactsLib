@@ -4,17 +4,19 @@ Queries need no run and change nothing.
 
 ```csharp
 // Facts as they are now, not their old versions.
-await foreach (var owner in year.QueryCurrent<PageOwner>(o => o.Student == "Ion", ct))
+await using var owners = year.QueryCurrent<PageOwner>(o => o.Student == "Ion", ct);
+await foreach (var owner in owners)
     Console.WriteLine($"{owner.Page.Pdf}, page {owner.Page.Number}");
 
 // Each job once, as it is now. Only the key of its anchor can be read from its inputs.
-await foreach (var job in year.QueryJobs(
-    rules.Classify, JobStates.Failed | JobStates.Blocked, ct))
+await using var jobs = year.QueryJobs(rules.Classify, JobStates.Failed | JobStates.Blocked, ct);
+await foreach (var job in jobs)
     Console.WriteLine($"{job.Inputs.Page.Key}: {job.State}, {job.Reason}, {job.Error}");
 
 // The history of one job: every time it was tried.
-await foreach (var attempt in year.QueryAttempts(
-    rules.Classify, Page.NewKey(new PageKey("ion.pdf", 2)), ct))
+var page = Page.NewKey(new PageKey("ion.pdf", 2));
+await using var attempts = year.QueryAttempts(rules.Classify, page, ct);
+await foreach (var attempt in attempts)
     Console.WriteLine($"{attempt.StartedAt}: {attempt.Result}, {attempt.Error}");
 ```
 
@@ -22,9 +24,17 @@ await foreach (var attempt in year.QueryAttempts(
   there is one. Filters compare properties with constants, joined with `&&` and `||`. Use
   `QueryAllCurrent` when there is no filter. A filter can have at most 900 conditions,
   and a longer one throws an `ArgumentException`.
-- Results come page by page and stay readable until the engine is disposed. After that, reading
-  them throws. Copy what you want to keep longer with `GetValue()`. The inputs of a chunk already
-  stop working when the chunk ends, so that a forgotten task cannot go on.
+- A query returns a `QueryResult<T>`, which you must dispose. The build warns if you never do. If a
+  method of yours returns one, its caller must dispose it.
+- Its rows are read page by page while you enumerate it, and stay in memory and readable until you
+  dispose it or the engine. After that, reading them throws. Copy what you want to keep longer with
+  `GetValue()`.
+- Enumerating a result again returns the same rows. Each page is read once, when it is first needed,
+  so a later page shows what was saved until then. The partition must still be open.
+- For `ConfigureAwait`, write `items.WithCancellation(ct).ConfigureAwait(false)` to enumerate a
+  result, and `((IAsyncDisposable) items).ConfigureAwait(false)` to dispose it.
+- The inputs of a chunk already stop working when the chunk ends, so that a forgotten task cannot go
+  on.
 - There are also `QueryRuns` and `QueryRunAttempts` for the runs of a partition and the attempts of
   a run, and a query for one attempt by its id.
 

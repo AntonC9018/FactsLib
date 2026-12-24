@@ -67,7 +67,8 @@ public sealed class PartitionTests
         await using (Partition p2026 = await engine.OpenPartition(years, new Year(2026), openOnly, ct))
         {
             var items = new List<Pdf>();
-            await foreach (Accessor<Pdf> row in p2026.QueryAllCurrent<Pdf>(ct))
+            await using var pdfs = p2026.QueryAllCurrent<Pdf>(ct);
+            await foreach (Accessor<Pdf> row in pdfs)
             {
                 items.Add(row.GetValue());
             }
@@ -78,7 +79,8 @@ public sealed class PartitionTests
         await using (Partition p2025 = await engine.OpenPartition(years, new Year(2025), openOnly, ct))
         {
             var items = new List<Pdf>();
-            await foreach (Accessor<Pdf> row in p2025.QueryAllCurrent<Pdf>(ct))
+            await using var found = p2025.QueryAllCurrent<Pdf>(ct);
+            await foreach (Accessor<Pdf> row in found)
             {
                 items.Add(row.GetValue());
             }

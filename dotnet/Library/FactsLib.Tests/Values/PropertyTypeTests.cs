@@ -100,7 +100,8 @@ public sealed class PropertyTypeTests
         }
 
         var results = new Dictionary<string, AllTypesFact>(StringComparer.Ordinal);
-        await foreach (Accessor<AllTypesFact> row in part.QueryAllCurrent<AllTypesFact>(ct))
+        await using var found = part.QueryAllCurrent<AllTypesFact>(ct);
+        await foreach (Accessor<AllTypesFact> row in found)
         {
             AllTypesFact copy = row.GetValue();
             results[copy.Key] = copy;

@@ -133,8 +133,8 @@ changes.WithdrawManualEntry(key);
 ### Reading
 
 ```csharp
-await foreach (Accessor fact in
-    year.QueryCurrent(classification, type.EqualTo(DocType.Title), ct))
+await using var titles = year.QueryCurrent(classification, type.EqualTo(DocType.Title), ct);
+await foreach (Accessor fact in titles)
 {
     Console.WriteLine(fact.GetValue(ofNumber));
     if (fact.GetAccessor(name) is { } text)

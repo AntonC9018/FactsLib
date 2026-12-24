@@ -209,6 +209,7 @@ public sealed class PropertyValueTests
         private readonly PropertyId<WideFact, int> _id;
         private FactsEngine? _engine;
         private Partition? _partition;
+        private readonly List<QueryResult<Accessor<WideFact>>> _results = [];
 
         private Store(FactKindBuilder<WideFact> kind)
         {
@@ -267,26 +268,30 @@ public sealed class PropertyValueTests
                 changes.RecordRange(facts);
                 await changes.Save(TestContext.Current.CancellationToken);
             }
-            var rows = new List<Accessor<WideFact>>();
-            await foreach (var row in _partition.QueryAllCurrent<WideFact>(TestContext.Current.CancellationToken))
-            {
-                rows.Add(row);
-            }
+            var result = _partition.QueryAllCurrent<WideFact>(TestContext.Current.CancellationToken);
+            var rows = await Read(result);
             return [.. rows.OrderBy(row => row.GetValue(_id))];
         }
 
-        internal async Task<List<Accessor<WideFact>>> Query(Filter<WideFact> filter)
+        internal Task<List<Accessor<WideFact>>> Query(Filter<WideFact> filter)
         {
-            var rows = new List<Accessor<WideFact>>();
-            await foreach (var row in _partition!.QueryCurrent(filter, TestContext.Current.CancellationToken))
-            {
-                rows.Add(row);
-            }
-            return rows;
+            var result = _partition!.QueryCurrent(filter, TestContext.Current.CancellationToken);
+            return Read(result);
+        }
+
+        /// <summary>Reads all rows, and keeps them readable until this is disposed.</summary>
+        private async Task<List<Accessor<WideFact>>> Read(QueryResult<Accessor<WideFact>> result)
+        {
+            _results.Add(result);
+            return await result.ToListAsync(TestContext.Current.CancellationToken);
         }
 
         public async ValueTask DisposeAsync()
         {
+            foreach (var result in _results)
+            {
+                await result.DisposeAsync();
+            }
             if (_partition is not null)
             {
                 await _partition.DisposeAsync();
