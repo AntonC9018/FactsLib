@@ -23,7 +23,8 @@ public readonly struct FactCollection<TFact> : IReadOnlyList<Accessor<TFact>> wh
 
     /// <summary>
     /// Returns the same facts from the least to the greatest value. It copies no facts, only their order. Facts with
-    /// the same value keep their order. Strings are compared by their characters, regardless of the culture.
+    /// the same value keep their order. Strings are compared by their characters, regardless of the culture, also if
+    /// they are in a tuple.
     /// </summary>
     /// <param name="value">Reads the value to sort by, once for each fact.</param>
     public FactCollection<TFact> SortedBy<TValue>(Func<Accessor<TFact>, TValue> value)
