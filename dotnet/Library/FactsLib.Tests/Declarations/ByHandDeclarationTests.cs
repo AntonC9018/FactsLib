@@ -80,7 +80,7 @@ public sealed class ByHandDeclarationTests
         var manual = new FactsBuilder();
         InputFolder manFolder = manual.InputFolder("theses");
         PartitionKey<Year> manYears = manual.PartitionKey<Year>();
-        FactKind<Page> pages = manual.AddKind<Page>("Page");
+        FactKindBuilder<Page> pages = manual.AddKind<Page>("Page");
         PropertyId<Page, string> keyPdf = pages.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
         PropertyId<Page, int> keyNumber = pages.AddProperty<int>("Key.Number", PropertyFlags.Key);
         PropertyId<Page, FileContent> image = pages.AddProperty<FileContent>("Image");
@@ -109,7 +109,7 @@ public sealed class ByHandDeclarationTests
 
         // Missing member on AddKind<TFact> throws at Open.
         var incomplete = new FactsBuilder();
-        FactKind<Page> broken = incomplete.AddKind<Page>("Page");
+        FactKindBuilder<Page> broken = incomplete.AddKind<Page>("Page");
         broken.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
         broken.AddProperty<int>("Key.Number", PropertyFlags.Key);
         // Intentionally omit Image.
@@ -130,9 +130,10 @@ public sealed class ByHandDeclarationTests
         var facts = new FactsBuilder();
         InputFolder folder = facts.InputFolder("theses");
         PartitionKey<Year> years = facts.PartitionKey<Year>();
-        FactKind<Page> pages = facts.Kind<Page>();
-        OptionalPropertyId<Page, string> scanner = pages.AddOptionalProperty<string>("Scanner");
-        PropertyId<Page, int> dpi = pages.AddProperty<int>("Dpi");
+        FactKindBuilder<Page> pagesBuilder = facts.Kind<Page>();
+        OptionalPropertyId<Page, string> scanner = pagesBuilder.AddOptionalProperty<string>("Scanner");
+        PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
+        FactKind<Page> pages = pagesBuilder;
 
         await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
         await engine.Migrate(ct);
@@ -181,23 +182,25 @@ public sealed class ByHandDeclarationTests
 
         var facts = new FactsBuilder();
         InputFolder folder = facts.InputFolder("theses");
-        PartitionKey batches = facts.AddPartitionKey();
-        PropertyId<int> batchYear = batches.AddProperty<int>("Year");
-        PropertyId<string> faculty = batches.AddProperty<string>("Faculty");
+        PartitionKeyBuilder batchesBuilder = facts.AddPartitionKey();
+        PropertyId<int> batchYear = batchesBuilder.AddProperty<int>("Year");
+        PropertyId<string> faculty = batchesBuilder.AddProperty<string>("Faculty");
+        PartitionKey batches = batchesBuilder;
 
-        FactKind page = facts.AddKind("Page");
-        PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
-        PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
-        PropertyId<FileContent> image = page.AddProperty<FileContent>("Image");
-        OptionalPropertyId<string> note = page.AddOptionalProperty<string>("Note");
+        FactKindBuilder pageBuilder = facts.AddKind("Page");
+        PropertyId<string> pdf = pageBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
+        PropertyId<int> number = pageBuilder.AddProperty<int>("Number", PropertyFlags.Key);
+        PropertyId<FileContent> image = pageBuilder.AddProperty<FileContent>("Image");
+        OptionalPropertyId<string> note = pageBuilder.AddOptionalProperty<string>("Note");
+        FactKind page = pageBuilder;
 
-        FactKind other = facts.AddKind("Other");
+        FactKindBuilder other = facts.AddKind("Other");
         PropertyId<string> otherKey = other.AddProperty<string>("Id", PropertyFlags.Key);
 
         await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
         await engine.Migrate(ct);
 
-        PartitionKeyBuilder keyBuilder = batches.NewKey()
+        PartitionKeyValueBuilder keyBuilder = batches.NewKey()
             .Set(batchYear, 2026)
             .Set(faculty, "CS");
         var opts = new PartitionOptions
@@ -272,7 +275,7 @@ public sealed class ByHandDeclarationTests
 
         var facts = new FactsBuilder();
         PartitionKey<Year> years = facts.PartitionKey<Year>();
-        FactKind<HiddenDerivedFact> kind = facts.AddKind<HiddenDerivedFact>("HiddenDerived");
+        FactKindBuilder<HiddenDerivedFact> kind = facts.AddKind<HiddenDerivedFact>("HiddenDerived");
         kind.AddProperty<string>("Key", PropertyFlags.Key);
         kind.AddProperty<string>("Value");
         kind.AddProperty<int>("InternalScore");
@@ -311,7 +314,7 @@ public sealed class ByHandDeclarationTests
 
         // Declared type mismatch throws ArgumentException at Open.
         var badType = new FactsBuilder();
-        FactKind<HiddenDerivedFact> badTypeKind = badType.AddKind<HiddenDerivedFact>("HiddenDerived");
+        FactKindBuilder<HiddenDerivedFact> badTypeKind = badType.AddKind<HiddenDerivedFact>("HiddenDerived");
         badTypeKind.AddProperty<string>("Key", PropertyFlags.Key);
         badTypeKind.AddProperty<int>("Value");
         badTypeKind.AddProperty<int>("InternalScore");
@@ -321,7 +324,7 @@ public sealed class ByHandDeclarationTests
 
         // Declared optionality mismatch throws ArgumentException at Open.
         var badOpt = new FactsBuilder();
-        FactKind<HiddenDerivedFact> badOptKind = badOpt.AddKind<HiddenDerivedFact>("HiddenDerived");
+        FactKindBuilder<HiddenDerivedFact> badOptKind = badOpt.AddKind<HiddenDerivedFact>("HiddenDerived");
         badOptKind.AddProperty<string>("Key", PropertyFlags.Key);
         badOptKind.AddOptionalProperty<string>("Value");
         badOptKind.AddProperty<int>("InternalScore");
@@ -407,7 +410,7 @@ public sealed class ByHandDeclarationTests
         // Invalid Mode=ReadOnly must fail without freezing the builder.
         var builder = new FactsBuilder();
         PartitionKey<Year> years = builder.PartitionKey<Year>();
-        FactKind<UlongEnumFact> enumKind = builder.AddKind<UlongEnumFact>("UlongEnumFact");
+        FactKindBuilder<UlongEnumFact> enumKind = builder.AddKind<UlongEnumFact>("UlongEnumFact");
         enumKind.AddProperty<string>("Key", PropertyFlags.Key);
         enumKind.AddProperty<BigFlags>("Flags");
 
@@ -415,7 +418,7 @@ public sealed class ByHandDeclarationTests
             builder.Open($"Data Source={dbPath};Mode=ReadOnly", ct));
 
         // Builder is still mutable after failed Open.
-        FactKind<CaseDistinctFact> caseKind = builder.AddKind<CaseDistinctFact>("CaseDistinct");
+        FactKindBuilder<CaseDistinctFact> caseKind = builder.AddKind<CaseDistinctFact>("CaseDistinct");
         caseKind.AddProperty<string>("Id", PropertyFlags.Key);
         caseKind.AddProperty<string>("id");
         Assert.Equal(expected: 2, actual: CompositeLayout.GetLeafCount(typeof(CaseDistinctFact)));

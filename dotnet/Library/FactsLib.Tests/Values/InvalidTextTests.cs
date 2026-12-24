@@ -12,8 +12,9 @@ public sealed class InvalidTextTests
         Assert.Throws<InvalidTextException>(() => Fingerprint.Of(bad));
 
         var facts = new FactsBuilder();
-        var kind = facts.AddKind("Item");
-        var key = kind.AddProperty<string>("Key", PropertyFlags.Key);
+        var builder = facts.AddKind("Item");
+        var key = builder.AddProperty<string>("Key", PropertyFlags.Key);
+        FactKind kind = builder;
         var fact = kind.NewFact();
         Assert.Throws<InvalidTextException>(() => fact.Set(key, bad));
     }
@@ -26,7 +27,7 @@ public sealed class InvalidTextTests
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
         var folder = facts.InputFolder("docs");
-        var kind = facts.Kind<ComputedCollisionFact>();
+        FactKind<ComputedCollisionFact> kind = facts.Kind<ComputedCollisionFact>();
 
         var dbPath = temp.PathOf("surrogate.db");
         await using var engine = await facts.Open($"Data Source={dbPath}", Ct);

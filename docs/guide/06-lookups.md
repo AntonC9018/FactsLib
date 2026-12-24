@@ -14,14 +14,15 @@ record PackageInputs(Student Student, Submission Submission, Supervisor? Supervi
 ```
 
 ```csharp
-Package = facts.Rule<PackageInputs>().Producing<Package>()
+var package = facts.Rule<PackageInputs>().Producing<Package>()
     .Create("package", version: 1);
-Package.Anchor(i => i.Student);
-Package.Lookup(i => i.Submission)
+package.Anchor(i => i.Student);
+package.Lookup(i => i.Submission)
     .Where((i, s) => s.Student == i.Student.Id)
     .PickGreatest(s => s.SubmittedAt);
-Package.Lookup(i => i.Supervisor)
+package.Lookup(i => i.Supervisor)
     .Where((i, s) => s.Name == i.Student.Supervisor);
+Package = package;
 ```
 
 ## Conditions

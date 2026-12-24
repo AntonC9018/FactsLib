@@ -5,12 +5,14 @@ public static class MetadataNames
     public const string FactKindAttribute = "FactsLib.FactKindAttribute";
     public const string FactKeyAttribute = "FactsLib.FactKeyAttribute";
     public const string FactsBuilder = "FactsLib.FactsBuilder";
-    public const string RuleBuilderGeneric = "FactsLib.RuleBuilder`1";
+    public const string RuleOutputsBuilderGeneric = "FactsLib.RuleOutputsBuilder`1";
     public const string ChangeSet = "FactsLib.ChangeSet";
     public const string Fact = "FactsLib.Fact";
     public const string FactGeneric = "FactsLib.Fact`1";
     public const string FactKind = "FactsLib.FactKind";
     public const string FactKindGeneric = "FactsLib.FactKind`1";
+    public const string FactKindBuilder = "FactsLib.FactKindBuilder";
+    public const string FactKindBuilderGeneric = "FactsLib.FactKindBuilder`1";
     public const string Accessor = "FactsLib.Accessor";
     public const string AccessorGeneric = "FactsLib.Accessor`1";
     public const string IFactKey = "FactsLib.IFactKey";
@@ -20,6 +22,7 @@ public static class MetadataNames
     public const string PartitionKey = "FactsLib.PartitionKey";
     public const string PartitionKeyGeneric = "FactsLib.PartitionKey`1";
     public const string PartitionKeyBuilder = "FactsLib.PartitionKeyBuilder";
+    public const string PartitionKeyValueBuilder = "FactsLib.PartitionKeyValueBuilder";
     public const string InputFolder = "FactsLib.InputFolder";
     public const string PropertyId = "FactsLib.PropertyId";
     public const string PropertyId1 = "FactsLib.PropertyId`1";

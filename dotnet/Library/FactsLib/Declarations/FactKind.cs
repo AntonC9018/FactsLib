@@ -1,8 +1,6 @@
-using FactsLib.Native;
-
 namespace FactsLib;
 
-/// <summary>An untyped fact kind declaration.</summary>
+/// <summary>A declared fact kind without a class.</summary>
 public readonly record struct FactKind
 {
     internal readonly KindSchema? Schema;
@@ -14,22 +12,6 @@ public readonly record struct FactKind
 
     /// <summary>The name of the fact kind.</summary>
     public string Name => Schema?.Name ?? string.Empty;
-
-    /// <summary>Adds a required or key property to this kind.</summary>
-    public PropertyId<T> AddProperty<T>(string name, PropertyFlags flags = PropertyFlags.None) where T : notnull
-    {
-        var property = RequireSchema()
-            .Declare<T>(name, flags.ToNative());
-        return new PropertyId<T>(property);
-    }
-
-    /// <summary>Adds an optional property to this kind.</summary>
-    public OptionalPropertyId<T> AddOptionalProperty<T>(string name) where T : notnull
-    {
-        var property = RequireSchema()
-            .Declare<T>(name, FactsPropertyFlags.Optional);
-        return new OptionalPropertyId<T>(property);
-    }
 
     /// <summary>Starts building a new untyped fact of this kind.</summary>
     public Fact NewFact() => new(RequireSchema());
@@ -47,7 +29,7 @@ public readonly record struct FactKind
     }
 }
 
-/// <summary>A fact kind declaration associated with <typeparamref name="TFact" />.</summary>
+/// <summary>A declared fact kind whose facts are <typeparamref name="TFact" />.</summary>
 public readonly record struct FactKind<TFact> where TFact : notnull
 {
     internal readonly KindSchema? Schema;
@@ -59,23 +41,6 @@ public readonly record struct FactKind<TFact> where TFact : notnull
 
     /// <summary>The name of the fact kind.</summary>
     public string Name => Schema?.Name ?? string.Empty;
-
-    /// <summary>Adds a required or key property to this kind.</summary>
-    public PropertyId<TFact, T> AddProperty<T>(string name, PropertyFlags flags = PropertyFlags.None)
-        where T : notnull
-    {
-        var property = RequireSchema()
-            .Declare<T>(name, flags.ToNative());
-        return new PropertyId<TFact, T>(property);
-    }
-
-    /// <summary>Adds an optional property to this kind.</summary>
-    public OptionalPropertyId<TFact, T> AddOptionalProperty<T>(string name) where T : notnull
-    {
-        var property = RequireSchema()
-            .Declare<T>(name, FactsPropertyFlags.Optional);
-        return new OptionalPropertyId<TFact, T>(property);
-    }
 
     /// <summary>Starts building a fact initialized from <paramref name="value" />.</summary>
     public Fact<TFact> NewFact(TFact value)

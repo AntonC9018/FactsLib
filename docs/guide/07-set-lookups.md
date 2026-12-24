@@ -4,18 +4,19 @@ A page without a name belongs to the last student named before it, however far b
 therefore needs every page of the PDF. A **set lookup** gives a job all the facts that match:
 
 ```csharp
-Attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
+var attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
     .Create("attribute", version: 1);
-Attribute.Anchor(i => i.Pdf)
+attribute.Anchor(i => i.Pdf)
     .InvalidatedWhenAnyOfTheseChange(p => p.Path);
-Attribute.LookupSet(i => i.Pages)
+attribute.LookupSet(i => i.Pages)
     .Where((i, p) => p.Key.Pdf == i.Pdf.Path)
     .InvalidatedWhenAnyOfTheseChange(p => p.Key)
     .BlockedIfEmpty();
-Attribute.LookupSet(i => i.Classifications)
+attribute.LookupSet(i => i.Classifications)
     .Match(i => i.Pages)
     .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
     .BlockedIfUnmatched();
+Attribute = attribute;
 ```
 
 `Match` finds the facts with the same key as the facts of an earlier input: here, the classification

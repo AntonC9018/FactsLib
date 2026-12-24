@@ -8,7 +8,7 @@ time with what it would read now. Timestamps and "dirty" marks play no part.
 By default a job depends on the whole fact. An input can name the properties that matter:
 
 ```csharp
-Attribute.LookupSet(i => i.Classifications)
+attribute.LookupSet(i => i.Classifications)
     .Match(i => i.Pages)
     .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
     .BlockedIfUnmatched();
@@ -25,7 +25,7 @@ result may always depend on the key, and on properties that a later lookup searc
 An input can also depend only on whether the fact exists:
 
 ```csharp
-Notify.Anchor(i => i.Pdf).InvalidatedOnlyByExistence();
+notify.Anchor(i => i.Pdf).InvalidatedOnlyByExistence();
 ```
 
 A file counts by its content, so moving it or changing its time makes no job run again. But if its

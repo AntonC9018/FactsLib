@@ -12,8 +12,20 @@ var kind = facts.AddKind<Page>("Page");
 PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
 PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
 PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
-InputId<ClassifyInputs, Page> page = Classify.Anchor(i => i.Page).Input;
+InputId<ClassifyInputs, Page> page = classify.Anchor(i => i.Page);
 ```
+
+These calls return builders, which only declare. Each converts to the type that is used later:
+
+| Builder | Converts to |
+| --- | --- |
+| `FactKindBuilder` | `FactKind`, which makes facts and keys |
+| `PartitionKeyBuilder` | `PartitionKey`, which makes keys |
+| `RuleBuilder` | `Rule`, which runs jobs |
+| `AnchorBuilder` | `InputId`, which reads the input in a job |
+
+Store the result in a variable or property of the type on the right, as above. With `var` you keep
+the builder, which methods such as `GetInput` do not accept.
 
 ```csharp
 job.Inputs.Page.Key.Number                     // with the generator
@@ -34,8 +46,9 @@ Any other name adds a property to the kind that the class does not have. This al
 generator:
 
 ```csharp
-var kind = facts.Kind<Page>();
-OptionalPropertyId<Page, string> scanner = kind.AddOptionalProperty<string>("Scanner");
+var builder = facts.Kind<Page>();
+OptionalPropertyId<Page, string> scanner = builder.AddOptionalProperty<string>("Scanner");
+FactKind<Page> kind = builder;
 ```
 
 ```csharp
@@ -59,16 +72,18 @@ if (page.GetAccessor(scanner) is { } text)
 A kind can also have no class, for data whose shape is known only when the program runs:
 
 ```csharp
-FactKind page = facts.AddKind("Page");
-PropertyId<string> pdf = page.AddProperty<string>("Pdf", PropertyFlags.Key);
-PropertyId<int> number = page.AddProperty<int>("Number", PropertyFlags.Key);
-PropertyId<FileContent> image = page.AddProperty<FileContent>("Image");
+var pageBuilder = facts.AddKind("Page");
+PropertyId<string> pdf = pageBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
+PropertyId<int> number = pageBuilder.AddProperty<int>("Number", PropertyFlags.Key);
+PropertyId<FileContent> image = pageBuilder.AddProperty<FileContent>("Image");
+FactKind page = pageBuilder;
 
-FactKind classification = facts.AddKind("Classification");
-PropertyId<string> ofPdf = classification.AddProperty<string>("Pdf", PropertyFlags.Key);
-PropertyId<int> ofNumber = classification.AddProperty<int>("Number", PropertyFlags.Key);
-PropertyId<DocType> type = classification.AddProperty<DocType>("Type");
-OptionalPropertyId<string> name = classification.AddOptionalProperty<string>("Name");
+var classificationBuilder = facts.AddKind("Classification");
+PropertyId<string> ofPdf = classificationBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
+PropertyId<int> ofNumber = classificationBuilder.AddProperty<int>("Number", PropertyFlags.Key);
+PropertyId<DocType> type = classificationBuilder.AddProperty<DocType>("Type");
+OptionalPropertyId<string> name = classificationBuilder.AddOptionalProperty<string>("Name");
+FactKind classification = classificationBuilder;
 ```
 
 - The names are free, since nothing has to match a member.
@@ -80,9 +95,10 @@ OptionalPropertyId<string> name = classification.AddOptionalProperty<string>("Na
   `NewKey`:
 
   ```csharp
-  PartitionKey years = facts.AddPartitionKey();
-  PropertyId<int> yearValue = years.AddProperty<int>("Year");
-  PartitionKeyBuilder key = years.NewKey().Set(yearValue, 2026);
+  var yearsBuilder = facts.AddPartitionKey();
+  PropertyId<int> yearValue = yearsBuilder.AddProperty<int>("Year");
+  PartitionKey years = yearsBuilder;
+  PartitionKeyValueBuilder key = years.NewKey().Set(yearValue, 2026);
   await using var year = await engine.OpenPartition(key, new PartitionOptions(), ct);
   ```
 
@@ -137,21 +153,19 @@ await foreach (Accessor fact in
 A rule that reads or makes a kind without a class declares all its inputs and outputs with ids:
 
 ```csharp
-Rule classify = facts.Rule().Producing(classification).Create("classify", version: 1);
-InputId pageInput = classify.Anchor("Page", page).Input;
+var classify = facts.Rule().Producing(classification).Create("classify", version: 1);
+InputId pageInput = classify.Anchor("Page", page);
 
-Rule attribute = facts.Rule().ProducingMany(owner).Create("attribute", version: 1);
-InputId pdfInput = attribute.Anchor("Pdf", pdfKind).InvalidatedWhenAnyOfTheseChange(path).Input;
+var attribute = facts.Rule().ProducingMany(owner).Create("attribute", version: 1);
+InputId pdfInput = attribute.Anchor("Pdf", pdfKind).InvalidatedWhenAnyOfTheseChange(path);
 InputId pages = attribute.LookupSet("Pages", page)
     .Where(pdf, pdfInput, path)
     .InvalidatedWhenAnyOfTheseChange(pdf, number)
-    .BlockedIfEmpty()
-    .Input;
+    .BlockedIfEmpty();
 InputId classifications = attribute.LookupSet("Classifications", classification)
     .Match(pages)
     .InvalidatedWhenAnyOfTheseChange(type, name)
-    .BlockedIfUnmatched()
-    .Input;
+    .BlockedIfUnmatched();
 ```
 
 `Where(pdf, pdfInput, path)` means that `pdf` of the fact to find equals `path` of the input
@@ -194,7 +208,7 @@ A [computed property](15-computed-properties.md) lists what its function reads. 
 else is an error:
 
 ```csharp
-OptionalPropertyId<Slot> slot = classification.Computed("Slot", reads: [type],
+OptionalPropertyId<Slot> slot = classificationBuilder.Computed("Slot", reads: [type],
     c => MapSlot(c.GetValue(type)), version: 1);
 ```
 

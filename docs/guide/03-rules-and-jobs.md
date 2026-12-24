@@ -32,29 +32,35 @@ class ThesisRules
         facts.Kind<Classification>();
         facts.Kind<PageOwner>();
 
-        Split = facts.Rule<SplitInputs>().ProducingMany<Page>()
+        var split = facts.Rule<SplitInputs>().ProducingMany<Page>()
             .Create("split", version: 1);
-        Split.Anchor(i => i.Pdf);
+        split.Anchor(i => i.Pdf);
+        Split = split;
 
-        Classify = facts.Rule<ClassifyInputs>().Producing<Classification>()
+        var classify = facts.Rule<ClassifyInputs>().Producing<Classification>()
             .Create("classify", version: 1);
-        Classify.Anchor(i => i.Page);
+        classify.Anchor(i => i.Page);
+        Classify = classify;
 
-        Attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
+        var attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
             .Create("attribute", version: 1);
-        Attribute.Anchor(i => i.Pdf)
+        attribute.Anchor(i => i.Pdf)
             .InvalidatedWhenAnyOfTheseChange(p => p.Path);   // chapter 5
-        Attribute.LookupSet(i => i.Pages)
+        attribute.LookupSet(i => i.Pages)
             .Where((i, p) => p.Key.Pdf == i.Pdf.Path)
             .InvalidatedWhenAnyOfTheseChange(p => p.Key)
             .BlockedIfEmpty();                     // chapter 7
-        Attribute.LookupSet(i => i.Classifications)
+        attribute.LookupSet(i => i.Classifications)
             .Match(i => i.Pages)
             .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
             .BlockedIfUnmatched();
+        Attribute = attribute;
     }
 }
 ```
+
+`Create` returns a `RuleBuilder`, which declares where the inputs come from. It converts to the
+`Rule`, which runs the jobs.
 
 The string is the rule's saved name. The version says which version of your code made a result:
 raise it when the code changes, and all jobs of the rule run again.

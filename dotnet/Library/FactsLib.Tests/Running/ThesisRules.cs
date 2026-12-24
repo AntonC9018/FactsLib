@@ -21,16 +21,18 @@ internal sealed class ThesisRules
         facts.Kind<ScanPage>();
         facts.Kind<Classification>();
 
-        Split = facts.Rule<SplitInputs>()
+        var split = facts.Rule<SplitInputs>()
             .ProducingMany<ScanPage>()
             .Create("split", version: 1);
-        Split.Anchor(i => i.Pdf)
+        split.Anchor(i => i.Pdf)
             .InvalidatedWhenAnyOfTheseChange(p => p.PageCount);
+        Split = split;
 
-        Classify = facts.Rule<ClassifyInputs>()
+        var classify = facts.Rule<ClassifyInputs>()
             .Producing<Classification>()
             .Create("classify", version: classifyVersion);
-        Classify.Anchor(i => i.Page);
+        classify.Anchor(i => i.Page);
+        Classify = classify;
     }
 
     internal Rule<SplitInputs, ScanPage[]> Split { get; }

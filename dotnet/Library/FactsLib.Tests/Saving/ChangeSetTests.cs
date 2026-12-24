@@ -25,9 +25,10 @@ public sealed class ChangeSetTests
         InputFolder theses = facts.InputFolder("theses");
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<Pdf>();
-        FactKind<Page> pages = facts.Kind<Page>();
-        OptionalPropertyId<Page, string> scanner = pages.AddOptionalProperty<string>("Scanner");
-        PropertyId<Page, int> dpi = pages.AddProperty<int>("Dpi");
+        FactKindBuilder<Page> pagesBuilder = facts.Kind<Page>();
+        OptionalPropertyId<Page, string> scanner = pagesBuilder.AddOptionalProperty<string>("Scanner");
+        PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
+        FactKind<Page> pages = pagesBuilder;
         facts.Kind<Classification>();
 
         await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);

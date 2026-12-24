@@ -326,9 +326,12 @@ public static class TypeClassification
             or MetadataNames.FingerprintGeneric
             or MetadataNames.FactKind
             or MetadataNames.FactKindGeneric
+            or MetadataNames.FactKindBuilder
+            or MetadataNames.FactKindBuilderGeneric
             or MetadataNames.PartitionKey
             or MetadataNames.PartitionKeyGeneric
             or MetadataNames.PartitionKeyBuilder
+            or MetadataNames.PartitionKeyValueBuilder
             or MetadataNames.InputFolder
             or MetadataNames.PropertyId
             or MetadataNames.PropertyId1

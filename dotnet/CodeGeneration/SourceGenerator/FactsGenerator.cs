@@ -43,7 +43,7 @@ public sealed class FactsGenerator : IIncrementalGenerator
         IncrementalValuesProvider<OutputsModel?> outputs = ReadTypeArguments(
             context,
             methodName: "Producing",
-            containingType: MetadataNames.RuleBuilderGeneric,
+            containingType: MetadataNames.RuleOutputsBuilderGeneric,
             FactTypeReader.AnalyzeOutputs);
 
         var combined = factKinds.Collect()

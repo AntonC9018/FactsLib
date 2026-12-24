@@ -14,7 +14,7 @@ public sealed class FactsBuilder
     /// Declares a fact kind whose shape was generated via <see cref="FactKindAttribute" />, or returns it if it
     /// is declared already.
     /// </summary>
-    public FactKind<TFact> Kind<TFact>() where TFact : notnull
+    public FactKindBuilder<TFact> Kind<TFact>() where TFact : notnull
     {
         EnsureNotOpened();
         var shape = FactShape<TFact>.Registered;
@@ -27,45 +27,45 @@ public sealed class FactsBuilder
         var kindName = typeof(TFact).Name;
         if (_schema.FindGeneratedKind(kindName, shape) is { } existing)
         {
-            return new FactKind<TFact>(existing);
+            return new FactKindBuilder<TFact>(existing);
         }
         var kind = _schema.AddKind(kindName, typeof(TFact), shape);
         var builder = new ShapeBuilder();
         shape.Declare(builder);
         kind.AddProperties(builder);
-        return new FactKind<TFact>(kind);
+        return new FactKindBuilder<TFact>(kind);
     }
 
     /// <summary>Declares a fact kind bound to <typeparamref name="TFact" /> by hand.</summary>
-    public FactKind<TFact> AddKind<TFact>(string name) where TFact : notnull
+    public FactKindBuilder<TFact> AddKind<TFact>(string name) where TFact : notnull
     {
         EnsureNotOpened();
         ArgumentException.ThrowIfNullOrEmpty(name);
         var kind = _schema.AddKind(name, typeof(TFact), shape: null);
-        return new FactKind<TFact>(kind);
+        return new FactKindBuilder<TFact>(kind);
     }
 
     /// <summary>Declares an untyped fact kind without a CLR class.</summary>
-    public FactKind AddKind(string name)
+    public FactKindBuilder AddKind(string name)
     {
         EnsureNotOpened();
         ArgumentException.ThrowIfNullOrEmpty(name);
         var kind = _schema.AddKind(name, clrType: null, shape: null);
-        return new FactKind(kind);
+        return new FactKindBuilder(kind);
     }
 
     /// <summary>Starts declaring a rule whose jobs read the members of <typeparamref name="TInputs" />.</summary>
-    public RuleBuilder<TInputs> Rule<TInputs>() where TInputs : notnull
+    public RuleOutputsBuilder<TInputs> Rule<TInputs>() where TInputs : notnull
     {
         EnsureNotOpened();
-        return new RuleBuilder<TInputs>(_schema);
+        return new RuleOutputsBuilder<TInputs>(_schema);
     }
 
     /// <summary>Starts declaring a rule without classes for its inputs and outputs.</summary>
-    public RuleBuilder Rule()
+    public RuleOutputsBuilder Rule()
     {
         EnsureNotOpened();
-        return new RuleBuilder(_schema);
+        return new RuleOutputsBuilder(_schema);
     }
 
     /// <summary>Declares the partition key type, or returns it if it is declared already.</summary>
@@ -107,7 +107,7 @@ public sealed class FactsBuilder
     }
 
     /// <summary>Declares an untyped partition key whose properties are added by hand.</summary>
-    public PartitionKey AddPartitionKey()
+    public PartitionKeyBuilder AddPartitionKey()
     {
         EnsureNotOpened();
         if (_schema.PartitionKey is not null)
@@ -115,7 +115,7 @@ public sealed class FactsBuilder
             throw new InvalidOperationException("A partition key has already been declared.");
         }
         var pk = _schema.SetPartitionKey(clrType: null, shape: null);
-        return new PartitionKey(pk);
+        return new PartitionKeyBuilder(pk);
     }
 
     /// <summary>Declares or returns an input folder by name.</summary>
