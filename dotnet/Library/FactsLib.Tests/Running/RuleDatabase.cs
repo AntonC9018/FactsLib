@@ -44,6 +44,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
     private readonly TempFolder _temp;
     private readonly string _path;
     private readonly PartitionKey<Year> _years;
+    private readonly ulong _shuffleSeed;
 
     private RuleDatabase(
         TempFolder temp,
@@ -51,8 +52,10 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         PartitionKey<Year> years,
         TDeclarations declarations,
         FactsEngine engine,
-        Partition partition)
+        Partition partition,
+        ulong shuffleSeed)
     {
+        _shuffleSeed = shuffleSeed;
         _temp = temp;
         _path = path;
         _years = years;
@@ -70,12 +73,13 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
 
     internal static async Task<RuleDatabase<TDeclarations>> Create(
         Func<FactsBuilder, TDeclarations> declare,
-        TimeSpan? busyTimeout = null)
+        TimeSpan? busyTimeout = null,
+        ulong shuffleSeed = 0)
     {
         var temp = new TempFolder();
         try
         {
-            return await Open(temp, temp.PathOf("rules.db"), declare, busyTimeout);
+            return await Open(temp, temp.PathOf("rules.db"), declare, busyTimeout, shuffleSeed);
         }
         catch
         {
@@ -88,7 +92,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
     internal async Task<RuleDatabase<TDeclarations>> Reopen(Func<FactsBuilder, TDeclarations> declare)
     {
         await Engine.DisposeAsync();
-        return await Open(_temp, _path, declare, busyTimeout: null);
+        return await Open(_temp, _path, declare, busyTimeout: null, _shuffleSeed);
     }
 
     /// <summary>
@@ -114,14 +118,15 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         Func<FactsBuilder, TDeclarations> declare)
     {
         await Engine.DisposeAsync();
-        return await Open(_temp, path, declare, busyTimeout: null);
+        return await Open(_temp, path, declare, busyTimeout: null, _shuffleSeed);
     }
 
     private static async Task<RuleDatabase<TDeclarations>> Open(
         TempFolder temp,
         string path,
         Func<FactsBuilder, TDeclarations> declare,
-        TimeSpan? busyTimeout)
+        TimeSpan? busyTimeout,
+        ulong shuffleSeed)
     {
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
@@ -130,6 +135,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         {
             Path = path,
             BusyTimeout = busyTimeout ?? TimeSpan.FromSeconds(30),
+            ShuffleSeed = shuffleSeed,
         };
         var engine = await facts.Open(options, Ct);
         if (engine.NeedsMigration)
@@ -141,7 +147,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
             Mode = PartitionMode.OpenOrCreate,
         };
         var partition = await engine.OpenPartition(years, new Year(2026), partitionOptions, Ct);
-        return new RuleDatabase<TDeclarations>(temp, path, years, declarations, engine, partition);
+        return new RuleDatabase<TDeclarations>(temp, path, years, declarations, engine, partition, shuffleSeed);
     }
 
     internal async Task<Partition> OpenOtherPartition()

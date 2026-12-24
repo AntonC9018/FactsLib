@@ -85,7 +85,10 @@ public sealed class QueryResultTests : IAsyncLifetime
     public async Task EnumeratingAgainDoesNotAskTheFilterAgain()
     {
         var minimum = 0;
+        // The library itself checks this filter, since the engine cannot.
+#pragma warning disable FL0013
         await using var items = _partition.QueryCurrent<BulkItem>(item => item.Id > minimum, Ct);
+#pragma warning restore FL0013
         var first = await items.ToListAsync(Ct);
         minimum = 300;
 

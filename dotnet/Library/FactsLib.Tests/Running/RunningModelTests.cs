@@ -29,9 +29,12 @@ public sealed class RunningModelTests
         var model = new RunningModel();
         var ran = new List<string>();
         var runCount = 0;
+        var gatheringCount = 0;
         var collisionCount = 0;
         var outdatedCount = 0;
-        var database = await RuleDatabase<ReviewRules>.Create(static facts => new ReviewRules(facts));
+        var database = await RuleDatabase<ReviewRules>.Create(
+            static facts => new ReviewRules(facts),
+            shuffleSeed: (ulong) seed);
         try
         {
             for (var step = 0; step < StepCount; step++)
@@ -74,6 +77,7 @@ public sealed class RunningModelTests
                         break;
                 }
                 await AssertSame(database, model, ran);
+                gatheringCount += model.Gatherings.Current.Count();
                 collisionCount += model.Pages.Collisions.Count();
                 outdatedCount += model.Pages.OutdatedEntries.Count();
             }
@@ -84,6 +88,7 @@ public sealed class RunningModelTests
         }
 
         // Otherwise the model would not say much.
+        Assert.NotEqual(expected: 0, actual: gatheringCount);
         Assert.NotEqual(expected: 0, actual: collisionCount);
         Assert.NotEqual(expected: 0, actual: outdatedCount);
         return model;
@@ -145,7 +150,8 @@ public sealed class RunningModelTests
         switch (random.Next(3))
         {
             case 0:
-                var entered = new Classification(key, DocType.Title, Name: "typed", Count: random.Next(3));
+                var type = random.Next(2) == 0 ? DocType.Title : DocType.Other;
+                var entered = new Classification(key, type, Name: "typed", Count: random.Next(3));
                 expected = model.EnterClassification(key, entered);
                 changes.AddManualEntry(entered);
                 break;
@@ -209,12 +215,14 @@ public sealed class RunningModelTests
             var splitChunkSize = random.Next(minValue: 1, maxValue: 4);
             var classifyChunkSize = random.Next(minValue: 1, maxValue: 6);
             var reviewChunkSize = random.Next(minValue: 1, maxValue: 6);
+            var gatherChunkSize = random.Next(minValue: 1, maxValue: 6);
             var withoutClassify = random.Next(5) == 0;
             var pass = new ModelPass(
                 Run: runNumber,
                 SplitChunkSize: splitChunkSize,
                 ClassifyChunkSize: classifyChunkSize,
                 ReviewChunkSize: reviewChunkSize,
+                GatherChunkSize: gatherChunkSize,
                 WithoutClassify: withoutClassify,
                 ChooseAction: name => ChooseAction(actionSeed, name));
             var ending = model.Execute(pass);
@@ -319,9 +327,21 @@ public sealed class RunningModelTests
                 }
             },
             pass.ReviewChunkSize);
+        var gather = database.Declarations.Gather.RunWith(
+            (chunk, _) =>
+            {
+                foreach (var job in chunk.Jobs)
+                {
+                    var name = RunningModel.NameOfGather(job.Inputs.Page.Key.GetValue());
+                    var output = ReviewRules.GatheringOf(job);
+                    Do(job, name, output);
+                }
+                return Task.CompletedTask;
+            },
+            pass.GatherChunkSize);
         return new ExecuteAllOptions
         {
-            Rules = pass.WithoutClassify ? [review, split] : [review, classify, split],
+            Rules = pass.WithoutClassify ? [gather, review, split] : [gather, review, classify, split],
             WithoutRules = pass.WithoutClassify ? [rules.Classify] : [],
         };
 
@@ -369,6 +389,7 @@ public sealed class RunningModelTests
         await AssertSameReports(database, model.Classifications, static fact => fact.Page.GetValue());
 
         Assert.Equal(expected: Values(model.Reviews), actual: await database.ReadCurrent<Review>());
+        Assert.Equal(expected: Values(model.Gatherings), actual: await database.ReadCurrent<Gathering>());
     }
 
     private static IEnumerable<TFact> Values<TFact>(ModelKind<PageKey, TFact> model) where TFact : class =>

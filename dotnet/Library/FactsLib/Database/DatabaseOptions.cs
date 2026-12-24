@@ -41,6 +41,12 @@ public readonly struct DatabaseOptions
     /// <summary>Must be <c>null</c> or empty: databases with a password are not supported yet.</summary>
     public string? Password { get; init; }
 
+    /// <summary>
+    /// For tests: shuffles every set that a job reads, the same way each time for the same seed. 0 gives sets in an
+    /// arbitrary order.
+    /// </summary>
+    public ulong ShuffleSeed { get; init; }
+
     internal FactsOpenMode NativeMode
     {
         get

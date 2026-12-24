@@ -181,6 +181,7 @@ pub(crate) fn validate_filter(kind: &Kind, filter: &Filter) -> Result<(), ValueE
                 None | Some(_) => Ok(()),
             }
         }
+        Filter::Not(filter) => validate_filter(kind, filter),
         Filter::And(left, right) | Filter::Or(left, right) => {
             validate_filter(kind, left)?;
             validate_filter(kind, right)

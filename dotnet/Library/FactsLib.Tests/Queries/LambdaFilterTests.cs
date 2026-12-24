@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 namespace FactsLib.Tests;
 
 public sealed record OptionalFilterFact(
@@ -77,6 +79,26 @@ public sealed class LambdaFilterTests
     }
 
     [Fact]
+    public void TheEngineSearchesForObjectsThatAreNull()
+    {
+        var facts = new FactsBuilder();
+        FactKind<Sample> samples = facts.Kind<Sample>();
+        var kind = samples.RequireSchema();
+
+        AssertSearched(static sample => sample.Spare == null);
+        AssertSearched(static sample => sample.Spare != null && sample.Id == 1);
+        AssertSearched(static sample => null == sample.Scan);
+        AssertSearched(static sample => sample.Photo == null);
+
+        void AssertSearched(Expression<Func<Sample, bool>> filter)
+        {
+            var compiled = LambdaFilterCompiler.Compile(kind, filter);
+            Assert.NotNull(compiled.Pushable);
+            Assert.Null(compiled.Residual);
+        }
+    }
+
+    [Fact]
     public async Task LambdaFilter_CastsExtraPropertiesAndUnrelatedGetValueWorkAccurately()
     {
         using var temp = new TempFolder();
@@ -129,7 +151,9 @@ public sealed class LambdaFilterTests
         });
 
         // C# computed property `Scanner` (int => 42) must not collide with extra string property `"Scanner"`.
+#pragma warning disable FL0013
         var computedMatches = await CollectIds(part.QueryCurrent<ComputedCollisionFact>(x => x.Scanner == 42, Ct));
+#pragma warning restore FL0013
         Assert.Equal(expected: [1, 3, 4], actual: computedMatches);
 
         // Extra property read through Facts.GetValue must filter properly.
@@ -137,8 +161,23 @@ public sealed class LambdaFilterTests
         var extraMatches = await CollectIds(extraQuery);
         Assert.Equal(expected: [1, 4], actual: extraMatches);
 
+        // A missing value differs from every value.
+        var notTenQuery = part.QueryCurrent<ComputedCollisionFact>(x => x.OptId != 10, Ct);
+        var notTenMatches = await CollectIds(notTenQuery);
+        Assert.Equal(expected: [3, 4], actual: notTenMatches);
+
+        var presentQuery = part.QueryCurrent<ComputedCollisionFact>(x => x.OptId != null, Ct);
+        var presentMatches = await CollectIds(presentQuery);
+        Assert.Equal(expected: [1, 4], actual: presentMatches);
+
+        var neitherQuery = part.QueryCurrent<ComputedCollisionFact>(x => !(x.OptId == null || x.Id == 1), Ct);
+        var neitherMatches = await CollectIds(neitherQuery);
+        Assert.Equal(expected: [4], actual: neitherMatches);
+
         // Unrelated static method named GetValue must not be rewritten as Facts.GetValue.
+#pragma warning disable FL0013
         var unrelatedQuery = part.QueryCurrent<ComputedCollisionFact>(x => UnrelatedHelper.GetValue(x, 10) == 13, Ct);
+#pragma warning restore FL0013
         var unrelatedMatches = await CollectIds(unrelatedQuery);
         Assert.Equal(expected: [3], actual: unrelatedMatches);
     }

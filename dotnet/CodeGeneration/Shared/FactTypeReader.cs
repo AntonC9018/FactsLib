@@ -146,33 +146,17 @@ public static class FactTypeReader
             return null;
         }
 
-        var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var nestedTypes = new Dictionary<string, ObjectModel>(StringComparer.Ordinal);
-        var ancestors = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-        {
-            named,
-        };
-
-        ObjectBuildResult build = BuildObjectModel(
-            named,
-            isFactKind: false,
-            compilation: compilation,
-            ancestors,
-            nestedTypes,
-            diagnostics,
-            out _);
-
-        if (build.HasError || build.Model is null || build.Model.Leaves.Length == 0)
+        if (ReadLeaves(named, compilation) is not { } leaves)
         {
             return null;
         }
 
-        if (build.Model.Leaves.Any(static l => l.IsOptional || l.GlobalTypeName == "global::FactsLib.FileContent"))
+        if (leaves.Any(static l => l.IsOptional || l.GlobalTypeName == "global::FactsLib.FileContent"))
         {
             return null;
         }
 
-        ImmutableArray<LeafPropertyModel> keyLeaves = build.Model.Leaves
+        ImmutableArray<LeafPropertyModel> keyLeaves = leaves
             .Select(static l => l with
             {
                 IsKey = true,
@@ -183,6 +167,29 @@ public static class FactTypeReader
             ShortName: shortName,
             GlobalTypeName: globalTypeName,
             Leaves: keyLeaves.AsEquatableArray());
+    }
+
+    /// <summary>Reads the properties of an object, such as a key. Returns null if it is invalid or has none.</summary>
+    public static ImmutableArray<LeafPropertyModel>? ReadLeaves(INamedTypeSymbol type, Compilation compilation)
+    {
+        var ancestors = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+        {
+            type,
+        };
+        ObjectBuildResult build = BuildObjectModel(
+            type,
+            isFactKind: false,
+            compilation: compilation,
+            ancestors,
+            nestedTypes: new Dictionary<string, ObjectModel>(StringComparer.Ordinal),
+            diagnostics: ImmutableArray.CreateBuilder<Diagnostic>(),
+            out _);
+        if (build.HasError || build.Model is null || build.Model.Leaves.Length == 0)
+        {
+            return null;
+        }
+
+        return build.Model.Leaves.AsImmutableArray();
     }
 
     /// <summary>Reads the type of a rule's inputs, or returns null if no code can be generated for it.</summary>
@@ -196,26 +203,11 @@ public static class FactTypeReader
         var members = ImmutableArray.CreateBuilder<InputMemberModel>();
         foreach (MemberCandidate member in GetSavedMembers(named))
         {
-            UnwrappedType fact = TypeClassification.UnwrapNullableType(member.Type);
             // The others are not supported. The library reports them when the engine opens.
-            if (!TypeClassification.IsNestedCompositeCandidate(fact.Underlying))
+            if (ReadInput(member) is { } input)
             {
-                continue;
+                members.Add(input);
             }
-
-            bool? mayBeNull = fact.IsOptional;
-            if (!fact.IsValueType && member.Type.NullableAnnotation == NullableAnnotation.None)
-            {
-                mayBeNull = null;
-            }
-
-            string factTypeName = TypeClassification.GetGlobalTypeName(fact.Underlying);
-            bool isPublic = member.IsPublic && TypeClassification.IsEffectivelyPublic(fact.Underlying);
-            members.Add(new InputMemberModel(
-                Name: member.Name,
-                GlobalTypeName: factTypeName,
-                IsPublic: isPublic,
-                MayBeNull: mayBeNull));
         }
 
         if (members.Count == 0)
@@ -234,6 +226,35 @@ public static class FactTypeReader
             Namespace: ns,
             Extension: extension,
             Members: members.ToImmutable().AsEquatableArray());
+    }
+
+    private static InputMemberModel? ReadInput(MemberCandidate member)
+    {
+        UnwrappedType fact = TypeClassification.UnwrapNullableType(member.Type);
+        InputCount? count = fact.IsOptional ? InputCount.Optional : InputCount.One;
+        if (TypeClassification.IsFactCollection(member.Type))
+        {
+            ITypeSymbol item = ((INamedTypeSymbol) member.Type).TypeArguments[0];
+            fact = TypeClassification.UnwrapNullableType(item);
+            count = InputCount.Set;
+        }
+        else if (!fact.IsValueType && member.Type.NullableAnnotation == NullableAnnotation.None)
+        {
+            count = null;
+        }
+
+        if (!TypeClassification.IsNestedCompositeCandidate(fact.Underlying))
+        {
+            return null;
+        }
+
+        string factTypeName = TypeClassification.GetGlobalTypeName(fact.Underlying);
+        bool isPublic = member.IsPublic && TypeClassification.IsEffectivelyPublic(fact.Underlying);
+        return new InputMemberModel(
+            Name: member.Name,
+            GlobalTypeName: factTypeName,
+            IsPublic: isPublic,
+            Count: count);
     }
 
     /// <summary>Reads the type of a rule's outputs, or returns null unless each of its members is facts.</summary>
@@ -300,7 +321,15 @@ public static class FactTypeReader
         return new OutputMemberModel(Name: member.Name, GlobalTypeName: factTypeName, Count: count);
     }
 
-    /// <summary>The members that the constructor or an initializer sets, so not the computed ones.</summary>
+    /// <summary>Whether a member of an object is saved, unlike one that is computed from others.</summary>
+    public static bool IsSavedMember(ISymbol member)
+    {
+        INamedTypeSymbol type = member.ContainingType;
+        return TypeClassification.IsNestedCompositeCandidate(type)
+            && GetSavedMembers(type).Exists(saved => saved.Name == member.Name);
+    }
+
+    /// <summary>Returns the members that the constructor or an initializer sets, so not the computed ones.</summary>
     private static List<MemberCandidate> GetSavedMembers(INamedTypeSymbol type)
     {
         SelectBestConstructor(type, out List<MemberCandidate> members, out _, out _);

@@ -51,6 +51,26 @@ internal readonly record struct ConstructorMemberBinding(
 internal readonly record struct LayoutMember(AccessibleMember Member, ParameterInfo? Parameter)
 {
     internal Type Type => Member.Type;
+
+    internal bool IsNullable(NullabilityInfoContext nullability)
+    {
+        if (Type.IsValueType)
+        {
+            var isNullableValue = Nullable.GetUnderlyingType(Type) is not null;
+            return isNullableValue;
+        }
+        if (Member.IsNullableReference(nullability))
+        {
+            return true;
+        }
+        if (Parameter is null)
+        {
+            return false;
+        }
+        var info = nullability.Create(Parameter);
+        var isNullableParameter = info.ReadState == NullabilityState.Nullable;
+        return isNullableParameter;
+    }
 }
 
 /// <summary>

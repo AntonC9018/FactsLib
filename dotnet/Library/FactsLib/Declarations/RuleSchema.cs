@@ -16,8 +16,11 @@ internal sealed class InputSchema(RuleSchema rule, NativeInputId nativeId, strin
     internal string Name { get; } = name;
     internal KindSchema Kind { get; } = kind;
 
-    /// <summary>How the fact is searched for, or null for the anchor.</summary>
-    internal LookupSchema? Lookup { get; private init; }
+    /// <summary>How its facts are searched for, or null for the anchor.</summary>
+    internal SearchSchema? Search { get; private init; }
+
+    /// <summary>Whether a job reads a set of facts.</summary>
+    internal bool IsSet => Search is SetLookupSchema;
 
     /// <param name="rule">The rule.</param>
     /// <param name="nativeId">The id of the input.</param>
@@ -33,7 +36,16 @@ internal sealed class InputSchema(RuleSchema rule, NativeInputId nativeId, strin
     {
         return new InputSchema(rule, nativeId, name, kind)
         {
-            Lookup = new LookupSchema(rule, inputName: name, mayBeNull),
+            Search = new LookupSchema(rule, inputName: name, mayBeNull),
+        };
+    }
+
+    /// <summary>Creates an input that is a set of facts.</summary>
+    internal static InputSchema NewSetLookup(RuleSchema rule, NativeInputId nativeId, string name, KindSchema kind)
+    {
+        return new InputSchema(rule, nativeId, name, kind)
+        {
+            Search = new SetLookupSchema(rule, inputName: name),
         };
     }
 
@@ -53,19 +65,39 @@ internal sealed class InputSchema(RuleSchema rule, NativeInputId nativeId, strin
         return input.Schema;
     }
 
-    internal LookupSchema RequireLookup()
+    /// <inheritdoc cref="Require(InputId)" />
+    internal static InputSchema Require(InputSetId input)
     {
-        if (Lookup is null)
+        if (input.Schema is null)
         {
-            var message = $"Input '{Name}' is an anchor and not a lookup.";
-            throw new EngineBugException(message);
+            throw new ArgumentException(message: "The InputSetId is not initialized.", paramName: nameof(input));
         }
-        return Lookup;
+        return input.Schema;
     }
 
-    /// <summary>Whether a condition of this input can use a value of <paramref name="source" />.</summary>
-    internal bool CanUse(InputSchema source) =>
-        ReferenceEquals(objA: source.Rule, objB: Rule) && source.NativeId.Number < NativeId.Number;
+    internal TSearch RequireSearch<TSearch>() where TSearch : SearchSchema
+    {
+        if (Search is not TSearch search)
+        {
+            var message = $"Input '{Name}' is not declared with a {typeof(TSearch).Name}.";
+            throw new EngineBugException(message);
+        }
+        return search;
+    }
+
+    /// <summary>Checks that a condition of this input can use the values of another.</summary>
+    internal void RequireEarlier(InputSchema source)
+    {
+        if (!ReferenceEquals(objA: source.Rule, objB: Rule) || source.NativeId.Number >= NativeId.Number)
+        {
+            var message = $"Input '{source.Name}' must be declared before '{Name}', in the same rule.";
+            throw new ArgumentException(message);
+        }
+    }
+
+    /// <summary>Finds an input that was declared before this one, or returns null.</summary>
+    internal InputSchema? FindEarlier(string name) =>
+        Rule.Inputs.FirstOrDefault(input => input.Name == name && input.NativeId.Number < NativeId.Number);
 
     internal void InvalidateBy(LambdaExpression properties)
     {
@@ -167,6 +199,16 @@ internal sealed class RuleSchema(
         return input;
     }
 
+    /// <summary>Adds an input for which each job reads every fact that it finds.</summary>
+    internal InputSchema AddSetLookup(string inputName, KindSchema kind)
+    {
+        OwnerSchema.ThrowIfFrozen();
+        OwnerSchema.EnsureKindOwned(kind, nameof(kind));
+        var input = InputSchema.NewSetLookup(this, NextInputId, inputName, kind);
+        AddInput(input);
+        return input;
+    }
+
     private NativeInputId NextInputId => new(NativeId, Number: (uint) _inputs.Count);
 
     private void AddInput(InputSchema input)
@@ -179,7 +221,7 @@ internal sealed class RuleSchema(
         _inputs.Add(input);
     }
 
-    private InputSchema? FindAnchor() => _inputs.Find(static input => input.Lookup is null);
+    private InputSchema? FindAnchor() => _inputs.Find(static input => input.Search is null);
 
     /// <summary>Returns the input whose facts decide which jobs exist.</summary>
     internal InputSchema RequireAnchor()
@@ -216,14 +258,14 @@ internal sealed class RuleSchema(
         {
             if (!_inputs.Exists(input => input.Name == required))
             {
-                var message = $"Input '{required}' of rule '{Name}' has no source. Declare it with Anchor or Lookup.";
+                var message = $"Input '{required}' of rule '{Name}' has no source. Declare it with Anchor, Lookup or LookupSet.";
                 throw new InvalidOperationException(message);
             }
         }
         foreach (var input in _inputs)
         {
             input.FindInvalidatingProperties();
-            input.Lookup?.Validate();
+            input.Search?.Validate();
         }
     }
 }

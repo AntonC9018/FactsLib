@@ -171,8 +171,8 @@ Declared once per rule, before any job runs, under a name unique within the rule
 _Avoid_: binding, edge, slot, dependency site
 
 **Lookup**:
-A dependency that finds its fact by matching a fact kind's properties against constants or
-properties the job already read, such as "the thesis assignment whose student name is the
+A dependency that finds its fact by comparing a fact kind's properties with constants or properties
+the job already read, such as "the thesis assignment whose student name is the
 extraction's student name". The engine resolves lookups and adds the matched properties to their
 projection. Several matches fail the job unless the lookup declares picks: the greatest or least
 by an integer or timestamp property, such as the latest submission date. Each further pick decides
@@ -184,8 +184,9 @@ order. It may find none.
 _Avoid_: collection, list, multi-lookup
 
 **Match**:
-A way for a lookup to find the facts that hold the key of a fact an earlier dependency found, such
-as the classification of each page. An unmatched fact is one without a match.
+A way for a set lookup to find the facts that belong to a fact an earlier set lookup found, such as
+the classification of each page. It compares the properties of both. An unmatched fact is one of the
+earlier set to which none of the found facts belongs.
 _Avoid_: join, pair
 
 **Observation**:
@@ -199,7 +200,8 @@ rebinds them.
 **Projection**:
 The properties of a fact whose changes make a consumer stale, such as an extraction's student name
 and thesis title but not its orientation. The consumer may read other properties, but its output
-must not depend on them, except on the key and those a later lookup searches with.
+must not depend on them, except on the key, those compared in a match and those a later lookup
+searches with.
 _Avoid_: effective input, view, field set
 
 ### Staleness
@@ -243,8 +245,9 @@ the holder's job counts as upstream; held-back jobs and those under a manual ent
 _Avoid_: waiting, pending
 
 **Blocking condition**:
-A rule's statement that a job must not run while a lookup finds nothing, leaves a fact unmatched, or
-could still find more, such as while a page has no classification. Queries cannot loosen it.
+A rule's statement that a job must not run while a lookup finds nothing, leaves a fact of an earlier
+set unmatched, or could still find more, such as while a page has no classification. Queries cannot
+loosen it.
 _Avoid_: requirement, precondition
 
 **Failed**:

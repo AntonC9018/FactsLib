@@ -5,7 +5,8 @@ internal enum JobAction
 {
     Complete,
 
-    /// <summary>Change a fact that the job read, then complete. Not for "classify", which then only completes.</summary>
+    /// <summary>Change a fact that the job read, then complete. Not for "classify" and "gather", which then only complete.</summary>
+    /// <remarks>What "gather" reads is also read by other jobs of its run, which the model does not follow.</remarks>
     ChangeAndComplete,
 
     Fail,
@@ -32,6 +33,7 @@ internal sealed record ModelPass(
     int SplitChunkSize,
     int ClassifyChunkSize,
     int ReviewChunkSize,
+    int GatherChunkSize,
     bool WithoutClassify,
     Func<string, JobAction> ChooseAction);
 
@@ -43,11 +45,13 @@ internal sealed class RunningModel
 {
     private const int SplitVersion = 1;
     private const int ReviewVersion = 1;
+    private const int GatherVersion = 1;
 
     private readonly List<ModelScan> _scans = [];
     private readonly ModelKind<PageKey, ScanPage> _pages;
     private readonly ModelKind<PageKey, Classification> _classifications;
     private readonly ModelKind<PageKey, Review> _reviews;
+    private readonly ModelKind<PageKey, Gathering> _gatherings;
 
     /// <summary>The latest attempt of each job, by its name. A request to run it again forgets it.</summary>
     private readonly Dictionary<string, Tried> _latest = [];
@@ -61,6 +65,7 @@ internal sealed class RunningModel
                 ?.Joined);
         _classifications = new ModelKind<PageKey, Classification>(job => FindPlace(job, NameOf));
         _reviews = new ModelKind<PageKey, Review>(job => FindPlace(job, NameOfReview));
+        _gatherings = new ModelKind<PageKey, Gathering>(job => FindPlace(job, NameOfGather));
 
         int? FindPlace(string job, Func<PageKey, string> getName)
         {
@@ -88,6 +93,8 @@ internal sealed class RunningModel
 
     internal ModelKind<PageKey, Review> Reviews => _reviews;
 
+    internal ModelKind<PageKey, Gathering> Gatherings => _gatherings;
+
     internal static string NameOf(Scan scan) => NameOfSplit(scan.Path);
 
     private static string NameOfSplit(string path) => $"split({path})";
@@ -95,6 +102,8 @@ internal sealed class RunningModel
     internal static string NameOf(PageKey page) => $"classify({page.Pdf}, {page.Number})";
 
     internal static string NameOfReview(PageKey page) => $"review({page.Pdf}, {page.Number})";
+
+    internal static string NameOfGather(PageKey page) => $"gather({page.Pdf}, {page.Number})";
 
     /// <summary>Changes what "review" depends on, and searches with.</summary>
     internal static Classification ChangeClassification(Classification classification)
@@ -245,7 +254,18 @@ internal sealed class RunningModel
             .Select(page => NewReviewJob(page.Value))
             .Where(job => MustRun(job, pass.Run))
             .ToList();
-        return ExecuteRule(pass, reviews, chunkSize: pass.ReviewChunkSize);
+        var reviewDone = ExecuteRule(pass, reviews, chunkSize: pass.ReviewChunkSize);
+        if (reviewDone != PassEnding.ReachedEnd)
+        {
+            return reviewDone;
+        }
+
+        var gathers = _pages.Current
+            .Where(page => !IsGatherBlocked(page.Value))
+            .Select(page => NewGatherJob(page.Key))
+            .Where(job => MustRun(job, pass.Run))
+            .ToList();
+        return ExecuteRule(pass, gathers, chunkSize: pass.GatherChunkSize);
     }
 
     private ModelJob NewSplitJob(ModelScan scan)
@@ -340,6 +360,100 @@ internal sealed class RunningModel
         }
     }
 
+    private ModelJob NewGatherJob(PageKey page)
+    {
+        var name = NameOfGather(page);
+        return new ModelJob(
+            Name: name,
+            Rule: "gather",
+            GatherVersion,
+            Observe: () => FindGathered(page).Observe(),
+            Change: static () => { },
+            Save: Save);
+
+        void Save(int save)
+        {
+            var gatherings = new Dictionary<PageKey, Gathering>
+            {
+                [page] = FindGathered(page).ToGathering(),
+            };
+            _gatherings.SetOutputs(name, gatherings, save);
+        }
+    }
+
+    private Gathered FindGathered(PageKey page)
+    {
+        var others = _pages.Current
+            .Select(static other => other.Value)
+            .Where(other => other.Key.Pdf == page.Pdf && other.Key.Number != page.Number)
+            .ToList();
+        var all = _classifications.Current
+            .Select(static classification => classification.Value)
+            .ToList();
+        var classifications = all.FindAll(IsOfOther);
+        var named = _pages.Current
+            .Select(static other => other.Value)
+            .Where(IsNamed)
+            .ToList();
+        var twins = all.FindAll(IsTwin);
+        var counted = all.FindAll(IsCounted);
+        return new Gathered(
+            page,
+            Others: others,
+            Classifications: classifications,
+            Named: named,
+            Twins: twins,
+            Counted: counted);
+
+        bool IsOfOther(Classification it) => it.Type != DocType.Title && others.Exists(other => other.Key == it.Page);
+
+        bool IsNamed(ScanPage it) => classifications.Exists(classification => classification.Name == it.Text);
+
+        bool IsTwin(Classification it)
+        {
+            return classifications.Exists(
+                classification => classification.Name == it.Name && classification.Page.Number != it.Page.Number);
+        }
+
+        bool IsCounted(Classification it)
+        {
+            return it.Count != null
+                && classifications.Exists(
+                    classification => classification.Page.Pdf == it.Page.Pdf && classification.Count == null);
+        }
+    }
+
+    private bool IsGatherBlocked(ScanPage page)
+    {
+        var found = FindGathered(page.Key);
+        if (found.Others is [] || found.Classifications.Count < found.Others.Count)
+        {
+            return true;
+        }
+        if (found.Classifications.Exists(IsNameless))
+        {
+            return true;
+        }
+        var pagesRead = found.Others
+            .Concat(found.Named)
+            .Append(page);
+        if (pagesRead.Any(read => IsBlocked(read.Key)))
+        {
+            return true;
+        }
+        var classificationsRead = found.Classifications
+            .Concat(found.Twins)
+            .Concat(found.Counted);
+        if (classificationsRead.Any(read => IsClassificationBlocked(read.Page)))
+        {
+            return true;
+        }
+        return false;
+
+        // Also if there is no name.
+        bool IsNameless(Classification it) => !found.Named.Exists(named => named.Text == it.Name);
+    }
+
     /// <summary>Returns the pages whose text is the name in the classification of a page.</summary>
     private List<ScanPage> FindTwins(PageKey page)
     {
@@ -366,9 +480,7 @@ internal sealed class RunningModel
         {
             return true;
         }
-        var holder = _classifications.FindHolder(page.Key);
-        var classify = NewClassifyJob(page);
-        if (holder == classify.Name && IsStale(classify))
+        if (IsClassificationBlocked(page.Key))
         {
             return true;
         }
@@ -381,6 +493,18 @@ internal sealed class RunningModel
             return true;
         }
         return false;
+    }
+
+    /// <summary>What a user entered waits for no job.</summary>
+    private bool IsClassificationBlocked(PageKey page)
+    {
+        if (_classifications.FindHolder(page) is null)
+        {
+            return false;
+        }
+        var classified = _pages.FindCurrent(page)!;
+        var isBlocked = IsStale(NewClassifyJob(classified));
+        return isBlocked;
     }
 
     /// <summary>A page waits for the job whose version counts, but not for the others that output it.</summary>
@@ -560,6 +684,40 @@ internal sealed class RunningModel
 
     /// <summary>What a review depends on. The twin is null, the page, or says that there are several.</summary>
     private sealed record ObservedReview(ScanPage Page, DocType? Type, string? Name, object? Twin, PageKey Last);
+
+    private sealed record ObservedGathering(Gathering Gathering, string NamedTexts, string TwinNames);
+
+    /// <summary>What a job of "gather" finds.</summary>
+    private sealed record Gathered(
+        PageKey Page,
+        List<ScanPage> Others,
+        List<Classification> Classifications,
+        List<ScanPage> Named,
+        List<Classification> Twins,
+        List<Classification> Counted)
+    {
+        /// <summary>Returns what the job depends on. What a match compares counts, also if the job does not read it.</summary>
+        internal ObservedGathering Observe()
+        {
+            var namedTexts = Named.Select(static page => $"{page.Key} {page.Text}");
+            var twinNames = Twins.Select(static twin => $"{twin.Page} {twin.Name}");
+            return new ObservedGathering(
+                ToGathering(),
+                NamedTexts: string.Join(", ", namedTexts.Order(StringComparer.Ordinal)),
+                TwinNames: string.Join(", ", twinNames.Order(StringComparer.Ordinal)));
+        }
+
+        internal Gathering ToGathering()
+        {
+            return ReviewRules.NewGathering(
+                Page,
+                others: Others.Select(static page => page.Key),
+                Classifications,
+                named: Named.Select(static page => page.Key),
+                twins: Twins.Select(static twin => twin.Page),
+                counted: Counted.Select(static it => it.Page));
+        }
+    }
 
     private sealed record Tried(int Run, int RuleVersion, object Observed, bool IsAccepted);
 }

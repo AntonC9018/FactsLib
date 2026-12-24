@@ -73,50 +73,66 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_input_where_input")]
     internal static partial FactsErrorCode InputWhereInput(
         nint schema,
-        NativeInputId input,
-        NativePropertyId property,
+        in NativeCondition condition,
         NativeInputId sourceInput,
         NativePropertyId sourceProperty,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_missing")]
+    internal static partial FactsErrorCode InputWhereMissing(
+        nint schema,
+        in NativeCondition condition,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_earlier_missing")]
+    internal static partial FactsErrorCode InputWhereEarlierMissing(
+        nint schema,
+        NativeInputId input,
+        NativeInputId sourceInput,
+        NativePropertyId sourceProperty,
+        FactsComparison comparison,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_where_integer")]
     internal static partial FactsErrorCode InputWhereInteger(
         nint schema,
-        NativeInputId input,
-        NativePropertyId property,
+        in NativeCondition condition,
         long value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_where_timestamp")]
     internal static partial FactsErrorCode InputWhereTimestamp(
         nint schema,
-        NativeInputId input,
-        NativePropertyId property,
+        in NativeCondition condition,
         NativeTimestamp value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_where_text")]
     internal static partial FactsErrorCode InputWhereText(
         nint schema,
-        NativeInputId input,
-        NativePropertyId property,
+        in NativeCondition condition,
         NativeText value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_where_hash")]
     internal static partial FactsErrorCode InputWhereHash(
         nint schema,
-        NativeInputId input,
-        NativePropertyId property,
+        in NativeCondition condition,
         in NativeHash value,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_where_fingerprint")]
     internal static partial FactsErrorCode InputWhereFingerprint(
         nint schema,
-        NativeInputId input,
-        NativePropertyId property,
+        in NativeCondition condition,
         NativeText value,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_match")]
+    internal static partial FactsErrorCode InputMatch(
+        nint schema,
+        NativeInputId input,
+        in NativeMatch match,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_input_pick")]
@@ -404,6 +420,11 @@ internal static unsafe partial class NativeMethods
         nint filter,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_filter_not")]
+    internal static partial FactsErrorCode FilterNot(
+        nint filter,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_filter_free")]
     internal static partial void FilterFree(nint filter);
 
@@ -662,6 +683,13 @@ internal enum FactsInputRole : uint
 {
     Anchor = 1,
     Lookup = 2,
+    LookupSet = 3,
+}
+
+internal enum FactsComparison : uint
+{
+    Equal = 1,
+    NotEqual = 2,
 }
 
 internal enum FactsPickOrder : uint
@@ -673,6 +701,14 @@ internal enum FactsPickOrder : uint
 internal enum FactsBlockedIf : uint
 {
     Missing = 1,
+    Empty = 2,
+}
+
+internal enum FactsMatchBlocks : uint
+{
+    Never = 0,
+    IfUnmatched = 1,
+    IfNullOrUnmatched = 2,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -686,6 +722,35 @@ internal readonly record struct NativeRuleId(uint Number);
 
 [StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativeInputId(NativeRuleId Rule, uint Number);
+
+/// <param name="Input">The input that searches.</param>
+/// <param name="Property">A property of the fact to find.</param>
+/// <param name="Comparison">How the property is compared.</param>
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeCondition(
+    NativeInputId Input,
+    NativePropertyId Property,
+    FactsComparison Comparison);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeMatchCondition(
+    NativePropertyId Property,
+    FactsComparison Comparison,
+    NativePropertyId SetProperty);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeMatchNullCheck(NativePropertyId SetProperty, FactsComparison Comparison);
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeMatch
+{
+    internal NativeInputId Set;
+    internal NativeMatchCondition* Conditions;
+    internal nuint ConditionCount;
+    internal NativeMatchNullCheck* NullChecks;
+    internal nuint NullCheckCount;
+    internal FactsMatchBlocks Blocks;
+}
 
 [StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativeRow(uint RowSet, uint Row);
@@ -736,6 +801,7 @@ internal struct NativeOpenOptions
     internal NativeText Vfs;
     internal FactsOpenMode Mode;
     internal uint BusyTimeoutMs;
+    internal ulong ShuffleSeed;
 }
 
 [StructLayout(LayoutKind.Sequential)]

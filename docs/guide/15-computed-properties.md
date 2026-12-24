@@ -17,8 +17,8 @@ static Slot? MapSlot(DocType type, Language language) => (type, language) switch
 ```
 
 ```csharp
-package.Lookup(i => i.TitlePage)
-    .Where((i, c) => c.Slot == Slot.TitleRo);
+package.Lookup(inputs => inputs.TitlePage)
+    .Where((inputs, classification) => classification.Slot == Slot.TitleRo);
 ```
 
 Under a name alone, the id has the same type as for an ordinary property:
@@ -27,8 +27,8 @@ Under a name alone, the id has the same type as for an ordinary property:
 OptionalPropertyId<Classification, Slot> slot =
     kind.Computed("Slot", c => MapSlot(c.Type, c.Language), version: 1);
 
-package.Lookup(i => i.TitlePage)
-    .Where((i, c) => Facts.GetValue(c, slot) == Slot.TitleRo);
+package.Lookup(inputs => inputs.TitlePage)
+    .Where((inputs, classification) => Facts.GetValue(classification, slot) == Slot.TitleRo);
 ```
 
 Here `Classification` also has a `Language`. The value can be a property of the class, or exist only
@@ -37,7 +37,8 @@ under its name, as in the second form.
 - The function gets only properties of the same fact. A private property is passed as its hash.
 - It must always give the same result for the same arguments, and may run on several threads. The
   engine cannot check this.
-- Null means no value, which matches nothing.
+- Null means no value. Conditions [compare it](06-lookups.md#missing-values) like the null of any
+  property.
 - An exception makes the query fail, with an error that names the fact and the function.
 - The value can be used wherever a property is read, such as both sides of a condition, projections,
   picks and filters, but not in a key.

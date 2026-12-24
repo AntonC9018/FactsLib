@@ -2,19 +2,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash as MapKey;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::database::{Database, Search};
 use crate::error::EngineError;
-use crate::lookup::{Lookup, SearchedValue, apply_picks};
 use crate::projection::hash_projection;
 use crate::rules::{Input, InputId, InputRole, Rule};
 use crate::runs::{Observation, Observed, StoredJob, StoredMatch};
-use crate::save_plan::check_count;
+use crate::save_plan::{check_count, key_of};
 use crate::schema::{FactId, Kind, KindId, PartitionId, PropertyId, Schema};
 use crate::validation::{rows_of, value_of};
-use crate::value::{Fingerprint, Hash, Timestamp, Value};
+use crate::value::{Fingerprint, Hash, Hasher, Timestamp, Value};
 
 /// A failure names at most this many of the facts that a lookup found.
 const MAX_NAMED_MATCHES: usize = 10;
@@ -23,20 +23,54 @@ const MAX_NAMED_MATCHES: usize = 10;
 #[derive(Debug)]
 pub(crate) struct InputFacts {
     pub(crate) facts: Arc<FactBatch>,
-    /// The row for each job, or `None` if it found nothing.
-    pub(crate) rows: Vec<Option<usize>>,
+    /// The rows of the first job, then those of the next one, and so on.
+    rows: Vec<usize>,
+    /// Which of `rows` each job has.
+    rows_of_jobs: Vec<Range<usize>>,
+}
+
+impl InputFacts {
+    /// Returns the rows that the job with this position reads.
+    pub(crate) fn rows_of(&self, job: usize) -> &[usize] {
+        self.rows_of_jobs
+            .get(job)
+            .and_then(|range| self.rows.get(range.clone()))
+            .unwrap_or_default()
+    }
 }
 
 /// What a job would read for one input.
 #[derive(Debug, Clone)]
 pub(crate) enum Reading {
-    /// The lookup searches with a property of an input that found several facts, or was not searched
+    /// The lookup searches with an input that found several facts instead of one, or was not searched
     /// itself.
     NotSearched,
     Nothing,
     Found(StoredMatch),
-    /// At least two. Jobs that search for the same share them.
+    /// All facts of a set, sorted by their ids. An empty set is `Nothing`.
+    Set(Arc<Vec<StoredMatch>>),
+    /// At least two, where the job needs one. Jobs that search for the same share them.
     Several(Arc<Vec<StoredMatch>>),
+}
+
+impl Reading {
+    /// Returns what a job reads for a set with these facts, which are sorted by their ids.
+    pub(crate) fn of_set(facts: Vec<StoredMatch>) -> Self {
+        if facts.is_empty() {
+            Self::Nothing
+        } else {
+            Self::Set(Arc::new(facts))
+        }
+    }
+
+    /// Returns the facts that the job gets.
+    pub(crate) fn facts(&self) -> &[StoredMatch] {
+        match self {
+            Self::NotSearched | Self::Nothing | Self::Several(_) => &[],
+            Self::Found(found) => std::slice::from_ref(found),
+            Self::Set(facts) => facts,
+        }
+    }
 }
 
 /// What a job would read.
@@ -46,6 +80,8 @@ pub(crate) struct JobReading {
     inputs: Vec<Reading>,
     /// One for each lookup that was searched.
     pub(crate) searches: Vec<Search>,
+    /// Whether a lookup lacks something that the rule needs.
+    pub(crate) is_blocked: bool,
 }
 
 impl JobReading {
@@ -57,33 +93,26 @@ impl JobReading {
         self.inputs.get(id.index()).unwrap_or(&Reading::NotSearched)
     }
 
+    /// Adds what the next input reads.
+    pub(crate) fn add(&mut self, reading: Reading) {
+        self.inputs.push(reading);
+    }
+
     /// The facts found, including all of several.
     pub(crate) fn facts(&self) -> impl Iterator<Item = &StoredMatch> {
         self.inputs.iter().flat_map(|reading| match reading {
-            Reading::NotSearched | Reading::Nothing => &[][..],
-            Reading::Found(found) => std::slice::from_ref(found),
             Reading::Several(matches) => matches.as_slice(),
+            Reading::NotSearched | Reading::Nothing | Reading::Found(_) | Reading::Set(_) => {
+                reading.facts()
+            }
         })
-    }
-
-    /// Whether a lookup finds nothing that blocks the job then.
-    pub(crate) fn lacks_required(&self, rule: &Rule) -> bool {
-        self.inputs
-            .iter()
-            .zip(&rule.inputs)
-            .any(|(reading, input)| {
-                matches!(reading, Reading::Nothing)
-                    && input
-                        .lookup()
-                        .is_some_and(|lookup| lookup.blocked_if_missing)
-            })
     }
 
     /// Returns the first lookup that finds several facts, with these facts.
     pub(crate) fn several(&self) -> Option<(InputId, &[StoredMatch])> {
         self.inputs().find_map(|(input, reading)| match reading {
             Reading::Several(matches) => Some((input, matches.as_slice())),
-            Reading::NotSearched | Reading::Nothing | Reading::Found(_) => None,
+            Reading::NotSearched | Reading::Nothing | Reading::Found(_) | Reading::Set(_) => None,
         })
     }
 
@@ -92,29 +121,29 @@ impl JobReading {
         &self,
         projections: &Projections,
     ) -> Result<Vec<Observation>, EngineError> {
-        self.inputs()
-            .filter_map(|(input, reading)| {
-                let outcome = match reading {
-                    Reading::NotSearched => return None,
-                    Reading::Nothing => Observed::Nothing,
-                    Reading::Several(_) => Observed::Several,
-                    Reading::Found(found) => match projections.get(input, found.fact) {
-                        Some(projection) => Observed::Found {
-                            fact: found.fact,
-                            version: found.version,
-                            projection,
-                        },
-                        None => {
-                            return Some(Err(EngineError::internal(format!(
-                                "fact {} has no projection",
-                                found.fact.0
-                            ))));
-                        }
+        let mut observations = Vec::new();
+        for (input, reading) in self.inputs() {
+            let nothing_read = match reading {
+                Reading::NotSearched | Reading::Found(_) | Reading::Set(_) => None,
+                Reading::Nothing => Some(Observed::Nothing),
+                Reading::Several(_) => Some(Observed::Several),
+            };
+            observations.extend(nothing_read.map(|outcome| Observation { input, outcome }));
+            for found in reading.facts() {
+                let projection = projections.get(input, found.fact).ok_or_else(|| {
+                    EngineError::internal(format!("fact {} has no projection", found.fact.0))
+                })?;
+                observations.push(Observation {
+                    input,
+                    outcome: Observed::Found {
+                        fact: found.fact,
+                        version: found.version,
+                        projection,
                     },
-                };
-                Some(Ok(Observation { input, outcome }))
-            })
-            .collect()
+                });
+            }
+        }
+        Ok(observations)
     }
 }
 
@@ -149,144 +178,18 @@ impl<'a, D: Database> Reader<'a, D> {
                         let fact = job.anchor_fact.ok_or_else(|| {
                             EngineError::internal("a job of a rule with an anchor has none")
                         })?;
-                        reading.inputs.push(Reading::Found(fact));
+                        reading.add(Reading::Found(fact));
                     }
                 }
-                InputRole::Lookup(lookup) => self.search(id, input.kind, lookup, &mut readings)?,
+                InputRole::Lookup(lookup) => {
+                    self.search_one(id, input, lookup, &mut readings)?;
+                }
+                InputRole::LookupSet(lookup) => {
+                    self.search_set(id, input, lookup, &mut readings)?;
+                }
             }
         }
         Ok(readings)
-    }
-
-    /// Adds what a lookup finds to each of `readings`.
-    fn search(
-        &mut self,
-        id: InputId,
-        kind: KindId,
-        lookup: &Lookup,
-        readings: &mut [JobReading],
-    ) -> Result<(), EngineError> {
-        let values = self.searched_values(lookup, readings)?;
-        // Many jobs can search for the same.
-        let searches = unique(values.iter().filter_map(|values| {
-            let values = values.as_ref()?;
-            values.iter().copied().collect::<Option<Vec<_>>>()
-        }));
-        let found = self.find(kind, lookup, &searches)?;
-        for (reading, values) in readings.iter_mut().zip(values) {
-            let Some(values) = values else {
-                reading.inputs.push(Reading::NotSearched);
-                continue;
-            };
-            let complete: Option<Vec<Fingerprint>> = values.iter().copied().collect();
-            reading.inputs.push(match complete {
-                None => Reading::Nothing,
-                Some(complete) => found
-                    .get(&complete)
-                    .cloned()
-                    .ok_or_else(|| EngineError::internal("a search has no outcome"))?,
-            });
-            reading.searches.push(Search { input: id, values });
-        }
-        Ok(())
-    }
-
-    /// Returns the values that each job searches with, or `None` where it cannot search.
-    fn searched_values(
-        &mut self,
-        lookup: &Lookup,
-        readings: &[JobReading],
-    ) -> Result<Vec<Option<Vec<Option<Fingerprint>>>>, EngineError> {
-        let mut values: Vec<Option<Vec<Option<Fingerprint>>>> =
-            vec![Some(Vec::with_capacity(lookup.conditions.len())); readings.len()];
-        for condition in &lookup.conditions {
-            let (source, property) = match condition.equals {
-                SearchedValue::Constant(value) => {
-                    for values in values.iter_mut().flatten() {
-                        values.push(Some(value));
-                    }
-                    continue;
-                }
-                SearchedValue::Input(source, property) => (source, property),
-            };
-            let facts = unique(
-                readings
-                    .iter()
-                    .filter_map(|reading| match reading.input(source) {
-                        Reading::Found(found) => Some(found.fact),
-                        Reading::NotSearched | Reading::Nothing | Reading::Several(_) => None,
-                    }),
-            );
-            let kind = self.require_input(source)?.kind;
-            let fingerprints = self.fingerprints(kind, &[property], &facts)?;
-            for (values, reading) in values.iter_mut().zip(readings) {
-                let value = match reading.input(source) {
-                    Reading::NotSearched | Reading::Several(_) => {
-                        *values = None;
-                        continue;
-                    }
-                    Reading::Nothing => None,
-                    Reading::Found(found) => fingerprints
-                        .get(&found.fact)
-                        .and_then(|values| values.first().copied().flatten()),
-                };
-                if let Some(values) = values {
-                    values.push(value);
-                }
-            }
-        }
-        Ok(values)
-    }
-
-    fn find(
-        &mut self,
-        kind: KindId,
-        lookup: &Lookup,
-        searches: &[Vec<Fingerprint>],
-    ) -> Result<HashMap<Vec<Fingerprint>, Reading>, EngineError> {
-        if searches.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let properties: Vec<PropertyId> = lookup
-            .conditions
-            .iter()
-            .map(|condition| condition.property)
-            .collect();
-        let found = self
-            .database
-            .find_matches(self.partition, kind, &properties, searches)?;
-        check_count(&found, searches.len())?;
-        searches
-            .iter()
-            .zip(found)
-            .map(|(search, matches)| Ok((search.clone(), self.decide(kind, lookup, matches)?)))
-            .collect()
-    }
-
-    fn decide(
-        &mut self,
-        kind: KindId,
-        lookup: &Lookup,
-        mut matches: Vec<StoredMatch>,
-    ) -> Result<Reading, EngineError> {
-        if matches.len() > 1 && !lookup.picks.is_empty() {
-            let properties: Vec<PropertyId> =
-                lookup.picks.iter().map(|pick| pick.property).collect();
-            let facts: Vec<FactId> = matches.iter().map(|found| found.fact).collect();
-            let values = self
-                .database
-                .fingerprints(self.partition, kind, &properties, &facts)?;
-            check_count(&values, facts.len())?;
-            matches = apply_picks(&lookup.picks, &values)
-                .into_iter()
-                .filter_map(|index| matches.get(index).copied())
-                .collect();
-        }
-        Ok(match *matches {
-            [] => Reading::Nothing,
-            [found] => Reading::Found(found),
-            _ => Reading::Several(Arc::new(matches)),
-        })
     }
 
     /// Returns the projections of `facts`, which are current, for the inputs that read them.
@@ -316,28 +219,41 @@ impl<'a, D: Database> Reader<'a, D> {
     }
 
     /// Reads what each of `readings` found for an input. Facts that several jobs read are read once.
+    /// Each set is shuffled if there is a seed.
     pub(crate) fn facts(
         &mut self,
         id: InputId,
         readings: &[&JobReading],
+        shuffle_seed: Option<u64>,
     ) -> Result<InputFacts, EngineError> {
-        let found: Vec<Option<FactId>> = readings
-            .iter()
-            .map(|reading| match reading.input(id) {
-                Reading::Found(found) => Some(found.fact),
-                Reading::NotSearched | Reading::Nothing | Reading::Several(_) => None,
-            })
-            .collect();
-        let ids = unique(found.iter().copied().flatten());
-        let kind = self.require_input(id)?.kind;
-        let facts = self.database.facts_by_id(self.partition, kind, &ids)?;
+        let found = || readings.iter().map(|reading| reading.input(id).facts());
+        let ids = unique(found().flatten().map(|found| found.fact));
+        let kind_id = self.require_input(id)?.kind;
+        let facts = self.database.facts_by_id(self.partition, kind_id, &ids)?;
         let row_of: HashMap<FactId, usize> = ids.into_iter().zip(0..).collect();
+        let shuffled = shuffle_seed
+            .map(|seed| shuffled_places(self.require_kind(kind_id)?, &facts, seed))
+            .transpose()?;
+
+        let mut rows = Vec::with_capacity(found().map(<[_]>::len).sum());
+        let mut rows_of_jobs = Vec::with_capacity(readings.len());
+        for found in found() {
+            let start = rows.len();
+            for found in found {
+                let row = row_of.get(&found.fact);
+                rows.push(*row.ok_or_else(|| EngineError::internal("a fact has no row"))?);
+            }
+            if let Some(places) = &shuffled
+                && let Some(rows) = rows.get_mut(start..)
+            {
+                rows.sort_unstable_by_key(|&row| places.get(row));
+            }
+            rows_of_jobs.push(start..rows.len());
+        }
         Ok(InputFacts {
             facts: Arc::new(facts),
-            rows: found
-                .into_iter()
-                .map(|fact| fact.and_then(|fact| row_of.get(&fact).copied()))
-                .collect(),
+            rows,
+            rows_of_jobs,
         })
     }
 
@@ -374,7 +290,7 @@ impl<'a, D: Database> Reader<'a, D> {
         ))
     }
 
-    fn fingerprints(
+    pub(crate) fn fingerprints(
         &mut self,
         kind: KindId,
         properties: &[PropertyId],
@@ -390,7 +306,7 @@ impl<'a, D: Database> Reader<'a, D> {
         Ok(facts.iter().copied().zip(values).collect())
     }
 
-    fn require_input(&self, id: InputId) -> Result<&'a Input, EngineError> {
+    pub(crate) fn require_input(&self, id: InputId) -> Result<&'a Input, EngineError> {
         self.rule
             .input(id)
             .ok_or_else(|| EngineError::internal(format!("unknown input {}", id.0)))
@@ -427,6 +343,25 @@ fn describe(value: Value<'_>) -> String {
 fn hex(bytes: &[u8]) -> String {
     let digits: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     digits.concat()
+}
+
+/// Returns what to sort the rows of `facts` by to shuffle them. It depends only on the seed and the keys.
+fn shuffled_places(
+    kind: &Kind,
+    facts: &FactBatch,
+    seed: u64,
+) -> Result<Vec<[u8; 32]>, EngineError> {
+    rows_of(facts)
+        .map(|row| {
+            let mut hasher = Hasher::new();
+            hasher.update(&seed.to_le_bytes());
+            for value in key_of(kind, row)? {
+                // Hashes have a fixed length, so different keys never give the same bytes.
+                hasher.update(&Hash::of_bytes(value.as_bytes()).0);
+            }
+            Ok(hasher.finish().0)
+        })
+        .collect()
 }
 
 /// Returns the values without repeating any, in the order in which they first come.

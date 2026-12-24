@@ -12,6 +12,7 @@ mod engine;
 mod error;
 mod lookup;
 mod manual_entries;
+mod matching;
 mod projection;
 mod reading;
 mod rules;
@@ -21,6 +22,7 @@ mod runs;
 mod save_plan;
 mod schema;
 mod schema_difference;
+mod searching;
 mod validation;
 mod value;
 mod version_writer;
@@ -37,7 +39,10 @@ pub use database::{
 };
 pub use engine::Engine;
 pub use error::EngineError;
-pub use lookup::{Condition, Lookup, Pick, PickOrder, SearchedValue};
+pub use lookup::{
+    Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,
+    SearchedValue, SetLookup,
+};
 pub use manual_entries::{OutdatedManualEntry, OutdatedManualEntryPage};
 pub use projection::{Projection, hash_projection};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};

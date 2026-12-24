@@ -316,8 +316,8 @@ public sealed class FactsGenerator : IIncrementalGenerator
 
         foreach (InputsModel inputs in model.Inputs)
         {
-            string optional = ListNames(inputs, mayBeNull: true);
-            string required = ListNames(inputs, mayBeNull: false);
+            string optional = ListNames(inputs, InputCount.Optional);
+            string required = ListNames(inputs, InputCount.One);
             sb.AppendLine($"        global::FactsLib.Generated.InputsShape<{inputs.GlobalTypeName}>.Register(optional: [{optional}], required: [{required}]);");
         }
 
@@ -637,10 +637,10 @@ public sealed class FactsGenerator : IIncrementalGenerator
         sb.AppendLine();
     }
 
-    private static string ListNames(InputsModel inputs, bool mayBeNull)
+    private static string ListNames(InputsModel inputs, InputCount count)
     {
         IEnumerable<string> names = inputs.Members
-            .Where(member => member.MayBeNull == mayBeNull)
+            .Where(member => member.Count == count)
             .Select(static member => $"\"{member.Name}\"");
         return string.Join(", ", names);
     }
@@ -654,18 +654,23 @@ public sealed class FactsGenerator : IIncrementalGenerator
             string accessibility = inputs.Extension.IsPublic && member.IsPublic ? "public" : "internal";
             string name = TypeClassification.EscapeIdentifier(member.Name);
             string type = member.GlobalTypeName;
-            string remark = "";
-            string suffix = "";
-            string method = "GetInput";
-            if (member.MayBeNull == true)
+            (string summary, string readType, string method) = member.Count switch
             {
-                remark = " It is <c>null</c> if the job found nothing.";
-                suffix = "?";
-                method = "FindInput";
-            }
-
-            sb.AppendLine($"{indent}    /// <summary>Reads the input in place, until the chunk ends.{remark}</summary>");
-            sb.AppendLine($"{indent}    {accessibility} global::FactsLib.Accessor<{type}>{suffix} {name} => global::FactsLib.Generated.Parts.{method}<{inputs.GlobalTypeName}, {type}>(i, \"{member.Name}\");");
+                InputCount.Set => (
+                    "Reads the facts of the set in place, until the chunk ends.",
+                    $"global::FactsLib.FactCollection<{type}>",
+                    "GetInputSet"),
+                InputCount.Optional => (
+                    "Reads the input in place, until the chunk ends. It is <c>null</c> if the job found nothing.",
+                    $"global::FactsLib.Accessor<{type}>?",
+                    "FindInput"),
+                _ => (
+                    "Reads the input in place, until the chunk ends.",
+                    $"global::FactsLib.Accessor<{type}>",
+                    "GetInput"),
+            };
+            sb.AppendLine($"{indent}    /// <summary>{summary}</summary>");
+            sb.AppendLine($"{indent}    {accessibility} {readType} {name} => global::FactsLib.Generated.Parts.{method}<{inputs.GlobalTypeName}, {type}>(i, \"{member.Name}\");");
         }
 
         sb.AppendLine($"{indent}}}");

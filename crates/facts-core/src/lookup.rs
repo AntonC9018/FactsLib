@@ -1,7 +1,9 @@
-//! Lookups: how the jobs of a rule search for a fact, and which of several matches they find.
+//! Lookups: how the jobs of a rule search for facts, and which of several matches they find.
 
 use crate::rules::InputId;
-use crate::schema::{DeclarationError, Keep, Kind, Property, PropertyId, PropertyType};
+use crate::schema::{
+    DeclarationError, Keep, Kind, Property, PropertyId, PropertyRole, PropertyType,
+};
 use crate::validation::can_equal;
 use crate::value::Fingerprint;
 
@@ -10,6 +12,8 @@ use crate::value::Fingerprint;
 pub struct Lookup {
     /// The fact must meet all of them.
     pub conditions: Vec<Condition>,
+    /// If the fact of an earlier input does not meet one, the lookup finds nothing.
+    pub null_checks: Vec<(InputId, NullCheck)>,
     /// Each chooses among the facts that tie in those before it. Without any, several matches fail the
     /// job.
     pub picks: Vec<Pick>,
@@ -18,19 +22,77 @@ pub struct Lookup {
     pub blocked_if_missing: bool,
 }
 
-/// A property of the searched fact must equal a value. A missing value equals nothing.
+/// How a job searches for all facts of an input. A fact must meet all conditions and all matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetLookup {
+    pub conditions: Vec<Condition>,
+    /// If the fact of an earlier input does not meet one, the set is empty.
+    pub null_checks: Vec<(InputId, NullCheck)>,
+    pub matches: Vec<Match>,
+    /// Like [`Match::blocks`], it is no part of what must match the saved declarations.
+    pub blocked_if_empty: bool,
+}
+
+/// How a condition compares two values. Null equals only null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Comparison {
+    Equal,
+    NotEqual,
+}
+
+/// Compares a property of the searched fact with a value. Null equals only null.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Condition {
     pub property: PropertyId,
-    pub equals: SearchedValue,
+    pub comparison: Comparison,
+    pub value: SearchedValue,
 }
 
 /// What a [`Condition`] compares with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchedValue {
-    Constant(Fingerprint),
-    /// A property of the fact that the job reads for an earlier input.
+    /// `None` is null.
+    Constant(Option<Fingerprint>),
+    /// A property of the fact that the job reads for an earlier input. If there is no such fact, the
+    /// lookup finds nothing.
     Input(InputId, PropertyId),
+}
+
+/// Requires that a property of an earlier fact is null, or that it is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NullCheck {
+    pub property: PropertyId,
+    pub is_null: bool,
+}
+
+/// The searched fact must belong to a fact of an earlier set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Match {
+    pub set: InputId,
+    /// One fact of the set must meet all of them. There is at least one.
+    pub conditions: Vec<MatchCondition>,
+    /// Checks on the fact of the set.
+    pub null_checks: Vec<NullCheck>,
+    pub blocks: MatchBlocks,
+}
+
+/// Compares a property of the searched fact with one of a fact in the set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchCondition {
+    pub property: PropertyId,
+    pub comparison: Comparison,
+    pub set_property: PropertyId,
+}
+
+/// When a match blocks a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchBlocks {
+    Never,
+    /// A fact of the set has no match in what the job reads, and none of its compared properties is
+    /// null.
+    IfUnmatched,
+    /// A fact of the set has no match in what the job reads, or one of its compared properties is null.
+    IfNullOrUnmatched,
 }
 
 /// Chooses the facts with the greatest or the least value of an integer or timestamp property. A
@@ -49,37 +111,94 @@ pub enum PickOrder {
 
 impl Lookup {
     pub(crate) fn finds_same_as(&self, other: &Self) -> bool {
-        self.conditions == other.conditions && self.picks == other.picks
+        self.conditions == other.conditions
+            && self.null_checks == other.null_checks
+            && self.picks == other.picks
+    }
+}
+
+impl SetLookup {
+    pub(crate) fn finds_same_as(&self, other: &Self) -> bool {
+        self.conditions == other.conditions
+            && self.null_checks == other.null_checks
+            && self.matches.len() == other.matches.len()
+            && self
+                .matches
+                .iter()
+                .zip(&other.matches)
+                .all(|(matched, other)| matched.finds_same_as(other))
     }
 
-    /// Returns the properties of earlier inputs that the conditions use.
-    pub(crate) fn sources(&self) -> impl Iterator<Item = (PropertyId, InputId)> {
+    pub(crate) fn blocks_jobs(&self) -> bool {
+        self.blocked_if_empty
+            || self
+                .matches
+                .iter()
+                .any(|matched| matched.blocks != MatchBlocks::Never)
+    }
+
+    /// Whether jobs can be blocked because `set`, which a match uses, is empty. The facts of the other
+    /// sets are then unmatched.
+    pub(crate) fn blocks_jobs_without(&self, set: InputId) -> bool {
+        self.blocked_if_empty
+            || self
+                .matches
+                .iter()
+                .any(|matched| matched.blocks != MatchBlocks::Never && matched.set != set)
+    }
+}
+
+impl Match {
+    fn finds_same_as(&self, other: &Self) -> bool {
+        self.set == other.set
+            && self.conditions == other.conditions
+            && self.null_checks == other.null_checks
+    }
+
+    /// Returns the properties of the searched fact that are compared this way.
+    pub(crate) fn properties_compared_by(
+        &self,
+        comparison: Comparison,
+    ) -> impl Iterator<Item = PropertyId> {
         self.conditions
             .iter()
-            .filter_map(|condition| match condition.equals {
-                SearchedValue::Constant(_) => None,
-                SearchedValue::Input(input, property) => Some((property, input)),
-            })
-    }
-
-    /// Returns the properties of `input` that the conditions use.
-    pub(crate) fn properties_used_of(&self, input: InputId) -> impl Iterator<Item = PropertyId> {
-        self.sources()
-            .filter(move |(_, source)| *source == input)
-            .map(|(property, _)| property)
-    }
-
-    /// Returns the properties of the searched fact that are compared, without repeating any.
-    #[must_use]
-    pub fn searched_properties(&self) -> Vec<PropertyId> {
-        let mut properties: Vec<PropertyId> = self
-            .conditions
-            .iter()
+            .filter(move |condition| condition.comparison == comparison)
             .map(|condition| condition.property)
-            .collect();
-        properties.sort_unstable_by_key(|id| id.0);
-        properties.dedup();
-        properties
+    }
+
+    /// Returns the properties of the facts in the set that decide what is found.
+    pub(crate) fn set_properties(&self) -> impl Iterator<Item = PropertyId> {
+        let compared = self.conditions.iter().map(|it| it.set_property);
+        compared.chain(self.null_checks.iter().map(|it| it.property))
+    }
+
+    pub(crate) fn check(&self, kind: &Kind, set_kind: &Kind) -> Result<(), DeclarationError> {
+        if self.conditions.is_empty() {
+            return Err(DeclarationError::new(format!(
+                "a match must compare at least one property of kind '{}'",
+                kind.name
+            )));
+        }
+        for condition in &self.conditions {
+            check_comparable(
+                (kind, condition.property),
+                (set_kind, condition.set_property),
+            )?;
+        }
+        for check in &self.null_checks {
+            check.check(set_kind)?;
+        }
+        Ok(())
+    }
+}
+
+impl NullCheck {
+    pub(crate) fn check(self, kind: &Kind) -> Result<(), DeclarationError> {
+        require_nullable(kind, self.property)
+    }
+
+    pub(crate) fn is_met_by(self, value: Option<Fingerprint>) -> bool {
+        value.is_none() == self.is_null
     }
 }
 
@@ -87,8 +206,11 @@ impl Condition {
     pub(crate) fn check_constant(
         &self,
         kind: &Kind,
-        value: Fingerprint,
+        value: Option<Fingerprint>,
     ) -> Result<(), DeclarationError> {
+        let Some(value) = value else {
+            return require_nullable(kind, self.property);
+        };
         let property = require_property(kind, self.property)?;
         if !can_equal(property, value) {
             return Err(DeclarationError::new(format!(
@@ -100,30 +222,28 @@ impl Condition {
         }
         Ok(())
     }
+}
 
-    /// Checks a condition that compares with the property `source` of an earlier input.
-    pub(crate) fn check_source(
-        &self,
-        kind: &Kind,
-        source_kind: &Kind,
-        source: PropertyId,
-    ) -> Result<(), DeclarationError> {
-        let property = require_property(kind, self.property)?;
-        let source = require_property(source_kind, source)?;
-        let is_private = |property: &Property| property.keep == Keep::Hash;
-        let problem = if property.property_type != source.property_type {
-            "have different types"
-        } else if is_private(property) != is_private(source) {
-            "must both be private, or neither"
-        } else {
-            return Ok(());
-        };
-        Err(DeclarationError::new(format!(
-            "property '{}' of kind '{}' cannot be compared with property '{}' of kind '{}': they \
-             {problem}",
-            property.name, kind.name, source.name, source_kind.name
-        )))
-    }
+/// Checks that a property of the searched fact can be compared with one of an earlier fact.
+pub(crate) fn check_comparable(
+    (kind, id): (&Kind, PropertyId),
+    (source_kind, source_id): (&Kind, PropertyId),
+) -> Result<(), DeclarationError> {
+    let property = require_property(kind, id)?;
+    let source = require_property(source_kind, source_id)?;
+    let is_private = |property: &Property| property.keep == Keep::Hash;
+    let problem = if property.property_type != source.property_type {
+        "have different types"
+    } else if is_private(property) != is_private(source) {
+        "must both be private, or neither"
+    } else {
+        return Ok(());
+    };
+    Err(DeclarationError::new(format!(
+        "property '{}' of kind '{}' cannot be compared with property '{}' of kind '{}': they \
+         {problem}",
+        property.name, kind.name, source.name, source_kind.name
+    )))
 }
 
 impl Pick {
@@ -146,6 +266,17 @@ fn require_property(kind: &Kind, id: PropertyId) -> Result<&Property, Declaratio
     kind.property(id).ok_or_else(|| {
         DeclarationError::new(format!("kind '{}' has no property {}", kind.name, id.0))
     })
+}
+
+fn require_nullable(kind: &Kind, id: PropertyId) -> Result<(), DeclarationError> {
+    let property = require_property(kind, id)?;
+    if property.role != PropertyRole::Optional {
+        return Err(DeclarationError::new(format!(
+            "property '{}' of kind '{}' cannot be compared with null: it always has a value",
+            property.name, kind.name
+        )));
+    }
+    Ok(())
 }
 
 /// Returns the positions of the matches that the picks leave. `matches` has the values of the picked

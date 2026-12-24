@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 
 namespace FactsLib;
 
@@ -14,6 +15,32 @@ internal static class CompositeLayout
     /// <summary>The number of properties of a type that is not a leaf itself.</summary>
     internal static int GetLeafCount(Type type) =>
         LeafCounts.GetOrAdd(type, static t => CountLeaves(t, new NestingGuard()));
+
+    /// <summary>
+    /// Finds a property that every object of a nested type has, as a path such as "Pdf.Name". Returns null if each of
+    /// them may be missing.
+    /// </summary>
+    internal static string? FindRequiredLeaf(Type type)
+    {
+        var nullability = new NullabilityInfoContext();
+        foreach (var member in ObjectLayout.Of(type).Members)
+        {
+            if (member.IsNullable(nullability))
+            {
+                continue;
+            }
+            var name = member.Member.Name;
+            if (PropertyCodec.Find(member.Type) is not null)
+            {
+                return name;
+            }
+            if (FindRequiredLeaf(member.Type) is { } nested)
+            {
+                return $"{name}.{nested}";
+            }
+        }
+        return null;
+    }
 
     internal static bool LeavesEqual(
         RowLocation locA,

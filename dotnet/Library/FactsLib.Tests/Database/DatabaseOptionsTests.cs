@@ -23,6 +23,7 @@ public sealed class DatabaseOptionsTests : IDisposable
         Assert.Equal(expected: TimeSpan.FromSeconds(30), actual: options.BusyTimeout);
         Assert.Null(options.Vfs);
         Assert.Null(options.Password);
+        Assert.Equal(expected: 0ul, actual: options.ShuffleSeed);
 
         await using (var engine = await NewFacts()
                          .Open(options, Ct))

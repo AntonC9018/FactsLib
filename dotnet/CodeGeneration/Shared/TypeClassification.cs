@@ -189,6 +189,11 @@ public static class TypeClassification
             return false;
         }
 
+        if (IsFactCollection(named))
+        {
+            return false;
+        }
+
         if (IsUntypedFact(named) || IsTypedFact(named))
         {
             return false;
@@ -237,6 +242,13 @@ public static class TypeClassification
     {
         return type is INamedTypeSymbol named
             && GetFullMetadataName(named.OriginalDefinition) is MetadataNames.Accessor or MetadataNames.AccessorGeneric;
+    }
+
+    /// <summary>Whether the type is a set of facts that a job reads.</summary>
+    public static bool IsFactCollection(ITypeSymbol type)
+    {
+        return type is INamedTypeSymbol named
+            && GetFullMetadataName(named.OriginalDefinition) == MetadataNames.FactCollectionGeneric;
     }
 
     public static bool ImplementsIFactKey(ITypeSymbol type)

@@ -103,13 +103,13 @@ impl Chunk {
         self.inputs.get(input.index()).map(|input| &input.facts)
     }
 
-    /// Returns the row of [`Self::input_facts`] that the job with this position in [`Self::jobs`]
-    /// reads, or `None` if it found nothing.
+    /// Returns the rows of [`Self::input_facts`] that the job with this position in [`Self::jobs`]
+    /// reads: one for the anchor, at most one for a lookup, any number for a set.
     #[must_use]
-    pub fn input_row(&self, job: usize, input: InputId) -> Option<usize> {
+    pub fn input_rows(&self, job: usize, input: InputId) -> &[usize] {
         self.inputs
             .get(input.index())
-            .and_then(|input| input.rows.get(job).copied().flatten())
+            .map_or(&[], |input| input.rows_of(job))
     }
 
     /// Reports the whole result of a job: facts of any of the rule's output kinds.

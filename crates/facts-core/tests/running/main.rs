@@ -3,6 +3,7 @@
 mod collisions;
 mod lookups;
 mod manual_entries;
+mod sets;
 
 use std::error::Error;
 use std::fs::File;

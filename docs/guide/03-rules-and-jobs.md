@@ -34,26 +34,29 @@ class ThesisRules
 
         var split = facts.Rule<SplitInputs>().ProducingMany<Page>()
             .Create("split", version: 1);
-        split.Anchor(i => i.Pdf);
+        split.Anchor(inputs => inputs.Pdf);
         Split = split;
 
         var classify = facts.Rule<ClassifyInputs>().Producing<Classification>()
             .Create("classify", version: 1);
-        classify.Anchor(i => i.Page);
+        classify.Anchor(inputs => inputs.Page);
         Classify = classify;
 
         var attribute = facts.Rule<AttributeInputs>().ProducingMany<PageOwner>()
             .Create("attribute", version: 1);
-        attribute.Anchor(i => i.Pdf)
-            .InvalidatedWhenAnyOfTheseChange(p => p.Path);   // chapter 5
-        attribute.LookupSet(i => i.Pages)
-            .Where((i, p) => p.Key.Pdf == i.Pdf.Path)
-            .InvalidatedWhenAnyOfTheseChange(p => p.Key)
-            .BlockedIfEmpty();                     // chapter 7
-        attribute.LookupSet(i => i.Classifications)
-            .Match(i => i.Pages)
-            .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
-            .BlockedIfUnmatched();
+        attribute.Anchor(inputs => inputs.Pdf)
+            .InvalidatedWhenAnyOfTheseChange(pdf => pdf.Path);   // chapter 5
+        attribute.LookupSet(inputs => inputs.Pages)              // chapter 7
+            .Where((inputs, page) => page.Key.Pdf == inputs.Pdf.Path)
+            .InvalidatedWhenAnyOfTheseChange(page => page.Key)
+            .BlockedIfEmpty();
+        attribute.LookupSet(inputs => inputs.Classifications)
+            .Match(
+                inputs => inputs.Pages,
+                (page, classification) => classification.Page == page.Key,
+                match => match.BlockedIfUnmatched())
+            .InvalidatedWhenAnyOfTheseChange(
+                classification => new { classification.Type, classification.Name });
         Attribute = attribute;
     }
 }

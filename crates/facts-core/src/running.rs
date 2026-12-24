@@ -10,12 +10,12 @@ use crate::chunk_plan::ChunkResults;
 use crate::database::{Database, NewAttempt, NewAttempts};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
-use crate::reading::{Reader, Reading};
+use crate::reading::Reader;
 use crate::rules::{Rule, RuleId};
 use crate::run_lock::{OpenRuns, take_run_lock};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, ComparedJob, FailureKind,
-    JobCounts, JobState, RunEnding, RunId, Unsettled, fact_to_compare,
+    JobCounts, JobState, RunEnding, RunId, Unsettled, facts_to_compare,
 };
 use crate::schema::{PartitionId, Schema, is_same_schema};
 use crate::value::Timestamp;
@@ -163,6 +163,7 @@ impl<D: Database> Engine<D> {
         let schema = &self.schema;
         let rule = require_rule(schema, frontier.rule)?;
         let run = frontier.run;
+        let shuffle_seed = self.shuffle_seed;
 
         let open_runs = &self.open_runs;
         let (chunk, left) = in_transaction(&mut self.database, |database| {
@@ -189,7 +190,8 @@ impl<D: Database> Engine<D> {
                 )?;
                 jobs.retain(|job| job.can_run(run, rule));
                 if !jobs.is_empty() {
-                    let chunk = save_claim(database, schema, frontier, rule, &jobs, at)?;
+                    let chunk =
+                        save_claim(database, schema, frontier, rule, &jobs, at, shuffle_seed)?;
                     check_cancelled(cancelled)?;
                     if chunk.is_some() {
                         return Ok((chunk, left));
@@ -269,9 +271,10 @@ fn compared_jobs<D: Database>(
     };
     let readings = reader.read(&stored)?;
     let to_compare = stored.iter().zip(&readings).flat_map(|(job, reading)| {
-        reading.inputs().filter_map(|(input, now)| {
-            let observed = job.latest_attempt.as_ref()?.observed(input);
-            Some((input, fact_to_compare(observed, now)?))
+        reading.inputs().flat_map(|(input, now)| {
+            facts_to_compare(&job.observed(input), now)
+                .into_iter()
+                .map(move |fact| (input, fact))
         })
     });
     let projections = reader.projections(to_compare)?;
@@ -315,6 +318,7 @@ fn save_claim<D: Database>(
     rule: &Rule,
     jobs: &[ComparedJob],
     at: Timestamp,
+    shuffle_seed: Option<u64>,
 ) -> Result<Option<Chunk>, EngineError> {
     let count = u32::try_from(jobs.len())
         .map_err(|err| EngineError::internal(format!("too many jobs in a chunk: {err}")))?;
@@ -327,10 +331,7 @@ fn save_claim<D: Database>(
     let found = jobs.iter().flat_map(|job| {
         job.reading
             .inputs()
-            .filter_map(|(input, reading)| match reading {
-                Reading::Found(found) => Some((input, found.fact)),
-                Reading::NotSearched | Reading::Nothing | Reading::Several(_) => None,
-            })
+            .flat_map(|(input, reading)| reading.facts().iter().map(move |it| (input, it.fact)))
     });
     let projections = reader.projections(found)?;
     let first_id = reader.database.take_ids(count)?;
@@ -379,7 +380,7 @@ fn save_claim<D: Database>(
 
     let inputs = rule
         .inputs_with_ids()
-        .map(|(input, _)| reader.facts(input, &readings))
+        .map(|(input, _)| reader.facts(input, &readings, shuffle_seed))
         .collect::<Result<_, _>>()?;
     Ok(Some(Chunk::new(
         frontier.run,

@@ -20,9 +20,14 @@ public sealed record Sample(
     UnsignedCode Unsigned = UnsignedCode.None,
     LongCode Long = LongCode.None,
     SampleWrapper Wrapped = default,
-    int Version = 1);
+    int Version = 1,
+    SampleKey? Spare = null,
+    SampleScan? Scan = null,
+    byte[]? Photo = null);
 
 public readonly record struct SampleWrapper(int Id);
+
+public readonly record struct SampleScan(int Number, FileContent File);
 
 public enum UnsignedCode : uint
 {
@@ -54,6 +59,8 @@ public sealed class LookupConditionTests
         Flag = true,
         Token = Token,
         Note = "first",
+        Spare = new SampleKey("spare", Number: 7),
+        Photo = [],
         Unsigned = UnsignedCode.Greatest,
         Long = LongCode.Greatest,
     };
@@ -103,8 +110,57 @@ public sealed class LookupConditionTests
         await AssertFound(static (i, s) => s.Digest == i.Anchor.Digest, first: 1, second: 2);
         await AssertFound(static (i, s) => s.Print == i.Anchor.Print, first: 1, second: 2);
         await AssertFound(static (i, s) => s.File.Hash == i.Anchor.File.Hash, first: 1, second: 2);
-        // The second has no note, and a missing value matches nothing.
-        await AssertFound(static (i, s) => s.Note == i.Anchor.Note, first: 1, second: null);
+        // The second has no note, so it finds the one without a note, which is itself.
+        await AssertFound(static (i, s) => s.Note == i.Anchor.Note, first: 1, second: 2);
+    }
+
+    [Fact]
+    public async Task AConditionFindsTheFactsThatDiffer()
+    {
+        // There are two samples, so each finds the other.
+        await AssertFound(static (inputs, sample) => sample.Big != inputs.Anchor.Big, first: 2, second: 1);
+        await AssertFound(static (inputs, sample) => inputs.Anchor.Type != sample.Type, first: 2, second: 1);
+        await AssertFound(
+            static (inputs, sample) => sample.File.Hash != inputs.Anchor.File.Hash,
+            first: 2,
+            second: 1);
+        await AssertFound(static (_, sample) => sample.Type != DocType.Other, first: 1, second: 1);
+        // Null differs from any value.
+        await AssertFound(static (inputs, sample) => sample.Note != inputs.Anchor.Note, first: 2, second: 1);
+        await AssertFound(static (_, sample) => sample.Note != "first", first: 2, second: 2);
+        await AssertFound(static (_, sample) => sample.Note != "second" && sample.Id != 2, first: 1, second: 1);
+    }
+
+    [Fact]
+    public async Task AConditionComparesWithNull()
+    {
+        // The value of a variable counts, also if it is null.
+        string? nothing = null;
+        await AssertFound(static (_, sample) => sample.Note == null, first: 2, second: 2);
+        await AssertFound((_, sample) => sample.Note == nothing, first: 2, second: 2);
+        await AssertFound(static (_, sample) => null != sample.Note, first: 1, second: 1);
+        // If an earlier fact does not meet a condition, nothing is found for it.
+        await AssertFound(
+            static (inputs, sample) => sample.Id == inputs.Anchor.Id && inputs.Anchor.Note != null,
+            first: 1,
+            second: null);
+        await AssertFound(
+            static (inputs, sample) => sample.Id == inputs.Anchor.Id && inputs.Anchor.Note == null,
+            first: null,
+            second: 2);
+        await AssertFound(
+            static (inputs, sample) => sample.Note == inputs.Anchor.Note && sample.Note != null,
+            first: 1,
+            second: null);
+        await AssertFound(static (_, sample) => sample.Photo == null, first: 2, second: 2);
+        await AssertFound(
+            static (inputs, sample) => sample.Id == inputs.Anchor.Id && inputs.Anchor.Photo != null,
+            first: 1,
+            second: null);
+        // An object is null if it has none of its properties.
+        await AssertFound(static (_, sample) => sample.Spare == null, first: 2, second: 2);
+        await AssertFound(static (_, sample) => sample.Spare != null, first: 1, second: 1);
+        await AssertFound(static (inputs, sample) => sample.Spare == inputs.Anchor.Spare, first: 1, second: 2);
     }
 
     [Fact]
@@ -129,6 +185,7 @@ public sealed class LookupConditionTests
         await AssertFound(static (_, s) => s.File.Hash == Second.File.Hash, first: 2, second: 2);
         await AssertFound(static (_, s) => s.Note == "first", first: 1, second: 1);
         await AssertFound(static (_, s) => s.Note == "none", first: null, second: null);
+        await AssertFound(static (_, s) => (DocType) s.Id == (DocType) 1, first: 1, second: 1);
     }
 
     /// <summary>Checks what the jobs of both samples find, or that they wait.</summary>
@@ -209,15 +266,15 @@ public sealed class LookupConditionTests
     [Fact]
     public void OtherConditionsAreErrors()
     {
-        string? nothing = null;
-        AssertRefused(static (i, s) => s.Id == i.Anchor.Id || s.Flag == true, "not a comparison with `==`");
-        AssertRefused(static (_, s) => s.Id > 1, "not a comparison with `==`");
-        AssertRefused(static (_, s) => s.Flag, "not a comparison with `==`");
-        AssertRefused(static (_, s) => !s.Flag, "not a comparison with `==`");
-        AssertRefused(static (_, s) => s.Note == null, "is null");
-        AssertRefused((_, s) => s.Note == nothing, "is null");
+        AssertRefused(static (i, s) => s.Id == i.Anchor.Id || s.Flag == true, "not a comparison with `==` or `!=`");
+        AssertRefused(static (_, s) => s.Id > 1, "not a comparison with `==` or `!=`");
+        AssertRefused(static (_, s) => s.Flag, "not a comparison with `==` or `!=`");
+        AssertRefused(static (_, s) => !s.Flag, "not a comparison with `==` or `!=`");
+        AssertRefused(static (_, s) => s.Key != First.Key, "Compare each of its properties");
+        AssertRefused(static (i, s) => s.Key != i.Anchor.Key, "cannot be compared with `!=`");
+        AssertRefused(static (_, s) => s.Key.Group == null, "always has a value");
         AssertRefused(static (_, s) => s.Key.Number == s.Id, "both use the fact to find");
-        AssertRefused(static (i, _) => i.Anchor.Id == 1, "do not use the fact to find");
+        AssertRefused(static (i, _) => i.Anchor.Id == 1, "does not use the fact to find");
         AssertRefused(static (i, s) => s.Id == i.Found.Id, "must be declared before");
         AssertRefused(static (_, s) => s.Id + 1 == 2, "is not a property");
         AssertRefused(static (i, s) => s.Id == i.Anchor.Id + 1, "is not a property");
@@ -225,6 +282,10 @@ public sealed class LookupConditionTests
         AssertRefused(static (_, s) => s.File == First.File, "Files are compared by their hash");
         AssertRefused(static (i, s) => s.File == i.Anchor.File, "Files are compared by their hash");
         AssertRefused(static (i, s) => s.Big == i.Anchor.Id, "has the type Int64, but");
+        AssertRefused(static (i, s) => (int) s.Type == i.Anchor.Id, "has the type DocType, but");
+        AssertRefused(static (i, s) => s.Scan == i.Anchor.Scan, "Files are compared by their hash");
+        AssertRefused(static (_, s) => s.Wrapped == new SampleWrapper(1), "Compare each of its properties");
+        AssertRefused(static (_, s) => (UnsignedCode) s.Type == UnsignedCode.Greatest, "is not a property");
     }
 
     private static void AssertRefused(Expression<Func<SampleInputs, Sample, bool>> condition, string reason)
@@ -250,11 +311,20 @@ public sealed class LookupConditionTests
         await AssertFoundByExtra(
             static ids => (i, s) => Facts.GetValue(s, ids.Remark) == Facts.GetValue(i.Anchor, ids.Remark),
             first: 1,
-            second: null);
+            second: 2);
         await AssertFoundByExtra(
             static ids => (_, s) => Facts.GetValue(s, ids.Remark) == "remark",
             first: 1,
             second: 1);
+        await AssertFoundByExtra(
+            static ids => (_, sample) => Facts.GetValue(sample, ids.Remark) == null,
+            first: 2,
+            second: 2);
+        await AssertFoundByExtra(
+            static ids => (inputs, sample) => Facts.GetValue(inputs.Anchor, ids.Remark) != null
+                && Facts.GetValue(sample, ids.Remark) != "remark",
+            first: 2,
+            second: null);
         await AssertFoundByExtra(
             static ids => (i, s) => Facts.GetValue(s, ids.Copy).Hash == Facts.GetValue(i.Anchor, ids.Copy).Hash,
             first: 1,

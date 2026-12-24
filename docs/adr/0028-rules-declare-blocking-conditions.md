@@ -17,9 +17,13 @@ missing. Without conditions, a job runs with what is there.
 - **Always wait for every job that might add a fact**: one unreadable scan would hold up every
   student.
 - **Run once a number or share of the facts is there**: no rule needs it, and a job can count.
+- **Skip facts with a null silently, or always wait for them**: both are right for some rule. A
+  match therefore has a condition for each.
 
 ## Consequences
 
+- A match that waits for unmatched facts counts only the facts that the job gets. Otherwise the job
+  could run with a set that lacks one.
 - No option can make a job run against its rule's conditions, so the host's code can rely on what
   its rule declares.
 - Conditions say when a job runs, not what it reads, so they are not part of the saved declarations.

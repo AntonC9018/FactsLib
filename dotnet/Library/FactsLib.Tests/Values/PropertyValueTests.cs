@@ -106,6 +106,14 @@ public sealed class PropertyValueTests
         var tooLong = filter | store.Long.EqualTo((LongEnum) 900);
         var exception = await Assert.ThrowsAsync<ArgumentException>(() => store.Query(tooLong));
         Assert.Contains("at most 900 conditions", exception.Message);
+
+        // Far deeper than the stack would allow.
+        var deep = filter;
+        for (var i = 0; i < 100_000; i++)
+        {
+            deep = !deep;
+        }
+        await Assert.ThrowsAsync<ArgumentException>(() => store.Query(deep));
     }
 
     [Fact]

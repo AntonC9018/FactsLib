@@ -18,7 +18,15 @@ pub(crate) fn compile_filter(
 ) -> Result<String, DatabaseError> {
     match filter {
         Filter::Equals(id, Some(value)) => compile_any_of(kind, table, *id, &[*value], params),
-        Filter::Equals(id, None) => compile_missing(kind, table, *id),
+        Filter::Equals(id, None) => compile_null_check(kind, table, *id, true),
+        Filter::Not(negated) => {
+            if let Filter::Equals(id, None) = **negated {
+                return compile_null_check(kind, table, id, false);
+            }
+            let negated = compile_filter(kind, table, negated, params)?;
+            // SQLite has no answer for a comparison with NULL, but null differs from every value.
+            Ok(format!("({negated} IS NOT TRUE)"))
+        }
         Filter::And(left, right) => {
             let left = compile_filter(kind, table, left, params)?;
             let right = compile_filter(kind, table, right, params)?;
@@ -54,7 +62,7 @@ impl<'a> Alternatives<'a> {
                     None => self.values.push((*id, vec![*fingerprint])),
                 }
             }
-            Filter::Equals(_, None) | Filter::And(..) => self.others.push(filter),
+            Filter::Equals(_, None) | Filter::Not(_) | Filter::And(..) => self.others.push(filter),
         }
     }
 
@@ -97,20 +105,27 @@ fn compile_any_of(
     Ok(format!("{table}.{column} IN ({})", list.join(", ")))
 }
 
-fn compile_missing(kind: &Kind, table: &str, id: PropertyId) -> Result<String, DatabaseError> {
+fn compile_null_check(
+    kind: &Kind,
+    table: &str,
+    id: PropertyId,
+    is_null: bool,
+) -> Result<String, DatabaseError> {
     let property = require_property(kind, id)?;
     let compared = compared_column(id, property)?.0;
-    // A row where only some of the columns are NULL is damaged. Reading it reports that.
+    // A row where only some of the columns are NULL is damaged. It is always found, and reading it reports
+    // that.
     let other_columns: &[&str] = match (property.property_type, property.keep) {
         (PropertyType::Text | PropertyType::Bytes, Keep::Value) => &[""],
         (PropertyType::File, _) => &["_path", "_size", "_mtime"],
         _ => &[],
     };
-    let conditions: Vec<String> = std::iter::once(format!("{table}.{compared} IS NULL"))
+    let check = if is_null { "IS NULL" } else { "IS NOT NULL" };
+    let conditions: Vec<String> = std::iter::once(format!("{table}.{compared} {check}"))
         .chain(
             other_columns
                 .iter()
-                .map(|suffix| format!("{table}.p{}{suffix} IS NULL", id.0)),
+                .map(|suffix| format!("{table}.p{}{suffix} {check}", id.0)),
         )
         .collect();
     Ok(format!("({})", conditions.join(" OR ")))

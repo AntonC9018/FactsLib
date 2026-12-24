@@ -65,6 +65,11 @@ public static class FactsDiagnostics
         messageFormat: "The result of '{0}' is never disposed; store it in a variable declared with 'await using'",
         severity: DiagnosticSeverity.Warning);
 
+    public static readonly DiagnosticDescriptor UnsupportedCondition = Create(
+        id: DiagnosticIds.UnsupportedCondition,
+        title: "Unsupported expression in a condition",
+        messageFormat: "'{0}' cannot be used in a condition: {1}");
+
     private static DiagnosticDescriptor Create(
         string id,
         string title,

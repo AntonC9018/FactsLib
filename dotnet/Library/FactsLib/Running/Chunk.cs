@@ -128,28 +128,40 @@ internal sealed class ChunkState : IAsyncDisposable
     /// <summary>Finds the fact that a job reads for an input, or returns null if a lookup found nothing.</summary>
     internal RowLocation? FindInput(uint job, InputSchema input)
     {
+        if (input.IsSet)
+        {
+            var message = $"Input '{input.Name}' is a set, but was read as one fact.";
+            throw new EngineBugException(message);
+        }
+        if (CountInput(job, input) == 0)
+        {
+            return null;
+        }
+        return GetInputRow(job, input, index: 0);
+    }
+
+    /// <summary>Counts the facts that a job reads for an input.</summary>
+    internal int CountInput(uint job, InputSchema input)
+    {
         if (!ReferenceEquals(objA: input.Rule, objB: _rule))
         {
             var message = $"Input '{input.Name}' belongs to rule '{input.Rule.Name}', not '{_rule.Name}'.";
             throw new ArgumentException(message);
         }
-        var data = _data.Get();
-        FactsErrorCode code;
-        if (input.Lookup is not null)
-        {
-            code = NativeMethods.InputCount(data, job: job, input: input.NativeId, count: out var count);
-            NativeCall.ThrowIfErrorCode(code);
-            if (count == 0)
-            {
-                GC.KeepAlive(_data);
-                return null;
-            }
-        }
-        code = NativeMethods.InputRow(
-            data,
+        var code = NativeMethods.InputCount(_data.Get(), job: job, input: input.NativeId, count: out var count);
+        GC.KeepAlive(_data);
+        NativeCall.ThrowIfErrorCode(code);
+        return checked((int) count);
+    }
+
+    /// <summary>Finds a fact that a job reads for an input.</summary>
+    internal RowLocation GetInputRow(uint job, InputSchema input, int index)
+    {
+        var code = NativeMethods.InputRow(
+            _data.Get(),
             job: job,
             input: input.NativeId,
-            index: 0,
+            index: (uint) index,
             row: out var row);
         GC.KeepAlive(_data);
         NativeCall.ThrowIfErrorCode(code);

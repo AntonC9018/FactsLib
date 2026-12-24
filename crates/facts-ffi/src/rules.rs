@@ -2,21 +2,15 @@
 
 use std::mem::MaybeUninit;
 
-use facts_core::{
-    Cardinality, Condition, Fingerprint, InputId, Pick, PickOrder, Property, PropertyId, Schema,
-    SearchedValue, Value,
-};
+use facts_core::{Cardinality, InputId, Pick, PickOrder, PropertyId, Schema};
 
-use crate::compared::{
-    compared_fingerprint, compared_hash, compared_integer, compared_text, compared_timestamp,
-};
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure, read_list};
 use crate::guard;
 use crate::handles::{FactsEngine, get_engine};
 use crate::schema::FactsSchema;
 use crate::types::{
-    FactsHash, FactsInputId, FactsKindId, FactsPropertyId, FactsPropertyIds, FactsRuleId,
-    FactsTimestamp, read_declared_name, read_enum, text_as_str,
+    FactsInputId, FactsKindId, FactsPropertyId, FactsPropertyIds, FactsRuleId, read_declared_name,
+    read_enum, text_as_str,
 };
 
 /// How many facts of a kind a job outputs.
@@ -62,6 +56,8 @@ pub enum FactsInputRole {
     /// The job searches for one fact, which must meet the conditions of `facts_input_where_input` and
     /// the functions after it. Any fact matches a lookup without conditions.
     FactsLookup = 2,
+    /// The job reads every fact that meets the conditions, and those of `facts_input_match`.
+    FactsLookupSet = 3,
 }
 
 impl TryFrom<u32> for FactsInputRole {
@@ -71,6 +67,7 @@ impl TryFrom<u32> for FactsInputRole {
         match value {
             1 => Ok(Self::FactsAnchor),
             2 => Ok(Self::FactsLookup),
+            3 => Ok(Self::FactsLookupSet),
             _ => Err("Unknown `role` value"),
         }
     }
@@ -113,6 +110,8 @@ impl From<FactsPickOrder> for PickOrder {
 pub enum FactsBlockedIf {
     /// The lookup finds nothing.
     FactsBlockedIfMissing = 1,
+    /// The set lookup finds nothing.
+    FactsBlockedIfEmpty = 2,
 }
 
 impl TryFrom<u32> for FactsBlockedIf {
@@ -121,6 +120,7 @@ impl TryFrom<u32> for FactsBlockedIf {
     fn try_from(value: u32) -> Result<Self, Self::Error> {
         match value {
             1 => Ok(Self::FactsBlockedIfMissing),
+            2 => Ok(Self::FactsBlockedIfEmpty),
             _ => Err("Unknown `condition` value"),
         }
     }
@@ -249,6 +249,7 @@ pub extern "C" fn facts_rule_add_input(
         let add = match unsafe { read_enum(&declaration.role) }? {
             FactsInputRole::FactsAnchor => Schema::add_anchor,
             FactsInputRole::FactsLookup => Schema::add_lookup,
+            FactsInputRole::FactsLookupSet => Schema::add_lookup_set,
         };
         let id = add(
             &mut schema.inner,
@@ -257,202 +258,6 @@ pub extern "C" fn facts_rule_add_input(
             declaration.kind.into(),
         )?;
         input.write(FactsInputId { rule, number: id.0 });
-        Ok(())
-    })
-}
-
-/// @brief Declares that a property of the fact that a lookup searches for must equal a property of
-/// the fact that the job reads for an earlier input. The fact must meet all declared conditions. If a
-/// value is missing, or the earlier input found nothing, the lookup finds nothing.
-/// @param schema Schema to update.
-/// @param input Input id of a lookup.
-/// @param property Property of the searched fact.
-/// @param source_input Input of the same rule, declared before `input`.
-/// @param source_property Property of the fact of `source_input`. It must have the type of
-/// `property`, and both must keep only a hash, or neither.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup, `source_input` is of
-/// another rule or not declared before it, or a property is unknown or cannot be compared.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_input_where_input(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    source_input: FactsInputId,
-    source_property: FactsPropertyId,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    guard::call(error, || {
-        let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
-        if source_input.rule != input.rule {
-            return Err(Failure::invalid_declaration(
-                "`source_input` is of another rule than `input`".to_owned(),
-            ));
-        }
-        let condition = Condition {
-            property: property.into(),
-            equals: SearchedValue::Input(InputId(source_input.number), source_property.into()),
-        };
-        schema
-            .inner
-            .add_condition(input.rule.into(), InputId(input.number), condition)?;
-        Ok(())
-    })
-}
-
-/// @brief Declares that an integer or boolean property of the fact that a lookup searches for must
-/// equal a value. The fact must meet all declared conditions.
-/// @param schema Schema to update.
-/// @param input Input id of a lookup.
-/// @param property Property of the searched fact.
-/// @param value Integer value, or 0 or 1 for a boolean property.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or boolean value.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_input_where_integer(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    value: i64,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    where_constant(schema, input, property, error, |property| {
-        compared_integer(property, value)
-    })
-}
-
-/// @brief Like `facts_input_where_integer`, but for a timestamp property.
-/// @param schema Schema to update.
-/// @param input Input id of a lookup.
-/// @param property Property of the searched fact.
-/// @param value Timestamp value.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_input_where_timestamp(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    value: FactsTimestamp,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    where_constant(schema, input, property, error, |property| {
-        compared_timestamp(property, value)
-    })
-}
-
-/// @brief Like `facts_input_where_integer`, but for a text or bytes property.
-/// @param schema Schema to update.
-/// @param input Input id of a lookup.
-/// @param property Property of the searched fact.
-/// @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property. Read
-/// during the call only.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_input_where_text(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    value: FactsText,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    where_constant(schema, input, property, error, |property| {
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        unsafe { compared_text(property, value) }
-    })
-}
-
-/// @brief Like `facts_input_where_integer`, but for a property that keeps only a hash, or a file
-/// property, whose content it compares.
-/// @param schema Schema to update.
-/// @param input Input id of a lookup.
-/// @param property Property of the searched fact.
-/// @param value Hash to compare with. Read during the call only.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_input_where_hash(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    value: Option<&FactsHash>,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    where_constant(schema, input, property, error, |property| {
-        compared_hash(property, value)
-    })
-}
-
-/// @brief Like `facts_input_where_integer`, but for the fingerprint of a text or bytes
-/// property.
-/// @param schema Schema to update.
-/// @param input Input id of a lookup.
-/// @param property Property of the searched fact.
-/// @param value Fingerprint bytes, at most 32. Read during the call only.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_input_where_fingerprint(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    value: FactsText,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    where_constant(schema, input, property, error, |property| {
-        // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        unsafe { compared_fingerprint(property, value) }
-    })
-}
-
-/// Adds the condition that `property` equals the value that `read` returns.
-fn where_constant<'a>(
-    schema: Option<&mut FactsSchema>,
-    input: FactsInputId,
-    property: FactsPropertyId,
-    error: Option<&mut MaybeUninit<FactsError>>,
-    read: impl FnOnce((FactsPropertyId, &Property)) -> Result<Value<'a>, Failure>,
-) -> FactsErrorCode {
-    guard::call(error, || {
-        let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
-        let (rule, input) = (input.rule.into(), InputId(input.number));
-        let declared = schema
-            .inner
-            .kind_of_input(rule, input)?
-            .property(property.into())
-            .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))?;
-        let value = Fingerprint::of(read((property, declared))?)
-            .ok_or_else(|| Failure::internal("a condition has no value".to_owned()))?;
-        let condition = Condition {
-            property: property.into(),
-            equals: SearchedValue::Constant(value),
-        };
-        schema.inner.add_condition(rule, input, condition)?;
         Ok(())
     })
 }
@@ -496,12 +301,12 @@ pub extern "C" fn facts_input_pick(
 /// @brief Declares that a job waits while an input lacks something. Without this, a job runs also if a
 /// lookup finds nothing.
 /// @param schema Schema to update.
-/// @param input Input id of a lookup.
+/// @param input Input id of a lookup, or of a set lookup for `FACTS_BLOCKED_IF_EMPTY`.
 /// @param condition What the input lacks.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL or `condition` is unknown.
-/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown, or `condition` is not for its role.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -514,11 +319,11 @@ pub extern "C" fn facts_input_blocked_if(
     guard::call(error, || {
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         // SAFETY: C callers pass a number.
-        match unsafe { read_enum(&condition) }? {
-            FactsBlockedIf::FactsBlockedIfMissing => schema
-                .inner
-                .block_if_missing(input.rule.into(), InputId(input.number))?,
-        }
+        let block = match unsafe { read_enum(&condition) }? {
+            FactsBlockedIf::FactsBlockedIfMissing => Schema::block_if_missing,
+            FactsBlockedIf::FactsBlockedIfEmpty => Schema::block_if_empty,
+        };
+        block(&mut schema.inner, input.rule.into(), InputId(input.number))?;
         Ok(())
     })
 }

@@ -118,7 +118,7 @@ pub struct StoredAttempt {
     pub attempt: AttemptId,
     pub run: RunId,
     pub implementation_version: u32,
-    /// What it read. A lookup that was not searched has none.
+    /// What it read. A lookup that was not searched has none, and a set has one for each fact.
     pub observed: Vec<Observation>,
     /// Whether it ended as [`AttemptEnding::Accepted`].
     pub accepted: bool,
@@ -149,7 +149,7 @@ pub struct JobCounts {
     pub to_run: u32,
     /// Something they read has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
-    /// Must run, but so must a job above, or a required lookup finds nothing.
+    /// Must run, but so must a job above, or a lookup lacks something that the rule needs.
     pub blocked: u32,
     /// Must run, but a lookup finds several facts. Claiming saves a failed attempt for each.
     pub several_found: u32,
@@ -213,14 +213,15 @@ pub(crate) enum JobState {
     UpToDate,
 }
 
-/// What a job would read now, compared to what its latest attempt read.
+/// How what a job would read now differs from what its latest attempt read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Comparison {
+enum Difference {
     /// The same versions, or again nothing or several facts.
-    Same,
+    None,
     /// A new version of a fact that is the same in what the job depends on.
-    SameProjection,
-    Changed,
+    Version,
+    /// Something that the job depends on.
+    Content,
 }
 
 /// A job that was compared to its latest attempt.
@@ -229,107 +230,139 @@ pub(crate) struct ComparedJob {
     pub(crate) stored: StoredJob,
     /// What it would read now.
     pub(crate) reading: JobReading,
-    comparison: Comparison,
+    difference: Difference,
     /// The runs that made the versions that are new since the latest attempt.
     new_versions_from: Vec<RunId>,
 }
 
-impl StoredAttempt {
-    /// Returns what the attempt read for an input, or `None` if a lookup was not searched.
-    pub(crate) fn observed(&self, input: InputId) -> Option<Observed> {
-        self.observed
-            .iter()
-            .find(|observation| observation.input == input)
+impl StoredJob {
+    /// Returns what the latest attempt read for an input: nothing if there is none or a lookup was not
+    /// searched, and one for each fact of a set.
+    pub(crate) fn observed(&self, input: InputId) -> Vec<Observed> {
+        let observed = self.latest_attempt.iter().flat_map(|it| &it.observed);
+        observed
+            .filter(|observation| observation.input == input)
             .map(|observation| observation.outcome)
+            .collect()
     }
 }
 
-/// Returns the fact whose current projection must be compared with what an attempt read. Most reads
-/// have none, because they are of the current version already.
-pub(crate) fn fact_to_compare(observed: Option<Observed>, reading: &Reading) -> Option<FactId> {
-    match (observed, reading) {
-        (Some(Observed::Found { fact, version, .. }), Reading::Found(found))
-            if fact == found.fact && version != found.version =>
-        {
-            Some(fact)
-        }
-        _ => None,
-    }
-}
-
-/// `projection` is that of [`fact_to_compare`].
-fn compare(observed: Option<Observed>, reading: &Reading, projection: Option<Hash>) -> Comparison {
-    match (observed, reading) {
-        (None, Reading::NotSearched)
-        | (Some(Observed::Nothing), Reading::Nothing)
-        | (Some(Observed::Several), Reading::Several(_)) => Comparison::Same,
-        (
-            Some(Observed::Found {
+/// Pairs the facts that an attempt read with those that a job would read now. Returns `None` if they are
+/// not the same facts.
+fn same_facts<'a>(
+    observed: &[Observed],
+    now: &'a Reading,
+) -> Option<Vec<(VersionId, Hash, &'a StoredMatch)>> {
+    let mut observed: Vec<(FactId, VersionId, Hash)> = observed
+        .iter()
+        .map(|observed| match observed {
+            Observed::Nothing | Observed::Several => None,
+            Observed::Found {
+                fact,
                 version,
-                projection: observed,
-                ..
-            }),
-            Reading::Found(found),
-        ) => {
-            if version == found.version {
-                Comparison::Same
-            } else if projection == Some(observed) {
-                Comparison::SameProjection
-            } else {
-                Comparison::Changed
-            }
-        }
-        _ => Comparison::Changed,
+                projection,
+            } => Some((*fact, *version, *projection)),
+        })
+        .collect::<Option<_>>()?;
+    let now = now.facts();
+    if observed.is_empty() || observed.len() != now.len() {
+        return None;
     }
+    observed.sort_unstable_by_key(|(fact, _, _)| fact.0);
+    observed
+        .into_iter()
+        .zip(now)
+        .map(|((fact, version, projection), now)| {
+            (fact == now.fact).then_some((version, projection, now))
+        })
+        .collect()
+}
+
+/// Returns the facts whose current projections must be compared with what an attempt read. Most reads
+/// have none, because they are of the current versions already.
+pub(crate) fn facts_to_compare(observed: &[Observed], now: &Reading) -> Vec<FactId> {
+    same_facts(observed, now)
+        .into_iter()
+        .flatten()
+        .filter(|(version, _, now)| *version != now.version)
+        .map(|(_, _, now)| now.fact)
+        .collect()
+}
+
+/// `projection_of` returns the projections of [`facts_to_compare`]. Adds the runs that made new versions
+/// of the same content to `new_versions_from`.
+fn compare(
+    observed: &[Observed],
+    now: &Reading,
+    projection_of: impl Fn(FactId) -> Option<Hash>,
+    new_versions_from: &mut Vec<RunId>,
+) -> Difference {
+    match (observed, now) {
+        ([], Reading::NotSearched)
+        | ([Observed::Nothing], Reading::Nothing)
+        | ([Observed::Several], Reading::Several(_)) => return Difference::None,
+        _ => {}
+    }
+    let Some(facts) = same_facts(observed, now) else {
+        return Difference::Content;
+    };
+    let mut difference = Difference::None;
+    for (version, projection, now) in facts {
+        if version == now.version {
+            continue;
+        }
+        if projection_of(now.fact) != Some(projection) {
+            return Difference::Content;
+        }
+        difference = Difference::Version;
+        new_versions_from.extend(now.made_in);
+    }
+    difference
 }
 
 impl ComparedJob {
-    /// `projection_of` returns the current projection of what a job reads for an input, if it is a
-    /// [`fact_to_compare`].
+    /// `projection_of` returns the current projection of a fact that a job reads for an input, if it is
+    /// one of [`facts_to_compare`].
     pub(crate) fn new(
         stored: StoredJob,
         reading: JobReading,
         projection_of: impl Fn(InputId, FactId) -> Option<Hash>,
     ) -> Self {
-        let mut comparison = Comparison::Same;
         let mut new_versions_from = Vec::new();
-        for (input, now) in reading.inputs() {
-            let observed = stored
-                .latest_attempt
-                .as_ref()
-                .and_then(|attempt| attempt.observed(input));
-            let projection =
-                fact_to_compare(observed, now).and_then(|fact| projection_of(input, fact));
-            let compared = compare(observed, now, projection);
-            if compared == Comparison::SameProjection
-                && let Reading::Found(found) = now
-            {
-                new_versions_from.extend(found.made_in);
-            }
-            comparison = comparison.max(compared);
-        }
+        let difference = reading
+            .inputs()
+            .map(|(input, now)| {
+                compare(
+                    &stored.observed(input),
+                    now,
+                    |fact| projection_of(input, fact),
+                    &mut new_versions_from,
+                )
+            })
+            .max()
+            .unwrap_or(Difference::None);
         Self {
             stored,
             reading,
-            comparison,
+            difference,
             new_versions_from,
         }
     }
 
     /// Whether the latest attempt read something else than the job would read now.
     pub(crate) fn has_changed(&self) -> bool {
-        self.comparison == Comparison::Changed
+        self.difference == Difference::Content
     }
 
     /// Whether the job can still be claimed, apart from what is above it.
     pub(crate) fn can_run(&self, run: RunId, rule: &Rule) -> bool {
-        self.is_stale(rule) && !self.was_tried_in(run, rule) && !self.reading.lacks_required(rule)
+        self.is_stale(rule) && !self.was_tried_in(run, rule) && !self.reading.is_blocked
     }
 
     fn is_stale(&self, rule: &Rule) -> bool {
         // A job that ran before its rule had to wait for a fact is stale until the fact is there.
         self.stored.rerun_request.is_some()
-            || self.reading.lacks_required(rule)
+            || self.reading.is_blocked
             || self
                 .stored
                 .latest_attempt
@@ -357,7 +390,7 @@ impl ComparedJob {
     }
 
     fn is_unchanged_in(&self, run: RunId) -> bool {
-        self.comparison == Comparison::SameProjection && self.new_versions_from.contains(&run)
+        self.difference == Difference::Version && self.new_versions_from.contains(&run)
     }
 }
 
@@ -395,7 +428,7 @@ impl Unsettled {
             }
         } else if job.was_tried_in(run, rule) {
             JobState::TriedInRun
-        } else if self.is_above(job) || job.reading.lacks_required(rule) {
+        } else if self.is_above(job) || job.reading.is_blocked {
             JobState::Blocked
         } else if job.reading.several().is_some() {
             JobState::SeveralFound

@@ -115,6 +115,51 @@ public sealed class RuleGenerationTests
     }
 
     [Fact]
+    public void AnInputCanBeASetOfFacts()
+    {
+        const string source = Kinds + """
+            public sealed record Inputs(Pdf Pdf, FactCollection<Page> Pages, FactCollection<Cover> Covers);
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts)
+                {
+                    var rule = facts.Rule<Inputs>().Producing<Info>().Create("count", version: 1);
+                    rule.Anchor(inputs => inputs.Pdf);
+                    InputSetId<Inputs, Page> pages = rule.LookupSet(inputs => inputs.Pages)
+                        .Where((inputs, page) => page.Key.Pdf == inputs.Pdf.Path)
+                        .BlockedIfEmpty();
+                    InputSetId<Inputs, Cover> covers = rule.LookupSet(inputs => inputs.Covers)
+                        .Match(
+                            set: inputs => inputs.Pages,
+                            condition: (page, cover) => cover.Pdf == page.Key.Pdf,
+                            match: match => match.BlockedIfUnmatched());
+                }
+
+                static int Read(Job<Inputs, Info> job)
+                {
+                    int sum = job.Inputs.Covers.Count;
+                    foreach (var page in job.Inputs.Pages.SortedBy(page => page.Key.Number))
+                    {
+                        sum += page.Key.Number;
+                    }
+                    return sum;
+                }
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        const string pages = "public global::FactsLib.FactCollection<global::Page> Pages";
+        Assert.Contains(pages, generated, StringComparison.Ordinal);
+        const string covers = "public global::FactsLib.FactCollection<global::Cover> Covers";
+        Assert.Contains(covers, generated, StringComparison.Ordinal);
+        // A set is never null.
+        const string registration = "Register(optional: [], required: [\"Pdf\"]);";
+        Assert.Contains(registration, generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WithoutNullableTypes_TheGeneratorSaysNothing()
     {
         const string source = Kinds + """

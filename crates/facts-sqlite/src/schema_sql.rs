@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 
 use facts_core::{
-    Cardinality, Condition, DatabaseError, Fingerprint, InputId, InputRole, Keep, Kind, KindId,
-    Lookup, Pick, PickOrder, Projection, Property, PropertyId, PropertyRole, PropertyType, RuleId,
-    Schema, SearchedValue, properties_with_ids,
+    Cardinality, Comparison, Condition, DatabaseError, Fingerprint, Input, InputId, InputRole,
+    Keep, Kind, KindId, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder, Projection,
+    Property, PropertyId, PropertyRole, PropertyType, RuleId, Schema, SearchedValue,
+    properties_with_ids,
 };
 use rusqlite::{Connection, params};
 
@@ -28,12 +29,13 @@ const EXISTENCE: i64 = 3;
 
 const ANCHOR: i64 = 0;
 const LOOKUP: i64 = 1;
+const LOOKUP_SET: i64 = 2;
 
 /// The name, type and position in the primary key (0 if not in it) of a column.
 pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
 /// The tables whose columns do not depend on the declarations.
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 17] = [
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 18] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
@@ -115,10 +117,24 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 17] = [
             ("rule_position", "INTEGER", 1),
             ("input_position", "INTEGER", 2),
             ("position", "INTEGER", 3),
+            ("match_position", "INTEGER", 0),
             ("property_position", "INTEGER", 0),
+            ("comparison", "INTEGER", 0),
             ("constant", "BLOB", 0),
             ("source_input_position", "INTEGER", 0),
             ("source_property_position", "INTEGER", 0),
+        ],
+    ),
+    (
+        "facts_rule_null_checks",
+        &[
+            ("rule_position", "INTEGER", 1),
+            ("input_position", "INTEGER", 2),
+            ("position", "INTEGER", 3),
+            ("match_position", "INTEGER", 0),
+            ("source_input_position", "INTEGER", 0),
+            ("source_property_position", "INTEGER", 0),
+            ("is_null", "INTEGER", 0),
         ],
     ),
     (
@@ -299,7 +315,7 @@ fn current_version_indexes(kind: KindId) -> [(String, String); 3] {
 }
 
 /// Returns the indexes that lookups search the versions of `kind` with, and their names. There is one
-/// for each combination of properties that a lookup searches by.
+/// for each combination of properties that a search requires a value of.
 fn lookup_indexes(
     schema: &Schema,
     kind_id: KindId,
@@ -310,8 +326,7 @@ fn lookup_indexes(
         .iter()
         .flat_map(|rule| &rule.inputs)
         .filter(|input| input.kind == kind_id)
-        .filter_map(|input| input.lookup())
-        .map(Lookup::searched_properties)
+        .flat_map(|input| searched_combinations(&input.role))
         .collect();
     combinations.sort_unstable_by(|left, right| {
         left.iter().map(|id| id.0).cmp(right.iter().map(|id| id.0))
@@ -336,6 +351,36 @@ fn lookup_indexes(
             );
             Ok((sql, name))
         })
+        .collect()
+}
+
+/// Returns for each search that an input makes the properties that must equal a value, by their
+/// positions. A set searches once for each of its matches.
+fn searched_combinations(role: &InputRole) -> Vec<Vec<PropertyId>> {
+    let (conditions, matches) = match role {
+        InputRole::Anchor => return Vec::new(),
+        InputRole::Lookup(lookup) => (&lookup.conditions, &[][..]),
+        InputRole::LookupSet(lookup) => (&lookup.conditions, &lookup.matches[..]),
+    };
+    let combination = |of_match: &[MatchCondition]| {
+        let of_match = of_match.iter().map(|it| (it.property, it.comparison));
+        let mut properties: Vec<PropertyId> = conditions
+            .iter()
+            .map(|it| (it.property, it.comparison))
+            .chain(of_match)
+            .filter(|(_, comparison)| *comparison == Comparison::Equal)
+            .map(|(property, _)| property)
+            .collect();
+        properties.sort_unstable_by_key(|id| id.0);
+        properties.dedup();
+        properties
+    };
+    if matches.is_empty() {
+        return vec![combination(&[])];
+    }
+    matches
+        .iter()
+        .map(|matched| combination(&matched.conditions))
         .collect()
 }
 
@@ -483,8 +528,30 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              role INTEGER NOT NULL,
              PRIMARY KEY (kind_position, position),
              UNIQUE (kind_position, name)
-         );
-         CREATE TABLE facts_rules (
+         );",
+    )
+    .map_err(map_sqlite_error)?;
+    create_rule_tables(conn)?;
+
+    for (key, value) in [
+        ("format_version", FORMAT_VERSION),
+        (NEXT_ID, 1),
+        (NEXT_SAVE, 1),
+        ("schema_version", SCHEMA_VERSION),
+    ] {
+        execute(
+            conn,
+            "INSERT INTO facts_meta (key, int_value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+    }
+    Ok(())
+}
+
+/// Creates the tables of declared rules.
+fn create_rule_tables(conn: &Connection) -> Result<(), DatabaseError> {
+    conn.execute_batch(
+        "CREATE TABLE facts_rules (
              position INTEGER PRIMARY KEY,
              name TEXT NOT NULL UNIQUE,
              implementation_version INTEGER NOT NULL,
@@ -518,10 +585,22 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              rule_position INTEGER NOT NULL,
              input_position INTEGER NOT NULL,
              position INTEGER NOT NULL,
+             match_position INTEGER,
              property_position INTEGER NOT NULL,
+             comparison INTEGER NOT NULL,
              constant BLOB,
              source_input_position INTEGER,
              source_property_position INTEGER,
+             PRIMARY KEY (rule_position, input_position, position)
+         );
+         CREATE TABLE facts_rule_null_checks (
+             rule_position INTEGER NOT NULL,
+             input_position INTEGER NOT NULL,
+             position INTEGER NOT NULL,
+             match_position INTEGER,
+             source_input_position INTEGER NOT NULL,
+             source_property_position INTEGER NOT NULL,
+             is_null INTEGER NOT NULL,
              PRIMARY KEY (rule_position, input_position, position)
          );
          CREATE TABLE facts_rule_picks (
@@ -533,21 +612,7 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              PRIMARY KEY (rule_position, input_position, position)
          );",
     )
-    .map_err(map_sqlite_error)?;
-
-    for (key, value) in [
-        ("format_version", FORMAT_VERSION),
-        (NEXT_ID, 1),
-        (NEXT_SAVE, 1),
-        ("schema_version", SCHEMA_VERSION),
-    ] {
-        execute(
-            conn,
-            "INSERT INTO facts_meta (key, int_value) VALUES (?1, ?2)",
-            params![key, value],
-        )?;
-    }
-    Ok(())
+    .map_err(map_sqlite_error)
 }
 
 /// Creates the tables of runs and their attempts, which refer to the partitions.
@@ -706,44 +771,122 @@ fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError>
                     params![rule_id.0, id.0, property.0],
                 )?;
             }
-            if let Some(lookup) = input.lookup() {
-                insert_lookup(conn, rule_id, id, lookup)?;
-            }
+            insert_searches(conn, rule_id, id, input)?;
         }
     }
     Ok(())
 }
 
-/// Does not save whether a lookup blocks its job. The declaration in the code decides that alone.
-fn insert_lookup(
+/// Does not save what blocks the jobs. The declaration in the code decides that alone.
+fn insert_searches(
+    conn: &Connection,
+    rule: RuleId,
+    id: InputId,
+    input: &Input,
+) -> Result<(), DatabaseError> {
+    match &input.role {
+        InputRole::Anchor => Ok(()),
+        InputRole::Lookup(lookup) => {
+            insert_conditions(conn, rule, id, &lookup.conditions, &[])?;
+            insert_null_checks(conn, rule, id, &lookup.null_checks, &[])?;
+            insert_picks(conn, rule, id, &lookup.picks)
+        }
+        InputRole::LookupSet(lookup) => {
+            insert_conditions(conn, rule, id, &lookup.conditions, &lookup.matches)?;
+            insert_null_checks(conn, rule, id, &lookup.null_checks, &lookup.matches)
+        }
+    }
+}
+
+/// Saves the conditions of the lookup, then those of its matches.
+fn insert_conditions(
     conn: &Connection,
     rule: RuleId,
     input: InputId,
-    lookup: &Lookup,
+    conditions: &[Condition],
+    matches: &[Match],
 ) -> Result<(), DatabaseError> {
-    for (position, condition) in (0_i64..).zip(&lookup.conditions) {
-        let (constant, source) = match &condition.equals {
-            SearchedValue::Constant(value) => (Some(value.as_bytes()), None),
+    let of_lookup = conditions.iter().map(|condition| (None, *condition));
+    let of_matches = (0_i64..).zip(matches).flat_map(|(position, matched)| {
+        matched.conditions.iter().map(move |it| {
+            let condition = Condition {
+                property: it.property,
+                comparison: it.comparison,
+                value: SearchedValue::Input(matched.set, it.set_property),
+            };
+            (Some(position), condition)
+        })
+    });
+    for (position, (match_position, condition)) in (0_i64..).zip(of_lookup.chain(of_matches)) {
+        let (constant, source) = match &condition.value {
+            SearchedValue::Constant(value) => (value.as_ref().map(Fingerprint::as_bytes), None),
             SearchedValue::Input(input, property) => (None, Some((input.0, property.0))),
         };
         execute(
             conn,
             "INSERT INTO facts_rule_conditions
-             (rule_position, input_position, position, property_position, constant,
-              source_input_position, source_property_position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (rule_position, input_position, position, match_position, property_position,
+              comparison, constant, source_input_position, source_property_position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 rule.0,
                 input.0,
                 position,
+                match_position,
                 condition.property.0,
+                encode_comparison(condition.comparison),
                 constant,
                 source.map(|(input, _)| input),
                 source.map(|(_, property)| property)
             ],
         )?;
     }
-    for (position, pick) in (0_i64..).zip(&lookup.picks) {
+    Ok(())
+}
+
+/// Saves the null checks of the lookup, then those of its matches.
+fn insert_null_checks(
+    conn: &Connection,
+    rule: RuleId,
+    input: InputId,
+    null_checks: &[(InputId, NullCheck)],
+    matches: &[Match],
+) -> Result<(), DatabaseError> {
+    let of_lookup = null_checks
+        .iter()
+        .map(|(source, check)| (None, *source, *check));
+    let of_matches = (0_i64..).zip(matches).flat_map(|(position, matched)| {
+        let checks = matched.null_checks.iter();
+        checks.map(move |check| (Some(position), matched.set, *check))
+    });
+    for (position, (match_position, source, check)) in (0_i64..).zip(of_lookup.chain(of_matches)) {
+        execute(
+            conn,
+            "INSERT INTO facts_rule_null_checks
+             (rule_position, input_position, position, match_position, source_input_position,
+              source_property_position, is_null)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                rule.0,
+                input.0,
+                position,
+                match_position,
+                source.0,
+                check.property.0,
+                check.is_null
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_picks(
+    conn: &Connection,
+    rule: RuleId,
+    input: InputId,
+    picks: &[Pick],
+) -> Result<(), DatabaseError> {
+    for (position, pick) in (0_i64..).zip(picks) {
         execute(
             conn,
             "INSERT INTO facts_rule_picks
@@ -1371,9 +1514,14 @@ fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), Databa
             let invalid = |err| damaged(format!("invalid saved input: {err}"));
             let input = match columns.integer("facts_rule_inputs.role")? {
                 ANCHOR => schema.add_anchor(rule, name, kind).map_err(invalid)?,
-                LOOKUP => {
-                    let input = schema.add_lookup(rule, name, kind).map_err(invalid)?;
-                    load_conditions(conn, schema, rule, input)?;
+                code @ (LOOKUP | LOOKUP_SET) => {
+                    let input = if code == LOOKUP {
+                        schema.add_lookup(rule, name, kind)
+                    } else {
+                        schema.add_lookup_set(rule, name, kind)
+                    }
+                    .map_err(invalid)?;
+                    load_searches(conn, schema, rule, input)?;
                     load_picks(conn, schema, rule, input)?;
                     input
                 }
@@ -1396,20 +1544,41 @@ fn load_rule_inputs(conn: &Connection, schema: &mut Schema) -> Result<(), Databa
     )?;
     refuse_stray_projected_properties(conn)?;
     refuse_stray_lookup_parts(conn, "facts_rule_conditions", "condition")?;
+    refuse_stray_lookup_parts(conn, "facts_rule_null_checks", "null check")?;
     refuse_stray_lookup_parts(conn, "facts_rule_picks", "pick")
 }
 
-fn load_conditions(
+/// Loads what an input searches with: its conditions, null checks and matches.
+fn load_searches(
     conn: &Connection,
     schema: &mut Schema,
     rule: RuleId,
     input: InputId,
 ) -> Result<(), DatabaseError> {
+    let mut matches = Vec::new();
+    load_conditions(conn, schema, rule, input, &mut matches)?;
+    load_null_checks(conn, schema, rule, input, &mut matches)?;
+    for matched in matches {
+        schema
+            .add_match(rule, input, matched)
+            .map_err(|err| damaged(format!("invalid saved match: {err}")))?;
+    }
+    Ok(())
+}
+
+/// Adds the conditions of matches to `matches` instead of the schema.
+fn load_conditions(
+    conn: &Connection,
+    schema: &mut Schema,
+    rule: RuleId,
+    input: InputId,
+    matches: &mut Vec<Match>,
+) -> Result<(), DatabaseError> {
     let mut expected = 0_usize;
     query(
         conn,
-        "SELECT position, property_position, constant, source_input_position,
-                source_property_position
+        "SELECT position, match_position, property_position, comparison, constant,
+                source_input_position, source_property_position
          FROM facts_rule_conditions
          WHERE rule_position = ?1 AND input_position = ?2
          ORDER BY position ASC",
@@ -1417,29 +1586,120 @@ fn load_conditions(
         |mut columns| {
             read_position(&mut columns, "condition", expected)?;
             expected = expected.saturating_add(1);
+            let match_position = read_optional_id(&mut columns, "match_position")?;
             let property = PropertyId(read_id(&mut columns, "property_position")?);
+            let comparison = decode_comparison(columns.integer("comparison")?)?;
             let constant = columns.optional_blob("constant")?;
             let source_input = read_optional_id(&mut columns, "source_input_position")?;
             let source_property = read_optional_id(&mut columns, "source_property_position")?;
-            let equals = match (constant, source_input, source_property) {
+            let value = match (constant, source_input, source_property) {
+                (None, None, None) => SearchedValue::Constant(None),
                 (Some(bytes), None, None) => Fingerprint::from_bytes(bytes)
-                    .map(SearchedValue::Constant)
+                    .map(|value| SearchedValue::Constant(Some(value)))
                     .ok_or_else(|| damaged("the constant of a condition is too long"))?,
                 (None, Some(input), Some(property)) => {
                     SearchedValue::Input(InputId(input), PropertyId(property))
                 }
                 _ => {
-                    return Err(damaged(
-                        "a condition must have either a constant or a source",
-                    ));
+                    return Err(damaged("a condition has both a constant and a source"));
                 }
             };
-            schema
-                .add_condition(rule, input, Condition { property, equals })
-                .map_err(|err| damaged(format!("invalid saved condition: {err}")))
+            match (match_position, value) {
+                (None, _) => schema
+                    .add_condition(
+                        rule,
+                        input,
+                        Condition {
+                            property,
+                            comparison,
+                            value,
+                        },
+                    )
+                    .map_err(|err| damaged(format!("invalid saved condition: {err}"))),
+                (Some(position), SearchedValue::Input(set, set_property)) => {
+                    let position = usize::try_from(position).map_err(internal)?;
+                    if position == matches.len() {
+                        matches.push(Match {
+                            set,
+                            conditions: Vec::new(),
+                            null_checks: Vec::new(),
+                            blocks: MatchBlocks::Never,
+                        });
+                    }
+                    let current = require_match(matches, position, set)?;
+                    current.conditions.push(MatchCondition {
+                        property,
+                        comparison,
+                        set_property,
+                    });
+                    Ok(())
+                }
+                (Some(_), SearchedValue::Constant(_)) => {
+                    Err(damaged("a match compares with a constant"))
+                }
+            }
         },
     )?;
     Ok(())
+}
+
+/// Adds the null checks of matches to `matches` instead of the schema.
+fn load_null_checks(
+    conn: &Connection,
+    schema: &mut Schema,
+    rule: RuleId,
+    input: InputId,
+    matches: &mut [Match],
+) -> Result<(), DatabaseError> {
+    let mut expected = 0_usize;
+    query(
+        conn,
+        "SELECT position, match_position, source_input_position, source_property_position, is_null
+         FROM facts_rule_null_checks
+         WHERE rule_position = ?1 AND input_position = ?2
+         ORDER BY position ASC",
+        params![rule.0, input.0],
+        |mut columns| {
+            read_position(&mut columns, "null check", expected)?;
+            expected = expected.saturating_add(1);
+            let match_position = read_optional_id(&mut columns, "match_position")?;
+            let source = InputId(read_id(&mut columns, "source_input_position")?);
+            let property = PropertyId(read_id(&mut columns, "source_property_position")?);
+            let is_null = match columns.integer("is_null")? {
+                0 => false,
+                1 => true,
+                other => return Err(damaged(format!("a null check has invalid is_null {other}"))),
+            };
+            let check = NullCheck { property, is_null };
+            let Some(position) = match_position else {
+                return schema
+                    .add_null_check(rule, input, source, check)
+                    .map_err(|err| damaged(format!("invalid saved null check: {err}")));
+            };
+            let position = usize::try_from(position).map_err(internal)?;
+            let current = require_match(matches, position, source)?;
+            current.null_checks.push(check);
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Returns the match at `position`, which must be with the facts of `set`.
+fn require_match(
+    matches: &mut [Match],
+    position: usize,
+    set: InputId,
+) -> Result<&mut Match, DatabaseError> {
+    matches
+        .get_mut(position)
+        .filter(|matched| matched.set == set)
+        .ok_or_else(|| {
+            damaged(format!(
+                "a lookup has no match {position} with input {}",
+                set.0
+            ))
+        })
 }
 
 fn load_picks(
@@ -1482,10 +1742,10 @@ fn refuse_stray_lookup_parts(
              FROM {table} p
              LEFT JOIN facts_rule_inputs i
                  ON i.rule_position = p.rule_position AND i.position = p.input_position
-             WHERE i.role IS NOT ?1
+             WHERE i.role IS NOT ?1 AND i.role IS NOT ?2
              LIMIT 1"
         ),
-        params![LOOKUP],
+        params![LOOKUP, LOOKUP_SET],
         |mut columns| {
             Ok((
                 columns.integer("rule_position")?,
@@ -1691,6 +1951,22 @@ fn encode_input_role(role: &InputRole) -> i64 {
     match role {
         InputRole::Anchor => ANCHOR,
         InputRole::Lookup(_) => LOOKUP,
+        InputRole::LookupSet(_) => LOOKUP_SET,
+    }
+}
+
+fn encode_comparison(comparison: Comparison) -> i64 {
+    match comparison {
+        Comparison::Equal => 0,
+        Comparison::NotEqual => 1,
+    }
+}
+
+fn decode_comparison(code: i64) -> Result<Comparison, DatabaseError> {
+    match code {
+        0 => Ok(Comparison::Equal),
+        1 => Ok(Comparison::NotEqual),
+        _ => Err(damaged(format!("unknown comparison code: {code}"))),
     }
 }
 

@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use facts_core::{
-    AnchorId, AttemptEnding, AttemptId, ChangeCounts, ChangeSet, Database, DatabaseError, Engine,
-    EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash, Hasher, Keep, KindId,
-    ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode,
-    PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
-    StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
-    VersionContent, VersionId,
+    AnchorId, AttemptEnding, AttemptId, Cardinality, ChangeCounts, ChangeSet, Comparison, Database,
+    DatabaseError, Engine, EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash,
+    Hasher, Keep, KindId, ManualEntryPage, Match, MatchBlocks, MatchCondition, NewAttempts,
+    NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
+    PropertyType, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage,
+    StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -33,6 +33,7 @@ struct DbTrace {
     roll_backs: usize,
     take_id_calls: usize,
     versions: Vec<RecordedVersion>,
+    searches: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,11 +332,12 @@ impl Database for TestDb {
         &mut self,
         partition: PartitionId,
         kind: KindId,
-        properties: &[PropertyId],
-        searches: &[Vec<Fingerprint>],
+        conditions: &[(PropertyId, Comparison)],
+        searches: &[Vec<Option<Fingerprint>>],
     ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError> {
+        self.with_trace(|trace| trace.searches = trace.searches.saturating_add(searches.len()))?;
         self.database
-            .find_matches(partition, kind, properties, searches)
+            .find_matches(partition, kind, conditions, searches)
     }
 
     fn insert_run(
@@ -1687,5 +1689,94 @@ fn schema_difference_catches_property_type_keep_and_role_changes() -> TestResult
             "{label}: {err:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResult {
+    const RULE: RuleId = RuleId(0);
+    let mut schema = Schema::default();
+    let key = prop("Key", PropertyType::Integer, Keep::Value, PropertyRole::Key);
+    let kinds = ["First", "Second", "Found"].map(|name| schema.add_kind(name));
+    let [first, second, found] = kinds;
+    let [first, second, found] = [first?, second?, found?];
+    let first_key = schema.add_property(first, key.clone())?;
+    let output = schema.add_kind("Output")?;
+    schema.add_property(output, key.clone())?;
+    let second_key = schema.add_property(second, key.clone())?;
+    let found_first = schema.add_property(found, key)?;
+    let found_second = schema.add_property(
+        found,
+        prop(
+            "Second",
+            PropertyType::Integer,
+            Keep::Value,
+            PropertyRole::Key,
+        ),
+    )?;
+    schema.add_rule("gather", 1)?;
+    schema.add_output(RULE, output, Cardinality::One)?;
+    let sets = [
+        (
+            schema.add_lookup_set(RULE, "First", first)?,
+            first_key,
+            found_first,
+        ),
+        (
+            schema.add_lookup_set(RULE, "Second", second)?,
+            second_key,
+            found_second,
+        ),
+    ];
+    let input = schema.add_lookup_set(RULE, "Found", found)?;
+    for (set, set_property, property) in sets {
+        let conditions = vec![MatchCondition {
+            property,
+            comparison: Comparison::Equal,
+            set_property,
+        }];
+        let matched = Match {
+            set,
+            conditions,
+            null_checks: Vec::new(),
+            blocks: MatchBlocks::Never,
+        };
+        schema.add_match(RULE, input, matched)?;
+    }
+
+    let schema = Arc::new(schema);
+    let (db, trace) = TestDb::create(Fault::None)?;
+    let mut engine = Engine::open(db, schema.clone())?;
+    engine.migrate()?;
+    let mut key = FactBatch::new(&schema);
+    key.add(RowKind::PartitionKey)?;
+    let partition = engine.open_partition(&key, PartitionMode::OpenOrCreate)?;
+    let mut facts = FactBatch::new(&schema);
+    for number in 0..10 {
+        for (kind, properties) in [
+            (first, &[first_key][..]),
+            (second, &[second_key]),
+            (found, &[found_first, found_second]),
+        ] {
+            facts.add(RowKind::Kind(kind))?;
+            for &property in properties {
+                facts.set(property, Value::Integer(number))?;
+            }
+        }
+    }
+    let mut changes = ChangeSet::new(&schema);
+    changes.record(&facts, "test")?;
+    engine.save(partition, &changes, Timestamp(0), &AtomicBool::new(false))?;
+
+    let run = engine.start_run(partition, Timestamp(0))?;
+    let mut frontier = engine.frontier(run, RULE, &AtomicBool::new(false))?;
+    trace.lock().map_err(|err| err.to_string())?.searches = 0;
+    let chunk = engine.claim(&mut frontier, 1, Timestamp(0), &AtomicBool::new(false))?;
+    assert_eq!(chunk.ok_or("no job")?.input_rows(0, input).len(), 10);
+    let searches = trace.lock().map_err(|err| err.to_string())?.searches;
+    assert!(
+        searches <= 22,
+        "one for each set and each of its facts, not {searches}"
+    );
     Ok(())
 }

@@ -164,6 +164,7 @@ public sealed class FactsBuilder
                     vfs: options.Vfs ?? string.Empty,
                     openMode: openMode,
                     busyTimeoutMs: busyTimeoutMs,
+                    shuffleSeed: options.ShuffleSeed,
                     schema: _schema,
                     ct: ct),
                 ct)
@@ -230,6 +231,7 @@ public sealed class FactsBuilder
         string vfs,
         FactsOpenMode openMode,
         uint busyTimeoutMs,
+        ulong shuffleSeed,
         SchemaModel schema,
         CancellationToken ct)
     {
@@ -286,6 +288,7 @@ public sealed class FactsBuilder
                     Vfs = NativeText.FromBytes(vfsPtr, vfsBytes.Length),
                     Mode = openMode,
                     BusyTimeoutMs = busyTimeoutMs,
+                    ShuffleSeed = shuffleSeed,
                 };
                 var openCode = NativeMethods.Open(
                     in options,

@@ -1,6 +1,8 @@
 //! Declarations of rules, and the order that their fact kinds put them in.
 
-use crate::lookup::{Condition, Lookup, Pick, SearchedValue};
+use crate::lookup::{
+    Condition, Lookup, Match, NullCheck, Pick, SearchedValue, SetLookup, check_comparable,
+};
 use crate::projection::Projection;
 use crate::schema::{DeclarationError, Kind, KindId, PropertyId, Schema, next_id};
 
@@ -52,6 +54,33 @@ pub enum InputRole {
     Anchor,
     /// The job searches for one fact.
     Lookup(Lookup),
+    /// The job reads every fact that matches.
+    LookupSet(SetLookup),
+}
+
+impl InputRole {
+    pub(crate) fn conditions(&self) -> &[Condition] {
+        match self {
+            Self::Anchor => &[],
+            Self::Lookup(lookup) => &lookup.conditions,
+            Self::LookupSet(lookup) => &lookup.conditions,
+        }
+    }
+
+    pub(crate) fn null_checks(&self) -> &[(InputId, NullCheck)] {
+        match self {
+            Self::Anchor => &[],
+            Self::Lookup(lookup) => &lookup.null_checks,
+            Self::LookupSet(lookup) => &lookup.null_checks,
+        }
+    }
+
+    fn matches(&self) -> &[Match] {
+        match self {
+            Self::Anchor | Self::Lookup(_) => &[],
+            Self::LookupSet(lookup) => &lookup.matches,
+        }
+    }
 }
 
 /// Something that the jobs of a rule read.
@@ -65,12 +94,59 @@ pub struct Input {
 }
 
 impl Input {
-    /// Returns how the fact is searched for, or `None` for the anchor.
+    /// Returns how the one fact is searched for, or `None` for the anchor and for a set.
     #[must_use]
     pub fn lookup(&self) -> Option<&Lookup> {
         match &self.role {
-            InputRole::Anchor => None,
             InputRole::Lookup(lookup) => Some(lookup),
+            InputRole::Anchor | InputRole::LookupSet(_) => None,
+        }
+    }
+
+    /// Returns the single facts that this input searches with, by their inputs, and which of their
+    /// properties.
+    fn single_sources(&self) -> impl Iterator<Item = (InputId, PropertyId)> {
+        let compared =
+            self.role
+                .conditions()
+                .iter()
+                .filter_map(|condition| match condition.value {
+                    SearchedValue::Constant(_) => None,
+                    SearchedValue::Input(input, property) => Some((input, property)),
+                });
+        let checked = self.role.null_checks().iter();
+        compared.chain(checked.map(|(input, check)| (*input, check.property)))
+    }
+
+    /// Returns the properties of the facts found that decide to which facts of earlier sets they belong.
+    fn matched_properties(&self) -> impl Iterator<Item = PropertyId> {
+        let conditions = self.role.matches().iter().flat_map(|it| &it.conditions);
+        conditions.map(|condition| condition.property)
+    }
+
+    /// Returns the properties of the facts of `earlier` that this input searches with.
+    fn properties_used_of(&self, earlier: InputId) -> impl Iterator<Item = PropertyId> {
+        let of_single = self.single_sources().filter(move |(id, _)| *id == earlier);
+        let of_sets = self
+            .role
+            .matches()
+            .iter()
+            .filter(move |it| it.set == earlier);
+        of_single
+            .map(|(_, property)| property)
+            .chain(of_sets.flat_map(Match::set_properties))
+    }
+
+    /// Returns what must be done about it, if this input can block jobs until it finds something.
+    fn how_to_unblock(&self) -> Option<&'static str> {
+        match &self.role {
+            InputRole::Lookup(lookup) if lookup.blocked_if_missing => {
+                Some("let the lookup find nothing too")
+            }
+            InputRole::LookupSet(lookup) if lookup.blocks_jobs() => {
+                Some("remove what blocks the jobs")
+            }
+            InputRole::Anchor | InputRole::Lookup(_) | InputRole::LookupSet(_) => None,
         }
     }
 
@@ -80,10 +156,15 @@ impl Input {
         self.name == other.name
             && self.kind == other.kind
             && self.projection == other.projection
-            && match (self.lookup(), other.lookup()) {
-                (None, None) => true,
-                (Some(lookup), Some(other)) => lookup.finds_same_as(other),
-                (Some(_), None) | (None, Some(_)) => false,
+            && match (&self.role, &other.role) {
+                (InputRole::Anchor, InputRole::Anchor) => true,
+                (InputRole::Lookup(lookup), InputRole::Lookup(other)) => {
+                    lookup.finds_same_as(other)
+                }
+                (InputRole::LookupSet(lookup), InputRole::LookupSet(other)) => {
+                    lookup.finds_same_as(other)
+                }
+                _ => false,
             }
     }
 }
@@ -104,7 +185,7 @@ impl Rule {
     #[must_use]
     pub fn anchor(&self) -> Option<(InputId, &Input)> {
         self.inputs_with_ids()
-            .find(|(_, input)| input.lookup().is_none())
+            .find(|(_, input)| input.role == InputRole::Anchor)
     }
 
     /// Returns the inputs with their ids, in declaration order.
@@ -120,41 +201,79 @@ impl Rule {
     }
 
     /// Returns what the jobs depend on in the facts of an input: what was declared, and the properties
-    /// that lookups search with.
+    /// that searches compare. Without those of matches, a fact could move from one fact of an earlier set
+    /// to another, and a job would not notice.
     pub(crate) fn projection_of(&self, id: InputId, input: &Input) -> Projection {
         let searched_with = self
             .inputs
             .iter()
-            .filter_map(Input::lookup)
-            .flat_map(|lookup| lookup.properties_used_of(id));
-        input.projection.with(searched_with)
+            .flat_map(|later| later.properties_used_of(id));
+        input
+            .projection
+            .with(searched_with.chain(input.matched_properties()))
     }
 
     pub(crate) fn output(&self, kind: KindId) -> Option<&Output> {
         self.outputs.iter().find(|output| output.kind == kind)
     }
 
-    /// Without an optional fact, a required lookup that searches with it could never find anything.
+    /// Without an optional fact, a lookup that searches with it finds nothing, so it would block the job
+    /// for good.
     fn validate_lookups(&self) -> Result<(), DeclarationError> {
         for input in &self.inputs {
-            let Some(lookup) = input.lookup().filter(|lookup| lookup.blocked_if_missing) else {
+            let Some(how_to_unblock) = input.how_to_unblock() else {
                 continue;
             };
-            for (_, source) in lookup.sources() {
-                if let Some(source) = self.input(source)
-                    && source
-                        .lookup()
-                        .is_some_and(|lookup| !lookup.blocked_if_missing)
-                {
-                    return Err(DeclarationError::new(format!(
-                        "the required lookup '{}' of rule '{}' searches with a property of '{}', \
-                         which may be missing",
-                        input.name, self.name, source.name
-                    )));
-                }
+            let source = self
+                .optional_source(input)
+                .or_else(|| self.optional_source_of_blocking_set(input));
+            if let Some(source) = source {
+                return Err(DeclarationError::new(format!(
+                    "the input '{}' of rule '{}' blocks jobs, but finds nothing without '{}', which may \
+                     be missing: require '{}', or {how_to_unblock}",
+                    input.name, self.name, source.name, source.name
+                )));
             }
         }
         Ok(())
+    }
+
+    /// Returns an input that may be missing and whose properties `input` searches with.
+    fn optional_source(&self, input: &Input) -> Option<&Input> {
+        input
+            .single_sources()
+            .filter_map(|(source, _)| self.input(source))
+            .find(|source| {
+                source
+                    .lookup()
+                    .is_some_and(|lookup| !lookup.blocked_if_missing)
+            })
+    }
+
+    /// Returns an input that may be missing, and without which a set that `input` matches is empty and
+    /// blocks jobs.
+    fn optional_source_of_blocking_set(&self, input: &Input) -> Option<&Input> {
+        let InputRole::LookupSet(lookup) = &input.role else {
+            return None;
+        };
+        lookup
+            .matches
+            .iter()
+            .filter(|matched| lookup.blocks_jobs_without(matched.set))
+            .filter_map(|matched| self.input(matched.set))
+            .find_map(|set| self.optional_source_of_set(set))
+    }
+
+    /// Returns an input that may be missing, and without which `set` is empty.
+    fn optional_source_of_set(&self, set: &Input) -> Option<&Input> {
+        self.optional_source(set).or_else(|| {
+            // A match only uses sets before it, so this ends.
+            set.role
+                .matches()
+                .iter()
+                .filter_map(|matched| self.input(matched.set))
+                .find_map(|earlier| self.optional_source_of_set(earlier))
+        })
     }
 
     /// Whether `next` reads a fact kind that this rule outputs.
@@ -235,6 +354,17 @@ impl Schema {
         self.add_input(rule, name, kind, InputRole::Lookup(Lookup::default()))
     }
 
+    /// Declares that the jobs of `rule` read every fact of `kind` that matches. Without conditions, all
+    /// of them match.
+    pub fn add_lookup_set(
+        &mut self,
+        rule: RuleId,
+        name: &str,
+        kind: KindId,
+    ) -> Result<InputId, DeclarationError> {
+        self.add_input(rule, name, kind, InputRole::LookupSet(SetLookup::default()))
+    }
+
     fn add_input(
         &mut self,
         rule: RuleId,
@@ -255,7 +385,7 @@ impl Schema {
         Ok(InputId(id))
     }
 
-    /// Adds a condition that the fact of a lookup must meet, besides those added before.
+    /// Adds a condition that the facts of a lookup or set must meet, besides those added before.
     pub fn add_condition(
         &mut self,
         rule: RuleId,
@@ -263,20 +393,57 @@ impl Schema {
         condition: Condition,
     ) -> Result<(), DeclarationError> {
         let kind = self.kind_of_input(rule, input)?;
-        match condition.equals {
+        match condition.value {
             SearchedValue::Constant(value) => condition.check_constant(kind, value)?,
             SearchedValue::Input(source, property) => {
-                if source.0 >= input.0 {
-                    return Err(DeclarationError::new(
-                        "a condition can only use the inputs declared before its own",
-                    ));
-                }
-                condition.check_source(kind, self.kind_of_input(rule, source)?, property)?;
+                let source_kind = self.require_earlier_fact(rule, input, source)?;
+                check_comparable((kind, condition.property), (source_kind, property))?;
             }
         }
-        self.require_lookup_mut(rule, input)?
-            .conditions
-            .push(condition);
+        let input = self.require_input_mut(rule, input)?;
+        match &mut input.role {
+            InputRole::Lookup(lookup) => lookup.conditions.push(condition),
+            InputRole::LookupSet(lookup) => lookup.conditions.push(condition),
+            InputRole::Anchor => return Err(searches_nothing(input)),
+        }
+        Ok(())
+    }
+
+    /// Adds a check on an earlier fact. If it fails, the lookup finds nothing.
+    pub fn add_null_check(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        earlier: InputId,
+        check: NullCheck,
+    ) -> Result<(), DeclarationError> {
+        check.check(self.require_earlier_fact(rule, input, earlier)?)?;
+        let input = self.require_input_mut(rule, input)?;
+        match &mut input.role {
+            InputRole::Lookup(lookup) => lookup.null_checks.push((earlier, check)),
+            InputRole::LookupSet(lookup) => lookup.null_checks.push((earlier, check)),
+            InputRole::Anchor => return Err(searches_nothing(input)),
+        }
+        Ok(())
+    }
+
+    /// Adds a match that the facts of a set must meet, besides those added before.
+    pub fn add_match(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        matched: Match,
+    ) -> Result<(), DeclarationError> {
+        let kind = self.kind_of_input(rule, input)?;
+        let set = self.require_earlier(rule, input, matched.set)?;
+        if !matches!(set.role, InputRole::LookupSet(_)) {
+            return Err(DeclarationError::new(format!(
+                "a match can only compare with a set, but '{}' has one fact: add a condition",
+                set.name
+            )));
+        }
+        matched.check(kind, self.require_kind(set.kind)?)?;
+        self.require_set_mut(rule, input)?.matches.push(matched);
         Ok(())
     }
 
@@ -309,6 +476,12 @@ impl Schema {
         input: InputId,
     ) -> Result<(), DeclarationError> {
         self.require_lookup_mut(rule, input)?.blocked_if_missing = true;
+        Ok(())
+    }
+
+    /// Declares that a job is blocked while a set is empty.
+    pub fn block_if_empty(&mut self, rule: RuleId, input: InputId) -> Result<(), DeclarationError> {
+        self.require_set_mut(rule, input)?.blocked_if_empty = true;
         Ok(())
     }
 
@@ -431,13 +604,47 @@ impl Schema {
 
     /// Returns the kind of the facts that an input reads.
     pub fn kind_of_input(&self, rule: RuleId, input: InputId) -> Result<&Kind, DeclarationError> {
+        self.require_kind(self.require_input(rule, input)?.kind)
+    }
+
+    fn require_input(&self, rule: RuleId, input: InputId) -> Result<&Input, DeclarationError> {
         let rule = self
             .rule(rule)
             .ok_or_else(|| DeclarationError::new(format!("unknown rule id: {}", rule.0)))?;
-        let input = rule.input(input).ok_or_else(|| {
+        rule.input(input).ok_or_else(|| {
             DeclarationError::new(format!("rule '{}' has no input {}", rule.name, input.0))
-        })?;
-        self.require_kind(input.kind)
+        })
+    }
+
+    fn require_earlier(
+        &self,
+        rule: RuleId,
+        input: InputId,
+        earlier: InputId,
+    ) -> Result<&Input, DeclarationError> {
+        if earlier.0 >= input.0 {
+            return Err(DeclarationError::new(
+                "an input can only search with the inputs declared before it",
+            ));
+        }
+        self.require_input(rule, earlier)
+    }
+
+    /// Returns the kind of the one fact that `earlier` finds.
+    fn require_earlier_fact(
+        &self,
+        rule: RuleId,
+        input: InputId,
+        earlier: InputId,
+    ) -> Result<&Kind, DeclarationError> {
+        let earlier = self.require_earlier(rule, input, earlier)?;
+        if matches!(earlier.role, InputRole::LookupSet(_)) {
+            return Err(DeclarationError::new(format!(
+                "a condition cannot compare with '{}', which is a set: add a match",
+                earlier.name
+            )));
+        }
+        self.require_kind(earlier.kind)
     }
 
     fn require_kind(&self, kind: KindId) -> Result<&Kind, DeclarationError> {
@@ -474,12 +681,34 @@ impl Schema {
         let input = self.require_input_mut(rule, input)?;
         match &mut input.role {
             InputRole::Lookup(lookup) => Ok(lookup),
-            InputRole::Anchor => Err(DeclarationError::new(format!(
-                "the input '{}' is an anchor and not a lookup",
+            InputRole::Anchor | InputRole::LookupSet(_) => Err(DeclarationError::new(format!(
+                "the input '{}' does not search for one fact",
                 input.name
             ))),
         }
     }
+
+    fn require_set_mut(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+    ) -> Result<&mut SetLookup, DeclarationError> {
+        let input = self.require_input_mut(rule, input)?;
+        match &mut input.role {
+            InputRole::LookupSet(lookup) => Ok(lookup),
+            InputRole::Anchor | InputRole::Lookup(_) => Err(DeclarationError::new(format!(
+                "the input '{}' is not a set",
+                input.name
+            ))),
+        }
+    }
+}
+
+fn searches_nothing(anchor: &Input) -> DeclarationError {
+    DeclarationError::new(format!(
+        "the input '{}' is an anchor and not a lookup",
+        anchor.name
+    ))
 }
 
 /// Names the rules of a cycle. Each rule in `waiting` reads what another one of them outputs.

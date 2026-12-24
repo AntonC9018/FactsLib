@@ -29,7 +29,7 @@ pub struct FactsFilter {
     schema: Arc<Schema>,
     kind: KindId,
     stack: Vec<Filter>,
-    /// Counts the combined conditions too.
+    /// Counts the combined conditions too, and each negation as one.
     condition_count: usize,
 }
 
@@ -51,13 +51,19 @@ impl FactsFilter {
             .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))
     }
 
-    fn push_equals(&mut self, property: FactsPropertyId, value: Value<'_>) -> Result<(), Failure> {
+    /// Makes sure that the filter can become one level deeper.
+    fn count_condition(&mut self) -> Result<(), Failure> {
         if self.condition_count == MAX_CONDITIONS {
             return Err(Failure::invalid_argument(
-                "A filter can have at most 900 conditions",
+                "A filter can have at most 900 conditions and negations",
             ));
         }
         self.condition_count = self.condition_count.saturating_add(1);
+        Ok(())
+    }
+
+    fn push_equals(&mut self, property: FactsPropertyId, value: Value<'_>) -> Result<(), Failure> {
+        self.count_condition()?;
         // The fingerprint is `None` only for a missing value, which is how a filter finds those.
         self.stack
             .push(Filter::Equals(property.into(), Fingerprint::of(value)));
@@ -65,7 +71,8 @@ impl FactsFilter {
     }
 }
 
-/// @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900 conditions.
+/// @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900
+/// conditions, and each negation counts as one.
 /// @param engine Open engine handle.
 /// @param kind Fact kind id to filter.
 /// @param[out] filter Receives the new filter pointer. Caller frees it with `facts_filter_free`.
@@ -281,6 +288,35 @@ pub extern "C" fn facts_filter_or(
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || combine_top_two(filter, Filter::Or))
+}
+
+/// @brief Negates the top filter condition.
+/// @param filter Filter to update.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `filter` has no condition, or too many.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_filter_not(
+    filter: Option<&mut FactsFilter>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let filter = filter.ok_or_else(|| Failure::invalid_argument("`filter` is NULL"))?;
+        if filter.stack.is_empty() {
+            return Err(Failure::invalid_argument(
+                "Filter has no condition to negate",
+            ));
+        }
+        filter.count_condition()?;
+        let negated = filter
+            .stack
+            .pop()
+            .ok_or_else(|| Failure::internal("missing filter operand".to_owned()))?;
+        filter.stack.push(Filter::Not(Box::new(negated)));
+        Ok(())
+    })
 }
 
 fn combine_top_two(

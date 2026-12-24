@@ -37,6 +37,9 @@ pub struct FactsOpenOptions {
     pub mode: MaybeUninit<FactsOpenMode>,
     /// How many milliseconds to wait for locks, at most `INT32_MAX`. 0 does not wait.
     pub busy_timeout_ms: u32,
+    /// For tests: shuffles the facts of every set lookup, the same way each time for the same seed. 0
+    /// gives them in an arbitrary order.
+    pub shuffle_seed: u64,
 }
 
 impl FactsOpenOptions {
@@ -132,7 +135,7 @@ pub extern "C" fn facts_open(
         let needs_migrate_out =
             needs_migrate.ok_or_else(|| Failure::invalid_argument("`needs_migrate` is NULL"))?;
         // SAFETY: C callers pass initialized options whose texts are valid for the call.
-        let options = unsafe { options.read() }?;
+        let database_options = unsafe { options.read() }?;
         // The engine checks this again, but only after the database file is created.
         schema.inner.validate()?;
 
@@ -141,8 +144,11 @@ pub extern "C" fn facts_open(
             Err(err) => return Err(err.into()),
         }
 
-        let db = SqliteDatabase::open(&options)?;
-        let core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
+        let db = SqliteDatabase::open(&database_options)?;
+        let mut core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
+        if options.shuffle_seed != 0 {
+            core_engine.shuffle_sets(options.shuffle_seed);
+        }
         let migrate_flag = core_engine.needs_migration();
 
         let handle = Arc::new(EngineHandle {

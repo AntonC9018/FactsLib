@@ -21,7 +21,7 @@ public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
     /// <summary>Gives the rule one job for each current fact of a kind, which the job reads as this input.</summary>
     public AnchorBuilder<TInputs, TFact> Anchor<TFact>(Expression<Func<TInputs, TFact>> input) where TFact : notnull
     {
-        var member = GetMember(input);
+        var member = InputMember.Find<TInputs>(input);
         var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
         var anchor = _rule.Schema.AddAnchor(member.Name, kind);
         return new AnchorBuilder<TInputs, TFact>(anchor);
@@ -35,32 +35,31 @@ public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
     /// </summary>
     public LookupBuilder<TInputs, TFact> Lookup<TFact>(Expression<Func<TInputs, TFact?>> input) where TFact : notnull
     {
-        var member = GetMember(input);
+        var member = InputMember.Find<TInputs>(input);
         bool? mayBeNull = typeof(TFact).IsValueType ? false : InputsShape<TInputs>.MayBeNull(member);
         return AddLookup<TFact>(member, mayBeNull);
     }
 
     /// <inheritdoc cref="Lookup{TFact}(Expression{Func{TInputs, TFact}})" />
     public LookupBuilder<TInputs, TFact> Lookup<TFact>(Expression<Func<TInputs, TFact?>> input) where TFact : struct =>
-        AddLookup<TFact>(GetMember(input), mayBeNull: true);
+        AddLookup<TFact>(InputMember.Find<TInputs>(input), mayBeNull: true);
 #pragma warning restore CR1001
+
+    /// <summary>Makes each job search for all facts that match, in no guaranteed order. It may find none.</summary>
+    public SetLookupBuilder<TInputs, TFact> LookupSet<TFact>(
+        Expression<Func<TInputs, FactCollection<TFact>>> input) where TFact : notnull
+    {
+        var member = InputMember.Find<TInputs>(input);
+        var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
+        var lookup = _rule.Schema.AddSetLookup(member.Name, kind);
+        return new SetLookupBuilder<TInputs, TFact>(lookup);
+    }
 
     private LookupBuilder<TInputs, TFact> AddLookup<TFact>(MemberInfo member, bool? mayBeNull) where TFact : notnull
     {
         var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
         var lookup = _rule.Schema.AddLookup(member.Name, kind, mayBeNull);
         return new LookupBuilder<TInputs, TFact>(lookup);
-    }
-
-    private static MemberInfo GetMember(LambdaExpression input)
-    {
-        ArgumentNullException.ThrowIfNull(input);
-        if (input.Body is not MemberExpression { Expression: ParameterExpression } member)
-        {
-            var message = $"'{input}' must name a member of {typeof(TInputs).Name}, such as `i => i.Page`.";
-            throw new ArgumentException(message: message, paramName: nameof(input));
-        }
-        return member.Member;
     }
 
     /// <summary>Returns the declared rule, which is the same object each time.</summary>
@@ -114,6 +113,19 @@ public sealed class RuleBuilder
         ArgumentException.ThrowIfNullOrEmpty(input);
         var lookup = _rule.Schema.AddLookup(input, kind.RequireSchema(), mayBeNull);
         return new LookupBuilder(lookup);
+    }
+
+    /// <summary>
+    /// Makes each job search for all facts of <paramref name="kind" /> that match, in no guaranteed order. It may find
+    /// none.
+    /// </summary>
+    /// <param name="input">The saved name of the input.</param>
+    /// <param name="kind">The kind of the facts.</param>
+    public SetLookupBuilder LookupSet(string input, FactKind kind)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(input);
+        var lookup = _rule.Schema.AddSetLookup(input, kind.RequireSchema());
+        return new SetLookupBuilder(lookup);
     }
 
     /// <summary>Returns the declared rule, which is the same object each time.</summary>

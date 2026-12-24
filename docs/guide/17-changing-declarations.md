@@ -31,7 +31,7 @@ For a rule, either one makes all its jobs stale. Jobs below run only if the resu
 | Change the order of fact kinds | `Migrate` renames tables. No facts are copied |
 | Change the order of properties, or add one before others | `Migrate` renames columns, and hashes every version of the kind again |
 | Add, change or remove a computed property | Jobs whose answer changes are stale |
-| Change what a rule reads or outputs | Its jobs run again |
+| Change what a rule reads or outputs, or the order in which it declares that | Its jobs run again |
 | Remove a rule | Its jobs are [orphaned](08-removal.md). Adding it back makes their results current again |
 | Rename a rule | Counts as removing one and adding another, so its jobs run again |
 | Move a rule's anchor to another kind | The old jobs are orphaned |

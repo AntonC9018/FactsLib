@@ -16,37 +16,55 @@ record PackageInputs(Student Student, Submission Submission, Supervisor? Supervi
 ```csharp
 var package = facts.Rule<PackageInputs>().Producing<Package>()
     .Create("package", version: 1);
-package.Anchor(i => i.Student);
-package.Lookup(i => i.Submission)
-    .Where((i, s) => s.Student == i.Student.Id)
-    .PickMaxBy(s => s.SubmittedAt);
-package.Lookup(i => i.Supervisor)
-    .Where((i, s) => s.Name == i.Student.Supervisor);
+package.Anchor(inputs => inputs.Student);
+package.Lookup(inputs => inputs.Submission)
+    .Where((inputs, submission) => submission.Student == inputs.Student.Id)
+    .PickMaxBy(submission => submission.SubmittedAt);
+package.Lookup(inputs => inputs.Supervisor)
+    .Where((inputs, supervisor) => supervisor.Name == inputs.Student.Supervisor);
 Package = package;
 ```
 
 ## Conditions
 
-A condition compares a property with a constant or with a property of an earlier input. Several are
-joined with `&&`. An expression may hold:
+A condition compares a property with a constant, with null, or with a property of an earlier input.
+Several are joined with `&&`. An expression may hold:
 
-- `==`
+- `==` and `!=`
 - `&&`
 - properties of the fact and of earlier inputs
-- constants and variables
+- constants, variables and null
 - `Facts.GetValue`
 
-Anything else compiles but is an error when the rule is declared. For a calculated value, use a
-[computed property](15-computed-properties.md). Filters of queries may also use `||`.
+Anything else is an error when you build, or when the rule is declared if other code made the
+expression. For a calculated value, use a [computed property](15-computed-properties.md). Filters of
+[queries](11-queries.md) may also use `||` and `!`.
 
 - Both sides must have the same type, and both or neither must be private (`Hash<T>`).
-- Files are compared by their hash: `s.Thesis.Hash == i.Scan.File.Hash`.
-- A missing value matches nothing. Comparing with a null constant is an error.
+- Files are compared by their hash: `submission.Thesis.Hash == inputs.Scan.File.Hash`.
+- A member that consists of several properties, such as a key, can be compared with `==` but not
+  with `!=`.
 - Several calls of `Where` must all hold. Without any, every fact of the kind matches. This is for
   a kind with a single fact, such as settings, or for a pick from all facts, such as the newest
   template.
 
 The C# expression is read once, when the rule is declared. The engine does the searching.
+
+### Missing values
+
+Null equals null, and differs from any value, as in C#. If a grade and an exam both leave out their
+room, they match on it:
+
+```csharp
+review.Lookup(inputs => inputs.Exam)
+    .Where((inputs, exam) => exam.Room == inputs.Grade.Room && exam.Room != null);
+```
+
+The last part is for a rule that does not want this. It can also check the earlier input, with
+`inputs.Grade.Room != null`. If such a check fails, the lookup finds nothing.
+
+An earlier input that found no fact is different: its properties do not count as null. A lookup that
+compares with one of them finds nothing.
 
 ## Finding nothing
 
@@ -58,8 +76,8 @@ The input's type says what happens:
 A rule can also wait for an input that may be null, such as when another rule uses the same class:
 
 ```csharp
-package.Lookup(i => i.Supervisor)
-    .Where((i, s) => s.Name == i.Student.Supervisor)
+package.Lookup(inputs => inputs.Supervisor)
+    .Where((inputs, supervisor) => supervisor.Name == inputs.Student.Supervisor)
     .BlockedIfMissing();
 ```
 
@@ -82,14 +100,15 @@ one, declare a pick, which takes the fact with the greatest or the least value o
 timestamp property. Further picks decide between the facts that tie:
 
 ```csharp
-package.Lookup(i => i.Submission)
-    .Where((i, s) => s.Student == i.Student.Id)
-    .PickMaxBy(s => s.SubmittedAt)
-    .ThenMinBy(s => s.Id);
+package.Lookup(inputs => inputs.Submission)
+    .Where((inputs, submission) => submission.Student == inputs.Student.Id)
+    .PickMaxBy(submission => submission.SubmittedAt)
+    .ThenMinBy(submission => submission.Id);
 ```
 
 - `PickMaxBy` and `PickMinBy` come first, then any number of `ThenMaxBy` and `ThenMinBy`.
-- `PickBy(s => s.SubmittedAt, PickOrder.Max)` and `ThenBy` take the order as a value.
+- `PickBy(submission => submission.SubmittedAt, PickOrder.Max)` and `ThenBy` take the order as a
+  value.
 - A missing value loses to any other.
 - Facts that tie in all picks still count as several.
 - Enums can be used too, except those based on `ulong`.

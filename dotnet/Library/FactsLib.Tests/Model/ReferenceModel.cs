@@ -219,6 +219,8 @@ internal abstract class ModelFilter
     internal static ModelFilter Or(ModelFilter left, ModelFilter right) =>
         new BinaryFilter(left: left, right: right, isAnd: false);
 
+    internal static ModelFilter Not(ModelFilter filter) => new NotFilter(filter);
+
     internal abstract bool Matches(ModelKindSpec kind, IReadOnlyDictionary<string, object?> values);
 
     private sealed class EqualsFilter(string propertyName, object? target) : ModelFilter
@@ -272,6 +274,14 @@ internal abstract class ModelFilter
                 throw new ArgumentException(message);
             }
             return !values.TryGetValue(propertyName, out var actual) || actual is null;
+        }
+    }
+
+    private sealed class NotFilter(ModelFilter filter) : ModelFilter
+    {
+        internal override bool Matches(ModelKindSpec kind, IReadOnlyDictionary<string, object?> values)
+        {
+            return !filter.Matches(kind, values);
         }
     }
 
