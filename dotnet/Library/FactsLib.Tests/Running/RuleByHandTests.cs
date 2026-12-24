@@ -167,6 +167,124 @@ public sealed class RuleByHandTests
         }
     }
 
+    /// <summary>The rule of chapter 7 without classes, with a set that differs from what it searches with.</summary>
+    private sealed class UntypedSets
+    {
+        internal UntypedSets(FactsBuilder facts)
+        {
+            Ids = new Untyped(facts);
+            var pdf = facts.AddKind("Pdf");
+            Pdf = pdf;
+            Path = pdf.AddProperty<string>("Path", PropertyFlags.Key);
+            var result = facts.AddKind("Count");
+            result.AddProperty<int>("Number", PropertyFlags.Key);
+            var attribute = facts.Rule()
+                .Producing(result)
+                .Create("attribute", version: 1);
+            Attribute = attribute;
+            var pdfInput = attribute.Anchor("Pdf", pdf);
+            Pages = attribute.LookupSet("Pages", Ids.Page)
+                .Where(pdfInput, [(Ids.Pdf, Path)])
+                .InvalidatedWhenAnyOfTheseChange(Ids.Pdf, Ids.Number)
+                .BlockedIfEmpty();
+            Classifications = attribute.LookupSet("Classifications", Ids.Classification)
+                .Where(Ids.Name.IsMissing() & !Ids.Type.EqualTo(DocType.Title))
+                .Match(
+                    Pages,
+                    [(Ids.OfPdf, Ids.Pdf), (Ids.OfNumber, Ids.Number)],
+                    match => match.BlockedIfUnmatched())
+                .InvalidatedOnlyByExistence();
+            OfOtherPages = attribute.LookupSet("OfOtherPages", Ids.Classification)
+                .Where(pdfInput, [(Ids.OfPdf, Comparison.Equal, Path)])
+                .Match(Pages, [(Ids.OfNumber, Comparison.NotEqual, Ids.Number)]);
+        }
+
+        internal Untyped Ids { get; }
+        internal FactKind Pdf { get; }
+        internal PropertyId<string> Path { get; }
+        internal Rule Attribute { get; }
+        internal InputSetId Pages { get; }
+        internal InputSetId Classifications { get; }
+        internal InputSetId OfOtherPages { get; }
+    }
+
+    [Fact]
+    public async Task ARuleWithoutClassesReadsSets()
+    {
+        await using var database = await RuleDatabase<UntypedSets>.Create(static facts => new UntypedSets(facts));
+        var rule = database.Declarations;
+        var ids = rule.Ids;
+        using (var changes = database.Partition.NewChangeSet())
+        {
+            var pdf = rule.Pdf.NewFact()
+                .Set(rule.Path, "ion.pdf");
+            changes.Record(pdf);
+            await changes.Save(Ct);
+        }
+        await RecordPage(ids, database.Partition, "ion.pdf");
+        await RecordClassification(number: 1, DocType.Title);
+        Assert.False(await CanClaim());
+        await RecordClassification(number: 1, DocType.Other);
+        await RecordClassification(number: 2, DocType.Title);
+
+        await using var run = await database.Partition.StartRun(Ct);
+        await using var frontier = await run.Frontier(rule.Attribute, Ct);
+        await using var chunk = await frontier.Claim(maxJobs: 5, Ct);
+        Assert.NotNull(chunk);
+        var job = Assert.Single(chunk.Jobs);
+        Accessor page = Assert.Single(job.GetInputSet(rule.Pages));
+        Assert.Equal(expected: 1, actual: page.GetValue(ids.Number));
+        var classifications = job.GetInputSet(rule.Classifications)
+            .SortedBy(found => found.GetValue(ids.OfNumber));
+        var classification = Assert.Single(classifications);
+        Assert.Equal(expected: DocType.Other, actual: classification.GetValue(ids.Type));
+        var other = Assert.Single(job.GetInputSet(rule.OfOtherPages));
+        Assert.Equal(expected: 2, actual: other.GetValue(ids.OfNumber));
+        Assert.Throws<ArgumentException>(() => job.GetInputSet(default));
+        Assert.Equal(expected: "Pages", actual: rule.Pages.Name);
+
+        async Task<bool> CanClaim()
+        {
+            await using var early = await database.Partition.StartRun(Ct);
+            await using var frontierNow = await early.Frontier(rule.Attribute, Ct);
+            await using var claimed = await frontierNow.Claim(maxJobs: 5, Ct);
+            return claimed is not null;
+        }
+
+        async Task RecordClassification(int number, DocType type)
+        {
+            var fact = ids.Classification.NewFact()
+                .Set(ids.OfPdf, "ion.pdf")
+                .Set(ids.OfNumber, number)
+                .Set(ids.Type, type);
+            using var changes = database.Partition.NewChangeSet();
+            changes.AddManualEntry(fact);
+            await changes.Save(Ct);
+        }
+    }
+
+    [Fact]
+    public void MatchesThatASetCannotSearchWithAreRefused()
+    {
+        var facts = new FactsBuilder();
+        var ids = new Untyped(facts);
+        var rule = facts.Rule()
+            .Producing(ids.Classification)
+            .Create("last", version: 1);
+        rule.Anchor("Page", ids.Page);
+        InputSetId pages = rule.LookupSet("Pages", ids.Page);
+        var lookup = rule.LookupSet("Classifications", ids.Classification);
+        InputSetId self = lookup;
+
+        Assert.Throws<ArgumentException>(() => lookup.Match(pages, equalities: []));
+        Assert.Throws<ArgumentException>(() => lookup.Match(pages, [(ids.OfPdf, ids.Number)]));
+        Assert.Throws<ArgumentException>(() => lookup.Match(self, [(ids.OfPdf, ids.OfPdf)]));
+        Assert.Throws<ArgumentException>(() => lookup.Match(default, [(ids.OfPdf, ids.Pdf)]));
+        const Comparison unknown = (Comparison) 2;
+        Assert.Throws<ArgumentOutOfRangeException>(() => lookup.Match(pages, [(ids.OfPdf, unknown, ids.Pdf)]));
+        Assert.Throws<InvalidOperationException>(() => rule.LookupSet("Pages", ids.Page));
+    }
+
     [Fact]
     public async Task AnOptionalLookupWithoutClassesCanBlock()
     {
