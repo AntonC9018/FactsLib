@@ -18,7 +18,8 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
     private readonly CancellationToken _ct;
 
     /// <summary>
-    /// What the filter said about the rows of each page. It can use variables that change, so it is asked only once.
+    /// What the filter first said about the rows of each page. It can use variables that change, and enumerating again
+    /// must return the same results.
     /// </summary>
     private readonly ConcurrentDictionary<int, FilterAnswer[]> _answers = new();
 
@@ -78,7 +79,10 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
         }
     }
 
-    /// <summary>Asks the filter, unless an enumeration already did. The first answer stays.</summary>
+    /// <summary>
+    /// Asks the filter, unless there is an answer. Enumerations at the same time can both ask, and then the first
+    /// answer counts for both.
+    /// </summary>
     private bool IsAccepted(T result, ref FilterAnswer saved)
     {
         if (saved == FilterAnswer.None)
