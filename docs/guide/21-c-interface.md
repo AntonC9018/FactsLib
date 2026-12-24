@@ -123,7 +123,8 @@ never appears in errors or logs.
 ## Disposing in C#
 
 Await every call before you dispose what it was made on. Disposing an engine, a partition, a query
-result or a change set stops the calls on it that still run, and then throws an `InvalidOperationException`:
+result or a change set stops the calls on it that still run, and then throws an
+`InvalidOperationException`:
 
 > `Save` was still running when the engine was disposed. Did you forget to await it?
 
@@ -177,7 +178,7 @@ For `Accessor<byte[]>`, `GetRawBytes()` gives the bytes in place and `GetValue()
 `byte[]`.
 
 - They can be optional, stored and used as keys of a dictionary, and throw once their chunk has
-  ended or the engine was disposed.
+  ended, or their query result or the engine was disposed.
 - The spans of `GetRawUtf8()` and `GetRawBytes()` are the one thing here that is not checked. Do not
   use them after that. The compiler already refuses to keep them across an `await`, in a field or in
   a lambda.

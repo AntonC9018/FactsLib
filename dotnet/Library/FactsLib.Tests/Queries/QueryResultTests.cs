@@ -1,3 +1,5 @@
+using FactsLib.Native;
+
 namespace FactsLib.Tests;
 
 public sealed class QueryResultTests : IAsyncLifetime
@@ -9,6 +11,8 @@ public sealed class QueryResultTests : IAsyncLifetime
     private FactsEngine _engine = null!;
     private Partition _partition = null!;
 
+    private string DatabasePath => _temp.PathOf("results.db");
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public async ValueTask InitializeAsync()
@@ -16,7 +20,7 @@ public sealed class QueryResultTests : IAsyncLifetime
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
-        _engine = await facts.Open($"Data Source={_temp.PathOf("results.db")}", Ct);
+        _engine = await facts.Open($"Data Source={DatabasePath}", Ct);
         await _engine.Migrate(Ct);
         var options = new PartitionOptions
         {
@@ -83,17 +87,12 @@ public sealed class QueryResultTests : IAsyncLifetime
         await using var items = _partition.QueryAllCurrent<BulkItem>(Ct);
         var expected = Enumerable.Range(start: 0, ItemCount);
 
+        Task<List<int>> Read() => ReadIds(items);
         var reading = Enumerable.Range(start: 0, count: 8)
-            .Select(_ => Task.Run(ReadIds, Ct));
+            .Select(_ => Task.Run(Read, Ct));
         var all = await Task.WhenAll(reading);
 
-        Assert.All(all, ids => Assert.Equal(expected, actual: ids.Order()));
-
-        async Task<List<int>> ReadIds()
-        {
-            return await items.Select(static row => row.Id)
-                .ToListAsync(Ct);
-        }
+        Assert.All(all, ids => Assert.Equal(expected, actual: ids));
     }
 
     [Fact]
@@ -111,10 +110,88 @@ public sealed class QueryResultTests : IAsyncLifetime
         Assert.Equal(expected: ItemCount, actual: await items.CountAsync(Ct));
     }
 
+    [Fact]
+    public async Task APageThatWasCancelledIsReadAgain()
+    {
+        await using var items = _partition.QueryAllCurrent<BulkItem>(Ct);
+        using var cancel = new CancellationTokenSource();
+        using var writeLock = new WriteLock(DatabasePath);
+        var saving = Task.Run(() => Record(firstId: ItemCount, count: 1), Ct);
+        await Task.Delay(millisecondsDelay: 20, Ct);
+
+        // The save holds the engine, so both wait for the first page, one of them behind the other.
+        var cancelled = items.CountAsync(cancel.Token)
+            .AsTask();
+        var others = Enumerable.Range(start: 0, count: 8)
+            .Select(_ => ReadIds(items))
+            .ToArray();
+        await cancel.CancelAsync();
+        Assert.All(others, static other => Assert.False(other.IsCompleted));
+        writeLock.Dispose();
+        await saving;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+
+        var expected = Enumerable.Range(start: 0, count: ItemCount + 1);
+        foreach (var ids in await Task.WhenAll(others))
+        {
+            Assert.Equal(expected, actual: ids);
+        }
+    }
+
+    [Fact]
+    public async Task DisposingFreesThePagesOfAResultThatIsKept()
+    {
+        var items = _partition.QueryAllCurrent<BulkItem>(Ct);
+        var row = await ReadWeakly(items);
+
+        await items.DisposeAsync();
+
+        for (var attempt = 0; row.IsAlive && attempt < 100; attempt++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(millisecondsDelay: 10, Ct);
+        }
+        Assert.False(row.IsAlive);
+        GC.KeepAlive(items);
+
+        static async Task<WeakReference> ReadWeakly(QueryResult<Accessor<BulkItem>> items)
+        {
+            var row = await items.FirstAsync(Ct);
+            return new WeakReference(row.RequireAlive().Page);
+        }
+    }
+
+    [Fact]
+    public void AQueryThatOpensAfterItWasDisposedIsClosed()
+    {
+        var kind = _partition.Engine.Schema.RequireKindByType(typeof(BulkItem));
+        var code = NativeMethods.QueryCurrent(
+            _partition.RequireHandle(),
+            kind: kind.NativeId,
+            filter: 0,
+            query: out var query,
+            out _);
+        Assert.Equal(expected: FactsErrorCode.Ok, actual: code);
+        var handle = new QueryHandle();
+        handle.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => handle.Open(query));
+
+        var closedAgain = NativeMethods.QueryClose(query, out _);
+        Assert.Equal(expected: FactsErrorCode.InvalidHandle, actual: closedAgain);
+    }
+
     private static void AssertDisposed(Func<object?> read)
     {
         var error = Assert.Throws<ObjectDisposedException>(read);
         Assert.Equal(expected: "The query result was disposed.", actual: error.Message);
+    }
+
+    private static async Task<List<int>> ReadIds(QueryResult<Accessor<BulkItem>> items)
+    {
+        return await items.Select(static row => row.Id)
+            .ToListAsync(Ct);
     }
 
     private async Task Record(int firstId, int count)

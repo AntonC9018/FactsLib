@@ -30,6 +30,12 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        if (IsChosenByCaller(invocation.TargetMethod.OriginalDefinition.ReturnType))
+        {
+            // Such a method returns what it was given, such as an item of a list, so its owner disposes it.
+            return;
+        }
+
         IOperation result = invocation;
         if (!IsQueryResult(result.Type))
         {
@@ -54,6 +60,16 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    /// <summary>Whether a method that returns this type, or a task of it, returns whatever type it is called with.</summary>
+    private static bool IsChosenByCaller(ITypeSymbol type)
+    {
+        if (type is INamedTypeSymbol { TypeArguments: [var argument] } && !IsQueryResult(type))
+        {
+            type = argument;
+        }
+        return type is ITypeParameterSymbol;
+    }
+
     /// <summary>Returns the await of the task that the call returns, also through <c>ConfigureAwait</c>.</summary>
     private static IAwaitOperation? FindAwait(IInvocationOperation invocation)
     {
@@ -76,7 +92,18 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
         return root.Descendants()
             .OfType<ILocalReferenceOperation>()
             .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Local, local))
-            .Any(static reference => FindUse(reference) is { IsLost: false, Local: null });
+            .Any(static reference => FindUse(reference) is { IsLost: false });
+    }
+
+    /// <summary>Whether a pattern only compares with null, and so does not hand out the value.</summary>
+    private static bool IsNullCheck(IPatternOperation pattern)
+    {
+        return pattern switch
+        {
+            IConstantPatternOperation => true,
+            INegatedPatternOperation negated => IsNullCheck(negated.Pattern),
+            _ => false,
+        };
     }
 
     /// <summary>Finds what happens to a result, given an expression that returns it.</summary>
@@ -91,9 +118,13 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
                     // It cannot be disposed through this type.
                     return Use.Lost;
                 case IConversionOperation or IParenthesizedOperation or IConditionalOperation or ICoalesceOperation:
+                case ISwitchExpressionArmOperation:
+                case ISwitchExpressionOperation @switch when @switch.Value != value:
                     value = value.Parent;
                     continue;
                 case IExpressionStatementOperation or IForEachLoopOperation:
+                case IBinaryOperation:
+                case IIsPatternOperation check when IsNullCheck(check.Pattern):
                     return Use.Lost;
                 case ISimpleAssignmentOperation assignment when assignment.Value == value:
                     if (assignment.Target is ILocalReferenceOperation target)
@@ -105,7 +136,10 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
                         return Use.Lost;
                     }
                     return Use.PassedOn;
-                case ISimpleAssignmentOperation:
+                case ICoalesceAssignmentOperation { Target: ILocalReferenceOperation replaced } assignment
+                    when assignment.Value == value:
+                    return Use.StoredIn(replaced.Local);
+                case ICoalesceAssignmentOperation or ISimpleAssignmentOperation when IsTarget(value):
                     // This replaces the result that the variable had.
                     return Use.Lost;
                 case IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator }:
@@ -125,6 +159,9 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
             }
         }
     }
+
+    private static bool IsTarget(IOperation value) =>
+        value.Parent is IAssignmentOperation assignment && assignment.Target == value;
 
     private static bool IsUsing(IVariableDeclaratorOperation declarator)
     {
