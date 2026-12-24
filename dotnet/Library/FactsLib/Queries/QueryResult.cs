@@ -80,8 +80,8 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
     }
 
     /// <summary>
-    /// Asks the filter, unless there is an answer. Enumerations at the same time can both ask, and then the first answer
-    /// counts for both.
+    /// Asks the filter, unless there is an answer. Enumerations at the same time can both ask, and then the first
+    /// answer counts for both.
     /// </summary>
     private bool IsAccepted(T result, ref FilterAnswer saved)
     {
