@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -15,16 +16,83 @@ internal sealed class InputSchema(RuleSchema rule, NativeInputId nativeId, strin
     internal string Name { get; } = name;
     internal KindSchema Kind { get; } = kind;
 
+    /// <summary>How the fact is searched for, or null for the anchor.</summary>
+    internal LookupSchema? Lookup { get; private init; }
+
+    /// <param name="rule">The rule.</param>
+    /// <param name="nativeId">The id of the input.</param>
+    /// <param name="name">The saved name of the input.</param>
+    /// <param name="kind">The kind of the fact.</param>
+    /// <param name="mayBeNull">Whether a job runs without the fact, or null if that is unknown.</param>
+    internal static InputSchema NewLookup(
+        RuleSchema rule,
+        NativeInputId nativeId,
+        string name,
+        KindSchema kind,
+        bool? mayBeNull)
+    {
+        return new InputSchema(rule, nativeId, name, kind)
+        {
+            Lookup = new LookupSchema(rule, inputName: name, mayBeNull),
+        };
+    }
+
     /// <summary>
     /// The properties whose changes make a job run again, once the engine is being opened. Null means the whole
     /// fact, and an empty list that only its existence counts.
     /// </summary>
     internal IReadOnlyList<PropertySchema>? InvalidatingProperties { get; private set; }
 
+    /// <summary>Checks the schema of an input id, which is null if the id is not initialized.</summary>
+    internal static InputSchema Require(InputId input)
+    {
+        if (input.Schema is null)
+        {
+            throw new ArgumentException(message: "The InputId is not initialized.", paramName: nameof(input));
+        }
+        return input.Schema;
+    }
+
+    internal LookupSchema RequireLookup()
+    {
+        if (Lookup is null)
+        {
+            var message = $"Input '{Name}' is an anchor and not a lookup.";
+            throw new EngineBugException(message);
+        }
+        return Lookup;
+    }
+
+    /// <summary>Whether a condition of this input can use a value of <paramref name="source" />.</summary>
+    internal bool CanUse(InputSchema source) =>
+        ReferenceEquals(objA: source.Rule, objB: Rule) && source.NativeId.Number < NativeId.Number;
+
+    internal void InvalidateBy(LambdaExpression properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        InvalidateBy(() => PropertySelection.Find(this, properties));
+    }
+
+    internal void InvalidateBy(ReadOnlySpan<PropertyId> properties)
+    {
+        if (properties.IsEmpty)
+        {
+            throw new ArgumentException(message: "Name at least one property.", paramName: nameof(properties));
+        }
+        var found = new PropertySchema[properties.Length];
+        for (var i = 0; i < found.Length; i++)
+        {
+            found[i] = PropertySchema.Require(properties[i].Property, Kind);
+        }
+        InvalidateBy(() => found);
+    }
+
+    internal void InvalidateOnlyByExistence() => InvalidateBy(static () => []);
+
     /// <param name="findProperties">
     /// Called when the engine opens, because a kind can get properties after the rule was declared.
     /// </param>
-    internal void InvalidateBy(Func<IReadOnlyList<PropertySchema>> findProperties)
+    private void InvalidateBy(Func<IReadOnlyList<PropertySchema>> findProperties)
     {
         Rule.OwnerSchema.ThrowIfFrozen();
         if (_findProperties is not null)
@@ -76,27 +144,52 @@ internal sealed class RuleSchema(
     {
         OwnerSchema.ThrowIfFrozen();
         OwnerSchema.EnsureKindOwned(kind, nameof(kind));
-        // There are no other inputs than anchors yet.
-        if (_inputs.Count > 0)
+        if (FindAnchor() is { } anchor)
         {
-            var message = $"Rule '{Name}' already has the anchor '{_inputs[0].Name}'.";
+            var message = $"Rule '{Name}' already has the anchor '{anchor.Name}'.";
             throw new InvalidOperationException(message);
         }
-        var id = new NativeInputId(NativeId, Number: (uint) _inputs.Count);
-        var input = new InputSchema(this, id, inputName, kind);
-        _inputs.Add(input);
+        var input = new InputSchema(this, NextInputId, inputName, kind);
+        AddInput(input);
         return input;
     }
+
+    /// <summary>Adds an input whose fact each job searches for.</summary>
+    /// <param name="inputName">The saved name of the input.</param>
+    /// <param name="kind">The kind of the fact.</param>
+    /// <param name="mayBeNull">Whether a job runs without the fact, or null if that is unknown.</param>
+    internal InputSchema AddLookup(string inputName, KindSchema kind, bool? mayBeNull)
+    {
+        OwnerSchema.ThrowIfFrozen();
+        OwnerSchema.EnsureKindOwned(kind, nameof(kind));
+        var input = InputSchema.NewLookup(this, NextInputId, inputName, kind, mayBeNull);
+        AddInput(input);
+        return input;
+    }
+
+    private NativeInputId NextInputId => new(NativeId, Number: (uint) _inputs.Count);
+
+    private void AddInput(InputSchema input)
+    {
+        if (_inputs.Exists(other => other.Name == input.Name))
+        {
+            var message = $"Input '{input.Name}' of rule '{Name}' is already declared.";
+            throw new InvalidOperationException(message);
+        }
+        _inputs.Add(input);
+    }
+
+    private InputSchema? FindAnchor() => _inputs.Find(static input => input.Lookup is null);
 
     /// <summary>Returns the input whose facts decide which jobs exist.</summary>
     internal InputSchema RequireAnchor()
     {
-        if (_inputs.Count == 0)
+        if (FindAnchor() is not { } anchor)
         {
             var message = $"Rule '{Name}' has no anchor.";
             throw new EngineBugException(message);
         }
-        return _inputs[0];
+        return anchor;
     }
 
     /// <summary>Finds an input by the name of its member. Rules have few inputs, so this compares them all.</summary>
@@ -123,13 +216,14 @@ internal sealed class RuleSchema(
         {
             if (!_inputs.Exists(input => input.Name == required))
             {
-                var message = $"Input '{required}' of rule '{Name}' has no source. Declare it as the anchor of the rule.";
+                var message = $"Input '{required}' of rule '{Name}' has no source. Declare it with Anchor or Lookup.";
                 throw new InvalidOperationException(message);
             }
         }
         foreach (var input in _inputs)
         {
             input.FindInvalidatingProperties();
+            input.Lookup?.Validate();
         }
     }
 }

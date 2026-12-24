@@ -41,6 +41,22 @@ impl Projection {
         Ok(Self::Properties(sorted))
     }
 
+    /// Returns this projection with `more` properties.
+    pub(crate) fn with(&self, more: impl Iterator<Item = PropertyId>) -> Self {
+        let mut properties: Vec<PropertyId> = match self {
+            Self::WholeFact => return Self::WholeFact,
+            Self::Properties(properties) => properties.clone(),
+            Self::Existence => Vec::new(),
+        };
+        properties.extend(more);
+        if properties.is_empty() {
+            return Self::Existence;
+        }
+        properties.sort_unstable_by_key(|id| id.0);
+        properties.dedup();
+        Self::Properties(properties)
+    }
+
     /// Returns the properties that count, in the order that [`hash_projection`] expects.
     #[must_use]
     pub fn properties<'a>(&self, kind: &'a Kind) -> Vec<(PropertyId, &'a Property)> {

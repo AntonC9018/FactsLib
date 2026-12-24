@@ -308,7 +308,7 @@ fn request_reruns<D: Database>(
                 rule: rule_id,
                 anchor: job.anchor,
             },
-            after: job.latest_attempt.map(|attempt| attempt.attempt),
+            after: job.latest_attempt.as_ref().map(|attempt| attempt.attempt),
             note: &operation.note,
             requested_at,
         }));

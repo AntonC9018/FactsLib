@@ -11,6 +11,7 @@
 
 mod batch;
 mod changes;
+mod compared;
 mod data;
 mod engine;
 mod error;
@@ -77,8 +78,11 @@ pub use reports::{
     facts_get_outdated_manual_entry,
 };
 pub use rules::{
-    FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsRuleDeclaration,
-    facts_input_invalidated_only_by_existence, facts_input_invalidated_when_any_of_these_change,
+    FactsBlockedIf, FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsPickOrder,
+    FactsRuleDeclaration, facts_input_blocked_if, facts_input_invalidated_only_by_existence,
+    facts_input_invalidated_when_any_of_these_change, facts_input_pick,
+    facts_input_where_fingerprint, facts_input_where_hash, facts_input_where_input,
+    facts_input_where_integer, facts_input_where_text, facts_input_where_timestamp,
     facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id,
     facts_schema_add_rule,
 };

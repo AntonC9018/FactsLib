@@ -63,18 +63,13 @@ FactsErrorCode facts_schema_add_computed(FactsSchema *schema, FactsKindId kind,
                                          const FactsComputedDeclaration *declaration,
                                          FactsPropertyId *property, FactsError *error);
 
-/* Two more of the FactsInputRole. Until they are implemented, the engine refuses them like any
- * unknown role. */
-#define FACTS_LOOKUP 2
+/* Another of the FactsInputRole, for #76. Its conditions compare with the key properties of the set.
+ * Until it is implemented, the engine refuses it like any unknown role. */
 #define FACTS_LOOKUP_SET 3
 
-typedef enum { FACTS_PICK_GREATEST = 1, FACTS_PICK_LEAST = 2 } FactsPick;
-
-typedef enum {
-    FACTS_BLOCKED_IF_MISSING = 1,
-    FACTS_BLOCKED_IF_EMPTY = 2,
-    FACTS_BLOCKED_IF_UNMATCHED = 4
-} FactsBlockedIf;
+/* Two more of the FactsBlockedIf, refused until then too. */
+#define FACTS_BLOCKED_IF_EMPTY 2
+#define FACTS_BLOCKED_IF_UNMATCHED 4
 
 typedef enum {
     FACTS_BLOCKING_CURRENT = 0,
@@ -82,26 +77,6 @@ typedef enum {
     FACTS_BLOCKING_POSSIBLE_WITH_FAILED = 2
 } FactsBlockingMode;
 
-/* Search conditions, joined by "and". A match on a set compares with the set's key properties. */
-FactsErrorCode facts_input_where_input(FactsSchema *schema, FactsInputId input,
-                                       FactsPropertyId property, FactsInputId earlier_input,
-                                       FactsPropertyId earlier_property, FactsError *error);
-FactsErrorCode facts_input_where_integer(FactsSchema *schema, FactsInputId input,
-                                         FactsPropertyId property, int64_t value,
-                                         FactsError *error);
-FactsErrorCode facts_input_where_text(FactsSchema *schema, FactsInputId input,
-                                      FactsPropertyId property, FactsText value, FactsError *error);
-FactsErrorCode facts_input_where_timestamp(FactsSchema *schema, FactsInputId input,
-                                           FactsPropertyId property, FactsTimestamp value,
-                                           FactsError *error);
-FactsErrorCode facts_input_where_hash(FactsSchema *schema, FactsInputId input,
-                                      FactsPropertyId property, const FactsHash *value,
-                                      FactsError *error);
-FactsErrorCode facts_input_pick(FactsSchema *schema, FactsInputId input, FactsPick pick,
-                                FactsPropertyId property, FactsError *error);
-
-FactsErrorCode facts_input_blocked_if(FactsSchema *schema, FactsInputId input,
-                                      FactsBlockedIf condition, FactsError *error);
 FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, FactsInputId input,
                                          FactsBlockingMode mode, FactsError *error);
 

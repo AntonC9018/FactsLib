@@ -102,7 +102,11 @@ public sealed record PartitionKeyModel(
     string GlobalTypeName,
     EquatableArray<LeafPropertyModel> Leaves);
 
-public sealed record InputMemberModel(string Name, string GlobalTypeName, bool IsPublic);
+/// <param name="Name">The name of the member.</param>
+/// <param name="GlobalTypeName">The type of the fact, without <c>?</c>.</param>
+/// <param name="IsPublic">Whether both the member and the type are public.</param>
+/// <param name="MayBeNull">Null if it is unknown, because nullable reference types are disabled.</param>
+public sealed record InputMemberModel(string Name, string GlobalTypeName, bool IsPublic, bool? MayBeNull);
 
 /// <summary>What the jobs of a rule read, with the members that are a single fact.</summary>
 public sealed record InputsModel(

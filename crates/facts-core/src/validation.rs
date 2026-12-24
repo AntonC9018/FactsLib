@@ -201,7 +201,7 @@ pub(crate) fn validate_key_filter(kind: &Kind, filter: &Filter) -> Result<(), Va
 }
 
 /// Whether some value of `property` can have this fingerprint.
-fn can_equal(property: &Property, fingerprint: Fingerprint) -> bool {
+pub(crate) fn can_equal(property: &Property, fingerprint: Fingerprint) -> bool {
     let bytes = fingerprint.as_bytes();
     match (property.property_type, property.keep) {
         (PropertyType::Integer | PropertyType::Timestamp, _) => bytes.len() == size_of::<i64>(),

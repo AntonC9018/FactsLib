@@ -8,8 +8,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use facts_core::{
-    Cardinality, ChangeSet, Engine, FactBatch, JobCounts, Keep, KindId, PartitionId, PartitionMode,
-    PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunId, Schema, Timestamp, Value,
+    Cardinality, ChangeSet, Engine, FactBatch, InputId, JobCounts, Keep, KindId, PartitionId,
+    PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunId, Schema,
+    Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -122,7 +123,10 @@ impl Cohort {
         while let Some(mut chunk) = self.engine.claim(&mut frontier, 1000, NOW, &NEVER)? {
             let attempts: Vec<_> = chunk.jobs().iter().map(|job| job.attempt).collect();
             for (row, attempt) in attempts.into_iter().enumerate() {
-                let Some(Value::Integer(key)) = chunk.anchors().get(row, KEY) else {
+                let Some(Value::Integer(key)) = chunk
+                    .input_facts(InputId(0))
+                    .and_then(|anchors| anchors.get(row, KEY))
+                else {
                     return Err("an anchor has no key".into());
                 };
                 let mut result = FactBatch::new(self.engine.schema());

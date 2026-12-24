@@ -2,39 +2,62 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
-/// <summary>Takes one property value: sets it in the current row of a batch, or adds an equality to a filter.</summary>
+/// <summary>
+/// Takes one property value: sets it in the current row of a batch, or adds an equality to a filter or a lookup.
+/// </summary>
 internal readonly unsafe struct PropertySink
 {
     private readonly nint _handle;
     private readonly NativePropertyId _property;
-    private readonly bool _isFilter;
+    private readonly Target _target;
+    /// <summary>The lookup, if it is one.</summary>
+    private readonly NativeInputId _input;
 
-    private PropertySink(nint handle, NativePropertyId property, bool isFilter)
+    private PropertySink(nint handle, NativePropertyId property, Target target, NativeInputId input = default)
     {
         _handle = handle;
         _property = property;
-        _isFilter = isFilter;
+        _target = target;
+        _input = input;
+    }
+
+    private enum Target
+    {
+        Batch,
+        Filter,
+        Lookup,
     }
 
     internal static PropertySink ForBatch(nint batch, NativePropertyId property) =>
-        new(batch, property, isFilter: false);
+        new(batch, property, Target.Batch);
 
     internal static PropertySink ForFilter(nint filter, NativePropertyId property) =>
-        new(filter, property, isFilter: true);
+        new(filter, property, Target.Filter);
+
+    internal static PropertySink ForLookup(nint schema, NativeInputId input, NativePropertyId property) =>
+        new(schema, property, Target.Lookup, input);
 
     internal void SetInteger(long value)
     {
-        var code = _isFilter
-            ? NativeMethods.FilterInteger(_handle, _property, value, out var error)
-            : NativeMethods.BatchSetInteger(_handle, _property, value, out error);
+        NativeError error;
+        var code = _target switch
+        {
+            Target.Batch => NativeMethods.BatchSetInteger(_handle, _property, value, out error),
+            Target.Filter => NativeMethods.FilterInteger(_handle, _property, value, out error),
+            _ => NativeMethods.InputWhereInteger(_handle, _input, _property, value, out error),
+        };
         NativeCall.ThrowIfError(code, in error);
     }
 
     internal void SetTimestamp(NativeTimestamp value)
     {
-        var code = _isFilter
-            ? NativeMethods.FilterTimestamp(_handle, _property, value, out var error)
-            : NativeMethods.BatchSetTimestamp(_handle, _property, value, out error);
+        NativeError error;
+        var code = _target switch
+        {
+            Target.Batch => NativeMethods.BatchSetTimestamp(_handle, _property, value, out error),
+            Target.Filter => NativeMethods.FilterTimestamp(_handle, _property, value, out error),
+            _ => NativeMethods.InputWhereTimestamp(_handle, _input, _property, value, out error),
+        };
         NativeCall.ThrowIfError(code, in error);
     }
 
@@ -44,18 +67,26 @@ internal readonly unsafe struct PropertySink
         fixed (byte* ptr = value)
         {
             var text = NativeText.FromBytes(ptr, value.Length);
-            var code = _isFilter
-                ? NativeMethods.FilterText(_handle, _property, text, out var error)
-                : NativeMethods.BatchSetText(_handle, _property, text, out error);
+            NativeError error;
+            var code = _target switch
+            {
+                Target.Batch => NativeMethods.BatchSetText(_handle, _property, text, out error),
+                Target.Filter => NativeMethods.FilterText(_handle, _property, text, out error),
+                _ => NativeMethods.InputWhereText(_handle, _input, _property, text, out error),
+            };
             NativeCall.ThrowIfError(code, in error);
         }
     }
 
     internal void SetHash(in NativeHash value)
     {
-        var code = _isFilter
-            ? NativeMethods.FilterHash(_handle, _property, in value, out var error)
-            : NativeMethods.BatchSetHash(_handle, _property, in value, out error);
+        NativeError error;
+        var code = _target switch
+        {
+            Target.Batch => NativeMethods.BatchSetHash(_handle, _property, in value, out error),
+            Target.Filter => NativeMethods.FilterHash(_handle, _property, in value, out error),
+            _ => NativeMethods.InputWhereHash(_handle, _input, _property, in value, out error),
+        };
         NativeCall.ThrowIfError(code, in error);
     }
 
@@ -64,9 +95,13 @@ internal readonly unsafe struct PropertySink
         fixed (byte* ptr = value)
         {
             var text = NativeText.FromBytes(ptr, value.Length);
-            var code = _isFilter
-                ? NativeMethods.FilterFingerprint(_handle, _property, text, out var error)
-                : NativeMethods.BatchSetFingerprint(_handle, _property, text, out error);
+            NativeError error;
+            var code = _target switch
+            {
+                Target.Batch => NativeMethods.BatchSetFingerprint(_handle, _property, text, out error),
+                Target.Filter => NativeMethods.FilterFingerprint(_handle, _property, text, out error),
+                _ => NativeMethods.InputWhereFingerprint(_handle, _input, _property, text, out error),
+            };
             NativeCall.ThrowIfError(code, in error);
         }
     }
@@ -100,7 +135,7 @@ internal readonly unsafe struct PropertySink
 
     internal void SetFile(in NativeFileData value)
     {
-        if (_isFilter)
+        if (_target != Target.Batch)
         {
             throw new ArgumentException("A file property can only be compared by hash.");
         }

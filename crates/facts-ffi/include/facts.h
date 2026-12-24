@@ -222,8 +222,7 @@ typedef uint32_t FactsCardinality;
 #endif // __cplusplus
 
 /**
- * How a job finds the facts of an input. The engine has no lookups yet, and refuses their numbers
- * like any unknown one.
+ * How a job finds the facts of an input.
  */
 enum FactsInputRole
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -234,12 +233,63 @@ enum FactsInputRole
    * The rule has one job for each fact of the kind, and the job reads that fact.
    */
   FACTS_ANCHOR = 1,
+  /**
+   * The job searches for one fact, which must meet the conditions of `facts_input_where_input` and
+   * the functions after it. Any fact matches a lookup without conditions.
+   */
+  FACTS_LOOKUP = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
 typedef enum FactsInputRole FactsInputRole;
 #else
 typedef uint32_t FactsInputRole;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Which of several matches a lookup finds, by the value of a property.
+ */
+enum FactsPickOrder
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The one with the least value.
+   */
+  FACTS_PICK_MIN = 1,
+  /**
+   * The one with the greatest value.
+   */
+  FACTS_PICK_MAX = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsPickOrder FactsPickOrder;
+#else
+typedef uint32_t FactsPickOrder;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What an input lacks while a job waits instead of running.
+ */
+enum FactsBlockedIf
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The lookup finds nothing.
+   */
+  FACTS_BLOCKED_IF_MISSING = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsBlockedIf FactsBlockedIf;
+#else
+typedef uint32_t FactsBlockedIf;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -812,9 +862,13 @@ typedef struct {
    */
   uint32_t unchanged;
   /**
-   * Wait for a job that must run first.
+   * Wait for a job that must run first, or for a fact that a required lookup does not find.
    */
   uint32_t blocked;
+  /**
+   * A lookup finds several facts for them. `facts_frontier_claim` saves these jobs as failed.
+   */
+  uint32_t several_found;
   /**
    * Were tried in this run already, without an accepted result, and nothing that they depend on
    * changed since.
@@ -1235,7 +1289,8 @@ FactsErrorCode facts_job_attempt(const FactsData *data,
  * @param data Data returned by `facts_frontier_claim`.
  * @param job Job number.
  * @param input Input id.
- * @param[out] count Receives the number of facts. It is 1 for the anchor.
+ * @param[out] count Receives the number of facts. It is 1 for the anchor, and 0 for a lookup that found
+ * nothing.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
  * `job` or `input` is out of range, or `input` is of another rule.
@@ -2061,7 +2116,7 @@ FactsErrorCode facts_rule_add_output(FactsSchema *schema,
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, the name is invalid UTF-8, or the role
  * is unknown.
  * @retval FACTS_ERROR_INVALID_DECLARATION The rule or the kind is unknown, the name is empty, or
- * the rule already has an anchor.
+ * it is a second anchor.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -2070,6 +2125,170 @@ FactsErrorCode facts_rule_add_input(FactsSchema *schema,
                                     const FactsInputDeclaration *declaration,
                                     FactsInputId *input,
                                     FactsError *error);
+
+/**
+ * @brief Declares that a property of the fact that a lookup searches for must equal a property of
+ * the fact that the job reads for an earlier input. The fact must meet all declared conditions. If a
+ * value is missing, or the earlier input found nothing, the lookup finds nothing.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param property Property of the searched fact.
+ * @param source_input Input of the same rule, declared before `input`.
+ * @param source_property Property of the fact of `source_input`. It must have the type of
+ * `property`, and both must keep only a hash, or neither.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup, `source_input` is of
+ * another rule or not declared before it, or a property is unknown or cannot be compared.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_where_input(FactsSchema *schema,
+                                       FactsInputId input,
+                                       FactsPropertyId property,
+                                       FactsInputId source_input,
+                                       FactsPropertyId source_property,
+                                       FactsError *error);
+
+/**
+ * @brief Declares that an integer or boolean property of the fact that a lookup searches for must
+ * equal a value. The fact must meet all declared conditions.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param property Property of the searched fact.
+ * @param value Integer value, or 0 or 1 for a boolean property.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or boolean value.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_where_integer(FactsSchema *schema,
+                                         FactsInputId input,
+                                         FactsPropertyId property,
+                                         int64_t value,
+                                         FactsError *error);
+
+/**
+ * @brief Like `facts_input_where_integer`, but for a timestamp property.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param property Property of the searched fact.
+ * @param value Timestamp value.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_where_timestamp(FactsSchema *schema,
+                                           FactsInputId input,
+                                           FactsPropertyId property,
+                                           FactsTimestamp value,
+                                           FactsError *error);
+
+/**
+ * @brief Like `facts_input_where_integer`, but for a text or bytes property.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param property Property of the searched fact.
+ * @param value UTF-8 text for a text property, or arbitrary bytes for a bytes property. Read
+ * during the call only.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or UTF-8.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_where_text(FactsSchema *schema,
+                                      FactsInputId input,
+                                      FactsPropertyId property,
+                                      FactsText value,
+                                      FactsError *error);
+
+/**
+ * @brief Like `facts_input_where_integer`, but for a property that keeps only a hash, or a file
+ * property, whose content it compares.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param property Property of the searched fact.
+ * @param value Hash to compare with. Read during the call only.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, or type.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_where_hash(FactsSchema *schema,
+                                      FactsInputId input,
+                                      FactsPropertyId property,
+                                      const FactsHash *value,
+                                      FactsError *error);
+
+/**
+ * @brief Like `facts_input_where_integer`, but for the fingerprint of a text or bytes
+ * property.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param property Property of the searched fact.
+ * @param value Fingerprint bytes, at most 32. Read during the call only.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, property, type, or length over 32.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_where_fingerprint(FactsSchema *schema,
+                                             FactsInputId input,
+                                             FactsPropertyId property,
+                                             FactsText value,
+                                             FactsError *error);
+
+/**
+ * @brief Declares which of several matches a lookup finds. Each later call decides between the facts
+ * that tie in all earlier ones. A missing value loses to any other. If several facts are left, the
+ * job fails.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param order Whether the least or the greatest value wins.
+ * @param property Integer or timestamp property of the searched fact.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL or `order` is unknown.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup, or `property` is unknown,
+ * of another type, or picked by already.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_pick(FactsSchema *schema,
+                                FactsInputId input,
+                                FactsPickOrder order,
+                                FactsPropertyId property,
+                                FactsError *error);
+
+/**
+ * @brief Declares that a job waits while an input lacks something. Without this, a job runs also if a
+ * lookup finds nothing.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup.
+ * @param condition What the input lacks.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL or `condition` is unknown.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or no lookup.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_blocked_if(FactsSchema *schema,
+                                      FactsInputId input,
+                                      FactsBlockedIf condition,
+                                      FactsError *error);
 
 /**
  * @brief Declares that a job runs again only when one of these properties of what it reads for an

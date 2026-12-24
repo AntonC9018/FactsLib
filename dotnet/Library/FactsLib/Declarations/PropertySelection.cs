@@ -45,27 +45,43 @@ internal static class PropertySelection
             found.Add(property);
             return;
         }
-        if (LambdaFilterCompiler.GetMemberPath(part, fact, skipNullableValue: true) is not { } path)
+        if (LambdaFilterCompiler.GetMemberPath(part, fact, skipNullableValue: true) is { } path)
         {
-            return;
+            var properties = FindByPath(kind, path, isFileHash: out _);
+            found.AddRange(properties);
         }
-        if (LambdaFilterCompiler.TryFindByPath(kind, path, out property, isFileHash: out _))
+    }
+
+    /// <summary>
+    /// Returns the property of a member, or all those of an object such as a key. The hash of a file is found as the
+    /// file.
+    /// </summary>
+    internal static IReadOnlyList<PropertySchema> FindByPath(KindSchema kind, string path, out bool isFileHash)
+    {
+        if (LambdaFilterCompiler.TryFindByPath(kind, path, out var property, out isFileHash))
         {
-            found.Add(property);
-            return;
+            return [property];
         }
         var prefix = $"{path}.";
-        foreach (var candidate in kind.Properties)
+        return kind.Properties
+            .Where(static candidate => candidate.IsClrMapped)
+            .Where(candidate => candidate.Name.StartsWith(prefix, StringComparison.Ordinal))
+            .ToList();
+    }
+
+    /// <summary>Finds the property that a pick such as <c>s => s.SubmittedAt</c> compares.</summary>
+    internal static PropertySchema FindSingle(InputSchema input, LambdaExpression selection)
+    {
+        var found = new List<PropertySchema>();
+        AddProperties(input.Kind, selection.Body, selection.Parameters[0], found);
+        var path = LambdaFilterCompiler.GetMemberPath(selection.Body, selection.Parameters[0], skipNullableValue: true);
+        // An object with a single property is not that property.
+        if (found is [var property] && (path is null || path == property.Name))
         {
-            if (!candidate.IsClrMapped)
-            {
-                continue;
-            }
-            if (candidate.Name.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                found.Add(candidate);
-            }
+            return property;
         }
+        var message = $"`{selection}` must name one property of '{input.Kind.Name}', to pick input '{input.Name}' of rule '{input.Rule.Name}'.";
+        throw new ArgumentException(message);
     }
 
     private static InvalidOperationException NewError(InputSchema input, LambdaExpression selection, string reason)

@@ -18,11 +18,11 @@ use std::time::Duration;
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Database, DatabaseError, FactBatch, FactId, Filter,
-    Fingerprint, Hash, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest,
-    NewVersion, Page, PartitionId, Projection, PropertyId, PropertyRole, RowKind, RuleId,
-    RunEnding, RunId, SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage,
-    StoredContent, StoredFact, StoredJob, StoredManualEntry, StoredRun, StoredVersion, Timestamp,
-    Value, VersionContent, VersionId, hash_projection, properties_with_ids,
+    Fingerprint, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion,
+    Page, PartitionId, Property, PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId,
+    SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent,
+    StoredFact, StoredJob, StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp,
+    Value, VersionContent, VersionId, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
@@ -804,25 +804,73 @@ impl Database for SqliteDatabase {
         Ok(facts)
     }
 
-    fn projections(
+    fn fingerprints(
         &mut self,
         partition: PartitionId,
         kind_id: KindId,
-        projection: &Projection,
+        properties: &[PropertyId],
         facts: &[FactId],
-    ) -> Result<Vec<Hash>, DatabaseError> {
-        let kind = self.require_kind(kind_id)?;
-        let properties = projection.properties(kind);
-        let mut hashes = Vec::with_capacity(facts.len());
+    ) -> Result<Vec<Vec<Option<Fingerprint>>>, DatabaseError> {
+        let mut fingerprints = Vec::with_capacity(facts.len());
         self.read_by_id(partition, kind_id, facts, |version| {
             let values = properties
                 .iter()
-                .map(|&(id, property)| Ok((property, version.field(id)?.fingerprint)))
+                .map(|&id| Ok(version.field(id)?.fingerprint))
                 .collect::<Result<Vec<_>, DatabaseError>>()?;
-            hashes.push(hash_projection(values));
+            fingerprints.push(values);
             Ok(())
         })?;
-        Ok(hashes)
+        Ok(fingerprints)
+    }
+
+    fn find_matches(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        properties: &[PropertyId],
+        searches: &[Vec<Fingerprint>],
+    ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(kind_id)?;
+        let with_ids = properties
+            .iter()
+            .map(|&id| {
+                kind.property(id)
+                    .map(|property| (id, property))
+                    .ok_or_else(|| internal(format!("unknown property id: {}", id.0)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut statement = self
+            .conn
+            .prepare(&select_matches(schema, kind_id, &with_ids)?)
+            .map_err(map_sqlite_error)?;
+        let compared: Vec<&Property> = with_ids.iter().map(|(_, property)| *property).collect();
+        searches
+            .iter()
+            .map(|values| {
+                let mut params = vec![SqlValue::Integer(partition.0)];
+                push_key_params(&compared, values, &mut params)?;
+                read_rows(&mut statement, params_from_iter(params), |mut columns| {
+                    let fact = columns.integer("fact_id")?;
+                    if columns.integer("is_damaged")? != 0 {
+                        return Err(damaged(format!(
+                            "the current version of fact {fact} has an invalid retracted flag"
+                        )));
+                    }
+                    let version = VersionId(columns.integer("version_id")?);
+                    let (made_by, made_in) = runs::read_maker(&mut columns, fact)?;
+                    if let Some(made_by) = made_by {
+                        check_maker(schema, kind_id, fact, made_by.rule)?;
+                    }
+                    Ok(StoredMatch {
+                        fact: FactId(fact),
+                        version,
+                        made_by,
+                        made_in,
+                    })
+                })
+            })
+            .collect()
     }
 
     fn insert_run(
@@ -865,13 +913,7 @@ impl Database for SqliteDatabase {
     }
 
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError> {
-        let anchor = self
-            .require_schema()?
-            .rule(attempts.rule)
-            .ok_or_else(|| internal(format!("unknown rule id: {}", attempts.rule.0)))?
-            .anchor()
-            .map(|(input, _)| input);
-        runs::insert_attempts(&self.conn, attempts, anchor)
+        runs::insert_attempts(&self.conn, attempts)
     }
 
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError> {
@@ -955,6 +997,31 @@ fn select_facts_output_by(kind_id: KindId, kind: &Kind) -> Result<String, Databa
     ))
 }
 
+/// Selects the current facts in partition `?1` whose `properties` equal the parameters after it, and
+/// who made them.
+fn select_matches(
+    schema: &Schema,
+    kind_id: KindId,
+    properties: &[(PropertyId, &Property)],
+) -> Result<String, DatabaseError> {
+    let columns = compared_columns(properties.iter().copied())?;
+    // Starts with the versions, which have an index for these properties. A retracted version has only
+    // its key.
+    Ok(format!(
+        "SELECT f.fact_id, v.retracted IS NOT 0 AS is_damaged, v.version_id,
+                v.attempt_id, v.made_by_rule, v.made_by_anchor_id, m.run_id
+         FROM {} v
+         CROSS JOIN {} f ON f.fact_id = v.fact_id
+         LEFT JOIN facts_attempts m ON m.attempt_id = v.attempt_id
+         WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{} AND {}
+         ORDER BY f.fact_id ASC",
+        kind_versions_table(kind_id),
+        kind_facts_table(kind_id),
+        key_condition("v", &columns, 2),
+        join_condition(schema, kind_id, Joined::Counted)?
+    ))
+}
+
 /// The parameters are those of [`version_params`].
 fn insert_version_sql(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseError> {
     Ok(insert_sql(
@@ -979,7 +1046,7 @@ fn insert_sql<const N: usize>(
     )
 }
 
-/// Adds a condition on `table` for each column of a key. The first compares with the parameter
+/// Adds a condition on `table` for each column. The first compares with the parameter
 /// `first_param`.
 fn key_condition(table: &str, key: &[ColumnSpec<String>], first_param: usize) -> String {
     (first_param..)
@@ -1257,7 +1324,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
 
 #[cfg(test)]
 mod tests {
-    use facts_core::{Cardinality, Keep, PropertyType};
+    use facts_core::{Cardinality, Condition, Keep, PropertyType, SearchedValue};
 
     use super::*;
 
@@ -1292,6 +1359,61 @@ mod tests {
         // This would read the whole partition.
         assert!(!plan.contains("(partition_id=?)"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");
+        Ok(())
+    }
+
+    #[test]
+    fn lookups_search_an_index() -> Result<(), Box<dyn std::error::Error>> {
+        facts_test_support::init_sqlite()?;
+        let mut schema = Schema::default();
+        let kind_id = schema.add_kind("page")?;
+        for (name, role) in [("a", PropertyRole::Key), ("b", PropertyRole::Optional)] {
+            let property = facts_test_support::prop(name, PropertyType::Text, Keep::Value, role);
+            schema.add_property(kind_id, property)?;
+        }
+        let split = schema.add_rule("split", 1)?;
+        schema.add_output(split, kind_id, Cardinality::Many)?;
+        let rule = schema.add_rule("read", 1)?;
+        let value = facts_test_support::fp(Value::Text("x"))?;
+        let mut searches = Vec::new();
+        for (name, searched) in [("none", &[][..]), ("b", &[1]), ("both", &[1, 0])] {
+            let input = schema.add_lookup(rule, name, kind_id)?;
+            for &id in searched {
+                let condition = Condition {
+                    property: PropertyId(id),
+                    equals: SearchedValue::Constant(value),
+                };
+                schema.add_condition(rule, input, condition)?;
+            }
+            searches.push(searched);
+        }
+        let conn = Connection::open_in_memory()?;
+        schema_sql::create_tables(&conn, &schema)?;
+
+        let kind = schema.kind(kind_id).ok_or("no kind")?;
+        for (searched, expected) in searches.into_iter().zip([
+            "lookup (partition_id=?)",
+            "lookup_p1 (partition_id=? AND p1_fp=?)",
+            "lookup_p0_p1 (partition_id=? AND p0_fp=? AND p1_fp=?)",
+        ]) {
+            let properties: Vec<_> = searched
+                .iter()
+                .filter_map(|&id| Some((PropertyId(id), kind.property(PropertyId(id))?)))
+                .collect();
+            let sql = select_matches(&schema, kind_id, &properties)?;
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                .query_map(
+                    params_from_iter(std::iter::repeat_n(0, properties.len().saturating_add(1))),
+                    |row| row.get("detail"),
+                )?
+                .collect::<Result<_, _>>()?;
+            let plan = plan.join(" | ");
+            assert!(
+                plan.contains(&format!("INDEX facts_idx_k0_versions_{expected}")),
+                "{plan}"
+            );
+        }
         Ok(())
     }
 

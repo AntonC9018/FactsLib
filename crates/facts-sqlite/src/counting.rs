@@ -87,7 +87,14 @@ pub(crate) fn is_by_hand(version: &str) -> String {
 /// Returns a condition that a fact `f` meets if it is current. `v` must be [`Joined::Counted`]. A fact
 /// without any version meets it too, so that reading it reports damage.
 pub(crate) fn is_current(schema: &Schema, kind: KindId) -> String {
-    let is_lost = if is_derived(schema, kind) {
+    let is_lost = is_lost(schema, kind);
+    format!("((v.version_id IS NOT NULL AND v.retracted IS NOT 1) OR ({is_lost}))")
+}
+
+/// Returns a condition that a fact `f` meets if damage left it without a version. `v` must be
+/// [`Joined::Counted`].
+pub(crate) fn is_lost(schema: &Schema, kind: KindId) -> String {
+    if is_derived(schema, kind) {
         // A fact can have no output and only a withdrawn manual entry.
         format!(
             "v.version_id IS NULL AND NOT EXISTS (
@@ -98,8 +105,7 @@ pub(crate) fn is_current(schema: &Schema, kind: KindId) -> String {
         )
     } else {
         "v.version_id IS NULL".to_owned()
-    };
-    format!("((v.version_id IS NOT NULL AND v.retracted IS NOT 1) OR ({is_lost}))")
+    }
 }
 
 /// Returns a query of the live versions that jobs output of a fact, in the order in which they count,

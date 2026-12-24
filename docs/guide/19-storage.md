@@ -27,7 +27,8 @@ erDiagram
 | --- | --- |
 | One for each fact kind | A row for each version: the fingerprint of each property, and long values in full |
 | Attempts, shared by all rules | A row for each try of a job |
-| Observations, shared by all rules | A row for each fact an attempt read, or for each search that found nothing |
+| Observations, shared by all rules | A row for each fact an attempt read |
+| Searches and their values, shared by all rules | A row for each lookup of an attempt with its outcome, and one for each value it searched for |
 | Runs, partitions, rerun requests | |
 | Declarations and marks | See chapters [17](17-changing-declarations.md) and [18](18-damaged-data.md) |
 
@@ -40,10 +41,8 @@ erDiagram
   database.
 - A derived fact's row names its job, or none if it was entered by hand.
 - Unique indexes allow one current row for each fact and job, and one manual entry for each fact.
-- An observation has fixed columns for the values a lookup searched for: two, and more if a
-  declaration needs them.
-- Integers and timestamps are stored so that they sort correctly as bytes. This makes a pick one
-  step in an index.
+- Each combination of properties that a lookup searches by has an index. A pick then compares all
+  facts that match.
 
 ## Reading the tables yourself
 

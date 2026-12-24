@@ -27,15 +27,14 @@ public sealed class AnchorBuilder<TInputs, TFact> where TInputs : notnull where 
     public AnchorBuilder<TInputs, TFact> InvalidatedWhenAnyOfTheseChange<TProperties>(
         Expression<Func<TFact, TProperties>> properties)
     {
-        ArgumentNullException.ThrowIfNull(properties);
-        _schema.InvalidateBy(() => PropertySelection.Find(_schema, properties));
+        _schema.InvalidateBy(properties);
         return this;
     }
 
     /// <summary>Does not run a job again when its fact changes, as long as the fact exists.</summary>
     public AnchorBuilder<TInputs, TFact> InvalidatedOnlyByExistence()
     {
-        _schema.InvalidateBy(static () => []);
+        _schema.InvalidateOnlyByExistence();
         return this;
     }
 
@@ -74,23 +73,14 @@ public sealed class AnchorBuilder
     /// </summary>
     public AnchorBuilder InvalidatedWhenAnyOfTheseChange(params ReadOnlySpan<PropertyId> properties)
     {
-        if (properties.IsEmpty)
-        {
-            throw new ArgumentException(message: "Name at least one property.", paramName: nameof(properties));
-        }
-        var found = new PropertySchema[properties.Length];
-        for (var i = 0; i < found.Length; i++)
-        {
-            found[i] = PropertySchema.Require(properties[i].Property, _schema.Kind);
-        }
-        _schema.InvalidateBy(() => found);
+        _schema.InvalidateBy(properties);
         return this;
     }
 
     /// <inheritdoc cref="AnchorBuilder{TInputs, TFact}.InvalidatedOnlyByExistence" />
     public AnchorBuilder InvalidatedOnlyByExistence()
     {
-        _schema.InvalidateBy(static () => []);
+        _schema.InvalidateOnlyByExistence();
         return this;
     }
 

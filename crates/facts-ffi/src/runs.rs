@@ -32,8 +32,10 @@ pub struct FactsJobCounts {
     pub to_run: u32,
     /// Read something that has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
-    /// Wait for a job that must run first.
+    /// Wait for a job that must run first, or for a fact that a required lookup does not find.
     pub blocked: u32,
+    /// A lookup finds several facts for them. `facts_frontier_claim` saves these jobs as failed.
+    pub several_found: u32,
     /// Were tried in this run already, without an accepted result, and nothing that they depend on
     /// changed since.
     pub failed_before: u32,
@@ -46,6 +48,7 @@ impl From<JobCounts> for FactsJobCounts {
             to_run: counts.to_run,
             unchanged: counts.unchanged,
             blocked: counts.blocked,
+            several_found: counts.several_found,
             failed_before: counts.failed_before,
             up_to_date: counts.up_to_date,
         }

@@ -177,6 +177,11 @@ public static class Parts
         where TInputs : notnull where TFact : notnull =>
         inputs.Get<TFact>(name);
 
+    /// <summary>Reads an input of a job in place, or returns <c>null</c> if the lookup found nothing.</summary>
+    public static Accessor<TFact>? FindInput<TInputs, TFact>(Inputs<TInputs> inputs, string name)
+        where TInputs : notnull where TFact : notnull =>
+        inputs.Find<TFact>(name);
+
     /// <summary>Creates a typed fact key.</summary>
     public static FactKey<TFact, TKey> NewKey<TFact, TKey>(TKey key, KeyShape<TKey> shape)
         where TFact : notnull where TKey : notnull

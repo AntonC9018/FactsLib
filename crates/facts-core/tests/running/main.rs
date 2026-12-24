@@ -1,6 +1,7 @@
 //! Runs, claims and results.
 
 mod collisions;
+mod lookups;
 mod manual_entries;
 
 use std::error::Error;
@@ -315,10 +316,11 @@ fn text(facts: &FactBatch, row: usize, property: PropertyId) -> Result<String, B
 
 /// The attempts of a chunk with the names of their anchor facts.
 fn named_attempts(chunk: &Chunk) -> Result<Vec<(String, AttemptId)>, Box<dyn Error>> {
-    assert_eq!(chunk.anchors().len(), chunk.jobs().len());
+    let anchors = chunk.input_facts(InputId(0)).ok_or("no anchor")?;
+    assert_eq!(anchors.len(), chunk.jobs().len());
     (0..)
         .zip(chunk.jobs())
-        .map(|(row, job)| Ok((text(chunk.anchors(), row, NAME)?, job.attempt)))
+        .map(|(row, job)| Ok((text(anchors, row, NAME)?, job.attempt)))
         .collect()
 }
 
@@ -399,7 +401,7 @@ fn a_rule_without_an_anchor_has_one_job_in_each_partition() -> TestResult {
     let run = test.start()?;
     let mut chunk = test.require_claim(run, SUMMARY)?;
     assert_eq!(chunk.jobs().len(), 1);
-    assert!(chunk.anchors().is_empty());
+    assert!(chunk.input_facts(InputId(0)).is_none());
     let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
     chunk.complete(attempt, &test.facts(REPORT, &[("all", "")])?)?;
     assert_eq!(test.finish(&mut chunk)?, accepted(1));

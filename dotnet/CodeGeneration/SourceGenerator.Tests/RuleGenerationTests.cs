@@ -78,6 +78,64 @@ public sealed class RuleGenerationTests
     }
 
     [Fact]
+    public void AnInputWithAQuestionMark_CanBeNull()
+    {
+        const string source = Kinds + """
+            public sealed record Inputs(Page Page, Info Info, Info? Maybe, Cover Cover, Cover? MaybeCover);
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts)
+                {
+                    var rule = facts.Rule<Inputs>().ProducingMany<Pdf>().Create("a", version: 1);
+                    rule.Anchor(i => i.Page);
+                    InputId<Inputs, Info> info = rule.Lookup(i => i.Info)
+                        .Where((i, s) => s.Pdf == i.Page.Key.Pdf);
+                    InputId<Inputs, Info> maybe = rule.Lookup(i => i.Maybe)
+                        .Where((i, s) => s.Pdf == i.Info.Pdf);
+                    InputId<Inputs, Cover> cover = rule.Lookup(i => i.Cover);
+                    InputId<Inputs, Cover> maybeCover = rule.Lookup(i => i.MaybeCover)
+                        .Where((i, c) => c.Pdf == i.Maybe!.Pdf);
+                }
+
+                static int? Read(Job<Inputs, Pdf[]> job)
+                {
+                    string pdf = job.Inputs.Cover.Pdf.GetValue();
+                    string? maybe = job.Inputs.MaybeCover?.Pdf.GetValue();
+                    return job.Inputs.Maybe?.PageCount ?? job.Inputs.Info.PageCount;
+                }
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        const string registration = "InputsShape<global::Inputs>.Register("
+            + "optional: [\"Maybe\", \"MaybeCover\"], required: [\"Page\", \"Info\", \"Cover\"]);";
+        Assert.Contains(registration, generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WithoutNullableTypes_TheGeneratorSaysNothing()
+    {
+        const string source = Kinds + """
+            #nullable disable
+            public sealed record Inputs(Page Page, Info Info, Cover Cover);
+            #nullable restore
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts) => facts.Rule<Inputs>();
+
+                static Accessor<Info> Read(Job<Inputs, Pdf> job) => job.Inputs.Info;
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        Assert.Contains("Register(optional: [], required: [\"Cover\"]);", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void InputsOfTwoRules_AreGeneratedOnce()
     {
         const string source = Kinds + """

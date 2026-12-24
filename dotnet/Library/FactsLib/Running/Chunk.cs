@@ -125,7 +125,8 @@ internal sealed class ChunkState : IAsyncDisposable
         return jobs;
     }
 
-    internal RowLocation GetInput(uint job, InputSchema input)
+    /// <summary>Finds the fact that a job reads for an input, or returns null if a lookup found nothing.</summary>
+    internal RowLocation? FindInput(uint job, InputSchema input)
     {
         if (!ReferenceEquals(objA: input.Rule, objB: _rule))
         {
@@ -133,7 +134,18 @@ internal sealed class ChunkState : IAsyncDisposable
             throw new ArgumentException(message);
         }
         var data = _data.Get();
-        var code = NativeMethods.InputRow(
+        FactsErrorCode code;
+        if (input.Lookup is not null)
+        {
+            code = NativeMethods.InputCount(data, job: job, input: input.NativeId, count: out var count);
+            NativeCall.ThrowIfErrorCode(code);
+            if (count == 0)
+            {
+                GC.KeepAlive(_data);
+                return null;
+            }
+        }
+        code = NativeMethods.InputRow(
             data,
             job: job,
             input: input.NativeId,

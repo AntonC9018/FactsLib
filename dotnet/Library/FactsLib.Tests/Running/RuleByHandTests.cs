@@ -46,7 +46,7 @@ public sealed class RuleByHandTests
     {
         await using var database = await RuleDatabase<Untyped>.Create(static facts => new Untyped(facts));
         var ids = database.Declarations;
-        await RecordPage(database, "ion.pdf");
+        await RecordPage(database.Declarations, database.Partition, "ion.pdf");
 
         await database.RunOnce(ids.Classify.RunWith(
             (chunk, _) =>
@@ -79,7 +79,7 @@ public sealed class RuleByHandTests
     public async Task ALoopOverARuleWithoutClasses()
     {
         await using var database = await RuleDatabase<Untyped>.Create(static facts => new Untyped(facts));
-        await RecordPage(database, "ion.pdf");
+        await RecordPage(database.Declarations, database.Partition, "ion.pdf");
 
         await using (var run = await database.Partition.StartRun(Ct))
         {
@@ -98,6 +98,130 @@ public sealed class RuleByHandTests
         Assert.Null(attempt.Details);
     }
 
+    /// <summary>A rule without classes that finds the last classified page of a type, and maybe its page.</summary>
+    private sealed class UntypedLookups
+    {
+        internal UntypedLookups(FactsBuilder facts)
+        {
+            Ids = new Untyped(facts);
+            var result = facts.AddKind("Last");
+            result.AddProperty<int>("Number", PropertyFlags.Key);
+            var last = facts.Rule()
+                .Producing(result)
+                .Create("last", version: 1);
+            Last = last;
+            Page = last.Anchor("Page", Ids.Page);
+            Title = last.Lookup("Title", Ids.Classification)
+                .Where(Ids.OfPdf, Page, Ids.Pdf)
+                .Where(Ids.Type.EqualTo(DocType.Title) & Ids.Name.EqualTo("ion"))
+                .PickMinBy(Ids.Type)
+                .ThenMaxBy(Ids.OfNumber)
+                .InvalidatedWhenAnyOfTheseChange(Ids.Name);
+            Other = last.LookupOptional("Other", Ids.Page)
+                .Where(Ids.Number, Title, Ids.OfNumber)
+                .Where(Ids.Pdf.EqualTo("other.pdf"));
+        }
+
+        internal Untyped Ids { get; }
+        internal Rule Last { get; }
+        internal InputId Page { get; }
+        internal InputId Title { get; }
+        internal InputId Other { get; }
+    }
+
+    [Fact]
+    public async Task ARuleWithoutClassesLooksUpFacts()
+    {
+        await using var database = await RuleDatabase<UntypedLookups>.Create(static facts => new UntypedLookups(facts));
+        var rule = database.Declarations;
+        await RecordPage(rule.Ids, database.Partition, "ion.pdf");
+        await RecordClassification(number: 2, DocType.Title, name: "ion");
+        await RecordClassification(number: 3, DocType.Title, name: "ion");
+        await RecordClassification(number: 4, DocType.Other, name: "ion");
+        await RecordClassification(number: 5, DocType.Title, name: "ana");
+
+        await using var run = await database.Partition.StartRun(Ct);
+        await using var frontier = await run.Frontier(rule.Last, Ct);
+        await using var chunk = await frontier.Claim(maxJobs: 5, Ct);
+        Assert.NotNull(chunk);
+        var job = Assert.Single(chunk.Jobs);
+        var title = job.GetInput(rule.Title);
+        Assert.Equal(expected: 3, actual: title.GetValue(rule.Ids.OfNumber));
+        var hasTitle = job.TryGetInput(rule.Title, out _);
+        Assert.True(hasTitle);
+        var hasOther = job.TryGetInput(rule.Other, out _);
+        Assert.False(hasOther);
+        Assert.Throws<InvalidOperationException>(() => job.GetInput(rule.Other));
+
+        async Task RecordClassification(int number, DocType type, string name)
+        {
+            var ids = rule.Ids;
+            var fact = ids.Classification.NewFact();
+            fact.Set(ids.OfPdf, "ion.pdf");
+            fact.Set(ids.OfNumber, number);
+            fact.Set(ids.Type, type);
+            fact.Set(ids.Name, name);
+            using var changes = database.Partition.NewChangeSet();
+            changes.AddManualEntry(fact);
+            await changes.Save(Ct);
+        }
+    }
+
+    [Fact]
+    public async Task AnOptionalLookupWithoutClassesCanBlock()
+    {
+        await using var database = await RuleDatabase<BlockingLookup>.Create(static facts => new BlockingLookup(facts));
+        var ids = database.Declarations;
+        await RecordPage(ids.Ids, database.Partition, "ion.pdf");
+        await using var run = await database.Partition.StartRun(Ct);
+        await using var frontier = await run.Frontier(ids.Rule, Ct);
+        Assert.Null(await frontier.Claim(maxJobs: 1, Ct));
+    }
+
+    private sealed class BlockingLookup
+    {
+        internal BlockingLookup(FactsBuilder facts)
+        {
+            Ids = new Untyped(facts);
+            var result = facts.AddKind("Result");
+            result.AddProperty<int>("Number", PropertyFlags.Key);
+            var rule = facts.Rule()
+                .Producing(result)
+                .Create("wait", version: 1);
+            rule.Anchor("Page", Ids.Page);
+            rule.LookupOptional("Classification", Ids.Classification)
+                .BlockedIfMissing();
+            Rule = rule;
+        }
+
+        internal Untyped Ids { get; }
+        internal Rule Rule { get; }
+    }
+
+    [Fact]
+    public void ConditionsThatALookupCannotSearchWithAreRefused()
+    {
+        var facts = new FactsBuilder();
+        var ids = new Untyped(facts);
+        var rule = facts.Rule()
+            .Producing(ids.Classification)
+            .Create("last", version: 1);
+        InputId page = rule.Anchor("Page", ids.Page);
+        var lookup = rule.Lookup("Title", ids.Classification);
+        InputId self = lookup;
+
+        var either = ids.Type.EqualTo(DocType.Title) | ids.Type.EqualTo(DocType.Other);
+        Assert.Throws<ArgumentException>(() => lookup.Where(either));
+        Assert.Throws<ArgumentException>(() => lookup.Where(ids.Name.IsMissing()));
+        Assert.Throws<ArgumentException>(() => lookup.Where(ids.Pdf.EqualTo("ion.pdf")));
+        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, page, ids.Number));
+        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, page, ids.OfPdf));
+        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, self, ids.OfPdf));
+        Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, default, ids.Pdf));
+        Assert.Throws<ArgumentException>(() => lookup.PickMaxBy(ids.Number));
+        Assert.Throws<InvalidOperationException>(() => lookup.ThenMinBy(ids.OfNumber));
+    }
+
     /// <summary>A fact copies its values as UTF-8, one byte per letter here. A string would need two more.</summary>
     [Fact]
     public async Task CopyingTextFromInputToResultMakesNoString()
@@ -105,7 +229,7 @@ public sealed class RuleByHandTests
         const int length = 4_000_000;
         await using var database = await RuleDatabase<Untyped>.Create(static facts => new Untyped(facts));
         var ids = database.Declarations;
-        await RecordPage(database, new string('x', length));
+        await RecordPage(database.Declarations, database.Partition, new string('x', length));
         long allocated = 0;
 
         await database.RunOnce(ids.Classify.RunWith(
@@ -188,10 +312,9 @@ public sealed class RuleByHandTests
         Assert.Equal(expected: "Canon", actual: scanner?.GetValue());
     }
 
-    private static async Task RecordPage(RuleDatabase<Untyped> database, string pdf)
+    private static async Task RecordPage(Untyped ids, Partition partition, string pdf)
     {
-        var ids = database.Declarations;
-        using var changes = database.Partition.NewChangeSet();
+        using var changes = partition.NewChangeSet();
         var page = ids.Page.NewFact()
             .Set(ids.Pdf, pdf)
             .Set(ids.Number, 1);

@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 
+mod lookups;
+
 use super::closing::{
     calls_running, close, close_while_running, outcome, run_until_stopped, wait_until,
 };
@@ -175,9 +177,12 @@ struct Host {
 
 impl Host {
     fn create(name: &str) -> Self {
+        Self::create_with(name, build_schema())
+    }
+
+    fn create_with(name: &str, schema: *mut FactsSchema) -> Self {
         let dir = temp_dir(name);
         let path = dir.join("facts.db").to_string_lossy().into_owned();
-        let schema = build_schema();
         let mode = FactsOpenMode::FactsOpenOrCreate;
         let (engine, _) = open_engine(&path, mode, as_ref(schema));
         assert_eq!(outcome(|error| facts_migrate(engine, error)), OK);
@@ -362,6 +367,7 @@ fn a_run_claims_jobs_and_saves_their_results() {
         to_run: 2,
         unchanged: 0,
         blocked: 0,
+        several_found: 0,
         failed_before: 0,
         up_to_date: 0,
     };
@@ -506,21 +512,16 @@ fn rules_are_found_by_name_and_in_order() {
     let unknown =
         outcome(|error| facts_rule_add_output(Some(schema), SUMMARY, PAGE, unknown_enum(), error));
     assert_eq!(unknown.0, invalid);
-    // The numbers of lookups are known, but not supported yet.
-    for number in [0, 2, 3] {
-        // SAFETY: an enum parameter may hold any number here.
-        let lookup = unsafe { std::mem::transmute::<u32, MaybeUninit<FactsInputRole>>(number) };
-        let refused = outcome(|error| {
-            facts_rule_add_input(
-                Some(schema),
-                SUMMARY,
-                Some(&page_input(lookup)),
-                Some(&mut poisoned_uninit()),
-                error,
-            )
-        });
-        assert_eq!(refused.0, invalid);
-    }
+    let refused = outcome(|error| {
+        facts_rule_add_input(
+            Some(schema),
+            SUMMARY,
+            Some(&page_input(unknown_enum())),
+            Some(&mut poisoned_uninit()),
+            error,
+        )
+    });
+    assert_eq!(refused.0, invalid);
     host.delete();
 }
 

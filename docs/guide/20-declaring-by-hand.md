@@ -22,7 +22,7 @@ These calls return builders, which only declare. Each converts to the type that 
 | `FactKindBuilder` | `FactKind`, which makes facts and keys |
 | `PartitionKeyBuilder` | `PartitionKey`, which makes keys |
 | `RuleBuilder` | `Rule`, which runs jobs |
-| `AnchorBuilder` | `InputId`, which reads the input in a job |
+| `AnchorBuilder`, `LookupBuilder` | `InputId`, which reads the input in a job |
 
 Store the result in a variable or property of the type on the right, as above. With `var` you keep
 the builder, which methods such as `GetInput` do not accept.
@@ -169,7 +169,10 @@ InputId classifications = attribute.LookupSet("Classifications", classification)
 ```
 
 `Where(pdf, pdfInput, path)` means that `pdf` of the fact to find equals `path` of the input
-`pdfInput`. `Where(type, DocType.Title)` compares with a constant. All conditions must hold.
+`pdfInput`. `Where(type.EqualTo(DocType.Title))` compares with a constant. It takes a filter, but
+only one made with `EqualTo` and `&`. All conditions must hold.
+
+[Picks](06-lookups.md) take an id too: `PickMaxBy(submittedAt)`.
 
 The types of the classes normally say how many facts there are. Here the calls do:
 
@@ -180,7 +183,7 @@ The types of the classes normally say how many facts there are. Here the calls d
 | `ProducingMany<Page>` | `ProducingMany(page)` |
 | A type with several outputs | Several of these calls |
 | `Lookup(i => i.Submission)` | `Lookup("Submission", submission)` |
-| The same, with a nullable type | `LookupOptional("Supervisor", supervisor)` |
+| `Lookup(i => i.Supervisor)`, with a nullable type | `LookupOptional("Supervisor", supervisor)` |
 
 `Match(pages)` compares the keys of both kinds property by property, in the order they were
 declared. If a fact holds the key elsewhere, name the properties: `Match(pages, ofPdf, ofNumber)`.
@@ -198,7 +201,7 @@ static void Classify(Job job)
 ```
 
 - `job.GetInputSet(pages)` reads a set, and `job.TryGetInput(supervisorInput, out var supervisor)`
-  an optional input. Using the wrong one of the three is an error.
+  an input that may be missing. `GetInput` is an error if nothing was found.
 - `Complete` takes any number of facts, of all the rule's output kinds together.
 - A kind with a class can be used in such a rule too. Its ids convert to the ones without a class.
 

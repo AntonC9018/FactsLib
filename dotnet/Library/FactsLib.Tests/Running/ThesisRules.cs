@@ -46,7 +46,7 @@ internal sealed class ThesisRules
 /// <summary>Reads the views that show the current facts to other programs, in the order of the engine.</summary>
 internal static class ThesisViews
 {
-    internal static List<ScanPage> ReadPagesInView(this RuleDatabase<ThesisRules> database)
+    internal static List<ScanPage> ReadPagesInView<TRules>(this RuleDatabase<TRules> database)
     {
         return database.Read(
             "SELECT p0, p1, p2 FROM facts_k1_current ORDER BY _fact_id",
@@ -58,7 +58,7 @@ internal static class ThesisViews
             });
     }
 
-    internal static List<PageKey> ReadClassifiedPagesInView(this RuleDatabase<ThesisRules> database) =>
+    internal static List<PageKey> ReadClassifiedPagesInView<TRules>(this RuleDatabase<TRules> database) =>
         database.Read("SELECT p0, p1 FROM facts_k2_current ORDER BY _fact_id", ReadPageKey);
 
     private static PageKey ReadPageKey(SqliteDataReader row)

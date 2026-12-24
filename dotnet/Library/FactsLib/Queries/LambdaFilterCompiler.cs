@@ -170,12 +170,27 @@ internal static class LambdaFilterCompiler
             return true;
         }
 
+        if (TryConvertValue(property, isFileHash, value, out var converted))
+        {
+            node = new EqualsFilterNode(property, converted);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Converts a value that a property is compared with, unless the engine cannot compare it as C# does.</summary>
+    internal static bool TryConvertValue(
+        PropertySchema property,
+        bool isFileHash,
+        object value,
+        out FactValue converted)
+    {
+        converted = default;
         if (isFileHash)
         {
             if (value is Hash<byte[]> fileHash)
             {
-                var hashValue = FactValue.FromHash(fileHash.ToNative());
-                node = new EqualsFilterNode(property, hashValue);
+                converted = FactValue.FromHash(fileHash.ToNative());
                 return true;
             }
             return false;
@@ -186,12 +201,48 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
+        // C# compares enums as integers, and some of their types cannot be properties.
+        if (property.ClrType.IsEnum && Enum.GetUnderlyingType(property.ClrType) == value.GetType())
+        {
+            value = Enum.ToObject(property.ClrType, value);
+        }
+
         if (PropertyCodec.Find(value.GetType()) is { } codec)
         {
-            node = new EqualsFilterNode(property, codec.ToFactValueBoxed(value));
+            converted = codec.ToFactValueBoxed(value);
             return true;
         }
 
+        return false;
+    }
+
+    /// <summary>Finds the arguments of a call to <c>Facts.GetValue</c>, or of one whose file hash is read.</summary>
+    /// <param name="expr">What may be such a call.</param>
+    /// <param name="receiver">The fact that it reads.</param>
+    /// <param name="id">The property.</param>
+    /// <param name="isFileHash">Whether it reads the hash of the file.</param>
+    internal static bool TryReadExtraProperty(
+        Expression expr,
+        out Expression receiver,
+        out Expression id,
+        out bool isFileHash)
+    {
+        var unwrapped = UnwrapConvert(expr, comparingToNull: false);
+        isFileHash = false;
+        if (unwrapped is MemberExpression { Member.Name: nameof(FileContent.Hash) } hash
+            && hash.Member.DeclaringType == typeof(FileContent))
+        {
+            isFileHash = true;
+            unwrapped = UnwrapConvert(hash.Expression, comparingToNull: false);
+        }
+        if (unwrapped is MethodCallExpression call && IsFactsGetValueMethod(call))
+        {
+            receiver = UnwrapConvert(call.Arguments[0], comparingToNull: false)!;
+            id = call.Arguments[1];
+            return true;
+        }
+        receiver = null!;
+        id = null!;
         return false;
     }
 
@@ -269,15 +320,12 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (unwrapped is MethodCallExpression call && IsFactsGetValueMethod(call))
+        if (TryReadExtraProperty(expr: unwrapped, receiver: out var receiver, id: out var id, out isFileHash)
+            && receiver == param
+            && !ContainsParameter(id, param)
+            && TryExtractPropertyId(id, kind, out property))
         {
-            var arg0 = UnwrapConvert(call.Arguments[0], comparingToNull: false);
-            if (arg0 == param
-                && !ContainsParameter(call.Arguments[1], param)
-                && TryExtractPropertyId(call.Arguments[1], kind, out property))
-            {
-                return true;
-            }
+            return true;
         }
 
         if (GetMemberPath(unwrapped, param, skipNullableValue: false) is { } path
@@ -314,7 +362,7 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
-    private static bool TryExtractPropertyId(Expression expr, KindSchema kind, out PropertySchema property)
+    internal static bool TryExtractPropertyId(Expression expr, KindSchema kind, out PropertySchema property)
     {
         property = null!;
         if (Evaluate(expr) is not IFactPropertyId id)
@@ -471,14 +519,14 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
-    private static bool ContainsParameter(Expression expr, ParameterExpression param)
+    internal static bool ContainsParameter(Expression expr, ParameterExpression param)
     {
         var finder = new ParameterFinder(param);
         finder.Visit(expr);
         return finder.Found;
     }
 
-    private static object? Evaluate(Expression expr)
+    internal static object? Evaluate(Expression expr)
     {
         if (expr is ConstantExpression constant)
         {

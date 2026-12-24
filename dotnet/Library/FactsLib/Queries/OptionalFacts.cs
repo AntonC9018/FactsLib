@@ -11,7 +11,7 @@ public static class OptionalStructFacts
         /// <summary>Reads an optional value-type extra property inside a query expression.</summary>
         public static T? GetValue<TFact, T>(TFact fact, OptionalPropertyId<TFact, T> property)
             where TFact : notnull where T : struct =>
-            throw new InvalidOperationException("Facts.GetValue can only be used inside a QueryCurrent expression.");
+            throw new InvalidOperationException("Facts.GetValue can only be used inside the lambda of a query or a declaration.");
     }
 }
 
@@ -24,6 +24,6 @@ public static class OptionalClassFacts
         /// <summary>Reads an optional reference-type extra property inside a query expression.</summary>
         public static T? GetValue<TFact, T>(TFact fact, OptionalPropertyId<TFact, T> property)
             where TFact : notnull where T : class =>
-            throw new InvalidOperationException("Facts.GetValue can only be used inside a QueryCurrent expression.");
+            throw new InvalidOperationException("Facts.GetValue can only be used inside the lambda of a query or a declaration.");
     }
 }

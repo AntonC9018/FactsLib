@@ -19,7 +19,7 @@ var package = facts.Rule<PackageInputs>().Producing<Package>()
 package.Anchor(i => i.Student);
 package.Lookup(i => i.Submission)
     .Where((i, s) => s.Student == i.Student.Id)
-    .PickGreatest(s => s.SubmittedAt);
+    .PickMaxBy(s => s.SubmittedAt);
 package.Lookup(i => i.Supervisor)
     .Where((i, s) => s.Name == i.Student.Supervisor);
 Package = package;
@@ -40,7 +40,11 @@ Anything else compiles but is an error when the rule is declared. For a calculat
 [computed property](15-computed-properties.md). Filters of queries may also use `||`.
 
 - Both sides must have the same type, and both or neither must be private (`Hash<T>`).
-- A missing value matches nothing.
+- Files are compared by their hash: `s.Thesis.Hash == i.Scan.File.Hash`.
+- A missing value matches nothing. Comparing with a null constant is an error.
+- Several calls of `Where` must all hold. Without any, every fact of the kind matches. This is for
+  a kind with a single fact, such as settings, or for a pick from all facts, such as the newest
+  template.
 
 The C# expression is read once, when the rule is declared. The engine does the searching.
 
@@ -51,8 +55,22 @@ The input's type says what happens:
 - `Submission`: the job is **blocked** until there is one.
 - `Supervisor?`: the job runs with null.
 
-In a project without nullable reference types, such a job runs with null unless the rule calls
-`BlockedIfMissing`.
+A rule can also wait for an input that may be null, such as when another rule uses the same class:
+
+```csharp
+package.Lookup(i => i.Supervisor)
+    .Where((i, s) => s.Name == i.Student.Supervisor)
+    .BlockedIfMissing();
+```
+
+| Type of the input | Without `BlockedIfMissing()` | With it |
+| --- | --- | --- |
+| `Submission` | Waits | The same |
+| `Supervisor?` | Runs with null | Waits |
+| Unknown | Error when the engine opens | Waits |
+
+The type is unknown if the class was compiled without nullable reference types. It is also unknown
+if it is a type parameter `T` without the constraint `notnull` or `class`.
 
 A required lookup cannot search with a property of an optional one. Without the optional fact it
 could never find anything, so this is rejected when the engine opens.
@@ -60,8 +78,21 @@ could never find anything, so this is rejected when the engine opens.
 ## Finding several
 
 The job fails, because it cannot know which fact was meant. The host's code is not called. To choose
-one, declare a pick: the greatest or the least of an integer or timestamp property. A missing value
-loses to any other. Facts that tie still count as several.
+one, declare a pick, which takes the fact with the greatest or the least value of an integer or
+timestamp property. Further picks decide between the facts that tie:
+
+```csharp
+package.Lookup(i => i.Submission)
+    .Where((i, s) => s.Student == i.Student.Id)
+    .PickMaxBy(s => s.SubmittedAt)
+    .ThenMinBy(s => s.Id);
+```
+
+- `PickMaxBy` and `PickMinBy` come first, then any number of `ThenMaxBy` and `ThenMinBy`.
+- `PickBy(s => s.SubmittedAt, PickOrder.Max)` and `ThenBy` take the order as a value.
+- A missing value loses to any other.
+- Facts that tie in all picks still count as several.
+- Enums can be used too, except those based on `ulong`.
 
 ## When it becomes stale
 
@@ -80,8 +111,8 @@ student gets another supervisor, that input has already changed.
 
 ## What is saved
 
-The observation also holds the values searched for and the outcome, so "found nothing" can be
-checked later:
+The observation also holds the outcome, so "found nothing" can be checked later. The values searched
+for are kept for reports:
 
 | Attempt | Input | Searched for | Outcome | Version read |
 | --- | --- | --- | --- | --- |

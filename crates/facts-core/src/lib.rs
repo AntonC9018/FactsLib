@@ -10,8 +10,10 @@ mod collisions;
 mod database;
 mod engine;
 mod error;
+mod lookup;
 mod manual_entries;
 mod projection;
+mod reading;
 mod rules;
 mod run_lock;
 mod running;
@@ -29,19 +31,21 @@ pub use chunk::{Chunk, Job};
 pub use collisions::{Candidate, Collision, CollisionPage, JobKey};
 pub use database::{
     Database, DatabaseError, Filter, MadeBy, ManualEntryPage, NewAttempt, NewAttempts,
-    NewRerunRequest, NewVersion, Page, PartitionMode, StoredCandidate, StoredCollision,
+    NewRerunRequest, NewVersion, Page, PartitionMode, Search, StoredCandidate, StoredCollision,
     StoredCollisionPage, StoredContent, StoredFact, StoredManualEntry, StoredValue, StoredVersion,
     VersionContent,
 };
 pub use engine::Engine;
 pub use error::EngineError;
+pub use lookup::{Condition, Lookup, Pick, PickOrder, SearchedValue};
 pub use manual_entries::{OutdatedManualEntry, OutdatedManualEntryPage};
 pub use projection::{Projection, hash_projection};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
 pub use running::Frontier;
 pub use runs::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
-    Observation, RerunRequest, RunEnding, RunId, StoredAttempt, StoredJob, StoredRun,
+    Observation, Observed, RerunRequest, RunEnding, RunId, StoredAttempt, StoredJob, StoredMatch,
+    StoredRun,
 };
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, PartitionId, Property, PropertyId,

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use facts_core::{
-    AttemptId, Chunk, FactBatch, Fingerprint, InputRole, Keep, KindId, Property, PropertyId,
+    AttemptId, Chunk, FactBatch, Fingerprint, InputId, Keep, KindId, Property, PropertyId,
     PropertyType, Rule, RuleId, Value,
 };
 
@@ -71,8 +71,8 @@ impl RowSet {
 /// A job, and where the facts are that it reads.
 struct ClaimedJob {
     attempt: AttemptId,
-    /// One for each input of the rule.
-    inputs: Vec<FactsRow>,
+    /// One for each input of the rule, or `None` where a lookup found nothing.
+    inputs: Vec<Option<FactsRow>>,
 }
 
 /// The jobs of a chunk, which are all of one rule.
@@ -152,24 +152,42 @@ impl FactsData {
         folder_roots: FolderRoots,
         engine: Arc<EngineHandle>,
     ) -> Result<Self, Failure> {
-        // Row `i` of row set `j` is what job `i` reads for input `j`.
+        // Row set `i` has the facts that the jobs read for input `i`.
         let row_sets = rule
-            .inputs
-            .iter()
-            .map(|input| match input.role {
-                InputRole::Anchor => RowSet::new(Arc::clone(chunk.anchors()), input.kind),
+            .inputs_with_ids()
+            .map(|(id, input)| {
+                let facts = chunk.input_facts(id).ok_or_else(|| {
+                    Failure::internal("a chunk lacks an input of its rule".to_owned())
+                })?;
+                RowSet::new(Arc::clone(facts), input.kind)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let jobs = (0..)
-            .zip(chunk.jobs())
-            .map(|(row, job)| ClaimedJob {
-                attempt: job.attempt,
-                inputs: (0..)
-                    .zip(&row_sets)
-                    .map(|(row_set, _)| FactsRow { row_set, row })
-                    .collect(),
+        let find_row = |job: usize, input: InputId| -> Result<Option<FactsRow>, Failure> {
+            let Some(row) = chunk.input_row(job, input) else {
+                return Ok(None);
+            };
+            let row = u32::try_from(row)
+                .map_err(|err| Failure::internal(format!("a row exceeds u32: {err}")))?;
+            Ok(Some(FactsRow {
+                row_set: input.0,
+                row,
+            }))
+        };
+        let jobs = chunk
+            .jobs()
+            .iter()
+            .enumerate()
+            .map(|(index, job)| {
+                let inputs = rule
+                    .inputs_with_ids()
+                    .map(|(input, _)| find_row(index, input))
+                    .collect::<Result<_, _>>()?;
+                Ok(ClaimedJob {
+                    attempt: job.attempt,
+                    inputs,
+                })
             })
-            .collect();
+            .collect::<Result<_, Failure>>()?;
         Ok(Self {
             row_sets,
             jobs: Some(ClaimedJobs {
@@ -213,7 +231,8 @@ impl FactsData {
             .ok_or_else(|| Failure::invalid_argument("`job` is out of range"))
     }
 
-    fn require_input(&self, job: u32, input: FactsInputId) -> Result<FactsRow, Failure> {
+    /// Returns `None` if the job found nothing for the input.
+    fn find_input_row(&self, job: u32, input: FactsInputId) -> Result<Option<FactsRow>, Failure> {
         if self.require_jobs()?.rule != input.rule.into() {
             return Err(Failure::invalid_argument("`input` is of another rule"));
         }
@@ -416,7 +435,8 @@ pub extern "C" fn facts_job_attempt(
 /// @param data Data returned by `facts_frontier_claim`.
 /// @param job Job number.
 /// @param input Input id.
-/// @param[out] count Receives the number of facts. It is 1 for the anchor.
+/// @param[out] count Receives the number of facts. It is 1 for the anchor, and 0 for a lookup that found
+/// nothing.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
 /// `job` or `input` is out of range, or `input` is of another rule.
@@ -431,7 +451,8 @@ pub extern "C" fn facts_input_count(
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     get_position(data, count, "`count` is NULL", |data| {
-        data.require_input(job, input).map(|_| 1)
+        data.find_input_row(job, input)
+            .map(|row| u32::from(row.is_some()))
     })
 }
 
@@ -456,11 +477,9 @@ pub extern "C" fn facts_input_row(
     row: Option<&mut MaybeUninit<FactsRow>>,
 ) -> FactsErrorCode {
     get_position(data, row, "`row` is NULL", |data| {
-        let found = data.require_input(job, input)?;
-        if index != 0 {
-            return Err(Failure::invalid_argument("`index` is out of range"));
-        }
-        Ok(found)
+        data.find_input_row(job, input)?
+            .filter(|_| index == 0)
+            .ok_or_else(|| Failure::invalid_argument("`index` is out of range"))
     })
 }
 

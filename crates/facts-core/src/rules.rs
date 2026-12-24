@@ -1,7 +1,8 @@
 //! Declarations of rules, and the order that their fact kinds put them in.
 
+use crate::lookup::{Condition, Lookup, Pick, SearchedValue};
 use crate::projection::Projection;
-use crate::schema::{DeclarationError, KindId, PropertyId, Schema, next_id};
+use crate::schema::{DeclarationError, Kind, KindId, PropertyId, Schema, next_id};
 
 /// Identifies a rule within a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,10 +46,12 @@ pub struct Output {
 }
 
 /// How the facts of an input are found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputRole {
     /// There is one job for each current fact of the kind.
     Anchor,
+    /// The job searches for one fact.
+    Lookup(Lookup),
 }
 
 /// Something that the jobs of a rule read.
@@ -57,7 +60,32 @@ pub struct Input {
     pub name: String,
     pub kind: KindId,
     pub role: InputRole,
+    /// What was declared. [`Rule::projection_of`] adds the properties that lookups search with.
     pub projection: Projection,
+}
+
+impl Input {
+    /// Returns how the fact is searched for, or `None` for the anchor.
+    #[must_use]
+    pub fn lookup(&self) -> Option<&Lookup> {
+        match &self.role {
+            InputRole::Anchor => None,
+            InputRole::Lookup(lookup) => Some(lookup),
+        }
+    }
+
+    /// Whether both read the same. When a job is blocked does not count, because it says when the job
+    /// runs and not what it reads.
+    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.kind == other.kind
+            && self.projection == other.projection
+            && match (self.lookup(), other.lookup()) {
+                (None, None) => true,
+                (Some(lookup), Some(other)) => lookup.finds_same_as(other),
+                (Some(_), None) | (None, Some(_)) => false,
+            }
+    }
 }
 
 /// A declared rule.
@@ -75,14 +103,58 @@ impl Rule {
     /// Returns the anchor, or `None` if the rule has one job for each partition.
     #[must_use]
     pub fn anchor(&self) -> Option<(InputId, &Input)> {
-        (0..=u32::MAX)
-            .map(InputId)
-            .zip(&self.inputs)
-            .find(|(_, input)| input.role == InputRole::Anchor)
+        self.inputs_with_ids()
+            .find(|(_, input)| input.lookup().is_none())
+    }
+
+    /// Returns the inputs with their ids, in declaration order.
+    pub fn inputs_with_ids(&self) -> impl Iterator<Item = (InputId, &Input)> {
+        // `next_id` refuses more inputs than there are ids, so none is left out.
+        (0..=u32::MAX).map(InputId).zip(&self.inputs)
+    }
+
+    /// Returns the input that `id` identifies.
+    #[must_use]
+    pub fn input(&self, id: InputId) -> Option<&Input> {
+        self.inputs.get(id.index())
+    }
+
+    /// Returns what the jobs depend on in the facts of an input: what was declared, and the properties
+    /// that lookups search with.
+    pub(crate) fn projection_of(&self, id: InputId, input: &Input) -> Projection {
+        let searched_with = self
+            .inputs
+            .iter()
+            .filter_map(Input::lookup)
+            .flat_map(|lookup| lookup.properties_used_of(id));
+        input.projection.with(searched_with)
     }
 
     pub(crate) fn output(&self, kind: KindId) -> Option<&Output> {
         self.outputs.iter().find(|output| output.kind == kind)
+    }
+
+    /// Without an optional fact, a required lookup that searches with it could never find anything.
+    fn validate_lookups(&self) -> Result<(), DeclarationError> {
+        for input in &self.inputs {
+            let Some(lookup) = input.lookup().filter(|lookup| lookup.blocked_if_missing) else {
+                continue;
+            };
+            for (_, source) in lookup.sources() {
+                if let Some(source) = self.input(source)
+                    && source
+                        .lookup()
+                        .is_some_and(|lookup| !lookup.blocked_if_missing)
+                {
+                    return Err(DeclarationError::new(format!(
+                        "the required lookup '{}' of rule '{}' searches with a property of '{}', \
+                         which may be missing",
+                        input.name, self.name, source.name
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether `next` reads a fact kind that this rule outputs.
@@ -142,23 +214,102 @@ impl Schema {
         name: &str,
         kind: KindId,
     ) -> Result<InputId, DeclarationError> {
-        self.require_kind_name(kind)?;
-        let rule = self.require_rule_mut(rule)?;
-        if let Some((_, anchor)) = rule.anchor() {
+        let declared = self.require_rule_mut(rule)?;
+        if let Some((_, anchor)) = declared.anchor() {
             return Err(DeclarationError::new(format!(
                 "rule '{}' already has the anchor '{}'",
-                rule.name, anchor.name
+                declared.name, anchor.name
             )));
         }
+        self.add_input(rule, name, kind, InputRole::Anchor)
+    }
+
+    /// Declares that the jobs of `rule` search for one fact of `kind`. Without conditions, any fact
+    /// matches. A job that finds none runs without it, unless [`Self::block_if_missing`] is called.
+    pub fn add_lookup(
+        &mut self,
+        rule: RuleId,
+        name: &str,
+        kind: KindId,
+    ) -> Result<InputId, DeclarationError> {
+        self.add_input(rule, name, kind, InputRole::Lookup(Lookup::default()))
+    }
+
+    fn add_input(
+        &mut self,
+        rule: RuleId,
+        name: &str,
+        kind: KindId,
+        found_by: InputRole,
+    ) -> Result<InputId, DeclarationError> {
+        self.require_kind_name(kind)?;
+        let rule = self.require_rule_mut(rule)?;
         let what = format!("input of rule '{}'", rule.name);
         let id = next_id(&what, name, rule.inputs.iter().map(|input| &input.name))?;
         rule.inputs.push(Input {
             name: name.to_owned(),
             kind,
-            role: InputRole::Anchor,
+            role: found_by,
             projection: Projection::WholeFact,
         });
         Ok(InputId(id))
+    }
+
+    /// Adds a condition that the fact of a lookup must meet, besides those added before.
+    pub fn add_condition(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        condition: Condition,
+    ) -> Result<(), DeclarationError> {
+        let kind = self.kind_of_input(rule, input)?;
+        match condition.equals {
+            SearchedValue::Constant(value) => condition.check_constant(kind, value)?,
+            SearchedValue::Input(source, property) => {
+                if source.0 >= input.0 {
+                    return Err(DeclarationError::new(
+                        "a condition can only use the inputs declared before its own",
+                    ));
+                }
+                condition.check_source(kind, self.kind_of_input(rule, source)?, property)?;
+            }
+        }
+        self.require_lookup_mut(rule, input)?
+            .conditions
+            .push(condition);
+        Ok(())
+    }
+
+    /// Declares which of several matches a lookup finds. Each later pick chooses among the facts that
+    /// tie in all earlier ones.
+    pub fn add_pick(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        pick: Pick,
+    ) -> Result<(), DeclarationError> {
+        let kind = self.kind_of_input(rule, input)?;
+        pick.check(kind)?;
+        let lookup = self.require_lookup_mut(rule, input)?;
+        if lookup
+            .picks
+            .iter()
+            .any(|other| other.property == pick.property)
+        {
+            return Err(DeclarationError::new("a lookup picks by a property twice"));
+        }
+        lookup.picks.push(pick);
+        Ok(())
+    }
+
+    /// Declares that a job is blocked while a lookup finds nothing.
+    pub fn block_if_missing(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+    ) -> Result<(), DeclarationError> {
+        self.require_lookup_mut(rule, input)?.blocked_if_missing = true;
+        Ok(())
     }
 
     /// Declares that a job runs again only when one of these properties of what it reads changes.
@@ -169,10 +320,7 @@ impl Schema {
         input: InputId,
         properties: &[PropertyId],
     ) -> Result<(), DeclarationError> {
-        let kind_id = self.require_input_mut(rule, input)?.kind;
-        let kind = self
-            .kind(kind_id)
-            .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind_id.0)))?;
+        let kind = self.kind_of_input(rule, input)?;
         let projection = Projection::of_properties(kind, properties)?;
         self.set_projection(rule, input, projection)
     }
@@ -274,14 +422,31 @@ impl Schema {
                 rule.name
             )));
         }
+        for rule in &self.rules {
+            rule.validate_lookups()?;
+        }
         self.rules_in_order()?;
         Ok(())
     }
 
-    fn require_kind_name(&self, kind: KindId) -> Result<String, DeclarationError> {
+    /// Returns the kind of the facts that an input reads.
+    pub fn kind_of_input(&self, rule: RuleId, input: InputId) -> Result<&Kind, DeclarationError> {
+        let rule = self
+            .rule(rule)
+            .ok_or_else(|| DeclarationError::new(format!("unknown rule id: {}", rule.0)))?;
+        let input = rule.input(input).ok_or_else(|| {
+            DeclarationError::new(format!("rule '{}' has no input {}", rule.name, input.0))
+        })?;
+        self.require_kind(input.kind)
+    }
+
+    fn require_kind(&self, kind: KindId) -> Result<&Kind, DeclarationError> {
         self.kind(kind)
-            .map(|kind| kind.name.clone())
             .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind.0)))
+    }
+
+    fn require_kind_name(&self, kind: KindId) -> Result<String, DeclarationError> {
+        Ok(self.require_kind(kind)?.name.clone())
     }
 
     fn require_rule_mut(&mut self, rule: RuleId) -> Result<&mut Rule, DeclarationError> {
@@ -299,6 +464,21 @@ impl Schema {
         rule.inputs.get_mut(input.index()).ok_or_else(|| {
             DeclarationError::new(format!("rule '{}' has no input {}", rule.name, input.0))
         })
+    }
+
+    fn require_lookup_mut(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+    ) -> Result<&mut Lookup, DeclarationError> {
+        let input = self.require_input_mut(rule, input)?;
+        match &mut input.role {
+            InputRole::Lookup(lookup) => Ok(lookup),
+            InputRole::Anchor => Err(DeclarationError::new(format!(
+                "the input '{}' is an anchor and not a lookup",
+                input.name
+            ))),
+        }
     }
 }
 

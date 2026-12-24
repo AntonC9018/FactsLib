@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::error::EngineError;
-use crate::rules::{Cardinality, Rule, RuleId};
+use crate::reading::InputFacts;
+use crate::rules::{Cardinality, InputId, Rule, RuleId};
 use crate::runs::{AnchorId, AttemptEnding, AttemptFailure, AttemptId, FailureKind, JobId, RunId};
 use crate::save_plan::key_of;
 use crate::schema::{PartitionId, Schema, is_same_schema};
@@ -41,7 +42,8 @@ pub struct Chunk {
     jobs: Vec<Job>,
     /// One for each job.
     reports: Vec<Option<Report>>,
-    anchors: Arc<FactBatch>,
+    /// One for each input of the rule.
+    inputs: Vec<InputFacts>,
     /// The facts of all results.
     facts: FactBatch,
     ended: bool,
@@ -63,14 +65,14 @@ pub(crate) enum Outcome<'a> {
 }
 
 impl Chunk {
-    /// `jobs` must be sorted by their attempts. `anchors` has a row for each of them, or none if the
-    /// rule has no anchor.
+    /// `jobs` must be sorted by their attempts.
     pub(crate) fn new(
         run: RunId,
         partition: PartitionId,
         rule: RuleId,
         jobs: Vec<Job>,
-        anchors: FactBatch,
+        inputs: Vec<InputFacts>,
+        schema: &Arc<Schema>,
     ) -> Self {
         Self {
             run,
@@ -78,8 +80,8 @@ impl Chunk {
             rule,
             reports: vec![None; jobs.len()],
             jobs,
-            facts: FactBatch::new(anchors.schema()),
-            anchors: Arc::new(anchors),
+            facts: FactBatch::new(schema),
+            inputs,
             ended: false,
         }
     }
@@ -94,11 +96,20 @@ impl Chunk {
         &self.jobs
     }
 
-    /// Returns the anchor facts of the jobs in the same order, or nothing if the rule has no anchor.
-    /// They stay readable after the chunk.
+    /// Returns the facts that the jobs read for an input, each once, or `None` if the rule does not
+    /// have it. They stay readable after the chunk.
     #[must_use]
-    pub fn anchors(&self) -> &Arc<FactBatch> {
-        &self.anchors
+    pub fn input_facts(&self, input: InputId) -> Option<&Arc<FactBatch>> {
+        self.inputs.get(input.index()).map(|input| &input.facts)
+    }
+
+    /// Returns the row of [`Self::input_facts`] that the job with this position in [`Self::jobs`]
+    /// reads, or `None` if it found nothing.
+    #[must_use]
+    pub fn input_row(&self, job: usize, input: InputId) -> Option<usize> {
+        self.inputs
+            .get(input.index())
+            .and_then(|input| input.rows.get(job).copied().flatten())
     }
 
     /// Reports the whole result of a job: facts of any of the rule's output kinds.
