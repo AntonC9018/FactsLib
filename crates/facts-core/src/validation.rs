@@ -115,7 +115,7 @@ pub(crate) fn validate_key_rows(keys: &FactBatch) -> Result<(), ValueError> {
             }
             if !is_key && !is_missing {
                 return Err(ValueError::new(format!(
-                    "row {} of kind '{}' must not set non-key property '{}' when retracting",
+                    "row {} of kind '{}' must have only a key, but sets property '{}'",
                     row.row, kind.name, property.name
                 )));
             }

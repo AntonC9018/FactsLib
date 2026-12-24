@@ -277,7 +277,7 @@ fn request_reruns<D: Database>(
             .schema()
             .rule(rule_id)
             .ok_or_else(|| EngineError::internal("a rerun request has an unknown rule"))?;
-        let anchors = match rule.anchor() {
+        let mut anchors = match rule.anchor() {
             Some((_, anchor)) => {
                 let kind = changes
                     .schema()
@@ -296,6 +296,9 @@ fn request_reruns<D: Database>(
             }
             None => vec![AnchorId(partition.0)],
         };
+        // One call can name a job more than once.
+        anchors.sort_unstable_by_key(|anchor| anchor.0);
+        anchors.dedup();
         let jobs = database.jobs(partition, rule_id, Some(&anchors))?;
         if jobs.len() != anchors.len() {
             return Err(EngineError::JobNotFound(rule_id));

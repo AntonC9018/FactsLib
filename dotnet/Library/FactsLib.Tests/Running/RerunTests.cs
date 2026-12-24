@@ -58,6 +58,22 @@ public sealed class RerunTests
     }
 
     [Fact]
+    public async Task AJobThatIsNamedTwiceIsRequestedOnce()
+    {
+        await using var database = await CreateDatabase();
+        using (var changes = database.Partition.NewChangeSet())
+        {
+            changes.RequestRerunRange(database.Declarations.Classify, [Page(1), Page(1), Page(2), Page(1)]);
+            var counts = await changes.Save(Ct);
+            Assert.Equal(expected: Counts.Of(rerunRequests: 2), actual: counts);
+        }
+
+        await database.RunBoth();
+
+        Assert.Equal(expected: 5, actual: CountAttempts(database, "classify"));
+    }
+
+    [Fact]
     public async Task ARequestForAMissingJobSavesNothing()
     {
         await using var database = await CreateDatabase();

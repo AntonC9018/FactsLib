@@ -446,6 +446,18 @@ fn a_request_lets_a_failed_job_run_again() -> TestResult {
 }
 
 #[test]
+fn a_job_that_is_named_twice_is_requested_once() -> TestResult {
+    let (mut test, run) = Fixture::with_classes()?;
+    let counts = test.save(|test, changes| {
+        let pages = test.keys(PAGE, &["a/1", "a/1", "a/2", "a/1"])?;
+        Ok(changes.request_rerun(CLASSIFY, Some(&pages), "")?)
+    })?;
+    assert_eq!(counts.rerun_requests, 2);
+    assert_eq!(test.frontier(run, CLASSIFY)?.counts().to_run, 2);
+    Ok(())
+}
+
+#[test]
 fn a_requested_job_must_exist_after_the_other_changes() -> TestResult {
     let mut test = Fixture::new()?;
     let counts = test.save(|test, changes| {

@@ -58,7 +58,8 @@ await foreach (var entry in outdated)
 - This includes when a job first outputs the fact, and when none does any more. `JobsThen` or
   `JobsNow` is then null.
 - An entry is not outdated if the jobs now agree with it.
-- Entering the value again says that it is still right.
+- Entering the value again says that it is still right. If the entry is not outdated, this does
+  nothing, and a new note is not saved.
 
 ## Running a job again
 
@@ -78,6 +79,7 @@ then.
 - If the new result is the same where others read it, nothing below runs.
 - It also ends the failed state, and works for a job whose output lies under a manual entry.
 - For a rule without an anchor, leave out the key.
+- A job named twice in one call is requested once.
 - The job must exist once the other changes of the change set are saved: its anchor has to be
   current. Otherwise `Save` throws a `JobNotFoundException` and saves nothing.
 
