@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -45,7 +44,10 @@ internal static class FilterCompiler
             in error);
         try
         {
-            EmitNode(filter, node);
+            foreach (var step in InStackOrder(node))
+            {
+                Emit(filter, step);
+            }
             return filter;
         }
         catch
@@ -55,10 +57,31 @@ internal static class FilterCompiler
         }
     }
 
-    private static void EmitNode(nint filter, FilterNode node)
+    /// <summary>Returns the nodes, each after those that it consists of.</summary>
+    /// <remarks>A filter can be nested deeply, so recursion could overflow the stack.</remarks>
+    private static Stack<FilterNode> InStackOrder(FilterNode root)
     {
-        // The engine refuses a filter this deep, but overflowing the stack would end the process first.
-        RuntimeHelpers.EnsureSufficientExecutionStack();
+        var ordered = new Stack<FilterNode>();
+        var left = new Stack<FilterNode>([root]);
+        while (left.TryPop(out var node))
+        {
+            ordered.Push(node);
+            if (node is BinaryFilterNode binary)
+            {
+                left.Push(binary.Left);
+                left.Push(binary.Right);
+            }
+            else if (node is NotFilterNode not)
+            {
+                left.Push(not.Negated);
+            }
+        }
+        return ordered;
+    }
+
+    /// <summary>Adds a condition, or replaces those that <paramref name="node" /> consists of.</summary>
+    private static void Emit(nint filter, FilterNode node)
+    {
         switch (node)
         {
             case MissingFilterNode missing:
@@ -69,15 +92,12 @@ internal static class FilterCompiler
                 eq.Value.WriteTo(PropertySink.ForFilter(filter, eq.Property.NativeId));
                 return;
             case BinaryFilterNode binary:
-                EmitNode(filter, binary.Left);
-                EmitNode(filter, binary.Right);
                 var combineCode = binary.IsAnd
                     ? NativeMethods.FilterAnd(filter, out var combineError)
                     : NativeMethods.FilterOr(filter, out combineError);
                 NativeCall.ThrowIfError(combineCode, in combineError);
                 return;
-            case NotFilterNode not:
-                EmitNode(filter, not.Negated);
+            case NotFilterNode:
                 NativeCall.ThrowIfError(NativeMethods.FilterNot(filter, out var notError), in notError);
                 return;
             default:
