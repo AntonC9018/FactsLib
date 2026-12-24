@@ -69,7 +69,8 @@ package.Lookup(i => i.Supervisor)
 | `Supervisor?` | Runs with null | Waits |
 | Unknown | Error when the engine opens | Waits |
 
-The type is unknown if the class was compiled without nullable reference types.
+The type is unknown if the class was compiled without nullable reference types. It is also unknown
+if it is a type parameter `T` without the constraint `notnull` or `class`.
 
 A required lookup cannot search with a property of an optional one. Without the optional fact it
 could never find anything, so this is rejected when the engine opens.
@@ -91,6 +92,7 @@ package.Lookup(i => i.Submission)
 - `PickBy(s => s.SubmittedAt, PickOrder.Max)` and `ThenBy` take the order as a value.
 - A missing value loses to any other.
 - Facts that tie in all picks still count as several.
+- Enums can be used too, except those based on `ulong`.
 
 ## When it becomes stale
 

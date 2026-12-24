@@ -114,7 +114,8 @@ public sealed class RuleByHandTests
             Title = last.Lookup("Title", Ids.Classification)
                 .Where(Ids.OfPdf, Page, Ids.Pdf)
                 .Where(Ids.Type.EqualTo(DocType.Title) & Ids.Name.EqualTo("ion"))
-                .PickMaxBy(Ids.OfNumber)
+                .PickMinBy(Ids.Type)
+                .ThenMaxBy(Ids.OfNumber)
                 .InvalidatedWhenAnyOfTheseChange(Ids.Name);
             Other = last.LookupOptional("Other", Ids.Page)
                 .Where(Ids.Number, Title, Ids.OfNumber)
@@ -167,6 +168,37 @@ public sealed class RuleByHandTests
     }
 
     [Fact]
+    public async Task AnOptionalLookupWithoutClassesCanBlock()
+    {
+        await using var database = await RuleDatabase<BlockingLookup>.Create(static facts => new BlockingLookup(facts));
+        var ids = database.Declarations;
+        await RecordPage(ids.Ids, database.Partition, "ion.pdf");
+        await using var run = await database.Partition.StartRun(Ct);
+        await using var frontier = await run.Frontier(ids.Rule, Ct);
+        Assert.Null(await frontier.Claim(maxJobs: 1, Ct));
+    }
+
+    private sealed class BlockingLookup
+    {
+        internal BlockingLookup(FactsBuilder facts)
+        {
+            Ids = new Untyped(facts);
+            var result = facts.AddKind("Result");
+            result.AddProperty<int>("Number", PropertyFlags.Key);
+            var rule = facts.Rule()
+                .Producing(result)
+                .Create("wait", version: 1);
+            rule.Anchor("Page", Ids.Page);
+            rule.LookupOptional("Classification", Ids.Classification)
+                .BlockedIfMissing();
+            Rule = rule;
+        }
+
+        internal Untyped Ids { get; }
+        internal Rule Rule { get; }
+    }
+
+    [Fact]
     public void ConditionsThatALookupCannotSearchWithAreRefused()
     {
         var facts = new FactsBuilder();
@@ -187,6 +219,7 @@ public sealed class RuleByHandTests
         Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, self, ids.OfPdf));
         Assert.Throws<ArgumentException>(() => lookup.Where(ids.OfPdf, default, ids.Pdf));
         Assert.Throws<ArgumentException>(() => lookup.PickMaxBy(ids.Number));
+        Assert.Throws<InvalidOperationException>(() => lookup.ThenMinBy(ids.OfNumber));
     }
 
     /// <summary>A fact copies its values as UTF-8, one byte per letter here. A string would need two more.</summary>

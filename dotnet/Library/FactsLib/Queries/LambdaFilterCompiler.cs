@@ -216,13 +216,26 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
-    /// <summary>Finds the arguments of a call to <c>Facts.GetValue</c>.</summary>
+    /// <summary>Finds the arguments of a call to <c>Facts.GetValue</c>, or of one whose file hash is read.</summary>
     /// <param name="expr">What may be such a call.</param>
     /// <param name="receiver">The fact that it reads.</param>
     /// <param name="id">The property.</param>
-    internal static bool TryReadExtraProperty(Expression expr, out Expression receiver, out Expression id)
+    /// <param name="isFileHash">Whether it reads the hash of the file.</param>
+    internal static bool TryReadExtraProperty(
+        Expression expr,
+        out Expression receiver,
+        out Expression id,
+        out bool isFileHash)
     {
-        if (UnwrapConvert(expr, comparingToNull: false) is MethodCallExpression call && IsFactsGetValueMethod(call))
+        var unwrapped = UnwrapConvert(expr, comparingToNull: false);
+        isFileHash = false;
+        if (unwrapped is MemberExpression { Member.Name: nameof(FileContent.Hash) } hash
+            && hash.Member.DeclaringType == typeof(FileContent))
+        {
+            isFileHash = true;
+            unwrapped = UnwrapConvert(hash.Expression, comparingToNull: false);
+        }
+        if (unwrapped is MethodCallExpression call && IsFactsGetValueMethod(call))
         {
             receiver = UnwrapConvert(call.Arguments[0], comparingToNull: false)!;
             id = call.Arguments[1];
@@ -307,15 +320,12 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (unwrapped is MethodCallExpression call && IsFactsGetValueMethod(call))
+        if (TryReadExtraProperty(expr: unwrapped, receiver: out var receiver, id: out var id, out isFileHash)
+            && receiver == param
+            && !ContainsParameter(id, param)
+            && TryExtractPropertyId(id, kind, out property))
         {
-            var arg0 = UnwrapConvert(call.Arguments[0], comparingToNull: false);
-            if (arg0 == param
-                && !ContainsParameter(call.Arguments[1], param)
-                && TryExtractPropertyId(call.Arguments[1], kind, out property))
-            {
-                return true;
-            }
+            return true;
         }
 
         if (GetMemberPath(unwrapped, param, skipNullableValue: false) is { } path

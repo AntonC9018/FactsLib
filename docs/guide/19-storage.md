@@ -43,7 +43,6 @@ erDiagram
 - Unique indexes allow one current row for each fact and job, and one manual entry for each fact.
 - Each combination of properties that a lookup searches by has an index. A pick then compares all
   facts that match.
-- Integers and timestamps are stored so that they sort correctly as bytes.
 
 ## Reading the tables yourself
 

@@ -106,8 +106,8 @@ public sealed class InputNullabilityTests
             }
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => facts.Open($"Data Source={path}", Ct));
             Assert.Equal(
-                expected: "Rule 'rule', input 'Info': can't tell whether it may be null. Call BlockedIfMissing(), "
-                    + "or use the source generator.",
+                expected: "Rule 'rule', input 'Info': its type does not say whether it may be null. "
+                    + "Call BlockedIfMissing(), or enable nullable reference types for the class of the inputs.",
                 actual: error.Message);
         }
     }

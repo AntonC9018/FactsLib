@@ -99,7 +99,7 @@ public sealed class LookupBuilder<TInputs, TFact> where TInputs : notnull where 
     private LookupPick NewPick<TValue>(Expression<Func<TFact, TValue>> property, PickOrder order)
     {
         ArgumentNullException.ThrowIfNull(property);
-        return new LookupPick(PropertySelection.FindSingle(_schema, property), order.RequireDefined());
+        return LookupPick.Create(PropertySelection.FindSingle(_schema, property), order);
     }
 
     /// <summary>Returns the id that reads the input in a job.</summary>
@@ -237,7 +237,7 @@ public sealed class LookupBuilder
     }
 
     private LookupPick NewPick(PropertyId property, PickOrder order) =>
-        new(PropertySchema.Require(property.Property, _schema.Kind), order.RequireDefined());
+        LookupPick.Create(PropertySchema.Require(property.Property, _schema.Kind), order);
 
     /// <summary>Returns the id that reads the input in a job.</summary>
     public static implicit operator InputId(LookupBuilder lookup)

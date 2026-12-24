@@ -56,7 +56,8 @@ internal sealed class LookupSchema(RuleSchema rule, string inputName, bool? mayB
     {
         if (mayBeNull is null && !_isDeclaredRequired)
         {
-            var message = $"{Name}: can't tell whether it may be null. Call BlockedIfMissing(), or use the source generator.";
+            const string fix = "Call BlockedIfMissing(), or enable nullable reference types for the class of the inputs.";
+            var message = $"{Name}: its type does not say whether it may be null. {fix}";
             throw new InvalidOperationException(message);
         }
     }
@@ -79,4 +80,16 @@ internal sealed record SourceCondition(
     InputSchema Source,
     PropertySchema SourceProperty) : LookupCondition(Searched);
 
-internal readonly record struct LookupPick(PropertySchema Property, PickOrder Order);
+internal readonly record struct LookupPick(PropertySchema Property, PickOrder Order)
+{
+    internal static LookupPick Create(PropertySchema property, PickOrder order)
+    {
+        // These are saved as signed integers, so the greatest ones would count as the least.
+        if (property.ClrType.IsEnum && Enum.GetUnderlyingType(property.ClrType) == typeof(ulong))
+        {
+            var message = $"A pick cannot use '{property.Name}', because its enum is based on ulong.";
+            throw new ArgumentException(message: message, paramName: nameof(property));
+        }
+        return new LookupPick(property, order.RequireDefined());
+    }
+}

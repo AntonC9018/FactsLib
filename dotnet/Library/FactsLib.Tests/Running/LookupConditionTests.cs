@@ -18,7 +18,11 @@ public sealed record Sample(
     FileContent File,
     string? Note,
     UnsignedCode Unsigned = UnsignedCode.None,
-    LongCode Long = LongCode.None);
+    LongCode Long = LongCode.None,
+    SampleWrapper Wrapped = default,
+    int Version = 1);
+
+public readonly record struct SampleWrapper(int Id);
 
 public enum UnsignedCode : uint
 {
@@ -135,7 +139,18 @@ public sealed class LookupConditionTests
     {
         await using var database = await RuleDatabase<Rule<SampleInputs, SampleResult>>.Create(
             facts => NewRule(facts, condition));
-        await database.Record(First, Second);
+        // Only the first call of Where leaves these out.
+        var oldFirst = First with
+        {
+            Id = 3,
+            Version = 0,
+        };
+        var oldSecond = Second with
+        {
+            Id = 4,
+            Version = 0,
+        };
+        await database.Record(First, Second, oldFirst, oldSecond);
         await database.RunOnce(database.Declarations.RunWith(
             static (chunk, _) =>
             {
@@ -164,8 +179,31 @@ public sealed class LookupConditionTests
             .Create("find", version: 1);
         rule.Anchor(i => i.Anchor);
         rule.Lookup(i => i.Found)
+            .Where(static (_, s) => s.Version == 1)
             .Where(condition);
         return rule;
+    }
+
+    [Fact]
+    public void APickNeedsOnePropertyThatSortsAsInCSharp()
+    {
+        AssertPickRefused(static s => s.Long, reason: "based on ulong");
+        AssertPickRefused(static s => s.Wrapped, reason: "must name one property");
+        AssertPickRefused(static s => s.Key, reason: "must name one property");
+        AssertPickRefused(static s => s.At.Year, reason: "must name one property");
+    }
+
+    private static void AssertPickRefused<T>(Expression<Func<Sample, T>> property, string reason)
+    {
+        var facts = new FactsBuilder();
+        facts.Kind<Sample>();
+        facts.Kind<SampleResult>();
+        var rule = facts.Rule<SampleInputs>()
+            .Producing<SampleResult>()
+            .Create("find", version: 1);
+        var lookup = rule.Lookup(i => i.Found);
+        var error = Assert.Throws<ArgumentException>(() => lookup.PickMaxBy(property));
+        Assert.Contains(expectedSubstring: reason, actualString: error.Message);
     }
 
     [Fact]
@@ -200,7 +238,40 @@ public sealed class LookupConditionTests
     [Fact]
     public async Task AConditionUsesAPropertyThatTheClassDoesNotHave()
     {
-        await using var database = await RuleDatabase<ExtraProperty>.Create(static facts => new ExtraProperty(facts));
+        await AssertFoundByExtra(
+            static ids => (i, s) => Facts.GetValue(s, ids.Tag) == Facts.GetValue(i.Anchor, ids.Tag),
+            first: 1,
+            second: 2);
+        await AssertFoundByExtra(
+            static ids => (_, s) => Facts.GetValue(s, ids.Tag) == "tag 2",
+            first: 2,
+            second: 2);
+        // Only the first has a remark.
+        await AssertFoundByExtra(
+            static ids => (i, s) => Facts.GetValue(s, ids.Remark) == Facts.GetValue(i.Anchor, ids.Remark),
+            first: 1,
+            second: null);
+        await AssertFoundByExtra(
+            static ids => (_, s) => Facts.GetValue(s, ids.Remark) == "remark",
+            first: 1,
+            second: 1);
+        await AssertFoundByExtra(
+            static ids => (i, s) => Facts.GetValue(s, ids.Copy).Hash == Facts.GetValue(i.Anchor, ids.Copy).Hash,
+            first: 1,
+            second: 2);
+        await AssertFoundByExtra(
+            static ids => (_, s) => Facts.GetValue(s, ids.Copy).Hash == Second.File.Hash,
+            first: 2,
+            second: 2);
+    }
+
+    private static async Task AssertFoundByExtra(
+        Func<ExtraProperty, Expression<Func<SampleInputs, Sample, bool>>> condition,
+        int? first,
+        int? second)
+    {
+        await using var database = await RuleDatabase<ExtraProperty>.Create(
+            facts => new ExtraProperty(facts, condition));
         var tag = database.Declarations.Tag;
         using (var changes = database.Partition.NewChangeSet())
         {
@@ -208,6 +279,11 @@ public sealed class LookupConditionTests
             {
                 var fact = database.Declarations.Sample.NewFact(sample);
                 fact.Set(tag, $"tag {sample.Id}");
+                fact.Set(database.Declarations.Copy, sample.File);
+                if (sample == First)
+                {
+                    fact.Set(database.Declarations.Remark, "remark");
+                }
                 changes.Record(fact);
             }
             await changes.Save(Ct);
@@ -216,34 +292,38 @@ public sealed class LookupConditionTests
         await using var frontier = await run.Frontier(database.Declarations.Rule, Ct);
         await using var chunk = await frontier.Claim(maxJobs: 2, Ct);
         Assert.NotNull(chunk);
-        Assert.Equal(expected: 2, actual: chunk.Jobs.Count);
-        foreach (var job in chunk.Jobs)
-        {
-            var id = job.Inputs.Anchor.Id;
-            Assert.Equal(expected: id, actual: job.Inputs.Found.Id);
-        }
+        var found = chunk.Jobs.ToDictionary(
+            keySelector: static job => (int) job.Inputs.Anchor.Id,
+            elementSelector: static job => (int?) job.Inputs.Found.Id);
+        Assert.Equal(expected: first, actual: found.GetValueOrDefault(First.Id));
+        Assert.Equal(expected: second, actual: found.GetValueOrDefault(Second.Id));
     }
 
     private sealed class ExtraProperty
     {
-        internal ExtraProperty(FactsBuilder facts)
+        internal ExtraProperty(
+            FactsBuilder facts,
+            Func<ExtraProperty, Expression<Func<SampleInputs, Sample, bool>>> condition)
         {
             var sample = facts.Kind<Sample>();
-            var tag = sample.AddProperty<string>("Tag");
+            Tag = sample.AddProperty<string>("Tag");
+            Remark = sample.AddOptionalProperty<string>("Remark");
+            Copy = sample.AddProperty<FileContent>("Copy");
             facts.Kind<SampleResult>();
             var rule = facts.Rule<SampleInputs>()
                 .Producing<SampleResult>()
                 .Create("find", version: 1);
             rule.Anchor(i => i.Anchor);
             rule.Lookup(i => i.Found)
-                .Where((i, s) => Facts.GetValue(s, tag) == Facts.GetValue(i.Anchor, tag));
+                .Where(condition(this));
             Sample = sample;
-            Tag = tag;
             Rule = rule;
         }
 
         internal FactKind<Sample> Sample { get; }
         internal PropertyId<Sample, string> Tag { get; }
+        internal OptionalPropertyId<Sample, string> Remark { get; }
+        internal PropertyId<Sample, FileContent> Copy { get; }
         internal Rule<SampleInputs, SampleResult> Rule { get; }
     }
 }

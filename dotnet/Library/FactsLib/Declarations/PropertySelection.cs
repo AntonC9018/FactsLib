@@ -74,7 +74,9 @@ internal static class PropertySelection
     {
         var found = new List<PropertySchema>();
         AddProperties(input.Kind, selection.Body, selection.Parameters[0], found);
-        if (found is [var property])
+        var path = LambdaFilterCompiler.GetMemberPath(selection.Body, selection.Parameters[0], skipNullableValue: true);
+        // An object with a single property is not that property.
+        if (found is [var property] && (path is null || path == property.Name))
         {
             return property;
         }

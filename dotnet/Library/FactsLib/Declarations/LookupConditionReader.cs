@@ -161,11 +161,15 @@ internal sealed class LookupConditionReader
 
     private NamedMember FindSearched(Expression expression)
     {
-        if (LambdaFilterCompiler.TryReadExtraProperty(expr: expression, receiver: out var receiver, id: out var id))
+        if (LambdaFilterCompiler.TryReadExtraProperty(
+            expr: expression,
+            receiver: out var receiver,
+            id: out var id,
+            isFileHash: out var isFileHash))
         {
             if (receiver == _fact)
             {
-                return FindExtra(_input.Kind, id);
+                return FindExtra(_input.Kind, id, isFileHash);
             }
         }
         var path = LambdaFilterCompiler.GetMemberPath(expression, _fact, skipNullableValue: true);
@@ -174,12 +178,16 @@ internal sealed class LookupConditionReader
 
     private SourceMember FindSource(Expression expression)
     {
-        if (LambdaFilterCompiler.TryReadExtraProperty(expr: expression, receiver: out var receiver, id: out var id))
+        if (LambdaFilterCompiler.TryReadExtraProperty(
+            expr: expression,
+            receiver: out var receiver,
+            id: out var id,
+            isFileHash: out var isFileHash))
         {
             if (LambdaFilterCompiler.GetMemberPath(receiver, _inputs, skipNullableValue: true) is { } inputName)
             {
                 var input = FindInput(inputName, receiver);
-                return new SourceMember(input, FindExtra(input.Kind, id));
+                return new SourceMember(input, FindExtra(input.Kind, id, isFileHash));
             }
         }
         var path = LambdaFilterCompiler.GetMemberPath(expression, _inputs, skipNullableValue: true);
@@ -192,7 +200,7 @@ internal sealed class LookupConditionReader
         return new SourceMember(source, member);
     }
 
-    private NamedMember FindExtra(KindSchema kind, Expression id)
+    private NamedMember FindExtra(KindSchema kind, Expression id, bool isFileHash)
     {
         if (Uses(id, _fact) || Uses(id, _inputs))
         {
@@ -202,7 +210,7 @@ internal sealed class LookupConditionReader
         {
             throw NewError($"'{id}' is not a property id");
         }
-        return new NamedMember(property.Name, [property], IsFileHash: false);
+        return new NamedMember(property.Name, [property], isFileHash);
     }
 
     private InputSchema FindInput(string name, Expression expression)
