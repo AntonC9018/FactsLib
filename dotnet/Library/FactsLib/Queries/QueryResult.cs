@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace FactsLib;
@@ -15,6 +16,11 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
     private readonly Func<QueryPage, uint, T> _readRow;
     private readonly Func<T, bool>? _filter;
     private readonly CancellationToken _ct;
+
+    /// <summary>
+    /// What the filter said about the rows of each page. It can use variables that change, so it is asked only once.
+    /// </summary>
+    private readonly ConcurrentDictionary<int, FilterAnswer[]> _answers = new();
 
     /// <param name="pages">The pages of the query, which this disposes.</param>
     /// <param name="readRow">Makes the result from its row.</param>
@@ -58,16 +64,35 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
             }
 
             var rowCount = page.GetRowCount();
+            var answers = _filter is null ? null : _answers.GetOrAdd(index, _ => new FilterAnswer[rowCount]);
             for (uint row = 0; row < rowCount; row++)
             {
                 ct.ThrowIfCancellationRequested();
                 _pages.ThrowIfClosed();
                 var result = _readRow(page, row);
-                if (_filter is null || _filter(result))
+                if (answers is null || IsAccepted(result, ref answers[row]))
                 {
                     yield return result;
                 }
             }
         }
+    }
+
+    /// <summary>Asks the filter, unless an enumeration already did. The first answer stays.</summary>
+    private bool IsAccepted(T result, ref FilterAnswer saved)
+    {
+        if (saved == FilterAnswer.None)
+        {
+            var answer = _filter!(result) ? FilterAnswer.Accepted : FilterAnswer.Rejected;
+            Interlocked.CompareExchange(location1: ref saved, value: answer, comparand: FilterAnswer.None);
+        }
+        return saved == FilterAnswer.Accepted;
+    }
+
+    private enum FilterAnswer
+    {
+        None = 0,
+        Accepted,
+        Rejected,
     }
 }

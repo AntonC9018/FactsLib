@@ -82,6 +82,20 @@ public sealed class QueryResultTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EnumeratingAgainDoesNotAskTheFilterAgain()
+    {
+        var minimum = 0;
+        await using var items = _partition.QueryCurrent<BulkItem>(item => item.Id > minimum, Ct);
+        var first = await items.ToListAsync(Ct);
+        minimum = 300;
+
+        var again = await items.ToListAsync(Ct);
+
+        Assert.Equal(expected: ItemCount - 1, actual: first.Count);
+        Assert.Equal(expected: first, actual: again);
+    }
+
+    [Fact]
     public async Task SeveralEnumerationsAtOnceReadEveryRow()
     {
         await using var items = _partition.QueryAllCurrent<BulkItem>(Ct);
