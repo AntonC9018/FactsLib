@@ -199,6 +199,62 @@ public sealed class CollisionTests
         Assert.Throws<ArgumentException>(() => (object) database.Partition.QueryCollisions(ids.Total, ids.Value.EqualTo(1), Ct));
     }
 
+    [Fact]
+    public async Task AJobPrintsTheBytesOfItsKey()
+    {
+        await using var database = await RuleDatabase<KeyedByBytes>.Create(static facts => new KeyedByBytes(facts));
+        var ids = database.Declarations;
+        using (var changes = database.Partition.NewChangeSet())
+        {
+            foreach (var bytes in (byte[][]) [[1, 2], [1, 255]])
+            {
+                changes.Record(ids.Blob.NewFact().Set(ids.Bytes, bytes));
+            }
+            await changes.Save(Ct);
+        }
+        await database.RunOnce(ids.Count.RunWith(
+            (chunk, _) =>
+            {
+                foreach (var job in chunk.Jobs)
+                {
+                    job.Complete(ids.Total.NewFact().Set(ids.Name, "blobs"));
+                }
+                return Task.CompletedTask;
+            },
+            chunkSize: 10));
+
+        await using var collisions = database.Partition.QueryCollisions(ids.Total, Ct);
+        var collision = await collisions.SingleAsync(Ct);
+        Assert.Equal(expected: "count(0102)", actual: collision.Holder.Job.ToString());
+        var other = Assert.Single(collision.HeldBack);
+        Assert.Equal(expected: "count(01ff)", actual: other.Job.ToString());
+        Assert.Equal(expected: "Blob { Bytes = 01ff }", actual: other.Job.Key?.ToString());
+    }
+
+    private sealed class KeyedByBytes
+    {
+        internal KeyedByBytes(FactsBuilder facts)
+        {
+            var blob = facts.AddKind("Blob");
+            Blob = blob;
+            Bytes = blob.AddProperty<byte[]>("Bytes", PropertyFlags.Key);
+            var total = facts.AddKind("Total");
+            Total = total;
+            Name = total.AddProperty<string>("Name", PropertyFlags.Key);
+            var count = facts.Rule()
+                .Producing(total)
+                .Create("count", version: 1);
+            Count = count;
+            count.Anchor("Blob", blob);
+        }
+
+        internal FactKind Blob { get; }
+        internal PropertyId<byte[]> Bytes { get; }
+        internal FactKind Total { get; }
+        internal PropertyId<string> Name { get; }
+        internal Rule Count { get; }
+    }
+
     private sealed class Untyped
     {
         internal Untyped(FactsBuilder facts)

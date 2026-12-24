@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace FactsLib;
@@ -36,9 +35,8 @@ public readonly struct JobReference
         var separator = string.Empty;
         foreach (var property in row.Kind.KeyProperties)
         {
-            var value = row.ReadBoxed(property, property.Codec);
             text.Append(separator)
-                .Append(CultureInfo.InvariantCulture, $"{value}");
+                .Append(row.Format(property));
             separator = ", ";
         }
         text.Append(')');

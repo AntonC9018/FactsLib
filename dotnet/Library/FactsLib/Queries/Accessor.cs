@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
 using FactsLib.Generated;
@@ -79,6 +80,17 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
             cell.RequirePresent(value is not null);
         }
         return value;
+    }
+
+    /// <summary>Formats the value of a property, or returns <c>null</c> if it is missing.</summary>
+    internal string? Format(PropertySchema property)
+    {
+        return ReadBoxed(property, property.Codec) switch
+        {
+            byte[] bytes => Convert.ToHexStringLower(bytes),
+            { } value => Convert.ToString(value, CultureInfo.InvariantCulture),
+            null => null,
+        };
     }
 
     internal bool IsPresent(PropertySchema property)
@@ -544,11 +556,10 @@ public readonly struct Accessor : IEquatable<Accessor>
         var separator = string.Empty;
         foreach (var property in loc.Page.Properties)
         {
-            var value = loc.ReadBoxed(property, property.Codec);
             sb.Append(separator)
                 .Append(property.Name)
                 .Append(" = ")
-                .Append(value ?? "null");
+                .Append(loc.Format(property) ?? "null");
             separator = ", ";
         }
         sb.Append(" }");
