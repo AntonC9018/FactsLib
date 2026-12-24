@@ -41,9 +41,58 @@ public static class InputsShape<TInputs> where TInputs : notnull
             : context.Create((FieldInfo) input);
         return info.ReadState switch
         {
+            NullabilityState.Nullable when IsOfUnknownParameter(input) => null,
             NullabilityState.Nullable => true,
             NullabilityState.NotNull => false,
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Whether the type of the input is a type parameter that allows nullable types. .NET then reads <c>T</c> like
+    /// <c>T?</c>.
+    /// </summary>
+    private static bool IsOfUnknownParameter(MemberInfo input)
+    {
+        if (input.DeclaringType is not { IsGenericType: true } declaring)
+        {
+            return false;
+        }
+        var definition = declaring.GetGenericTypeDefinition()
+            .GetMemberWithSameMetadataDefinitionAs(input);
+        var type = definition is PropertyInfo property
+            ? property.PropertyType
+            : ((FieldInfo) definition).FieldType;
+        const byte notNull = 1;
+        if (type.IsGenericParameter && FindNullability(type) != notNull)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Reads what the compiler saved about a type parameter, or about all in the types around it.</summary>
+    private static byte? FindNullability(Type parameter)
+    {
+        if (FindFlag(parameter, "System.Runtime.CompilerServices.NullableAttribute") is { } own)
+        {
+            return own;
+        }
+        for (var type = parameter.DeclaringType; type is not null; type = type.DeclaringType)
+        {
+            if (FindFlag(type, "System.Runtime.CompilerServices.NullableContextAttribute") is { } context)
+            {
+                return context;
+            }
+        }
+        return null;
+    }
+
+    private static byte? FindFlag(Type type, string attributeName)
+    {
+        return type.GetCustomAttributesData()
+            .Where(attribute => attribute.AttributeType.FullName == attributeName)
+            .Select(static attribute => attribute.ConstructorArguments[0].Value as byte?)
+            .FirstOrDefault();
     }
 }

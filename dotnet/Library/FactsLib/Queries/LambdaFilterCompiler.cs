@@ -201,6 +201,12 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
+        // C# compares enums as integers, and some of their types cannot be properties.
+        if (property.ClrType.IsEnum && Enum.GetUnderlyingType(property.ClrType) == value.GetType())
+        {
+            value = Enum.ToObject(property.ClrType, value);
+        }
+
         if (PropertyCodec.Find(value.GetType()) is { } codec)
         {
             converted = codec.ToFactValueBoxed(value);

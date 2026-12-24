@@ -16,7 +16,21 @@ public sealed record Sample(
     Hash<string> Digest,
     Fingerprint<string> Print,
     FileContent File,
-    string? Note);
+    string? Note,
+    UnsignedCode Unsigned = UnsignedCode.None,
+    LongCode Long = LongCode.None);
+
+public enum UnsignedCode : uint
+{
+    None = 0,
+    Greatest = uint.MaxValue,
+}
+
+public enum LongCode : ulong
+{
+    None = 0,
+    Greatest = ulong.MaxValue,
+}
 
 [FactKind]
 public sealed record SampleResult([FactKey] int Id, int Found);
@@ -36,6 +50,8 @@ public sealed class LookupConditionTests
         Flag = true,
         Token = Token,
         Note = "first",
+        Unsigned = UnsignedCode.Greatest,
+        Long = LongCode.Greatest,
     };
 
     private static readonly Sample Second = NewSample(id: 2, "second", DateTimeOffset.MaxValue);
@@ -98,6 +114,8 @@ public sealed class LookupConditionTests
         await AssertFound((_, s) => s.Key.Number == number, first: 2, second: 2);
         await AssertFound(static (_, s) => s.Type == DocType.Other, first: 2, second: 2);
         await AssertFound((_, s) => s.Type == type, first: 1, second: 1);
+        await AssertFound(static (_, s) => s.Unsigned == UnsignedCode.Greatest, first: 1, second: 1);
+        await AssertFound(static (_, s) => s.Long == LongCode.Greatest, first: 1, second: 1);
         await AssertFound(static (_, s) => s.Big == long.MaxValue, first: 1, second: 1);
         await AssertFound(static (_, s) => s.Flag == true, first: 1, second: 1);
         await AssertFound(static (_, s) => s.Token == Guid.Empty, first: 2, second: 2);

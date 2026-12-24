@@ -1,3 +1,5 @@
+using FactsLib.Generated;
+
 namespace FactsLib.Tests;
 
 /// <summary>Whether a job waits for a fact, which the type of the input says.</summary>
@@ -7,6 +9,28 @@ public sealed class InputNullabilityTests
 
     // The generator skips private types, so only the compiled code says what may be null.
     private sealed record Seen(Scan Pdf, ScanInfo Required, ScanInfo? Optional, ScanSize Size, ScanSize? OptionalSize);
+
+    private sealed record Open<T>(T Fact, T? Maybe);
+
+    private sealed record NotNull<T>(T Fact, T? Maybe) where T : notnull;
+
+    private sealed record Class<T>(T Fact, T? Maybe) where T : class;
+
+    [Fact]
+    public void ATypeParameterMustSayThatItIsNotNull()
+    {
+        Assert.Equal(expected: [null, null], actual: Read<Open<ScanInfo>>());
+        Assert.Equal(expected: [false, true], actual: Read<NotNull<ScanInfo>>());
+        Assert.Equal(expected: [false, true], actual: Read<Class<ScanInfo>>());
+
+        static bool?[] Read<TInputs>() where TInputs : notnull
+        {
+            return new[] { "Fact", "Maybe" }
+                .Select(static name => typeof(TInputs).GetProperty(name))
+                .Select(static property => InputsShape<TInputs>.MayBeNull(property!))
+                .ToArray();
+        }
+    }
 
 #nullable disable
     private sealed record Unknown(Scan Pdf, ScanInfo Info);
