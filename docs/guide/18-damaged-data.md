@@ -38,6 +38,9 @@ would be rebuilt without it or removed. Instead, the jobs that read it wait:
 The engine does not repair rows, since it cannot know whether the value or its fingerprint is the
 wrong one. A bad manual entry does not stop the jobs underneath.
 
+A lookup cannot find a fact by a damaged fingerprint. If that property is in the key, the jobs
+wait. Otherwise only `FullCheck` notices, and until then jobs run as if the fact did not match.
+
 A report lists all unreadable facts.
 
 ## Broken tables and files

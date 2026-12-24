@@ -109,8 +109,8 @@ student gets another supervisor, that input has already changed.
 
 ## What is saved
 
-The observation also holds the values searched for and the outcome, so "found nothing" can be
-checked later:
+The observation also holds the outcome, so "found nothing" can be checked later. The values searched
+for are kept for reports:
 
 | Attempt | Input | Searched for | Outcome | Version read |
 | --- | --- | --- | --- | --- |

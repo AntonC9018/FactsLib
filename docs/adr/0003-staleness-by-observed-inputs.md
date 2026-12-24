@@ -24,9 +24,9 @@ the changed property is not one the consumer reads.
 
 ## Consequences
 
-- Each observation is checked on its own with its stored search values, never by re-running a chain
-  of lookups in order. A property that a later lookup searches with joins the projection of the
-  dependency it came from, so this is enough.
+- A check runs the lookups again in their order and compares what each finds with its observation. A
+  property that a later lookup searches with joins the projection of the dependency it came from.
+  The values searched for are saved only for reports.
 - The engine cannot tell when an output depends on a property outside the projection. Such an output
   goes out of date unnoticed, so the declaration is the host's responsibility.
 
