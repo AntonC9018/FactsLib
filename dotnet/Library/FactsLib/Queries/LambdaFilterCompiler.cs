@@ -153,6 +153,11 @@ internal static class LambdaFilterCompiler
     {
         node = null!;
         var comparingToNull = IsNullLiteral(valueSide);
+        if (comparingToNull && FindRequiredPart(propertySide, param, kind) is { IsOptional: true } part)
+        {
+            node = new MissingFilterNode(part);
+            return true;
+        }
         if (!TryResolveProperty(
                 propertySide,
                 param,
@@ -185,6 +190,27 @@ internal static class LambdaFilterCompiler
             return true;
         }
         return false;
+    }
+
+    /// <summary>Finds the property that is missing exactly if an object such as <c>page.Spare</c> is null.</summary>
+    private static PropertySchema? FindRequiredPart(Expression expr, ParameterExpression param, KindSchema kind)
+    {
+        var member = UnwrapConvert(expr, comparingToNull: true);
+        if (member is null || GetMemberPath(member, param, skipNullableValue: false) is not { } path)
+        {
+            return null;
+        }
+        var type = Nullable.GetUnderlyingType(member.Type) ?? member.Type;
+        var properties = PropertySelection.FindByPath(kind, path, isFileHash: out _);
+        if (properties is [] || PropertyCodec.Find(type) is not null)
+        {
+            return null;
+        }
+        if (PropertySelection.FindRequiredPart(properties, path, type) is { } part)
+        {
+            return part;
+        }
+        return null;
     }
 
     /// <summary>Converts a value that a property is compared with, unless the engine cannot compare it as C# does.</summary>

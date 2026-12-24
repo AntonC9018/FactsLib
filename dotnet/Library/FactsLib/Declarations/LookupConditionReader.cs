@@ -123,7 +123,7 @@ internal sealed class LookupConditionReader
         }
         if (searched.Single is not { } property)
         {
-            throw NewError($"'{searched.Path}' has several properties. Compare each of them with a value");
+            throw NewError($"'{searched.Path}' is an object. Compare each of its properties with a value");
         }
         if (!LambdaFilterCompiler.TryConvertValue(property, searched.IsFileHash, value, out var converted))
         {
@@ -155,11 +155,11 @@ internal sealed class LookupConditionReader
     {
         if (member.Single is not { } property)
         {
-            if (CompositeLayout.FindRequiredLeaf(member.Type) is not { } part)
+            if (PropertySelection.FindRequiredPart(member.Properties, member.Path, member.Type) is not { } part)
             {
                 throw NewError($"every property of '{member.Path}' may be null. Compare those with null instead");
             }
-            property = member.Properties.Single(candidate => candidate.Name == $"{member.Path}.{part}");
+            property = part;
         }
         if (!property.IsOptional)
         {

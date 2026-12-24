@@ -22,7 +22,8 @@ public sealed record Sample(
     SampleWrapper Wrapped = default,
     int Version = 1,
     SampleKey? Spare = null,
-    SampleScan? Scan = null);
+    SampleScan? Scan = null,
+    byte[]? Photo = null);
 
 public readonly record struct SampleWrapper(int Id);
 
@@ -59,6 +60,7 @@ public sealed class LookupConditionTests
         Token = Token,
         Note = "first",
         Spare = new SampleKey("spare", Number: 7),
+        Photo = [],
         Unsigned = UnsignedCode.Greatest,
         Long = LongCode.Greatest,
     };
@@ -150,6 +152,11 @@ public sealed class LookupConditionTests
             static (inputs, sample) => sample.Note == inputs.Anchor.Note && sample.Note != null,
             first: 1,
             second: null);
+        await AssertFound(static (_, sample) => sample.Photo == null, first: 2, second: 2);
+        await AssertFound(
+            static (inputs, sample) => sample.Id == inputs.Anchor.Id && inputs.Anchor.Photo != null,
+            first: 1,
+            second: null);
         // An object is null if it has none of its properties.
         await AssertFound(static (_, sample) => sample.Spare == null, first: 2, second: 2);
         await AssertFound(static (_, sample) => sample.Spare != null, first: 1, second: 1);
@@ -178,6 +185,7 @@ public sealed class LookupConditionTests
         await AssertFound(static (_, s) => s.File.Hash == Second.File.Hash, first: 2, second: 2);
         await AssertFound(static (_, s) => s.Note == "first", first: 1, second: 1);
         await AssertFound(static (_, s) => s.Note == "none", first: null, second: null);
+        await AssertFound(static (_, s) => (DocType) s.Id == (DocType) 1, first: 1, second: 1);
     }
 
     /// <summary>Checks what the jobs of both samples find, or that they wait.</summary>
@@ -262,7 +270,7 @@ public sealed class LookupConditionTests
         AssertRefused(static (_, s) => s.Id > 1, "not a comparison with `==` or `!=`");
         AssertRefused(static (_, s) => s.Flag, "not a comparison with `==` or `!=`");
         AssertRefused(static (_, s) => !s.Flag, "not a comparison with `==` or `!=`");
-        AssertRefused(static (_, s) => s.Key != First.Key, "has several properties");
+        AssertRefused(static (_, s) => s.Key != First.Key, "Compare each of its properties");
         AssertRefused(static (i, s) => s.Key != i.Anchor.Key, "cannot be compared with `!=`");
         AssertRefused(static (_, s) => s.Key.Group == null, "always has a value");
         AssertRefused(static (_, s) => s.Key.Number == s.Id, "both use the fact to find");
@@ -276,6 +284,8 @@ public sealed class LookupConditionTests
         AssertRefused(static (i, s) => s.Big == i.Anchor.Id, "has the type Int64, but");
         AssertRefused(static (i, s) => (int) s.Type == i.Anchor.Id, "has the type DocType, but");
         AssertRefused(static (i, s) => s.Scan == i.Anchor.Scan, "Files are compared by their hash");
+        AssertRefused(static (_, s) => s.Wrapped == new SampleWrapper(1), "Compare each of its properties");
+        AssertRefused(static (_, s) => (UnsignedCode) s.Type == UnsignedCode.Greatest, "is not a property");
     }
 
     private static void AssertRefused(Expression<Func<SampleInputs, Sample, bool>> condition, string reason)

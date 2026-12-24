@@ -177,7 +177,7 @@ internal sealed class ConditionChecker
 
         if (FindLeaves(member.Type) is not null)
         {
-            Report(member.Operation, "it has several properties. Compare each of them with a value");
+            Report(member.Operation, "it is an object. Compare each of its properties with a value");
             return;
         }
 
@@ -298,20 +298,8 @@ internal sealed class ConditionChecker
         }
 
         ITypeSymbol underlying = TypeClassification.UnwrapNullableType(types.Last()).Underlying;
-        bool mayBeNull = types.Any(MayBeNull);
+        bool mayBeNull = types.Any(static type => TypeClassification.UnwrapNullableType(type).IsOptional);
         return new FactMember(operand, underlying, IsFileHash: isFileHash, MayBeNull: mayBeNull);
-    }
-
-    /// <summary>Whether a type allows null, or does not say so because nullable reference types are disabled.</summary>
-    private static bool MayBeNull(ITypeSymbol type)
-    {
-        if (TypeClassification.UnwrapNullableType(type).IsOptional)
-        {
-            return true;
-        }
-
-        bool isUnknown = !type.IsValueType && type.NullableAnnotation == NullableAnnotation.None;
-        return isUnknown;
     }
 
     /// <summary>Returns the type of a property or field, which does not depend on a <c>!</c> after it.</summary>
@@ -351,8 +339,7 @@ internal sealed class ConditionChecker
 
         if (conversion.Type.SpecialType == SpecialType.System_Object)
         {
-            bool isQueryNullCheck = isNullCheck && _form == ConditionForm.Query;
-            return isQueryNullCheck;
+            return isNullCheck;
         }
 
         UnwrappedType from = TypeClassification.UnwrapNullableType(conversion.Operand.Type);
@@ -362,8 +349,19 @@ internal sealed class ConditionChecker
             return false;
         }
 
+        if (SymbolEqualityComparer.Default.Equals(from.Underlying, to.Underlying))
+        {
+            return true;
+        }
+
         ITypeSymbol fromCore = GetInteger(from.Underlying);
         ITypeSymbol toCore = GetInteger(to.Underlying);
+        bool areBothEnums = from.Underlying.TypeKind == TypeKind.Enum && to.Underlying.TypeKind == TypeKind.Enum;
+        if (areBothEnums)
+        {
+            return false;
+        }
+
         if (SymbolEqualityComparer.Default.Equals(fromCore, toCore))
         {
             return true;

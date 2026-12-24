@@ -25,6 +25,8 @@ public sealed class ConditionAnalyzerTests
     [InlineData("page.Obj == null && page.Obj!.Name != null")]
     [InlineData("page.Key.Pdf == inputs.First.Obj!.Name && inputs.First.Obj!.Name != null")]
     [InlineData("page.Count == inputs.First.Number")]
+    [InlineData("page.Photo == null && page.Part == null")]
+    [InlineData("page.Number == number && inputs.First.Photo != null && inputs.First.Part == null")]
     public Task ALookupCanUse(string condition) => AssertAccepted($"found.Where((inputs, page) => {condition});");
 
     [Theory]
@@ -43,7 +45,7 @@ public sealed class ConditionAnalyzerTests
     [InlineData("inputs.Pdf.Path == null && page.Key.Number == 1", "it always has a value")]
     [InlineData("page.Loose == null", "each of its properties may be null")]
     [InlineData("page.Key != inputs.First.Key", "which differ if one of them does")]
-    [InlineData("page.Key == new PageKey(\"a\", 1)", "Compare each of them with a value")]
+    [InlineData("page.Key == new PageKey(\"a\", 1)", "Compare each of its properties with a value")]
     [InlineData("page.File == inputs.First.File", "files are compared by their hash")]
     [InlineData("inputs.Pages.Count == 1", "it does not use the fact to find")]
     [InlineData("page.Key.Number == inputs.Pages.Count", "it uses a set. Use Match")]
@@ -51,6 +53,7 @@ public sealed class ConditionAnalyzerTests
     [InlineData("page.Big == inputs.First.Number", "'page.Big' has the type long, but 'inputs.First.Number' has int")]
     [InlineData("(int) page.Kind == inputs.First.Number", "has the type Kind, but")]
     [InlineData("(int) page.Kind == (int) inputs.First.Color", "has the type Kind, but")]
+    [InlineData("(Color) page.Kind == Color.Blue", "it is converted to another type")]
     [InlineData("page.Scan == inputs.First.Scan", "files are compared by their hash")]
     [InlineData("page.Key.Number == 1 && inputs.First.Note == name", "with a literal `null`")]
     public Task ALookupCannotUse(string condition, string reason)
@@ -63,6 +66,7 @@ public sealed class ConditionAnalyzerTests
     [InlineData("page.Text == other.Text && page.Key.Number != other.Page.Number")]
     [InlineData("other.Page == page.Key && page.Note != null && other.Note == null")]
     [InlineData("other.Note == page.Note")]
+    [InlineData("other.Page == page.Key && page.Photo != null && page.Part == null")]
     [InlineData("Facts.GetValue(page, tag) == other.Note")]
     public Task AMatchCanUse(string condition) => AssertAccepted(NewMatch(condition));
 
@@ -86,7 +90,7 @@ public sealed class ConditionAnalyzerTests
     [Theory]
     [InlineData("page.Key.Number > 1", "joined with `&&`, `||` and `!`")]
     [InlineData("page.IsBlank", "joined with `&&`, `||` and `!`")]
-    [InlineData("page.Key == key", "Compare each of them with a value")]
+    [InlineData("page.Key == key", "Compare each of its properties with a value")]
     [InlineData("page.Text == page.Note", "both sides use the same fact")]
     [InlineData("number == 1", "it does not use the fact")]
     [InlineData("page.Text.Contains(name)", "joined with `&&`, `||` and `!`")]
@@ -138,11 +142,17 @@ public sealed class ConditionAnalyzerTests
                 Named? Obj,
                 long Big,
                 Color Color,
-                Scan Scan);
+                Scan Scan,
+                byte[]? Photo,
+                Part? Part);
             [FactKind] public sealed record Other([FactKey] PageKey Page, string Text, string? Note);
             public readonly record struct PageKey(string Pdf, int Number);
             public readonly record struct Loose(string? Name, int? Size);
             public sealed record Named(string Name);
+            public sealed class Part
+            {
+                public required string Name { get; init; }
+            }
             public readonly record struct Scan(int Number, FileContent File);
             public enum Kind { Title, Text }
             public enum Color { Red, Blue }

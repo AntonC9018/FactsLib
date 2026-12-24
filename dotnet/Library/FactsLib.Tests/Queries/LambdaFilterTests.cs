@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 namespace FactsLib.Tests;
 
 public sealed record OptionalFilterFact(
@@ -73,6 +75,26 @@ public sealed class LambdaFilterTests
                 keys.Add(row.GetValue().Key);
             }
             return keys;
+        }
+    }
+
+    [Fact]
+    public void TheEngineSearchesForObjectsThatAreNull()
+    {
+        var facts = new FactsBuilder();
+        FactKind<Sample> samples = facts.Kind<Sample>();
+        var kind = samples.RequireSchema();
+
+        AssertSearched(static sample => sample.Spare == null);
+        AssertSearched(static sample => sample.Spare != null && sample.Id == 1);
+        AssertSearched(static sample => null == sample.Scan);
+        AssertSearched(static sample => sample.Photo == null);
+
+        void AssertSearched(Expression<Func<Sample, bool>> filter)
+        {
+            var compiled = LambdaFilterCompiler.Compile(kind, filter);
+            Assert.NotNull(compiled.Pushable);
+            Assert.Null(compiled.Residual);
         }
     }
 

@@ -53,6 +53,22 @@ internal static class PropertySelection
     }
 
     /// <summary>
+    /// Finds the property that is missing exactly if an object is null. Returns null if each of its properties may be
+    /// missing.
+    /// </summary>
+    /// <param name="properties">The properties of the object.</param>
+    /// <param name="path">The path of the object, such as "Key".</param>
+    /// <param name="type">The type of the object.</param>
+    internal static PropertySchema? FindRequiredPart(IReadOnlyList<PropertySchema> properties, string path, Type type)
+    {
+        if (CompositeLayout.FindRequiredLeaf(type) is not { } part)
+        {
+            return null;
+        }
+        return properties.Single(property => property.Name == $"{path}.{part}");
+    }
+
+    /// <summary>
     /// Returns the property of a member, or all those of an object such as a key. The hash of a file is found as the
     /// file.
     /// </summary>
