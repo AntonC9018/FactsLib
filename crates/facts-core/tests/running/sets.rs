@@ -628,15 +628,23 @@ fn a_job_is_stale_when_a_fact_belongs_to_another_fact_of_the_set() -> TestResult
 #[test]
 fn many_facts_can_share_a_value() -> TestResult {
     const COUNT: usize = 10_000;
-    let mut test = Fixture::with_schema(unrelated(vec![by_other(MatchBlocks::IfUnmatched)])?)?;
-    let names: Vec<String> = (0..COUNT).map(|index| index.to_string()).collect();
-    let rows: Vec<Row> = names.iter().map(|name| row(name, "same")).collect();
-    test.record_rows(STUDENT, &[row("ion", "")])?;
-    test.record_rows(SUBMISSION, &rows)?;
-    test.record_rows(GRADE, &rows)?;
-    let run = test.start()?;
-    let chunk = test.claim(run, GATHER)?.ok_or("nothing to run")?;
-    assert_eq!(chunk.input_rows(0, GRADES).len(), COUNT);
+    let same = compare(OTHER, Comparison::Equal, OTHER);
+    let another = compare(KEY, Comparison::NotEqual, KEY);
+    for conditions in [vec![same], vec![same, another], vec![another]] {
+        let matched = Match {
+            conditions,
+            ..of_submissions(MatchBlocks::IfUnmatched)
+        };
+        let mut test = Fixture::with_schema(unrelated(vec![matched])?)?;
+        let names: Vec<String> = (0..COUNT).map(|index| index.to_string()).collect();
+        let rows: Vec<Row> = names.iter().map(|name| row(name, "same")).collect();
+        test.record_rows(STUDENT, &[row("ion", "")])?;
+        test.record_rows(SUBMISSION, &rows)?;
+        test.record_rows(GRADE, &rows)?;
+        let run = test.start()?;
+        let chunk = test.claim(run, GATHER)?.ok_or("nothing to run")?;
+        assert_eq!(chunk.input_rows(0, GRADES).len(), COUNT);
+    }
     Ok(())
 }
 

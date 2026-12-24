@@ -1,12 +1,12 @@
 //! What the lookups of jobs find.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::database::{Database, Search};
 use crate::error::EngineError;
 use crate::lookup::{Comparison, Condition, Lookup, Match, SearchedValue, SetLookup, apply_picks};
-use crate::matching::{FoundFor, found_by_all, sorted};
+use crate::matching::{Candidate, Group, OfSet, found_by_all, sorted};
 use crate::reading::{JobReading, Reader, Reading, unique};
 use crate::rules::{Input, InputId, InputRole};
 use crate::runs::StoredMatch;
@@ -38,13 +38,23 @@ enum EarlierValue {
     Value(Option<Fingerprint>),
 }
 
-/// What a match finds for the facts of its set, for all jobs.
+/// What a match finds for the facts of its set, for all jobs. The database only searches by `==`. Many
+/// facts can share those values, so a search by `!=` too would find nearly the same facts for each.
 #[derive(Debug)]
 struct SearchedMatch<'a> {
     matched: &'a Match,
     /// The [`Match::set_properties`] of the facts in the set.
     values: HashMap<FactId, Values>,
-    found: Found<Vec<StoredMatch>>,
+    /// The facts that have the values compared with `==`.
+    found: Found<Vec<Candidate>>,
+}
+
+/// What a match does with one fact of its set.
+#[derive(Debug)]
+struct SetFact {
+    /// What finds the facts that may belong to it, or `None` if nothing can.
+    search: Option<Values>,
+    compared: OfSet,
 }
 
 impl<D: Database> Reader<'_, D> {
@@ -132,7 +142,7 @@ impl<D: Database> Reader<'_, D> {
         Ok(())
     }
 
-    /// Searches for what belongs to the facts that the jobs read for the set of `matched`. The facts
+    /// Searches for what may belong to the facts that the jobs read for the set of `matched`. The facts
     /// found also meet the conditions of `lookup`, but maybe not its other matches.
     fn search_match<'m>(
         &mut self,
@@ -161,19 +171,53 @@ impl<D: Database> Reader<'_, D> {
                 continue;
             };
             for fact in facts_of(reading) {
-                to_find.extend(searched_match.search_for(searched, fact)?);
+                to_find.extend(searched_match.read(searched, fact)?.search);
             }
         }
         let conditions: Vec<_> = compared(&lookup.conditions)
             .chain(
                 matched
-                    .conditions
-                    .iter()
-                    .map(|it| (it.property, it.comparison)),
+                    .properties_compared_by(Comparison::Equal)
+                    .map(|property| (property, Comparison::Equal)),
             )
             .collect();
-        searched_match.found = self.find_matches(kind, &conditions, unique(to_find.into_iter()))?;
+        let found = self.find_matches(kind, &conditions, unique(to_find.into_iter()))?;
+        searched_match.found = self.candidates(kind, matched, found)?;
         Ok(searched_match)
+    }
+
+    /// Reads what `matched` compares by `!=` from the facts that were found by `==`.
+    fn candidates(
+        &mut self,
+        kind: KindId,
+        matched: &Match,
+        found: Found<Vec<StoredMatch>>,
+    ) -> Result<Found<Vec<Candidate>>, EngineError> {
+        let properties: Vec<PropertyId> = matched
+            .properties_compared_by(Comparison::NotEqual)
+            .collect();
+        let facts = unique(found.values().flatten().map(|found| found.fact));
+        let values = if properties.is_empty() {
+            HashMap::new()
+        } else {
+            self.fingerprints(kind, &properties, &facts)?
+        };
+        let to_candidate = |found: StoredMatch| {
+            let must_differ = if properties.is_empty() {
+                Vec::new()
+            } else {
+                let values = values.get(&found.fact).cloned();
+                values.ok_or_else(|| EngineError::internal("a fact that was found was not read"))?
+            };
+            Ok(Candidate { found, must_differ })
+        };
+        found
+            .into_iter()
+            .map(|(search, facts)| {
+                let candidates = facts.into_iter().map(to_candidate);
+                Ok((search, candidates.collect::<Result<_, EngineError>>()?))
+            })
+            .collect()
     }
 
     /// Returns what each job searches with, or `None` where an earlier input found several facts
@@ -310,54 +354,55 @@ impl<D: Database> Reader<'_, D> {
 }
 
 impl SearchedMatch<'_> {
-    /// Returns what to compare with to find what belongs to this fact of the set, or `None` if nothing
-    /// can.
-    fn search_for(&self, searched: &Searched, fact: FactId) -> Result<Option<Values>, EngineError> {
-        let (compared, checked) = self.values_of(fact)?;
-        let mut checks = self.matched.null_checks.iter().zip(checked);
-        if searched.finds_nothing || !checks.all(|(check, value)| check.is_met_by(*value)) {
-            return Ok(None);
-        }
-        Ok(Some([&searched.values, compared].concat()))
-    }
-
-    /// Returns the compared properties of a fact in the set, and those with a null check.
-    #[expect(
-        clippy::type_complexity,
-        reason = "both parts have the same type, and are named where it is called"
-    )]
-    fn values_of(
-        &self,
-        fact: FactId,
-    ) -> Result<(&[Option<Fingerprint>], &[Option<Fingerprint>]), EngineError> {
-        self.values
+    /// Returns what a job must search with for this fact of the set.
+    fn read(&self, searched: &Searched, fact: FactId) -> Result<SetFact, EngineError> {
+        let (compared, checked) = self
+            .values
             .get(&fact)
             .and_then(|values| values.split_at_checked(self.matched.conditions.len()))
-            .ok_or_else(|| EngineError::internal("a fact of a set was not read"))
+            .ok_or_else(|| EngineError::internal("a fact of a set was not read"))?;
+        let compared_by = |comparison| {
+            let conditions = self.matched.conditions.iter().zip(compared);
+            conditions
+                .filter(move |(condition, _)| condition.comparison == comparison)
+                .map(|(_, value)| *value)
+        };
+        let mut checks = self.matched.null_checks.iter().zip(checked);
+        let finds_nothing =
+            searched.finds_nothing || !checks.all(|(check, value)| check.is_met_by(*value));
+        let search = || {
+            let values = searched.values.iter().copied();
+            values.chain(compared_by(Comparison::Equal)).collect()
+        };
+        Ok(SetFact {
+            search: (!finds_nothing).then(search),
+            compared: OfSet {
+                has_null: compared.contains(&None),
+                must_differ: compared_by(Comparison::NotEqual).collect(),
+            },
+        })
     }
 
-    /// Returns what the match finds for the facts that a job reads in the set. Facts with the same values
-    /// find the same, so what they find is there once.
+    /// Returns what the match finds for the facts that a job reads in the set. Facts that search with the
+    /// same values share a group.
     fn found_for(
         &self,
         searched: &Searched,
         reading: &JobReading,
-    ) -> Result<Vec<FoundFor<'_>>, EngineError> {
-        let mut seen = HashSet::new();
-        let mut found = Vec::new();
+    ) -> Result<Vec<Group<'_>>, EngineError> {
+        let mut groups: HashMap<Option<Values>, Group<'_>> = HashMap::new();
         for of_set in reading.input(self.matched.set).facts() {
-            let (compared, _) = self.values_of(of_set.fact)?;
-            let has_null = compared.contains(&None);
-            let search = self.search_for(searched, of_set.fact)?;
-            let facts = match &search {
+            let SetFact { search, compared } = self.read(searched, of_set.fact)?;
+            let candidates = match &search {
                 Some(search) => self.found.get(search).ok_or_else(no_outcome)?.as_slice(),
                 None => &[],
             };
-            if seen.insert((has_null, search)) {
-                found.push(FoundFor { has_null, facts });
-            }
+            let group = groups
+                .entry(search)
+                .or_insert_with(|| Group::of(candidates));
+            group.of_set.insert(compared);
         }
-        Ok(found)
+        Ok(groups.into_values().collect())
     }
 }
 

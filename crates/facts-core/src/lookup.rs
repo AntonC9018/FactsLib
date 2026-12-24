@@ -155,6 +155,17 @@ impl Match {
             && self.null_checks == other.null_checks
     }
 
+    /// Returns the properties of the searched fact that are compared this way.
+    pub(crate) fn properties_compared_by(
+        &self,
+        comparison: Comparison,
+    ) -> impl Iterator<Item = PropertyId> {
+        self.conditions
+            .iter()
+            .filter(move |condition| condition.comparison == comparison)
+            .map(|condition| condition.property)
+    }
+
     /// Returns the properties of the facts in the set that decide what is found.
     pub(crate) fn set_properties(&self) -> impl Iterator<Item = PropertyId> {
         let compared = self.conditions.iter().map(|it| it.set_property);

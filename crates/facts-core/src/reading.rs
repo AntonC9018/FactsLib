@@ -239,7 +239,10 @@ impl<'a, D: Database> Reader<'a, D> {
         let mut rows_of_jobs = Vec::with_capacity(readings.len());
         for found in found() {
             let start = rows.len();
-            rows.extend(found.iter().filter_map(|found| row_of.get(&found.fact)));
+            for found in found {
+                let row = row_of.get(&found.fact);
+                rows.push(*row.ok_or_else(|| EngineError::internal("a fact has no row"))?);
+            }
             if let Some(places) = &shuffled
                 && let Some(rows) = rows.get_mut(start..)
             {
