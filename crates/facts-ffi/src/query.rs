@@ -13,9 +13,10 @@ use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
     CLOSED_QUERY, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate, NO_CANCEL,
-    PartitionChild, QUERIES, QueryHandle, QueryState, get_engine, get_partition, get_query, lock,
-    lock_recover,
+    PartitionChild, QUERIES, Queried, QueryHandle, QueryState, get_engine, get_partition,
+    get_query, lock, lock_recover,
 };
+use crate::reports::read_page;
 use crate::types::{
     FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, integer_value, text_as_fingerprint,
     text_value,
@@ -365,11 +366,133 @@ pub extern "C" fn facts_query_current(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
+    let reads = Queried::Current;
+    open_query(
+        "facts_query_current",
+        reads,
+        partition,
+        kind,
+        filter,
+        query,
+        error,
+    )
+}
+
+/// @brief Opens a cursor over the manual entries of `kind` in `partition`, in the order of their
+/// facts.
+///
+/// Read an entry with `facts_get_manual_entry`. There is one for each row of row set 0. A filter on a
+/// property outside the key leaves out retractions.
+/// @param partition Open partition handle.
+/// @param kind Fact kind id to query. There are no entries if the host records its facts.
+/// @param filter Optional filter built for `kind` on the same engine, or NULL.
+/// @param[out] query Receives the opened query handle.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
+/// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_manual_entries(
+    partition: FactsPartition,
+    kind: FactsKindId,
+    filter: Option<&FactsFilter>,
+    query: Option<&mut MaybeUninit<FactsQuery>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    let reads = Queried::ManualEntries;
+    open_query(
+        "facts_query_manual_entries",
+        reads,
+        partition,
+        kind,
+        filter,
+        query,
+        error,
+    )
+}
+
+/// @brief Like `facts_query_manual_entries`, but only for entries whose jobs now output something else
+/// than when they were entered, unless the jobs now agree with the entry.
+///
+/// Read an entry with `facts_get_outdated_manual_entry`.
+/// @param partition Open partition handle.
+/// @param kind Fact kind id to query. There are no entries if the host records its facts.
+/// @param filter Optional filter built for `kind` on the same engine, or NULL.
+/// @param[out] query Receives the opened query handle.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
+/// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_outdated_manual_entries(
+    partition: FactsPartition,
+    kind: FactsKindId,
+    filter: Option<&FactsFilter>,
+    query: Option<&mut MaybeUninit<FactsQuery>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    let reads = Queried::OutdatedManualEntries;
+    let name = "facts_query_outdated_manual_entries";
+    open_query(name, reads, partition, kind, filter, query, error)
+}
+
+/// @brief Opens a cursor over the facts of `kind` in `partition` that several jobs output.
+///
+/// Read them with `facts_get_collision` and `facts_get_candidate`. There is a collision for each row of
+/// row set 0.
+/// @param partition Open partition handle.
+/// @param kind Fact kind id to query. There are no collisions if the host records its facts.
+/// @param filter Optional filter built for `kind` on the same engine, or NULL. It can only use
+/// properties of the key. Otherwise `facts_query_next` returns `FACTS_ERROR_INVALID_VALUE`.
+/// @param[out] query Receives the opened query handle.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
+/// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_collisions(
+    partition: FactsPartition,
+    kind: FactsKindId,
+    filter: Option<&FactsFilter>,
+    query: Option<&mut MaybeUninit<FactsQuery>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    let reads = Queried::Collisions;
+    open_query(
+        "facts_query_collisions",
+        reads,
+        partition,
+        kind,
+        filter,
+        query,
+        error,
+    )
+}
+
+/// Does the work of the C function `name`, which opens a query.
+fn open_query(
+    name: &'static str,
+    reads: Queried,
+    partition: FactsPartition,
+    kind: FactsKindId,
+    filter: Option<&FactsFilter>,
+    query: Option<&mut MaybeUninit<FactsQuery>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
     guard::call(error, || {
         let query_out = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
         let partition_handle_id = partition.id;
         let partition = get_partition(partition)?;
-        partition.run("facts_query_current", NO_CANCEL, |stopped| {
+        partition.run(name, NO_CANCEL, |stopped| {
             let kind_id = KindId::from(kind);
 
             // Stays locked until the query is in both lists.
@@ -412,6 +535,7 @@ pub extern "C" fn facts_query_current(
                 partition: Arc::clone(&partition),
                 kind: kind_id,
                 filter: cloned_filter,
+                reads,
                 gate: Gate::new(),
                 state: Mutex::new(QueryState {
                     next_after: None,
@@ -471,21 +595,14 @@ pub extern "C" fn facts_query_next(
                 return Ok(());
             }
 
-            let page = handle
-                .partition
-                .engine
-                .lock_state(stopped)?
-                .engine_mut()?
-                .current_page(
-                    handle.partition.partition_id,
-                    handle.kind,
-                    handle.filter.as_ref(),
-                    query_state.next_after,
-                    max_rows,
-                    stopped,
-                )?;
-
-            if page.facts.is_empty() && page.next_after.is_none() {
+            let page = read_page(
+                handle.partition.engine.lock_state(stopped)?.engine_mut()?,
+                &handle,
+                query_state.next_after,
+                max_rows,
+                stopped,
+            )?;
+            if page.is_empty() && page.next_after.is_none() {
                 query_state.done = true;
                 data_out.write(std::ptr::null_mut());
                 return Ok(());
@@ -493,8 +610,7 @@ pub extern "C" fn facts_query_next(
 
             let next_after = page.next_after;
             let wrapped = Box::new(FactsData::from_page(
-                page.facts,
-                handle.kind,
+                page,
                 handle.partition.folder_roots.clone(),
                 Arc::clone(&handle.partition.engine),
             )?);

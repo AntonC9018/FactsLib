@@ -53,8 +53,6 @@ pub enum FailureKind {
     Host,
     /// The host reported neither a result nor a failure.
     NoResult,
-    /// The result has a fact that another job already outputs.
-    KeyTaken,
 }
 
 /// What is saved about a failed attempt.
@@ -90,6 +88,7 @@ pub struct Observation {
 /// The latest attempt of a job, read back from storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoredAttempt {
+    pub attempt: AttemptId,
     pub run: RunId,
     pub implementation_version: u32,
     /// What it read of the anchor fact, or `None` if the rule has no anchor.
@@ -109,6 +108,15 @@ pub struct StoredJob {
     /// The run in which it did.
     pub anchor_made_in: Option<RunId>,
     pub latest_attempt: Option<StoredAttempt>,
+    /// The latest rerun request that no later attempt answered by being accepted.
+    pub rerun_request: Option<RerunRequest>,
+}
+
+/// A saved request to run a job again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RerunRequest {
+    /// The latest attempt when it was saved. Only later ones can answer the request.
+    pub after: Option<AttemptId>,
 }
 
 /// How many jobs of a rule are in each state when a frontier is opened.
@@ -233,9 +241,11 @@ impl ComparedJob {
     }
 
     fn is_stale(&self, rule: &Rule) -> bool {
-        self.stored
-            .latest_attempt
-            .is_none_or(|attempt| !attempt.accepted || self.is_outdated(attempt, rule))
+        self.stored.rerun_request.is_some()
+            || self
+                .stored
+                .latest_attempt
+                .is_none_or(|attempt| !attempt.accepted || self.is_outdated(attempt, rule))
     }
 
     /// Each run tries a job once, unless something changed since. An accepted result does not count.
@@ -246,7 +256,15 @@ impl ComparedJob {
     }
 
     fn is_outdated(&self, attempt: StoredAttempt, rule: &Rule) -> bool {
-        attempt.implementation_version != rule.implementation_version || self.has_changed()
+        attempt.implementation_version != rule.implementation_version
+            || self.has_changed()
+            || self.was_rerun_requested_after(attempt)
+    }
+
+    fn was_rerun_requested_after(&self, attempt: StoredAttempt) -> bool {
+        self.stored
+            .rerun_request
+            .is_some_and(|request| request.after == Some(attempt.attempt))
     }
 
     fn is_unchanged_in(&self, run: RunId) -> bool {

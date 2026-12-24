@@ -11,6 +11,8 @@ use crate::error::{damaged, internal};
 use crate::schema_sql::{invalid_property_storage, property_columns};
 
 const INTEGRITY_TAG: &[u8] = b"facts-version-v1\0";
+/// Comes before what the jobs output when the version was entered by hand.
+const JOBS_VERSION_TAG: &[u8] = b"jobs-version\0";
 /// Comes before the job of a version, so that a version without one has another hash.
 const MADE_BY_TAG: &[u8] = b"made-by\0";
 
@@ -354,9 +356,12 @@ pub(crate) struct VersionMeta<'a> {
     pub(crate) note: &'a str,
     pub(crate) recorded_at: i64,
     pub(crate) made_by: Option<MadeBy>,
+    pub(crate) joined: i64,
+    pub(crate) jobs_version: Option<i64>,
 }
 
-/// Hashes everything a version's row holds, so that a damaged row is noticed when it is read.
+/// Hashes what a version's row holds, except whether it is current, which can change. So a damaged row
+/// is noticed when it is read.
 ///
 /// `key` has the fingerprints of the key properties and `fields` has all properties, both in the
 /// declared order. A value is labelled with its position, and missing ones are left out. So adding
@@ -374,6 +379,11 @@ pub(crate) fn hash_version(
     hasher.update(&[u8::from(meta.retracted)]);
     hash_with_length(&mut hasher, meta.note.as_bytes())?;
     hasher.update(&meta.recorded_at.to_le_bytes());
+    hasher.update(&meta.joined.to_le_bytes());
+    if let Some(version) = meta.jobs_version {
+        hasher.update(JOBS_VERSION_TAG);
+        hasher.update(&version.to_le_bytes());
+    }
     if let Some(MadeBy { job, attempt }) = meta.made_by {
         hasher.update(MADE_BY_TAG);
         hasher.update(&attempt.0.to_le_bytes());
@@ -384,12 +394,11 @@ pub(crate) fn hash_version(
         for fingerprint in key {
             hash_with_length(&mut hasher, fingerprint.as_bytes())?;
         }
-    } else {
-        for (position, field) in (0..=u32::MAX).zip(fields) {
-            if let Some(fingerprint) = field.fingerprint {
-                hasher.update(&position.to_le_bytes());
-                hash_value(&mut hasher, field.value, fingerprint)?;
-            }
+    }
+    for (position, field) in (0..=u32::MAX).zip(fields) {
+        if let Some(fingerprint) = field.fingerprint {
+            hasher.update(&position.to_le_bytes());
+            hash_value(&mut hasher, field.value, fingerprint)?;
         }
     }
     Ok(hasher.finish())

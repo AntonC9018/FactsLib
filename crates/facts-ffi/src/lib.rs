@@ -18,6 +18,7 @@ mod files;
 mod guard;
 mod handles;
 mod query;
+mod reports;
 mod rules;
 mod runs;
 mod schema;
@@ -35,8 +36,10 @@ pub use batch::{
     facts_batch_set_integer, facts_batch_set_text, facts_batch_set_timestamp,
 };
 pub use changes::{
-    FactsChangeSet, facts_change_set_create, facts_change_set_free, facts_change_set_record,
+    FactsChangeSet, facts_change_set_add_manual_entries, facts_change_set_create,
+    facts_change_set_free, facts_change_set_record, facts_change_set_request_rerun,
     facts_change_set_rescan, facts_change_set_retract, facts_change_set_save,
+    facts_change_set_withdraw_manual_entries,
 };
 pub use data::{
     FactsData, FactsRow, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
@@ -50,7 +53,8 @@ pub use engine::{
 };
 pub use error::{
     FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
-    FactsFileError, FactsRunAlreadyOpen, FactsSqliteTooOld, FactsText, FactsTexts,
+    FactsFileError, FactsJobNotFound, FactsRunAlreadyOpen, FactsSqliteTooOld, FactsText,
+    FactsTexts,
 };
 pub use files::{
     facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
@@ -64,7 +68,13 @@ pub use query::{
     FactsFilter, facts_filter_and, facts_filter_create, facts_filter_fingerprint,
     facts_filter_free, facts_filter_hash, facts_filter_integer, facts_filter_missing,
     facts_filter_or, facts_filter_text, facts_filter_timestamp, facts_query_close,
-    facts_query_current, facts_query_next,
+    facts_query_collisions, facts_query_current, facts_query_manual_entries, facts_query_next,
+    facts_query_outdated_manual_entries,
+};
+pub use reports::{
+    FactsCandidate, FactsCollision, FactsManualEntry, FactsOutdatedManualEntry,
+    facts_get_candidate, facts_get_collision, facts_get_manual_entry,
+    facts_get_outdated_manual_entry,
 };
 pub use rules::{
     FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsRuleDeclaration,

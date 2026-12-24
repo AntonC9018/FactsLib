@@ -8,7 +8,7 @@ use facts_core::{DatabaseError, DeclarationError, EngineError, ValueError};
 use facts_sqlite_init::SqliteTooOld;
 
 use crate::sqlite::FactsSqliteVersion;
-use crate::types::{FactsPropertyId, FactsRunId};
+use crate::types::{FactsPropertyId, FactsRuleId, FactsRunId};
 
 /// UTF-8 with a length and no terminating zero.
 #[repr(C)]
@@ -107,6 +107,8 @@ pub enum FactsErrorCode {
     FactsErrorMigrationRefused = 0x0002_0004,
     /// The partition already has an open run. Sets `data.run_already_open`.
     FactsErrorRunAlreadyOpen = 0x0002_0005,
+    /// A rerun was requested of a job that does not exist. Sets `data.job_not_found`.
+    FactsErrorJobNotFound = 0x0002_0006,
     /// Sets `data.sqlite_too_old`.
     FactsErrorSqliteTooOld = 0x0003_0001,
     /// A SQLite operation failed, or SQLite cannot be used with these options or declarations. Sets
@@ -154,6 +156,14 @@ pub struct FactsRunAlreadyOpen {
     pub run: FactsRunId,
 }
 
+/// Set for `FACTS_ERROR_JOB_NOT_FOUND`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsJobNotFound {
+    /// The rule of the job.
+    pub rule: FactsRuleId,
+}
+
 /// Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +180,7 @@ pub union FactsErrorData {
     pub sqlite_too_old: FactsSqliteTooOld,
     pub database: FactsDatabaseError,
     pub run_already_open: FactsRunAlreadyOpen,
+    pub job_not_found: FactsJobNotFound,
     pub file: FactsFileError,
     /// Room for later errors.
     pub reserved: [u64; 8],
@@ -429,6 +440,15 @@ impl From<EngineError> for Failure {
                 ..Self::new(
                     FactsErrorCode::FactsErrorRunAlreadyOpen,
                     "The partition already has an open run",
+                )
+            },
+            EngineError::JobNotFound(rule) => Self {
+                data: FactsErrorData {
+                    job_not_found: FactsJobNotFound { rule: rule.into() },
+                },
+                ..Self::new(
+                    FactsErrorCode::FactsErrorJobNotFound,
+                    "The job does not exist, because its anchor fact is not current",
                 )
             },
             EngineError::EngineFile { path, cause } => Self {

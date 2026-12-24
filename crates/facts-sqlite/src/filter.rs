@@ -9,25 +9,26 @@ use crate::encoding::compared_param;
 use crate::error::internal;
 use crate::schema_sql::compared_column;
 
-/// Returns a condition on the version `v`, and appends its parameters to `params`.
+/// Returns a condition on the table `table`, and appends its parameters to `params`.
 pub(crate) fn compile_filter(
     kind: &Kind,
+    table: &str,
     filter: &Filter,
     params: &mut Vec<SqlValue>,
 ) -> Result<String, DatabaseError> {
     match filter {
-        Filter::Equals(id, Some(value)) => compile_any_of(kind, *id, &[*value], params),
-        Filter::Equals(id, None) => compile_missing(kind, *id),
+        Filter::Equals(id, Some(value)) => compile_any_of(kind, table, *id, &[*value], params),
+        Filter::Equals(id, None) => compile_missing(kind, table, *id),
         Filter::And(left, right) => {
-            let left = compile_filter(kind, left, params)?;
-            let right = compile_filter(kind, right, params)?;
+            let left = compile_filter(kind, table, left, params)?;
+            let right = compile_filter(kind, table, right, params)?;
             Ok(format!("({left} AND {right})"))
         }
         Filter::Or(left, right) => {
             let mut alternatives = Alternatives::default();
             alternatives.collect(left);
             alternatives.collect(right);
-            alternatives.compile(kind, params)
+            alternatives.compile(kind, table, params)
         }
     }
 }
@@ -57,13 +58,18 @@ impl<'a> Alternatives<'a> {
         }
     }
 
-    fn compile(self, kind: &Kind, params: &mut Vec<SqlValue>) -> Result<String, DatabaseError> {
+    fn compile(
+        self,
+        kind: &Kind,
+        table: &str,
+        params: &mut Vec<SqlValue>,
+    ) -> Result<String, DatabaseError> {
         let mut conditions = Vec::new();
         for (id, values) in &self.values {
-            conditions.push(compile_any_of(kind, *id, values, params)?);
+            conditions.push(compile_any_of(kind, table, *id, values, params)?);
         }
         for other in self.others {
-            conditions.push(compile_filter(kind, other, params)?);
+            conditions.push(compile_filter(kind, table, other, params)?);
         }
         Ok(format!("({})", conditions.join(" OR ")))
     }
@@ -76,6 +82,7 @@ fn require_property(kind: &Kind, id: PropertyId) -> Result<&Property, DatabaseEr
 
 fn compile_any_of(
     kind: &Kind,
+    table: &str,
     id: PropertyId,
     values: &[Fingerprint],
     params: &mut Vec<SqlValue>,
@@ -87,10 +94,10 @@ fn compile_any_of(
         list.push(format!("?{}", params.len()));
     }
     let column = compared_column(id, property)?.0;
-    Ok(format!("v.{column} IN ({})", list.join(", ")))
+    Ok(format!("{table}.{column} IN ({})", list.join(", ")))
 }
 
-fn compile_missing(kind: &Kind, id: PropertyId) -> Result<String, DatabaseError> {
+fn compile_missing(kind: &Kind, table: &str, id: PropertyId) -> Result<String, DatabaseError> {
     let property = require_property(kind, id)?;
     let compared = compared_column(id, property)?.0;
     // A row where only some of the columns are NULL is damaged. Reading it reports that.
@@ -99,11 +106,11 @@ fn compile_missing(kind: &Kind, id: PropertyId) -> Result<String, DatabaseError>
         (PropertyType::File, _) => &["_path", "_size", "_mtime"],
         _ => &[],
     };
-    let conditions: Vec<String> = std::iter::once(format!("v.{compared} IS NULL"))
+    let conditions: Vec<String> = std::iter::once(format!("{table}.{compared} IS NULL"))
         .chain(
             other_columns
                 .iter()
-                .map(|suffix| format!("v.p{}{suffix} IS NULL", id.0)),
+                .map(|suffix| format!("{table}.p{}{suffix} IS NULL", id.0)),
         )
         .collect();
     Ok(format!("({})", conditions.join(" OR ")))

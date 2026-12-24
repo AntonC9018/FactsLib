@@ -52,7 +52,7 @@ that counts. The "current" column of the table alone does not. EF Core can map t
 views.
 
 A view follows the anchors above its kind. `Migrate` refuses declarations for which that takes more
-than 20 steps, such as a chain of 21 rules in which each reads what the one before it made. Rules
+than 15 steps, such as a chain of 16 rules in which each reads what the one before it made. Rules
 that make the same kind from the same kind of anchor count once.
 
 You may add your own indexes to the engine's tables, if their names do not start with `facts_`. For

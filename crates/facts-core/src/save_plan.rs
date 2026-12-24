@@ -4,24 +4,36 @@ use std::collections::HashMap;
 
 use crate::batch::BatchRow;
 use crate::changes::{Action, ChangeCounts, ChangeSet};
-use crate::database::{MadeBy, StoredContent, StoredFact, StoredValue, VersionContent};
+use crate::database::{
+    MadeBy, StoredContent, StoredFact, StoredValue, StoredVersion, VersionContent,
+};
 use crate::error::EngineError;
-use crate::schema::{FactId, Kind, KindId, properties_with_ids};
+use crate::schema::{FactId, Kind, KindId, SaveNumber, VersionId, properties_with_ids};
 use crate::validation::{fact_kind_of, rows_in, value_of};
 use crate::value::{Fingerprint, Value};
 
-/// What one fact must be after the save.
-#[derive(Debug)]
-pub(crate) struct DesiredFact<'a> {
-    pub(crate) key: Vec<Fingerprint>,
-    /// Holds only the key if `retracted`.
-    pub(crate) row: BatchRow<'a>,
-    pub(crate) retracted: bool,
-    pub(crate) note: &'a str,
-    pub(crate) made_by: Option<MadeBy>,
+/// What a change set does to one fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Gives it content.
+    Set,
+    /// Takes its content away.
+    Retract,
+    /// Withdraws its manual entry.
+    Withdraw,
 }
 
-/// What the facts of one kind must be after the save.
+/// What a change set does to one fact in the end.
+#[derive(Debug)]
+pub(crate) struct DesiredFact<'a> {
+    key: Vec<Fingerprint>,
+    /// Holds only the key unless the change is [`Change::Set`].
+    row: BatchRow<'a>,
+    change: Change,
+    note: &'a str,
+}
+
+/// What a change set does to the facts of one kind in the end.
 #[derive(Debug, Default)]
 pub(crate) struct DesiredFacts<'a> {
     /// The note of the last rescan, which retracts every fact that is not in `facts`.
@@ -55,7 +67,7 @@ impl<'a> DesiredFacts<'a> {
     }
 }
 
-/// Reduces `changes` to the last state they give each fact. The result has one entry per kind of
+/// Reduces `changes` to the last one of each fact, without the rerun requests. The result has one entry per kind of
 /// their schema, in its order.
 pub(crate) fn collect_desired(changes: &ChangeSet) -> Result<Vec<DesiredFacts<'_>>, EngineError> {
     let mut kinds: Vec<DesiredFacts<'_>> = changes
@@ -65,6 +77,12 @@ pub(crate) fn collect_desired(changes: &ChangeSet) -> Result<Vec<DesiredFacts<'_
         .map(|_| DesiredFacts::default())
         .collect();
     for operation in &changes.operations {
+        let change = match operation.action {
+            Action::Record | Action::Rescan(_) | Action::AddManualEntries => Change::Set,
+            Action::Retract => Change::Retract,
+            Action::WithdrawManualEntries => Change::Withdraw,
+            Action::RequestRerun(_) => continue,
+        };
         if let Action::Rescan(kind) = operation.action {
             *desired_of_kind(&mut kinds, kind)? = DesiredFacts {
                 rescan_note: Some(&operation.note),
@@ -76,9 +94,8 @@ pub(crate) fn collect_desired(changes: &ChangeSet) -> Result<Vec<DesiredFacts<'_
             desired_of_kind(&mut kinds, kind_id)?.set(DesiredFact {
                 key: key_of(kind, row)?,
                 row,
-                retracted: operation.action == Action::Retract,
+                change,
                 note: &operation.note,
-                made_by: None,
             });
         }
     }
@@ -105,99 +122,167 @@ pub(crate) fn key_of(kind: &Kind, row: BatchRow<'_>) -> Result<Vec<Fingerprint>,
         .collect()
 }
 
-/// A version to write. A new fact has no id yet.
+/// A version to write.
 #[derive(Debug)]
 pub(crate) struct PlannedWrite<'a> {
+    /// `None` if the fact may be new.
     pub(crate) fact: Option<FactId>,
+    pub(crate) key: Vec<Fingerprint>,
     pub(crate) content: VersionContent<'a>,
     pub(crate) note: &'a str,
     pub(crate) made_by: Option<MadeBy>,
+    /// The number to keep, or `None` if the version joins with this save.
+    pub(crate) joined: Option<SaveNumber>,
+    pub(crate) jobs_version: Option<VersionId>,
 }
 
 /// What a save does to the facts of one kind.
 #[derive(Debug, Default)]
 pub(crate) struct KindPlan<'a> {
     pub(crate) writes: Vec<PlannedWrite<'a>>,
+    /// The facts whose manual entries are withdrawn.
+    pub(crate) withdrawn: Vec<FactId>,
     pub(crate) counts: ChangeCounts,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Added,
-    Changed,
-    Retracted,
-    Unchanged,
+impl StoredVersion {
+    /// The number that the next version of the same maker keeps. After a retraction, it joins anew.
+    pub(crate) fn number_to_keep(&self) -> Option<SaveNumber> {
+        matches!(self.content, StoredContent::Present(_)).then_some(self.joined)
+    }
 }
 
 impl<'a> KindPlan<'a> {
-    /// Plans the change of one fact. `stored` is that fact, if it is stored.
-    pub(crate) fn add(
+    /// Plans the change of one fact that the host records. `stored` is that fact, if it is stored.
+    fn change_recorded(
         &mut self,
         kind: &Kind,
         stored: Option<&StoredFact>,
         desired: &DesiredFact<'a>,
     ) -> Result<(), EngineError> {
-        if stored.is_some_and(|stored| stored.key != desired.key) {
-            return Err(EngineError::internal(
-                "the database returned a fact with a mismatched key",
-            ));
-        }
-        let outcome = decide(kind, stored, desired)?;
-        if let (Outcome::Retracted, Some(stored)) = (outcome, stored) {
-            return self.retract(stored.fact, desired.note, desired.made_by);
-        }
-        self.count(outcome)?;
-        if outcome != Outcome::Unchanged {
-            self.writes.push(PlannedWrite {
-                fact: stored.map(|stored| stored.fact),
-                content: VersionContent::Values(desired.row),
-                note: desired.note,
-                made_by: desired.made_by,
-            });
-        }
-        Ok(())
-    }
-
-    /// Plans the retraction of a fact that is not retracted yet.
-    pub(crate) fn retract(
-        &mut self,
-        fact: FactId,
-        note: &'a str,
-        made_by: Option<MadeBy>,
-    ) -> Result<(), EngineError> {
-        self.count(Outcome::Retracted)?;
-        self.writes.push(PlannedWrite {
-            fact: Some(fact),
-            content: VersionContent::Retraction,
-            note,
-            made_by,
-        });
-        Ok(())
-    }
-
-    fn count(&mut self, outcome: Outcome) -> Result<(), EngineError> {
-        let count = match outcome {
-            Outcome::Added => &mut self.counts.added,
-            Outcome::Changed => &mut self.counts.changed,
-            Outcome::Retracted => &mut self.counts.retracted,
-            Outcome::Unchanged => &mut self.counts.unchanged,
+        let version = match stored {
+            Some(stored) => {
+                check_key(stored, desired)?;
+                let version = stored.version.as_ref();
+                Some(version.ok_or_else(|| {
+                    EngineError::internal("the database returned a recorded fact without a version")
+                })?)
+            }
+            None => None,
         };
-        *count = count
-            .checked_add(1)
-            .ok_or_else(|| EngineError::internal("change count overflow"))?;
+        let present = version.and_then(|version| match &version.content {
+            StoredContent::Present(values) => Some(values),
+            StoredContent::Retracted => None,
+        });
+        let (count, content) = match (desired.change, present) {
+            (Change::Set, None) => (
+                &mut self.counts.added,
+                Some(VersionContent::Values(desired.row)),
+            ),
+            (Change::Set, Some(values)) if !values_equal(kind, values, desired.row)? => (
+                &mut self.counts.changed,
+                Some(VersionContent::Values(desired.row)),
+            ),
+            (Change::Retract, Some(_)) => (
+                &mut self.counts.retracted,
+                Some(VersionContent::Retraction(Some(desired.row))),
+            ),
+            (Change::Set, Some(_)) | (Change::Retract, None) => (&mut self.counts.unchanged, None),
+            (Change::Withdraw, _) => {
+                return Err(EngineError::internal("a recorded fact has a manual entry"));
+            }
+        };
+        increment(count)?;
+        self.writes.extend(content.map(|content| PlannedWrite {
+            fact: stored.map(|stored| stored.fact),
+            key: desired.key.clone(),
+            content,
+            note: desired.note,
+            made_by: None,
+            joined: version.and_then(StoredVersion::number_to_keep),
+            jobs_version: None,
+        }));
         Ok(())
+    }
+
+    /// Plans the change of the manual entry of one fact. `stored` is that fact, if it is stored, and
+    /// `jobs` is what its jobs output.
+    fn change_entry(
+        &mut self,
+        kind: &Kind,
+        stored: Option<&StoredFact>,
+        jobs: JobsOutput,
+        desired: &DesiredFact<'a>,
+    ) -> Result<(), EngineError> {
+        if let Some(stored) = stored {
+            check_key(stored, desired)?;
+        }
+        let entry = stored.and_then(|stored| stored.version.as_ref().map(|entry| (stored, entry)));
+        let content = match (desired.change, entry) {
+            (Change::Withdraw, Some((stored, _))) => {
+                self.withdrawn.push(stored.fact);
+                return increment(&mut self.counts.withdrawn_entries);
+            }
+            (Change::Withdraw, None) => return increment(&mut self.counts.unchanged),
+            (Change::Set, _) => VersionContent::Values(desired.row),
+            (Change::Retract, _) => VersionContent::Retraction(Some(desired.row)),
+        };
+        if let Some((_, entry)) = entry {
+            let is_same = match (&entry.content, desired.change) {
+                (StoredContent::Present(values), Change::Set) => {
+                    values_equal(kind, values, desired.row)?
+                }
+                (StoredContent::Retracted, Change::Retract) => true,
+                _ => false,
+            };
+            // The same entry again says that it is still right although the jobs changed.
+            if is_same && !jobs.has_changed {
+                return increment(&mut self.counts.unchanged);
+            }
+        }
+        self.writes.push(PlannedWrite {
+            fact: stored.map(|stored| stored.fact),
+            key: desired.key.clone(),
+            content,
+            note: desired.note,
+            made_by: None,
+            joined: entry.and_then(|(_, entry)| entry.number_to_keep()),
+            jobs_version: jobs.version,
+        });
+        increment(&mut self.counts.manual_entries)
     }
 }
 
-/// Checks that `facts_by_key` returned an entry for each key.
-pub(crate) fn check_one_per_key(
-    stored: &[Option<StoredFact>],
-    keys: usize,
-) -> Result<(), EngineError> {
-    if stored.len() != keys {
+/// What the jobs of a fact output, whether or not it has a manual entry.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct JobsOutput {
+    pub(crate) version: Option<VersionId>,
+    /// Whether it is something else than when the current manual entry was made.
+    pub(crate) has_changed: bool,
+}
+
+fn check_key(stored: &StoredFact, desired: &DesiredFact<'_>) -> Result<(), EngineError> {
+    if stored.key != desired.key {
+        return Err(EngineError::internal(
+            "the database returned a fact with a mismatched key",
+        ));
+    }
+    Ok(())
+}
+
+fn increment(count: &mut u32) -> Result<(), EngineError> {
+    *count = count
+        .checked_add(1)
+        .ok_or_else(|| EngineError::internal("change count overflow"))?;
+    Ok(())
+}
+
+/// Checks that the database returned an entry for everything it was asked about.
+pub(crate) fn check_count<T>(returned: &[T], asked: usize) -> Result<(), EngineError> {
+    if returned.len() != asked {
         return Err(EngineError::internal(format!(
-            "facts_by_key returned {} entries for {keys} requested keys",
-            stored.len()
+            "the database returned {} entries instead of {asked}",
+            returned.len()
         )));
     }
     Ok(())
@@ -209,10 +294,31 @@ pub(crate) fn plan_by_key<'a>(
     stored: &[Option<StoredFact>],
     desired: &DesiredFacts<'a>,
 ) -> Result<KindPlan<'a>, EngineError> {
-    check_one_per_key(stored, desired.facts.len())?;
+    check_count(stored, desired.facts.len())?;
     let mut plan = KindPlan::default();
     for (fact, stored) in desired.facts.iter().zip(stored) {
-        plan.add(kind, stored.as_ref(), fact)?;
+        plan.change_recorded(kind, stored.as_ref(), fact)?;
+    }
+    Ok(plan)
+}
+
+/// Plans changes of manual entries. `stored` has the stored fact, if any, of each row of `desired`.
+/// `jobs` has what is known about the jobs of those that are stored.
+pub(crate) fn plan_entries<'a>(
+    kind: &Kind,
+    stored: &[Option<StoredFact>],
+    jobs: &HashMap<FactId, JobsOutput>,
+    desired: &DesiredFacts<'a>,
+) -> Result<KindPlan<'a>, EngineError> {
+    check_count(stored, desired.facts.len())?;
+    let mut plan = KindPlan::default();
+    for (fact, stored) in desired.facts.iter().zip(stored) {
+        let jobs = stored
+            .as_ref()
+            .and_then(|stored| jobs.get(&stored.fact))
+            .copied()
+            .unwrap_or_default();
+        plan.change_entry(kind, stored.as_ref(), jobs, fact)?;
     }
     Ok(plan)
 }
@@ -244,41 +350,30 @@ pub(crate) fn plan_rescan<'a>(
 
     let mut plan = KindPlan::default();
     for fact in &desired.facts {
-        plan.add(kind, stored_by_key.get(fact.key.as_slice()).copied(), fact)?;
+        plan.change_recorded(kind, stored_by_key.get(fact.key.as_slice()).copied(), fact)?;
     }
     for fact in stored {
-        let is_present = matches!(fact.content, StoredContent::Present(_));
-        if is_present && !desired.index_by_key.contains_key(&fact.key) {
-            plan.retract(fact.fact, rescan_note, None)?;
+        let joined = fact
+            .version
+            .as_ref()
+            .and_then(StoredVersion::number_to_keep);
+        if joined.is_some() && !desired.index_by_key.contains_key(&fact.key) {
+            increment(&mut plan.counts.retracted)?;
+            plan.writes.push(PlannedWrite {
+                fact: Some(fact.fact),
+                key: fact.key.clone(),
+                content: VersionContent::Retraction(None),
+                note: rescan_note,
+                made_by: None,
+                joined,
+                jobs_version: None,
+            });
         }
     }
     Ok(plan)
 }
 
-fn decide(
-    kind: &Kind,
-    stored: Option<&StoredFact>,
-    desired: &DesiredFact<'_>,
-) -> Result<Outcome, EngineError> {
-    let present = stored.and_then(|stored| match &stored.content {
-        StoredContent::Present(values) => Some(values),
-        StoredContent::Retracted => None,
-    });
-    Ok(match (present, desired.retracted) {
-        (None, true) => Outcome::Unchanged,
-        (None, false) => Outcome::Added,
-        (Some(_), true) => Outcome::Retracted,
-        (Some(values), false) => {
-            if values_equal(kind, values, desired.row)? {
-                Outcome::Unchanged
-            } else {
-                Outcome::Changed
-            }
-        }
-    })
-}
-
-fn values_equal(
+pub(crate) fn values_equal(
     kind: &Kind,
     stored: &[Option<StoredValue>],
     row: BatchRow<'_>,
@@ -323,4 +418,34 @@ fn value_equals(stored: Option<&StoredValue>, incoming: Value<'_>) -> Option<boo
             Some(Fingerprint::of(incoming) == Some(*stored))
         }
     }
+}
+
+/// Whether two facts of `kind` have the same values. `None` is a fact without content.
+pub(crate) fn is_same_fact(
+    kind: &Kind,
+    left: Option<BatchRow<'_>>,
+    right: Option<BatchRow<'_>>,
+) -> Result<bool, EngineError> {
+    let (Some(left), Some(right)) = (left, right) else {
+        return Ok(left.is_none() && right.is_none());
+    };
+    for (id, _) in properties_with_ids(&kind.properties) {
+        let left = value_of(left, id).map_err(EngineError::internal)?;
+        let right = value_of(right, id).map_err(EngineError::internal)?;
+        let is_same = match (left, right) {
+            (
+                Value::File { folder, path, meta },
+                Value::File {
+                    folder: other_folder,
+                    path: other_path,
+                    meta: other_meta,
+                },
+            ) => folder == other_folder && path == other_path && meta.hash == other_meta.hash,
+            _ => Fingerprint::of(left) == Fingerprint::of(right),
+        };
+        if !is_same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

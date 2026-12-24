@@ -12,6 +12,7 @@ use facts_core::{
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{EngineHandle, FolderLookup, FolderRoots};
+use crate::reports::{Page, Report};
 use crate::types::{
     FactsAttemptId, FactsFileValue, FactsHash, FactsInputId, FactsPropertyId, FactsTimestamp,
     bytes_to_facts_text,
@@ -24,12 +25,15 @@ use crate::types::{
 ///
 /// It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
 /// getters find a value by its row and property. A page of current facts has only row set 0,
-/// whose rows are the facts. The data of a claimed chunk has the facts that its jobs read:
+/// whose rows are the facts. In a page of a report, such as of collisions, row set 0 has a row for each
+/// of its items, whose getter tells where the other facts are. The data of a claimed chunk has the facts that its jobs read:
 /// `facts_input_row` tells where they are.
 pub struct FactsData {
     row_sets: Vec<RowSet>,
     /// The claimed jobs, if this is the data of a chunk.
     jobs: Option<ClaimedJobs>,
+    /// What the rows are, if this is a page of a report.
+    pub(crate) report: Option<Report>,
     folder_roots: FolderRoots,
     engine: Arc<EngineHandle>,
 }
@@ -124,14 +128,18 @@ struct Cell<'a> {
 
 impl FactsData {
     pub(crate) fn from_page(
-        facts: FactBatch,
-        kind: KindId,
+        page: Page,
         folder_roots: FolderRoots,
         engine: Arc<EngineHandle>,
     ) -> Result<Self, Failure> {
+        let row_sets = page
+            .row_sets
+            .into_iter()
+            .map(|(kind, facts)| RowSet::new(Arc::new(facts), kind));
         Ok(Self {
-            row_sets: vec![RowSet::new(Arc::new(facts), kind)?],
+            row_sets: row_sets.collect::<Result<_, _>>()?,
             jobs: None,
+            report: page.report,
             folder_roots,
             engine,
         })
@@ -168,6 +176,7 @@ impl FactsData {
                 rule: rule_id,
                 jobs,
             }),
+            report: None,
             folder_roots,
             engine,
         })
@@ -336,7 +345,7 @@ pub extern "C" fn facts_row_count(
 }
 
 /// Does the work of a getter that is not about a value.
-fn get_position<T>(
+pub(crate) fn get_position<T>(
     data: Option<&FactsData>,
     value: Option<&mut MaybeUninit<T>>,
     null_message: &'static str,
@@ -353,7 +362,7 @@ fn get_position<T>(
     })
 }
 
-fn count_of<T>(items: &[T]) -> Result<u32, Failure> {
+pub(crate) fn count_of<T>(items: &[T]) -> Result<u32, Failure> {
     u32::try_from(items.len())
         .map_err(|err| Failure::internal(format!("a count exceeds u32: {err}")))
 }

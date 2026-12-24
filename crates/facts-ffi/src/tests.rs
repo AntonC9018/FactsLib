@@ -1802,6 +1802,15 @@ fn data_cannot_be_read_after_its_engine_was_closed() {
     let data = as_ref(data_ptr);
     let freed_early = first_page(partition, ids.kind);
 
+    let refused = [
+        facts_get_manual_entry(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_outdated_manual_entry(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_collision(Some(data), 0, Some(&mut MaybeUninit::uninit())),
+        facts_get_candidate(Some(data), 0, 0, Some(&mut MaybeUninit::uninit())),
+    ];
+    // These rows are only current facts.
+    assert_eq!(refused, [FactsErrorCode::FactsErrorInvalidArgument; 4]);
+
     assert_eq!(
         facts_partition_close(partition, Some(&mut err)),
         FactsErrorCode::FactsOk

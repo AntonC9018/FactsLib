@@ -3,10 +3,10 @@
 #![forbid(unsafe_code)]
 
 mod columns;
+mod counting;
 mod encoding;
 mod error;
 mod filter;
-mod orphans;
 mod runs;
 mod schema_sql;
 
@@ -18,23 +18,26 @@ use std::time::Duration;
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Database, DatabaseError, FactBatch, FactId, Filter,
-    Fingerprint, Hash, JobId, Kind, KindId, NewAttempts, NewVersion, Page, PartitionId, Projection,
-    PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId, Schema, StoredContent, StoredFact,
-    StoredJob, StoredRun, Timestamp, Value, VersionContent, hash_projection, properties_with_ids,
+    Fingerprint, Hash, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest,
+    NewVersion, Page, PartitionId, Projection, PropertyId, PropertyRole, RowKind, RuleId,
+    RunEnding, RunId, SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage,
+    StoredContent, StoredFact, StoredJob, StoredManualEntry, StoredRun, StoredVersion, Timestamp,
+    Value, VersionContent, VersionId, hash_projection, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
+use crate::counting::{Joined, candidates, check_maker, is_current, is_derived, join_condition};
 use crate::encoding::{
     Field, VersionMeta, fields_of_row, hash_version, key_of_fields, key_params, push_field_params,
     push_key_params, read_field, read_key,
 };
 use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
-use crate::orphans::{check_maker, not_orphaned};
 use crate::schema_sql::{
-    ColumnSpec, compared_columns, kind_facts_table, kind_versions_table, version_columns,
+    ColumnSpec, NEXT_ID, NEXT_SAVE, compared_columns, kind_facts_table, kind_versions_table, names,
+    read_id, take_numbers, version_columns,
 };
 
 /// Controls whether opening a SQLite database creates a missing file.
@@ -190,17 +193,19 @@ impl SqliteDatabase {
         partition: PartitionId,
         kind_id: KindId,
         ids: &[FactId],
-        mut read: impl FnMut(&CurrentVersion<'_>) -> Result<(), DatabaseError>,
+        mut read: impl FnMut(&Version<'_>) -> Result<(), DatabaseError>,
     ) -> Result<(), DatabaseError> {
         let schema = self.require_schema()?;
-        let kind = self.require_kind(kind_id)?;
-        let sql = format!("{} AND f.fact_id = ?2", select_facts(kind_id, kind)?);
+        let sql = format!(
+            "{} AND f.fact_id = ?2",
+            select_facts(schema, kind_id, Joined::Counted)?
+        );
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         for id in ids {
             let mut is_found = false;
             for_each_row(&mut statement, params![partition.0, id.0], |mut columns| {
-                let version = read_current_version(&mut columns, partition, schema, kind_id)?;
-                if version.retracted {
+                let version = read_version(&mut columns, partition, schema, kind_id)?;
+                if version.meta.retracted {
                     return Err(internal(format!("fact {} has no current version", id.0)));
                 }
                 is_found = true;
@@ -211,6 +216,121 @@ impl SqliteDatabase {
             }
         }
         Ok(())
+    }
+
+    /// Reads the row that `sql` selects for each key. Its parameters are the partition and the key.
+    fn find_by_key<T>(
+        &self,
+        sql: &str,
+        partition: PartitionId,
+        kind: &Kind,
+        keys: &[&[Fingerprint]],
+        mut read: impl FnMut(&mut Columns<'_>) -> Result<T, DatabaseError>,
+    ) -> Result<Vec<Option<T>>, DatabaseError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.conn.prepare(sql).map_err(map_sqlite_error)?;
+        let key_props: Vec<_> = kind
+            .key_properties()
+            .map(|(_, property)| property)
+            .collect();
+        let mut params = Vec::with_capacity(key_props.len().saturating_add(1));
+        keys.iter()
+            .map(|key| {
+                params.clear();
+                params.push(SqlValue::Integer(partition.0));
+                push_key_params(&key_props, key, &mut params)?;
+                let mut found =
+                    read_rows(&mut statement, params_from_iter(&params), |mut columns| {
+                        read(&mut columns)
+                    })?;
+                if found.len() > 1 {
+                    return Err(damaged(format!(
+                        "several facts of kind '{}' have the same key",
+                        kind.name
+                    )));
+                }
+                Ok(found.pop())
+            })
+            .collect()
+    }
+}
+
+/// Reads a page of facts `f` in the order of their ids.
+struct PageQuery {
+    /// Follows a query that has a `WHERE`, whose parameter `?1` is the partition.
+    conditions: Vec<String>,
+    params: Vec<SqlValue>,
+    max_rows: u32,
+}
+
+impl PageQuery {
+    fn new(partition: PartitionId, after: Option<FactId>, max_rows: u32) -> Self {
+        let mut query = Self {
+            conditions: Vec::new(),
+            params: vec![SqlValue::Integer(partition.0)],
+            max_rows,
+        };
+        if let Some(after) = after {
+            query.params.push(SqlValue::Integer(after.0));
+            query.conditions.push(" AND f.fact_id > ?2".to_owned());
+        }
+        query
+    }
+
+    /// Adds a condition on `table`. A fact without a version stays.
+    fn filter(
+        &mut self,
+        kind: &Kind,
+        table: &str,
+        filter: Option<&Filter>,
+    ) -> Result<(), DatabaseError> {
+        if let Some(filter) = filter {
+            let condition = compile_filter(kind, table, filter, &mut self.params)?;
+            self.conditions
+                .push(format!(" AND ({table}.fact_id IS NULL OR {condition})"));
+        }
+        Ok(())
+    }
+
+    /// Calls `read`, which returns the fact, for each row. Returns the last fact if more follow.
+    fn read(
+        mut self,
+        conn: &Connection,
+        sql: &str,
+        cancelled: &AtomicBool,
+        mut read: impl FnMut(&mut Columns<'_>) -> Result<FactId, DatabaseError>,
+    ) -> Result<Option<FactId>, DatabaseError> {
+        check_cancelled(cancelled)?;
+        // One more row tells whether there is another page.
+        let limit = i64::from(self.max_rows).saturating_add(1);
+        self.params.push(SqlValue::Integer(limit));
+        let sql = format!(
+            "{sql}{} ORDER BY f.fact_id ASC LIMIT ?{}",
+            self.conditions.concat(),
+            self.params.len()
+        );
+        let mut statement = conn.prepare(&sql).map_err(map_sqlite_error)?;
+        let mut count = 0_u32;
+        let mut last_fact: Option<FactId> = None;
+        let mut next_after: Option<FactId> = None;
+        for_each_row(
+            &mut statement,
+            params_from_iter(self.params),
+            |mut columns| {
+                check_cancelled(cancelled)?;
+                if count == self.max_rows {
+                    next_after = last_fact;
+                    return Ok(());
+                }
+                last_fact = Some(read(&mut columns)?);
+                count = count.saturating_add(1);
+                Ok(())
+            },
+        )?;
+        check_cancelled(cancelled)?;
+        Ok(next_after)
     }
 }
 
@@ -303,18 +423,28 @@ impl Database for SqliteDatabase {
     }
 
     fn take_ids(&mut self, count: u32) -> Result<i64, DatabaseError> {
-        let first = schema_sql::read_next_id(&self.conn)?;
-        let next = first
-            .checked_add(i64::from(count))
-            .ok_or_else(|| damaged("next_id overflow"))?;
-        if count > 0 {
-            execute(
-                &self.conn,
-                "UPDATE facts_meta SET int_value = ?1 WHERE key = 'next_id'",
-                params![next],
-            )?;
-        }
-        Ok(first)
+        take_numbers(&self.conn, NEXT_ID, count)
+    }
+
+    fn take_save_number(&mut self) -> Result<SaveNumber, DatabaseError> {
+        take_numbers(&self.conn, NEXT_SAVE, 1).map(SaveNumber)
+    }
+
+    fn find_facts(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        keys: &[&[Fingerprint]],
+    ) -> Result<Vec<Option<FactId>>, DatabaseError> {
+        let kind = self.require_kind(kind_id)?;
+        let sql = format!(
+            "SELECT f.fact_id FROM {} f WHERE f.partition_id = ?1{}",
+            kind_facts_table(kind_id),
+            key_condition("f", &compared_columns(kind.key_properties())?, 2)
+        );
+        self.find_by_key(&sql, partition, kind, keys, |columns| {
+            columns.integer("fact_id").map(FactId)
+        })
     }
 
     fn facts_by_key(
@@ -323,43 +453,16 @@ impl Database for SqliteDatabase {
         kind_id: KindId,
         keys: &[&[Fingerprint]],
     ) -> Result<Vec<Option<StoredFact>>, DatabaseError> {
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
         let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
-        let key_props: Vec<_> = kind
-            .key_properties()
-            .map(|(_, property)| property)
-            .collect();
         let sql = format!(
             "{}{}",
-            select_facts(kind_id, kind)?,
+            select_facts(schema, kind_id, Joined::ByHand)?,
             key_condition("f", &compared_columns(kind.key_properties())?, 2)
         );
-        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
-        let mut params = Vec::with_capacity(key_props.len().saturating_add(1));
-        keys.iter()
-            .map(|key| {
-                params.clear();
-                params.push(SqlValue::Integer(partition.0));
-                push_key_params(&key_props, key, &mut params)?;
-                let mut found =
-                    read_rows(&mut statement, params_from_iter(&params), |mut columns| {
-                        Ok(
-                            read_current_version(&mut columns, partition, schema, kind_id)?
-                                .into_stored_fact(),
-                        )
-                    })?;
-                if found.len() > 1 {
-                    return Err(damaged(format!(
-                        "several facts of kind '{}' have the same key",
-                        kind.name
-                    )));
-                }
-                Ok(found.pop())
-            })
-            .collect()
+        self.find_by_key(&sql, partition, kind, keys, |columns| {
+            read_fact(columns, partition, schema, kind_id)
+        })
     }
 
     fn facts_of_kind(
@@ -368,10 +471,12 @@ impl Database for SqliteDatabase {
         kind_id: KindId,
     ) -> Result<Vec<StoredFact>, DatabaseError> {
         let schema = self.require_schema()?;
-        let kind = self.require_kind(kind_id)?;
-        let sql = format!("{} ORDER BY f.fact_id ASC", select_facts(kind_id, kind)?);
+        let sql = format!(
+            "{} ORDER BY f.fact_id ASC",
+            select_facts(schema, kind_id, Joined::ByHand)?
+        );
         query(&self.conn, &sql, params![partition.0], |mut columns| {
-            Ok(read_current_version(&mut columns, partition, schema, kind_id)?.into_stored_fact())
+            read_fact(&mut columns, partition, schema, kind_id)
         })
     }
 
@@ -383,18 +488,14 @@ impl Database for SqliteDatabase {
         anchors: &[AnchorId],
     ) -> Result<Vec<StoredFact>, DatabaseError> {
         let schema = self.require_schema()?;
-        let kind = self.require_kind(kind_id)?;
-        let sql = select_facts_output_by(kind_id, kind)?;
+        let sql = select_facts_output_by(kind_id, self.require_kind(kind_id)?)?;
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         let mut facts = Vec::new();
         for anchor in anchors {
             facts.extend(read_rows(
                 &mut statement,
                 params![partition.0, rule.0, anchor.0],
-                |mut columns| {
-                    let version = read_current_version(&mut columns, partition, schema, kind_id)?;
-                    Ok(version.into_stored_fact())
-                },
+                |mut columns| read_fact(&mut columns, partition, schema, kind_id),
             )?);
         }
         Ok(facts)
@@ -422,78 +523,70 @@ impl Database for SqliteDatabase {
             ["fact_id", "partition_id"],
             &key_cols,
         ))?;
-        let select_key_cols = key_cols
-            .iter()
-            .map(|(name, _, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut select_fact_key = prepare(&format!(
-            "SELECT {select_key_cols} FROM {facts_table}
-             WHERE fact_id = ?1 AND partition_id = ?2"
+        let mut clear_current = prepare(&format!(
+            "UPDATE {} SET is_current = 0
+             WHERE fact_id = ?1 AND is_current = 1
+                 AND IFNULL(made_by_rule, -1) = ?2 AND IFNULL(made_by_anchor_id, -1) = ?3",
+            kind_versions_table(kind_id)
         ))?;
         let mut insert_version = prepare(&insert_version_sql(kind_id, kind)?)?;
-        let mut update_fact = prepare(&format!(
-            "UPDATE {facts_table} SET current_version_id = ?1
-             WHERE fact_id = ?2 AND partition_id = ?3"
-        ))?;
         let mut fact_params = Vec::with_capacity(key_props.len().saturating_add(2));
 
         for version in versions {
-            let meta = VersionMeta {
-                version_id: version.version.0,
-                fact_id: version.fact.0,
-                partition_id: partition.0,
-                retracted: matches!(version.content, VersionContent::Retraction),
-                note: version.note,
-                recorded_at: version.recorded_at.0,
-                made_by: version.made_by,
-            };
-            let is_new_fact = meta.fact_id == meta.version_id;
-            let (key, fields) = match version.content {
-                VersionContent::Values(row) => {
-                    let fields = fields_of_row(kind, row)?;
-                    let key = key_of_fields(kind, &fields)?;
-                    if is_new_fact {
-                        fact_params.clear();
-                        fact_params.push(SqlValue::Integer(meta.fact_id));
-                        fact_params.push(SqlValue::Integer(meta.partition_id));
-                        push_key_params(&key_props, &key, &mut fact_params)?;
-                        insert_fact
-                            .execute(params_from_iter(&fact_params))
-                            .map_err(map_sqlite_error)?;
-                    }
-                    (key, fields)
-                }
-                VersionContent::Retraction => {
-                    if is_new_fact {
-                        return Err(internal("cannot create a new fact as retracted"));
-                    }
-                    let mut keys = read_rows(
-                        &mut select_fact_key,
-                        params![meta.fact_id, meta.partition_id],
-                        |mut columns| read_key(&mut columns, kind),
-                    )?;
-                    let key = keys.pop().ok_or_else(|| {
-                        damaged(format!("cannot retract missing fact {}", meta.fact_id))
-                    })?;
-                    (key, vec![Field::MISSING; kind.properties.len()])
-                }
-            };
+            let fact = version.fact.0;
+            if fact == version.version.0 {
+                fact_params.clear();
+                fact_params.push(SqlValue::Integer(fact));
+                fact_params.push(SqlValue::Integer(partition.0));
+                push_key_params(&key_props, &version.key, &mut fact_params)?;
+                insert_fact
+                    .execute(params_from_iter(&fact_params))
+                    .map_err(map_sqlite_error)?;
+            } else {
+                let job = version.made_by.map(|made_by| made_by.job);
+                clear_current
+                    .execute(params![
+                        fact,
+                        job.map_or(-1, |job| i64::from(job.rule.0)),
+                        job.map_or(-1, |job| job.anchor.0)
+                    ])
+                    .map_err(map_sqlite_error)?;
+            }
             insert_version
-                .execute(params_from_iter(version_params(kind, meta, &key, &fields)?))
+                .execute(params_from_iter(version_params(kind, partition, version)?))
                 .map_err(map_sqlite_error)?;
-            let updated = update_fact
-                .execute(params![meta.version_id, meta.fact_id, meta.partition_id])
+        }
+        Ok(())
+    }
+
+    fn withdraw_manual_entries(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        facts: &[FactId],
+    ) -> Result<(), DatabaseError> {
+        let sql = format!(
+            "UPDATE {} SET is_current = 0
+             WHERE partition_id = ?1 AND fact_id = ?2 AND is_current = 1 AND made_by_rule IS NULL",
+            kind_versions_table(kind_id)
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        for fact in facts {
+            let updated = statement
+                .execute(params![partition.0, fact.0])
                 .map_err(map_sqlite_error)?;
             if updated != 1 {
-                return Err(damaged(format!(
-                    "failed to update current_version_id for fact {}",
-                    meta.fact_id
-                )));
+                return Err(internal(format!("fact {} has no manual entry", fact.0)));
             }
         }
-
         Ok(())
+    }
+
+    fn insert_rerun_requests(
+        &mut self,
+        requests: &[NewRerunRequest<'_>],
+    ) -> Result<(), DatabaseError> {
+        runs::insert_rerun_requests(&self.conn, requests)
     }
 
     fn current_page(
@@ -505,60 +598,187 @@ impl Database for SqliteDatabase {
         max_rows: u32,
         cancelled: &AtomicBool,
     ) -> Result<Page, DatabaseError> {
-        check_cancelled(cancelled)?;
         let schema = self.require_schema()?;
         let kind = self.require_kind(kind_id)?;
-        let max_rows_usize = usize::try_from(max_rows).map_err(internal)?;
-
-        let mut sql_params = vec![SqlValue::Integer(partition.0)];
-        let after = match after {
-            Some(after) => {
-                sql_params.push(SqlValue::Integer(after.0));
-                format!(" AND f.fact_id > ?{}", sql_params.len())
-            }
-            None => String::new(),
-        };
-        let filter = match filter {
-            Some(filter) => format!(" AND {}", compile_filter(kind, filter, &mut sql_params)?),
-            None => String::new(),
-        };
-        let not_orphaned = not_orphaned(schema, kind_id, "v");
-        // One more row tells whether there is another page.
-        sql_params.push(SqlValue::Integer(i64::from(max_rows).saturating_add(1)));
+        let mut query = PageQuery::new(partition, after, max_rows);
+        query.filter(kind, "v", filter)?;
         // Facts without a valid version stay in the result, so that reading them reports damage.
         let sql = format!(
-            "{}{after}
-             AND (v.version_id IS NULL OR (v.retracted IS NOT 1{filter}{not_orphaned}))
-             ORDER BY f.fact_id ASC LIMIT ?{}",
-            select_facts(kind_id, kind)?,
-            sql_params.len()
+            "{} AND {}",
+            select_facts(schema, kind_id, Joined::Counted)?,
+            is_current(schema, kind_id)
         );
-
         let mut facts = FactBatch::new(schema);
-        let mut last_fact: Option<FactId> = None;
-        let mut next_after: Option<FactId> = None;
-        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
-        for_each_row(
-            &mut statement,
-            params_from_iter(sql_params),
-            |mut columns| {
-                check_cancelled(cancelled)?;
-                if facts.len() == max_rows_usize {
-                    next_after = last_fact;
-                    return Ok(());
-                }
-                let version = read_current_version(&mut columns, partition, schema, kind_id)?;
-                if version.retracted {
-                    return Err(internal("the query returned a retracted fact"));
-                }
-                add_version(&mut facts, kind_id, kind, &version)?;
-                last_fact = Some(version.fact);
-                Ok(())
-            },
-        )?;
-
-        check_cancelled(cancelled)?;
+        let next_after = query.read(&self.conn, &sql, cancelled, |columns| {
+            let version = read_version(columns, partition, schema, kind_id)?;
+            if version.meta.retracted {
+                return Err(internal("the query returned a retracted fact"));
+            }
+            add_version(&mut facts, kind_id, kind, &version)?;
+            Ok(version.fact)
+        })?;
         Ok(Page { facts, next_after })
+    }
+
+    fn manual_entries(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<ManualEntryPage, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(kind_id)?;
+        let mut query = PageQuery::new(partition, after, max_rows);
+        query.filter(kind, "v", filter)?;
+        let sql = format!(
+            "SELECT {} FROM {} v CROSS JOIN {} f ON f.fact_id = v.fact_id
+             WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.made_by_rule IS NULL",
+            fact_columns(kind)?,
+            kind_versions_table(kind_id),
+            kind_facts_table(kind_id)
+        );
+        let mut facts = FactBatch::new(schema);
+        let mut entries = Vec::new();
+        let next_after = query.read(&self.conn, &sql, cancelled, |columns| {
+            let version = read_version(columns, partition, schema, kind_id)?;
+            add_version(&mut facts, kind_id, kind, &version)?;
+            entries.push(StoredManualEntry {
+                fact: version.fact,
+                is_retraction: version.meta.retracted,
+                note: version.meta.note.to_owned(),
+                entered_at: Timestamp(version.meta.recorded_at),
+                jobs_version: version.meta.jobs_version.map(VersionId),
+            });
+            Ok(version.fact)
+        })?;
+        Ok(ManualEntryPage {
+            entries,
+            facts,
+            next_after,
+        })
+    }
+
+    fn collisions(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        filter: Option<&Filter>,
+        after: Option<FactId>,
+        max_rows: u32,
+        cancelled: &AtomicBool,
+    ) -> Result<StoredCollisionPage, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(kind_id)?;
+        let mut query = PageQuery::new(partition, after, max_rows);
+        query.filter(kind, "f", filter)?;
+        let facts_table = kind_facts_table(kind_id);
+        let versions_table = kind_versions_table(kind_id);
+        let candidates = candidates(schema, kind_id)?;
+        // The first count is only there because it is much faster.
+        let sql = format!(
+            "SELECT f.fact_id, EXISTS (
+                 SELECT 1 FROM {versions_table} v
+                 WHERE v.fact_id = f.fact_id AND v.is_current = 1 AND v.made_by_rule IS NULL
+             )
+             FROM {facts_table} f
+             WHERE f.partition_id = ?1
+                 AND (SELECT COUNT(*) FROM {versions_table} v
+                      WHERE v.fact_id = f.fact_id AND v.is_current = 1) > 1
+                 AND (SELECT COUNT(*) FROM ({candidates})) > 1"
+        );
+        let mut select_candidates = self
+            .conn
+            .prepare(&candidates.replace("f.fact_id", "?1"))
+            .map_err(map_sqlite_error)?;
+        let mut collisions = Vec::new();
+        let next_after = query.read(&self.conn, &sql, cancelled, |columns| {
+            let fact = FactId(columns.integer("fact_id")?);
+            let has_manual_entry = columns.integer("EXISTS")? != 0;
+            let candidates = read_rows(&mut select_candidates, params![fact.0], |mut columns| {
+                let version = VersionId(columns.integer("version_id")?);
+                let rule = RuleId(read_id(&mut columns, "made_by_rule")?);
+                check_maker(schema, kind_id, fact.0, rule)?;
+                let anchor = AnchorId(columns.integer("made_by_anchor_id")?);
+                Ok(StoredCandidate {
+                    job: JobId { rule, anchor },
+                    version,
+                })
+            })?;
+            collisions.push(StoredCollision {
+                candidates,
+                has_manual_entry,
+            });
+            Ok(fact)
+        })?;
+        Ok(StoredCollisionPage {
+            collisions,
+            next_after,
+        })
+    }
+
+    fn jobs_versions(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        facts: &[FactId],
+    ) -> Result<Vec<Option<VersionId>>, DatabaseError> {
+        let sql = format!(
+            "SELECT v.version_id FROM {} f LEFT JOIN {} v ON {}
+             WHERE f.partition_id = ?1 AND f.fact_id = ?2",
+            kind_facts_table(kind_id),
+            kind_versions_table(kind_id),
+            join_condition(self.require_schema()?, kind_id, Joined::OfJobs)?
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        facts
+            .iter()
+            .map(|fact| {
+                read_rows(
+                    &mut statement,
+                    params![partition.0, fact.0],
+                    |mut columns| Ok(columns.optional_integer("version_id")?.map(VersionId)),
+                )?
+                .pop()
+                .ok_or_else(|| internal(format!("there is no fact {}", fact.0)))
+            })
+            .collect()
+    }
+
+    fn versions(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        versions: &[VersionId],
+    ) -> Result<FactBatch, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(kind_id)?;
+        let sql = format!(
+            "SELECT {} FROM {} v JOIN {} f ON f.fact_id = v.fact_id
+             WHERE f.partition_id = ?1 AND v.version_id = ?2",
+            fact_columns(kind)?,
+            kind_versions_table(kind_id),
+            kind_facts_table(kind_id)
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        let mut facts = FactBatch::new(schema);
+        for id in versions {
+            let mut is_found = false;
+            for_each_row(&mut statement, params![partition.0, id.0], |mut columns| {
+                let version = read_version(&mut columns, partition, schema, kind_id)?;
+                if version.meta.retracted {
+                    return Err(damaged(format!("version {} has no content", id.0)));
+                }
+                is_found = true;
+                add_version(&mut facts, kind_id, kind, &version)
+            })?;
+            if !is_found {
+                return Err(damaged(format!("version {} is missing", id.0)));
+            }
+        }
+        Ok(facts)
     }
 
     fn facts_by_id(
@@ -658,13 +878,19 @@ impl Database for SqliteDatabase {
     }
 }
 
-/// Appends the values of a version that is not retracted.
+/// Appends the values of a version. If it is retracted, it must have the key.
 fn add_version(
     facts: &mut FactBatch,
     kind_id: KindId,
     kind: &Kind,
-    version: &CurrentVersion<'_>,
+    version: &Version<'_>,
 ) -> Result<(), DatabaseError> {
+    if !version.has_key {
+        return Err(damaged(format!(
+            "version {} does not have the key of its fact",
+            version.meta.version_id
+        )));
+    }
     facts.add(RowKind::Kind(kind_id)).map_err(internal)?;
     for ((id, _), field) in properties_with_ids(&kind.properties).zip(&version.fields) {
         facts
@@ -674,39 +900,49 @@ fn add_version(
     Ok(())
 }
 
-/// Selects the facts of partition `?1` with their current versions, in the columns that
-/// [`read_current_version`] reads.
-fn select_facts(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseError> {
+/// The columns that [`read_version`] reads, from the fact `f` and its version `v`.
+fn fact_columns(kind: &Kind) -> Result<String, DatabaseError> {
     let list = |table: &str, columns: &[ColumnSpec<String>]| {
-        let names: Vec<String> = columns
-            .iter()
-            .map(|(name, _, _)| format!("{table}.{name}"))
+        let names: Vec<String> = names(columns)
+            .map(|name| format!("{table}.{name}"))
             .collect();
         names.join(", ")
     };
     let key = list("f", &compared_columns(kind.key_properties())?);
     let columns = list("v", &version_columns(kind)?);
+    Ok(format!("f.fact_id, {key}, v.version_id IS NULL, {columns}"))
+}
+
+/// Selects the facts of partition `?1` in the columns that [`read_version`] reads.
+fn select_facts(schema: &Schema, kind_id: KindId, joined: Joined) -> Result<String, DatabaseError> {
+    let kind = schema
+        .kind(kind_id)
+        .ok_or_else(|| internal(format!("unknown kind id: {}", kind_id.0)))?;
     Ok(format!(
-        "SELECT f.fact_id, {key}, v.version_id IS NULL, {columns}
+        "SELECT {}
          FROM {} f
-         LEFT JOIN {} v ON v.version_id = f.current_version_id
+         LEFT JOIN {} v ON {}
          WHERE f.partition_id = ?1",
+        fact_columns(kind)?,
         kind_facts_table(kind_id),
-        kind_versions_table(kind_id)
+        kind_versions_table(kind_id),
+        join_condition(schema, kind_id, joined)?
     ))
 }
 
-/// Selects like [`select_facts`], but only facts that rule `?2` output for anchor `?3` and that are not
-/// retracted.
+/// Selects like [`select_facts`], but the current versions that rule `?2` output for anchor `?3` and that
+/// are not retracted.
 fn select_facts_output_by(kind_id: KindId, kind: &Kind) -> Result<String, DatabaseError> {
-    // Without the subquery, SQLite reads the whole partition instead of using the index by job.
+    // Another join could start with the facts, and so read the whole partition.
     Ok(format!(
-        "{} AND f.fact_id IN (
-             SELECT fact_id FROM {} WHERE made_by_rule = ?2 AND made_by_anchor_id = ?3
-         )
-         AND v.made_by_rule = ?2 AND v.made_by_anchor_id = ?3 AND v.retracted IS NOT 1",
-        select_facts(kind_id, kind)?,
-        kind_versions_table(kind_id)
+        "SELECT {}
+         FROM {} v
+         CROSS JOIN {} f ON f.fact_id = v.fact_id
+         WHERE f.partition_id = ?1 AND v.made_by_rule = ?2 AND v.made_by_anchor_id = ?3
+             AND v.is_current = 1 AND v.retracted IS NOT 1",
+        fact_columns(kind)?,
+        kind_versions_table(kind_id),
+        kind_facts_table(kind_id)
     ))
 }
 
@@ -746,11 +982,28 @@ fn key_condition(table: &str, key: &[ColumnSpec<String>], first_param: usize) ->
 
 fn version_params(
     kind: &Kind,
-    meta: VersionMeta<'_>,
-    key: &[Fingerprint],
-    fields: &[Field<'_>],
+    partition: PartitionId,
+    version: &NewVersion<'_>,
 ) -> Result<Vec<SqlValue>, DatabaseError> {
-    let integrity = hash_version(meta, key, fields)?;
+    let fields = match version.content {
+        VersionContent::Values(row) | VersionContent::Retraction(Some(row)) => {
+            fields_of_row(kind, row)?
+        }
+        VersionContent::Retraction(None) => vec![Field::MISSING; kind.properties.len()],
+    };
+    let meta = VersionMeta {
+        version_id: version.version.0,
+        fact_id: version.fact.0,
+        partition_id: partition.0,
+        retracted: matches!(version.content, VersionContent::Retraction(_)),
+        note: version.note,
+        recorded_at: version.recorded_at.0,
+        made_by: version.made_by,
+        joined: version.joined.0,
+        jobs_version: version.jobs_version.map(|version| version.0),
+    };
+    let integrity = hash_version(meta, &version.key, &fields)?;
+    let is_current = 1;
     let mut sql_params = vec![
         SqlValue::Integer(meta.version_id),
         SqlValue::Integer(meta.fact_id),
@@ -761,9 +1014,12 @@ fn version_params(
         optional_integer(meta.made_by.map(|made_by| made_by.attempt.0)),
         optional_integer(meta.made_by.map(|made_by| i64::from(made_by.job.rule.0))),
         optional_integer(meta.made_by.map(|made_by| made_by.job.anchor.0)),
+        SqlValue::Integer(is_current),
+        SqlValue::Integer(meta.joined),
+        optional_integer(meta.jobs_version),
         SqlValue::Blob(integrity.0.to_vec()),
     ];
-    for ((id, property), field) in properties_with_ids(&kind.properties).zip(fields) {
+    for ((id, property), field) in properties_with_ids(&kind.properties).zip(&fields) {
         push_field_params(id, property, *field, &mut sql_params)?;
     }
     Ok(sql_params)
@@ -773,17 +1029,18 @@ fn optional_integer(value: Option<i64>) -> SqlValue {
     value.map_or(SqlValue::Null, SqlValue::Integer)
 }
 
-/// A fact and the content of its current version.
-struct CurrentVersion<'a> {
+/// A fact and one of its versions.
+struct Version<'a> {
     fact: FactId,
-    made_by: Option<JobId>,
     key: Vec<Fingerprint>,
-    retracted: bool,
-    /// One for each property. All are missing if the fact is retracted.
+    meta: VersionMeta<'a>,
+    /// One for each property. If the version is retracted, only those of the key can have values.
     fields: Vec<Field<'a>>,
+    /// Whether `fields` has the key.
+    has_key: bool,
 }
 
-impl CurrentVersion<'_> {
+impl Version<'_> {
     fn field(&self, id: PropertyId) -> Result<&Field<'_>, DatabaseError> {
         usize::try_from(id.0)
             .ok()
@@ -792,59 +1049,114 @@ impl CurrentVersion<'_> {
     }
 
     fn into_stored_fact(self) -> StoredFact {
+        let content = if self.meta.retracted {
+            StoredContent::Retracted
+        } else {
+            StoredContent::Present(
+                self.fields
+                    .into_iter()
+                    .map(Field::to_stored_value)
+                    .collect(),
+            )
+        };
         StoredFact {
             fact: self.fact,
             key: self.key,
-            made_by: self.made_by,
-            content: if self.retracted {
-                StoredContent::Retracted
-            } else {
-                StoredContent::Present(
-                    self.fields
-                        .into_iter()
-                        .map(Field::to_stored_value)
-                        .collect(),
-                )
-            },
+            version: Some(StoredVersion {
+                content,
+                made_by: self.meta.made_by.map(|made_by| made_by.job),
+                joined: SaveNumber(self.meta.joined),
+                jobs_version: self.meta.jobs_version.map(VersionId),
+            }),
         }
     }
 }
 
-/// Reads a row of [`select_facts`] and checks its integrity.
-fn read_current_version<'a>(
+/// Reads the columns of [`fact_columns`]. An input fact must have a version.
+fn read_fact(
+    columns: &mut Columns<'_>,
+    partition: PartitionId,
+    schema: &Schema,
+    kind_id: KindId,
+) -> Result<StoredFact, DatabaseError> {
+    let row = read_fact_and_version(columns, partition, schema, kind_id)?;
+    match row.version {
+        Some(version) => Ok(version.into_stored_fact()),
+        None if is_derived(schema, kind_id) => Ok(StoredFact {
+            fact: row.fact,
+            key: row.key,
+            version: None,
+        }),
+        None => Err(no_version(row.fact)),
+    }
+}
+
+/// Reads the columns of [`fact_columns`] when there must be a version.
+fn read_version<'a>(
     columns: &mut Columns<'a>,
     partition: PartitionId,
     schema: &Schema,
     kind_id: KindId,
-) -> Result<CurrentVersion<'a>, DatabaseError> {
+) -> Result<Version<'a>, DatabaseError> {
+    let row = read_fact_and_version(columns, partition, schema, kind_id)?;
+    row.version.ok_or_else(|| no_version(row.fact))
+}
+
+fn no_version(fact: FactId) -> DatabaseError {
+    damaged(format!("fact {} is missing its current version", fact.0))
+}
+
+struct FactRow<'a> {
+    fact: FactId,
+    key: Vec<Fingerprint>,
+    version: Option<Version<'a>>,
+}
+
+/// Reads the columns of [`fact_columns`] and checks their integrity.
+fn read_fact_and_version<'a>(
+    columns: &mut Columns<'a>,
+    partition: PartitionId,
+    schema: &Schema,
+    kind_id: KindId,
+) -> Result<FactRow<'a>, DatabaseError> {
     let kind = schema
         .kind(kind_id)
         .ok_or_else(|| internal(format!("unknown kind id: {}", kind_id.0)))?;
     let fact_id = columns.integer("fact_id")?;
     let key = read_key(columns, kind)?;
     if columns.integer("version_id IS NULL")? != 0 {
-        return Err(damaged(format!(
-            "fact {fact_id} is missing its current version row"
-        )));
+        return Ok(FactRow {
+            fact: FactId(fact_id),
+            key,
+            version: None,
+        });
     }
 
     let version_id = columns.integer("version_id")?;
+    let read_flag = |columns: &mut Columns<'_>, name: &str| match columns.integer(name)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(damaged(format!(
+            "version {version_id} has invalid {name} flag {other}"
+        ))),
+    };
+    let version_fact = columns.integer("fact_id")?;
+    let partition_id = columns.integer("partition_id")?;
+    let retracted = read_flag(columns, "retracted")?;
+    let note = columns.text("note")?;
+    let recorded_at = columns.integer("recorded_at")?;
+    let made_by = runs::read_made_by(columns)?;
+    read_flag(columns, "is_current")?;
     let meta = VersionMeta {
         version_id,
-        fact_id: columns.integer("fact_id")?,
-        partition_id: columns.integer("partition_id")?,
-        retracted: match columns.integer("retracted")? {
-            0 => false,
-            1 => true,
-            other => {
-                return Err(damaged(format!(
-                    "version {version_id} has invalid retracted flag {other}"
-                )));
-            }
-        },
-        note: columns.text("note")?,
-        recorded_at: columns.integer("recorded_at")?,
-        made_by: runs::read_made_by(columns)?,
+        fact_id: version_fact,
+        partition_id,
+        retracted,
+        note,
+        recorded_at,
+        made_by,
+        joined: columns.integer("joined")?,
+        jobs_version: columns.optional_integer("jobs_version")?,
     };
     let integrity = columns.hash("integrity")?;
     let fields = kind
@@ -855,7 +1167,7 @@ fn read_current_version<'a>(
 
     if meta.fact_id != fact_id {
         return Err(damaged(format!(
-            "fact {fact_id} points to version {version_id} of fact {}",
+            "version {version_id} of fact {} was found for fact {fact_id}",
             meta.fact_id
         )));
     }
@@ -865,29 +1177,15 @@ fn read_current_version<'a>(
             meta.partition_id, partition.0
         )));
     }
-    for (property, field) in kind.properties.iter().zip(&fields) {
-        let is_missing = field.value == Value::Missing;
-        if meta.retracted && !is_missing {
-            return Err(damaged(format!(
-                "retracted version {version_id} has a value for property '{}'",
-                property.name
-            )));
-        }
-        if !meta.retracted && is_missing && property.role != PropertyRole::Optional {
-            return Err(damaged(format!(
-                "version {version_id} is missing property '{}'",
-                property.name
-            )));
-        }
-    }
+    let has_key = check_values(kind, &meta, &fields)?;
     if hash_version(meta, &key, &fields)? != integrity {
         return Err(damaged(format!(
             "integrity check failed for version {version_id}"
         )));
     }
-    if !meta.retracted && key_of_fields(kind, &fields)? != key {
+    if has_key && key_of_fields(kind, &fields)? != key {
         return Err(damaged(format!(
-            "the key of fact {fact_id} does not match the key in its current version"
+            "the key of fact {fact_id} does not match the key in version {version_id}"
         )));
     }
 
@@ -895,13 +1193,50 @@ fn read_current_version<'a>(
         check_maker(schema, kind_id, fact_id, made_by.job.rule)?;
     }
 
-    Ok(CurrentVersion {
+    Ok(FactRow {
         fact: FactId(fact_id),
-        made_by: meta.made_by.map(|made_by| made_by.job),
-        key,
-        retracted: meta.retracted,
-        fields,
+        key: key.clone(),
+        version: Some(Version {
+            fact: FactId(fact_id),
+            key,
+            meta,
+            fields,
+            has_key,
+        }),
     })
+}
+
+/// Checks which properties of a version have values, and returns whether those of the key do. A
+/// retracted version has either only the key, or nothing.
+fn check_values(
+    kind: &Kind,
+    meta: &VersionMeta<'_>,
+    fields: &[Field<'_>],
+) -> Result<bool, DatabaseError> {
+    let has_key = !meta.retracted
+        || kind.properties.iter().zip(fields).any(|(property, field)| {
+            property.role == PropertyRole::Key && field.value != Value::Missing
+        });
+    for (property, field) in kind.properties.iter().zip(fields) {
+        let is_missing = field.value == Value::Missing;
+        let must_be_missing = match property.role {
+            PropertyRole::Key => !has_key,
+            PropertyRole::Required | PropertyRole::Optional => meta.retracted,
+        };
+        if must_be_missing && !is_missing {
+            return Err(damaged(format!(
+                "retracted version {} has a value for property '{}'",
+                meta.version_id, property.name
+            )));
+        }
+        if !must_be_missing && is_missing && property.role != PropertyRole::Optional {
+            return Err(damaged(format!(
+                "version {} is missing property '{}'",
+                meta.version_id, property.name
+            )));
+        }
+    }
+    Ok(has_key)
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
@@ -940,7 +1275,9 @@ mod tests {
             .collect::<Result<_, _>>()?;
         let plan = plan.join(" | ");
         assert!(
-            plan.contains("COVERING INDEX facts_idx_k0_versions_job"),
+            plan.contains(
+                "INDEX facts_idx_k0_versions_job (made_by_rule=? AND made_by_anchor_id=?)"
+            ),
             "{plan}"
         );
         // This would read the whole partition.

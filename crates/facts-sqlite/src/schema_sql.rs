@@ -9,12 +9,17 @@ use facts_core::{
 use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query};
+use crate::counting::{Joined, check_size, join_condition};
 use crate::error::{damaged, internal, map_sqlite_error};
-use crate::orphans::{check_size, not_orphaned};
 
 const FORMAT_VERSION: i64 = 1;
 const SCHEMA_VERSION: i64 = 1;
 const DECLARATION_VERSION: i64 = 1;
+
+/// The key of the next id in `facts_meta`.
+pub(crate) const NEXT_ID: &str = "next_id";
+/// The key of the number of the next save in `facts_meta`.
+pub(crate) const NEXT_SAVE: &str = "next_save";
 
 const WHOLE_FACT: i64 = 1;
 const PROPERTIES: i64 = 2;
@@ -24,7 +29,7 @@ const EXISTENCE: i64 = 3;
 pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
 /// The tables whose columns do not depend on the declarations.
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 12] = [
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 13] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
@@ -135,10 +140,21 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 12] = [
             ("projection", "BLOB", 0),
         ],
     ),
+    (
+        "facts_rerun_requests",
+        &[
+            ("request_id", "INTEGER", 1),
+            ("rule_position", "INTEGER", 0),
+            ("anchor_id", "INTEGER", 0),
+            ("latest_attempt_id", "INTEGER", 0),
+            ("note", "TEXT", 0),
+            ("requested_at", "INTEGER", 0),
+        ],
+    ),
 ];
 
 /// The indexes of these tables, by table, index and columns. None of them is unique.
-const META_INDEX_SPECS: [(&str, &str, &[&str]); 3] = [
+const META_INDEX_SPECS: [(&str, &str, &[&str]); 4] = [
     ("facts_runs", "facts_idx_runs_partition", &["partition_id"]),
     ("facts_attempts", "facts_idx_attempts_run", &["run_id"]),
     (
@@ -146,12 +162,17 @@ const META_INDEX_SPECS: [(&str, &str, &[&str]); 3] = [
         "facts_idx_attempts_job",
         &["rule_position", "anchor_id"],
     ),
+    (
+        "facts_rerun_requests",
+        "facts_idx_rerun_requests_job",
+        &["rule_position", "anchor_id"],
+    ),
 ];
 
 const PARTITIONS_TABLE: &str = "facts_partitions";
 const PARTITIONS_KEY_INDEX: &str = "facts_idx_partitions_key";
 
-const VERSION_META_COLUMNS: [ColumnSpec<&'static str>; 10] = [
+const VERSION_META_COLUMNS: [ColumnSpec<&'static str>; 13] = [
     ("version_id", "INTEGER", 1),
     ("fact_id", "INTEGER", 0),
     ("partition_id", "INTEGER", 0),
@@ -161,6 +182,9 @@ const VERSION_META_COLUMNS: [ColumnSpec<&'static str>; 10] = [
     ("attempt_id", "INTEGER", 0),
     ("made_by_rule", "INTEGER", 0),
     ("made_by_anchor_id", "INTEGER", 0),
+    ("is_current", "INTEGER", 0),
+    ("joined", "INTEGER", 0),
+    ("jobs_version", "INTEGER", 0),
     ("integrity", "BLOB", 0),
 ];
 
@@ -190,17 +214,45 @@ fn kind_facts_part_key_index(kind: KindId) -> String {
     format!("facts_idx_k{}_facts_part_key", kind.0)
 }
 
-fn kind_facts_current_ver_index(kind: KindId) -> String {
-    format!("facts_idx_k{}_facts_current_ver", kind.0)
-}
-
 fn kind_versions_fact_index(kind: KindId) -> String {
     format!("facts_idx_k{}_versions_fact", kind.0)
 }
 
-/// Finds the facts that a job output before.
-fn kind_versions_job_index(kind: KindId) -> String {
-    format!("facts_idx_k{}_versions_job", kind.0)
+/// Returns the partial indexes of the versions of `kind`, with their names. They hold only current
+/// versions.
+fn current_version_indexes(kind: KindId) -> [(String, String); 3] {
+    let table = kind_versions_table(kind);
+    let name = |suffix| format!("facts_idx_k{}_versions_{suffix}", kind.0);
+    let current = name("current");
+    let job = name("job");
+    let by_hand = name("by_hand");
+    [
+        (
+            // Each maker of a fact has at most one.
+            format!(
+                "CREATE UNIQUE INDEX {current} ON {table}(
+                     fact_id, IFNULL(made_by_rule, -1), IFNULL(made_by_anchor_id, -1)
+                 ) WHERE is_current = 1"
+            ),
+            current,
+        ),
+        (
+            // Finds what a job output before.
+            format!(
+                "CREATE INDEX {job} ON {table}(made_by_rule, made_by_anchor_id, fact_id)
+                 WHERE is_current = 1"
+            ),
+            job,
+        ),
+        (
+            // Lists the manual entries of a partition. An input fact has none.
+            format!(
+                "CREATE INDEX {by_hand} ON {table}(partition_id, fact_id)
+                 WHERE is_current = 1 AND made_by_rule IS NULL"
+            ),
+            by_hand,
+        ),
+    ]
 }
 
 /// The columns that store a property: what their names add to the name of the property, and their
@@ -277,7 +329,6 @@ fn fact_columns(kind: &Kind) -> Result<Vec<ColumnSpec<String>>, DatabaseError> {
         ("partition_id".to_owned(), "INTEGER", 0),
     ];
     columns.extend(compared_columns(kind.key_properties())?);
-    columns.push(("current_version_id".to_owned(), "INTEGER", 0));
     Ok(columns)
 }
 
@@ -384,7 +435,8 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
 
     for (key, value) in [
         ("format_version", FORMAT_VERSION),
-        ("next_id", 1),
+        (NEXT_ID, 1),
+        (NEXT_SAVE, 1),
         ("schema_version", SCHEMA_VERSION),
     ] {
         execute(
@@ -425,7 +477,15 @@ fn create_run_tables(conn: &Connection) -> Result<(), DatabaseError> {
              version_id INTEGER NOT NULL,
              projection BLOB NOT NULL,
              PRIMARY KEY (attempt_id, input_position, version_id)
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE facts_rerun_requests (
+             request_id INTEGER PRIMARY KEY,
+             rule_position INTEGER NOT NULL,
+             anchor_id INTEGER NOT NULL,
+             latest_attempt_id INTEGER REFERENCES facts_attempts(attempt_id),
+             note TEXT NOT NULL,
+             requested_at INTEGER NOT NULL
+         );",
     )
     .map_err(map_sqlite_error)?;
     for (table, index, columns) in META_INDEX_SPECS {
@@ -563,18 +623,18 @@ fn definitions(columns: &[ColumnSpec<String>], constraint: &str) -> String {
         .concat()
 }
 
-fn kind_current_view_sql(schema: &Schema, kind_id: KindId) -> String {
+fn kind_current_view_sql(schema: &Schema, kind_id: KindId) -> Result<String, DatabaseError> {
     let facts_table = kind_facts_table(kind_id);
     let versions_table = kind_versions_table(kind_id);
     let current_view = kind_current_view(kind_id);
-    let not_orphaned = not_orphaned(schema, kind_id, "v");
-    format!(
+    let counted = join_condition(schema, kind_id, Joined::Counted)?;
+    Ok(format!(
         "CREATE VIEW {current_view} AS \
          SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.* \
          FROM {facts_table} f \
-         JOIN {versions_table} v ON v.version_id = f.current_version_id \
-         WHERE v.retracted = 0{not_orphaned}"
-    )
+         JOIN {versions_table} v ON {counted} \
+         WHERE v.retracted = 0"
+    ))
 }
 
 fn create_kind_tables(
@@ -587,12 +647,13 @@ fn create_kind_tables(
     let versions_table = kind_versions_table(kind_id);
     let idx_part = kind_facts_part_index(kind_id);
     let idx_part_key = kind_facts_part_key_index(kind_id);
-    let idx_current_ver = kind_facts_current_ver_index(kind_id);
     let idx_versions_fact = kind_versions_fact_index(kind_id);
-    let idx_versions_job = kind_versions_job_index(kind_id);
+    let current_indexes = current_version_indexes(kind_id)
+        .map(|(sql, _)| sql)
+        .join(";\n");
 
     let property_definitions = definitions(&kind_columns(kind)?, "");
-    let current_view_sql = kind_current_view_sql(schema, kind_id);
+    let current_view_sql = kind_current_view_sql(schema, kind_id)?;
     let key = compared_columns(kind.key_properties())?;
     let key_definitions = definitions(&key, " NOT NULL");
     let key_names = names(&key).collect::<Vec<_>>().join(", ");
@@ -600,12 +661,10 @@ fn create_kind_tables(
     let sql = format!(
         "CREATE TABLE {facts_table} (
              fact_id INTEGER PRIMARY KEY,
-             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id){key_definitions},
-             current_version_id INTEGER
+             partition_id INTEGER NOT NULL REFERENCES facts_partitions(partition_id){key_definitions}
          );
          CREATE INDEX {idx_part} ON {facts_table}(partition_id);
          CREATE UNIQUE INDEX {idx_part_key} ON {facts_table}(partition_id, {key_names});
-         CREATE INDEX {idx_current_ver} ON {facts_table}(current_version_id);
          CREATE TABLE {versions_table} (
              version_id INTEGER PRIMARY KEY,
              fact_id INTEGER NOT NULL REFERENCES {facts_table}(fact_id),
@@ -616,10 +675,13 @@ fn create_kind_tables(
              attempt_id INTEGER REFERENCES facts_attempts(attempt_id),
              made_by_rule INTEGER,
              made_by_anchor_id INTEGER,
+             is_current INTEGER NOT NULL,
+             joined INTEGER NOT NULL,
+             jobs_version INTEGER,
              integrity BLOB NOT NULL{property_definitions}
          );
          CREATE INDEX {idx_versions_fact} ON {versions_table}(fact_id);
-         CREATE INDEX {idx_versions_job} ON {versions_table}(made_by_rule, made_by_anchor_id, fact_id);
+         {current_indexes};
          {current_view_sql};"
     );
 
@@ -664,7 +726,9 @@ pub(crate) fn read_schema(conn: &Connection) -> Result<Option<Schema>, DatabaseE
         )));
     }
 
-    read_next_id(conn)?;
+    for counter in [NEXT_ID, NEXT_SAVE] {
+        read_counter(conn, counter)?;
+    }
 
     let mut schema = Schema::default();
     load_input_folders(conn, &mut schema)?;
@@ -693,11 +757,31 @@ fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>, DatabaseEr
     Ok(values.into_iter().next().flatten())
 }
 
-pub(crate) fn read_next_id(conn: &Connection) -> Result<i64, DatabaseError> {
-    match read_meta_i64(conn, "next_id")? {
-        Some(id) if id >= 1 => Ok(id),
-        other => Err(damaged(format!("invalid next_id metadata: {other:?}"))),
+fn read_counter(conn: &Connection, counter: &str) -> Result<i64, DatabaseError> {
+    match read_meta_i64(conn, counter)? {
+        Some(next) if next >= 1 => Ok(next),
+        other => Err(damaged(format!("invalid {counter} metadata: {other:?}"))),
     }
+}
+
+/// Returns the first of the next `count` numbers of [`NEXT_ID`] or [`NEXT_SAVE`], and moves on.
+pub(crate) fn take_numbers(
+    conn: &Connection,
+    counter: &str,
+    count: u32,
+) -> Result<i64, DatabaseError> {
+    let first = read_counter(conn, counter)?;
+    let next = first
+        .checked_add(i64::from(count))
+        .ok_or_else(|| damaged(format!("{counter} overflow")))?;
+    if count > 0 {
+        execute(
+            conn,
+            "UPDATE facts_meta SET int_value = ?2 WHERE key = ?1",
+            params![counter, next],
+        )?;
+    }
+    Ok(first)
 }
 
 fn require_object(
@@ -748,9 +832,7 @@ fn verify_structure(
         let current_view = kind_current_view(kind_id);
         let idx_part = kind_facts_part_index(kind_id);
         let idx_part_key = kind_facts_part_key_index(kind_id);
-        let idx_current_ver = kind_facts_current_ver_index(kind_id);
         let idx_versions_fact = kind_versions_fact_index(kind_id);
-        let idx_versions_job = kind_versions_job_index(kind_id);
 
         for (obj_type, name) in [
             ("table", &facts_table),
@@ -758,12 +840,14 @@ fn verify_structure(
             ("view", &current_view),
             ("index", &idx_part),
             ("index", &idx_part_key),
-            ("index", &idx_current_ver),
             ("index", &idx_versions_fact),
-            ("index", &idx_versions_job),
         ] {
             require_object(facts_objects, obj_type, name)?;
             expected_objects.insert((obj_type, name.clone()));
+        }
+        for (sql, index) in current_version_indexes(kind_id) {
+            verify_sql(conn, "index", &index, &sql)?;
+            expected_objects.insert(("index", index));
         }
 
         let version_columns = version_columns(kind)?;
@@ -779,7 +863,8 @@ fn verify_structure(
         verify_table_columns(conn, &facts_table, &fact_columns(kind)?)?;
         verify_table_columns(conn, &versions_table, &version_columns)?;
         verify_table_columns(conn, &current_view, &view_columns)?;
-        verify_view_sql(conn, &current_view, &kind_current_view_sql(schema, kind_id))?;
+        let view_sql = kind_current_view_sql(schema, kind_id)?;
+        verify_sql(conn, "view", &current_view, &view_sql)?;
 
         let key = compared_columns(kind.key_properties())?;
         let mut unique_columns = vec!["partition_id"];
@@ -787,19 +872,7 @@ fn verify_structure(
         for (table, index, unique, columns) in [
             (&facts_table, &idx_part, false, &["partition_id"][..]),
             (&facts_table, &idx_part_key, true, unique_columns.as_slice()),
-            (
-                &facts_table,
-                &idx_current_ver,
-                false,
-                &["current_version_id"],
-            ),
             (&versions_table, &idx_versions_fact, false, &["fact_id"]),
-            (
-                &versions_table,
-                &idx_versions_job,
-                false,
-                &["made_by_rule", "made_by_anchor_id", "fact_id"],
-            ),
         ] {
             verify_index(conn, table, index, unique, columns)?;
         }
@@ -816,23 +889,24 @@ fn verify_structure(
     Ok(())
 }
 
-fn verify_view_sql(
+fn verify_sql(
     conn: &Connection,
-    view_name: &str,
+    obj_type: &str,
+    name: &str,
     expected_sql: &str,
 ) -> Result<(), DatabaseError> {
     let definitions = query(
         conn,
-        "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?1",
-        params![view_name],
+        "SELECT sql FROM sqlite_master WHERE type = ?1 AND name = ?2",
+        params![obj_type, name],
         |mut columns| Ok(columns.text("sqlite_master.sql")?.to_owned()),
     )?;
     let Some(actual_sql) = definitions.first() else {
-        return Err(damaged(format!("missing view '{view_name}'")));
+        return Err(damaged(format!("missing {obj_type} '{name}'")));
     };
     if normalize_sql(actual_sql) != normalize_sql(expected_sql) {
         return Err(damaged(format!(
-            "view '{view_name}' has unexpected SQL definition"
+            "{obj_type} '{name}' has unexpected SQL definition"
         )));
     }
     Ok(())
