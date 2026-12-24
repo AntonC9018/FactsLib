@@ -8,10 +8,13 @@ time with what it would read now. Timestamps and "dirty" marks play no part.
 By default a job depends on the whole fact. An input can name the properties that matter:
 
 ```csharp
-attribute.LookupSet(i => i.Classifications)
-    .Match(i => i.Pages)
-    .InvalidatedWhenAnyOfTheseChange(c => new { c.Type, c.Name })
-    .BlockedIfUnmatched();
+attribute.LookupSet(inputs => inputs.Classifications)
+    .Match(
+        inputs => inputs.Pages,
+        (page, classification) => classification.Page == page.Key,
+        match => match.BlockedIfUnmatched())
+    .InvalidatedWhenAnyOfTheseChange(
+        classification => new { classification.Type, classification.Name });
 ```
 
 These properties are the **projection**. A member that consists of several properties, such as a
@@ -25,7 +28,7 @@ result may always depend on the key, and on properties that a later lookup searc
 An input can also depend only on whether the fact exists:
 
 ```csharp
-notify.Anchor(i => i.Pdf).InvalidatedOnlyByExistence();
+notify.Anchor(inputs => inputs.Pdf).InvalidatedOnlyByExistence();
 ```
 
 A file counts by its content, so moving it or changing its time makes no job run again. But if its

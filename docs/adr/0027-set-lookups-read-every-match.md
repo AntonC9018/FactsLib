@@ -6,8 +6,9 @@ status: accepted
 
 Attributing a scanned page to a student can need every page of its PDF: a page without a name
 belongs to the last named page before it, however far back. A set lookup therefore gives a job every
-current fact that matches, where an ordinary lookup fails on several. It finds them by equality, or
-by matching the facts an earlier dependency found, such as the classification of each page.
+current fact that matches, where an ordinary lookup fails on several. It finds them by
+the conditions of any lookup, or by matching the facts an earlier set lookup found, such as the
+classification of each page.
 
 ## Considered Options
 
@@ -23,9 +24,18 @@ by matching the facts an earlier dependency found, such as the classification of
 - **One hash for the whole set as its observation**: closures and reports could not tell which
   facts a job read or which one changed.
 
+- **Match by the key alone**: covers the example, but not a fact that belongs to another by its other
+  properties, such as a grade to an exam of the same course and year. A short form for keys can be
+  added later (#114).
+- **Conditions between two sets**: the engine would have to choose which pairs of facts to read, and
+  a blocking condition could not say which of the two is unmatched (#115).
+
 ## Consequences
 
-- A match is equality on the key's properties, so a fact entered by hand matches like any other.
+- A match compares properties, never the jobs that made the facts, so a fact entered by hand matches
+  like any other.
+- Each match is checked on its own. The engine can therefore search with one set after the other, and
+  the cost does not grow with the pairs of their facts.
 - A set holds the version consumers get, so facts that several jobs output need no special
   handling (ADR 0025).
 - Rules cannot declare an order in v1 (#62). Order never makes a job stale, so a job that needs one

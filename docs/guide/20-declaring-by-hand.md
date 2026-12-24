@@ -12,7 +12,7 @@ var kind = facts.AddKind<Page>("Page");
 PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
 PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
 PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
-InputId<ClassifyInputs, Page> page = classify.Anchor(i => i.Page);
+InputId<ClassifyInputs, Page> page = classify.Anchor(inputs => inputs.Page);
 ```
 
 These calls return builders, which only declare. Each converts to the type that is used later:
@@ -65,7 +65,7 @@ if (page.GetAccessor(scanner) is { } text)
 - A plain `Page` leaves such a property missing. If it is required, that is an error.
 - `GetValue()` leaves it out, since the class has no place for it.
 - In conditions and projections it is read with `Facts.GetValue`, such as
-  `.Where((i, p) => Facts.GetValue(p, scanner) == "Canon")`.
+  `.Where((inputs, page) => Facts.GetValue(page, scanner) == "Canon")`.
 
 ## Without a class
 
@@ -145,7 +145,8 @@ await foreach (Accessor fact in titles)
 - `Accessor` has no `GetValue()`, since there is no class to build.
 - `QueryAllCurrent(classification, ct)` returns every current fact of the kind without a filter.
 - `EqualTo` makes a filter, and `IsMissing` matches a missing optional property. Files are compared
-  by hash (`image.EqualTo(file.Hash)`). Filters are joined with `&` and `|`.
+  by hash (`image.EqualTo(file.Hash)`). Filters are joined with `&` and `|`, and `!` negates one:
+  `!name.IsMissing()`.
 - In a [lineage](11-queries.md), `fact.As(classification)` gives the accessor.
 
 ### Rules
@@ -158,19 +159,28 @@ InputId pageInput = classify.Anchor("Page", page);
 
 var attribute = facts.Rule().ProducingMany(owner).Create("attribute", version: 1);
 InputId pdfInput = attribute.Anchor("Pdf", pdfKind).InvalidatedWhenAnyOfTheseChange(path);
-InputId pages = attribute.LookupSet("Pages", page)
-    .Where(pdf, pdfInput, path)
+InputSetId pages = attribute.LookupSet("Pages", page)
+    .Where(pdfInput, [(pdf, path)])
     .InvalidatedWhenAnyOfTheseChange(pdf, number)
     .BlockedIfEmpty();
-InputId classifications = attribute.LookupSet("Classifications", classification)
-    .Match(pages)
-    .InvalidatedWhenAnyOfTheseChange(type, name)
-    .BlockedIfUnmatched();
+InputSetId classifications = attribute.LookupSet("Classifications", classification)
+    .Match(pages, [(ofPdf, pdf), (ofNumber, number)], match => match.BlockedIfUnmatched())
+    .InvalidatedWhenAnyOfTheseChange(type, name);
 ```
 
-`Where(pdf, pdfInput, path)` means that `pdf` of the fact to find equals `path` of the input
-`pdfInput`. `Where(type.EqualTo(DocType.Title))` compares with a constant. It takes a filter, but
-only one made with `EqualTo` and `&`. All conditions must hold.
+`Where` and `Match` take an earlier input and a list of comparisons. In each, the property of the
+fact to find comes first: `Where(pdfInput, [(pdf, path)])` means that its `pdf` equals `path` of the
+input `pdfInput`. If a comparison is not for equality, name the operation in all of them:
+
+```csharp
+.Where(pageInput, [(ofPdf, Comparison.Equal, pdf), (ofNumber, Comparison.NotEqual, number)])
+```
+
+`Where(type.EqualTo(DocType.Title))` compares with a constant. It takes a filter, but not one with
+`|`, and `!` only on a single comparison. All conditions must hold.
+
+Checking a property of the earlier input for null, without also comparing it for equality, needs
+classes.
 
 [Picks](06-lookups.md) take an id too: `PickMaxBy(submittedAt)`.
 
@@ -182,11 +192,8 @@ The types of the classes normally say how many facts there are. Here the calls d
 | `ProducingOptional<Page>` | `ProducingOptional(page)` |
 | `ProducingMany<Page>` | `ProducingMany(page)` |
 | A type with several outputs | Several of these calls |
-| `Lookup(i => i.Submission)` | `Lookup("Submission", submission)` |
-| `Lookup(i => i.Supervisor)`, with a nullable type | `LookupOptional("Supervisor", supervisor)` |
-
-`Match(pages)` compares the keys of both kinds property by property, in the order they were
-declared. If a fact holds the key elsewhere, name the properties: `Match(pages, ofPdf, ofNumber)`.
+| `Lookup(inputs => inputs.Submission)` | `Lookup("Submission", submission)` |
+| `Lookup(inputs => inputs.Supervisor)`, with a nullable type | `LookupOptional("Supervisor", supervisor)` |
 
 ```csharp
 static void Classify(Job job)
@@ -200,7 +207,7 @@ static void Classify(Job job)
 }
 ```
 
-- `job.GetInputSet(pages)` reads a set, and `job.TryGetInput(supervisorInput, out var supervisor)`
+- `job.GetInputSet(pages)` reads a set, whose id is an `InputSetId`, and `job.TryGetInput(supervisorInput, out var supervisor)`
   an input that may be missing. `GetInput` is an error if nothing was found.
 - `Complete` takes any number of facts, of all the rule's output kinds together.
 - A kind with a class can be used in such a rule too. Its ids convert to the ones without a class.
