@@ -381,8 +381,8 @@ pub extern "C" fn facts_query_current(
 /// @brief Opens a cursor over the manual entries of `kind` in `partition`, in the order of their
 /// facts.
 ///
-/// Read an entry with `facts_get_manual_entry`. There is one for each row of row set 0. A filter on a
-/// property outside the key leaves out retractions.
+/// Read an entry with `facts_get_manual_entry`. There is one for each row of row set 0. A filter that
+/// uses a property outside the key leaves out retractions.
 /// @param partition Open partition handle.
 /// @param kind Fact kind id to query. There are no entries if the host records its facts.
 /// @param filter Optional filter built for `kind` on the same engine, or NULL.

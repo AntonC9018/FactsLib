@@ -11,7 +11,10 @@ use crate::rules::RuleId;
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob, StoredRun,
 };
-use crate::schema::{FactId, KindId, PartitionId, PropertyId, SaveNumber, Schema, VersionId};
+use crate::schema::{
+    FactId, Kind, KindId, PartitionId, Property, PropertyId, PropertyRole, SaveNumber, Schema,
+    VersionId,
+};
 use crate::value::{Fingerprint, Hash, Timestamp};
 
 /// A stored property value returned by the database.
@@ -160,6 +163,21 @@ pub enum Filter {
     Equals(PropertyId, Option<Fingerprint>),
     And(Box<Filter>, Box<Filter>),
     Or(Box<Filter>, Box<Filter>),
+}
+
+impl Filter {
+    /// Returns a property that the filter uses and that is not part of the key, if there is one.
+    #[must_use]
+    pub fn property_outside_key<'a>(&self, kind: &'a Kind) -> Option<&'a Property> {
+        match self {
+            Self::Equals(id, _) => kind
+                .property(*id)
+                .filter(|property| property.role != PropertyRole::Key),
+            Self::And(left, right) | Self::Or(left, right) => left
+                .property_outside_key(kind)
+                .or_else(|| right.property_outside_key(kind)),
+        }
+    }
 }
 
 /// One page of current facts returned by [`Database::current_page`].

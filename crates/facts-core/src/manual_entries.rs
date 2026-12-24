@@ -35,8 +35,8 @@ pub struct OutdatedManualEntryPage {
 }
 
 impl<D: Database> Engine<D> {
-    /// Reads one page of the manual entries of `kind`. A filter on a property outside the key matches
-    /// only entries with content.
+    /// Reads one page of the manual entries of `kind`. A filter that uses a property outside
+    /// the key matches only entries with content.
     pub fn manual_entries(
         &mut self,
         partition: PartitionId,

@@ -633,9 +633,16 @@ impl Database for SqliteDatabase {
         let kind = self.require_kind(kind_id)?;
         let mut query = PageQuery::new(partition, after, max_rows);
         query.filter(kind, "v", filter)?;
+        // A retraction has only the key, so its other properties are not missing but unknown.
+        let needs_content = filter.is_some_and(|it| it.property_outside_key(kind).is_some());
+        let with_content = if needs_content {
+            " AND v.retracted IS NOT 1"
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT {} FROM {} v CROSS JOIN {} f ON f.fact_id = v.fact_id
-             WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.made_by_rule IS NULL",
+             WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.made_by_rule IS NULL{with_content}",
             fact_columns(kind)?,
             kind_versions_table(kind_id),
             kind_facts_table(kind_id)

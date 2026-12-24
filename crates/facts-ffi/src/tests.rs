@@ -38,6 +38,10 @@ use crate::query::{
     facts_filter_or, facts_filter_text, facts_filter_timestamp, facts_query_close,
     facts_query_current, facts_query_next,
 };
+use crate::reports::{
+    facts_get_candidate, facts_get_collision, facts_get_manual_entry,
+    facts_get_outdated_manual_entry,
+};
 use crate::schema::{
     FactsPropertyDeclaration, FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind,
     facts_schema_add_property, facts_schema_create, facts_schema_free,

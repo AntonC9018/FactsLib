@@ -329,10 +329,13 @@ fn entries_can_be_filtered() -> TestResult {
     }
     test.save(|test, changes| Ok(changes.retract(&test.keys(PAGE, &["d"])?, "")?))?;
     let equals = |property, text| Filter::Equals(property, Fingerprint::of(Value::Text(text)));
+    let either = |left, right| Filter::Or(Box::new(left), Box::new(right));
     for (filter, expected) in [
         (equals(TEXT, "1"), vec!["a", "c"]),
         (equals(NAME, "b"), vec!["b"]),
         (equals(NAME, "d"), vec!["d"]),
+        (either(equals(NAME, "b"), equals(NAME, "d")), vec!["b", "d"]),
+        (either(equals(TEXT, "1"), equals(NAME, "d")), vec!["a", "c"]),
     ] {
         let entries = test.entries(PAGE, Some(&filter))?;
         let names: Vec<_> = entries.iter().map(|(name, ..)| name.as_str()).collect();

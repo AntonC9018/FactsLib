@@ -191,22 +191,12 @@ pub(crate) fn validate_filter(kind: &Kind, filter: &Filter) -> Result<(), ValueE
 /// Checks a filter that can only name properties of the key.
 pub(crate) fn validate_key_filter(kind: &Kind, filter: &Filter) -> Result<(), ValueError> {
     validate_filter(kind, filter)?;
-    match filter {
-        Filter::Equals(id, _) => {
-            if let Some(property) = kind.property(*id)
-                && property.role != PropertyRole::Key
-            {
-                return Err(ValueError::new(format!(
-                    "the filter can only use the key of kind '{}', which '{}' is not in",
-                    kind.name, property.name
-                )));
-            }
-            Ok(())
-        }
-        Filter::And(left, right) | Filter::Or(left, right) => {
-            validate_key_filter(kind, left)?;
-            validate_key_filter(kind, right)
-        }
+    match filter.property_outside_key(kind) {
+        Some(property) => Err(ValueError::new(format!(
+            "the filter can only use the key of kind '{}', which '{}' is not in",
+            kind.name, property.name
+        ))),
+        None => Ok(()),
     }
 }
 
