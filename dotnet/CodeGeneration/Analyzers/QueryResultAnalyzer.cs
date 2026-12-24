@@ -89,10 +89,38 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
         {
             root = parent;
         }
-        return root.Descendants()
+        ILookup<ISymbol, ILocalReferenceOperation> references = root.Descendants()
             .OfType<ILocalReferenceOperation>()
-            .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Local, local))
-            .Any(static reference => FindUse(reference) is { IsLost: false });
+            .ToLookup(
+                keySelector: static reference => (ISymbol) reference.Local,
+                elementSelector: static reference => reference,
+                comparer: SymbolEqualityComparer.Default);
+
+        // The local and those that it is copied to.
+        var found = new HashSet<ISymbol>(SymbolEqualityComparer.Default)
+        {
+            local,
+        };
+        var unread = new Queue<ISymbol>(found);
+        while (unread.Count > 0)
+        {
+            foreach (ILocalReferenceOperation reference in references[unread.Dequeue()])
+            {
+                Use use = FindUse(reference);
+                if (use.Local is { } copy)
+                {
+                    if (found.Add(copy))
+                    {
+                        unread.Enqueue(copy);
+                    }
+                }
+                else if (!use.IsLost)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>Whether a pattern only compares with null, and so does not hand out the value.</summary>

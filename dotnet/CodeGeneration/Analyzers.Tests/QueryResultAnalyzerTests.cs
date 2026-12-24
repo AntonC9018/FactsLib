@@ -26,6 +26,8 @@ public sealed class QueryResultAnalyzerTests
     [InlineData("var pages = year.QueryAllCurrent<Page>(ct); if (pages is not null) { }")]
     [InlineData("var pages = ct.CanBeCanceled switch { true => year.QueryAllCurrent<Page>(ct), false => null };")]
     [InlineData("QueryResult<Accessor<Page>>? pages = null; pages ??= year.QueryAllCurrent<Page>(ct);")]
+    [InlineData("var pages = year.QueryAllCurrent<Page>(ct); var same = pages; await foreach (var page in same) { }")]
+    [InlineData("var pages = year.QueryAllCurrent<Page>(ct); var same = pages; pages = same;")]
     public async Task NeverDisposed_IsReported(string code)
     {
         Diagnostic warning = Assert.Single(await Analyze(code));
@@ -47,6 +49,7 @@ public sealed class QueryResultAnalyzerTests
     [InlineData("var pages = year.QueryAllCurrent<Page>(ct); await Use(pages);")]
     [InlineData("await Use(year.QueryAllCurrent<Page>(ct));")]
     [InlineData("var pages = year.QueryAllCurrent<Page>(ct); var same = pages; await same.DisposeAsync();")]
+    [InlineData("var pages = year.QueryAllCurrent<Page>(ct); var same = pages; var third = same; await third.DisposeAsync();")]
     [InlineData("var pages = year.QueryAllCurrent<Page>(ct); IAsyncDisposable result = pages; await using var _ = result.ConfigureAwait(false);")]
     [InlineData("await foreach (var page in _all.First()) { }")]
     [InlineData("var pages = _all.First(); var count = await pages.CountAsync(ct);")]
