@@ -1315,3 +1315,22 @@ fn other_rules_need_a_migration() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn nothing_disappears_below_a_damaged_derived_fact() -> TestResult {
+    for damage in [
+        "UPDATE facts_k1_versions SET is_current = 0",
+        "DELETE FROM facts_k1_versions",
+    ] {
+        let mut test = Fixture::new()?;
+        test.record(PDF, &[("a", "")])?;
+        let run = test.start()?;
+        test.split(run)?;
+        test.classify(run, "Iom")?;
+        Connection::open(test.file.path_str()?)?.execute(damage, [])?;
+
+        assert!(test.names(PAGE).is_err(), "{damage}");
+        assert_eq!(test.names(CLASS)?, ["a/1", "a/2"], "{damage}");
+    }
+    Ok(())
+}

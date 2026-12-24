@@ -57,21 +57,31 @@ pub(crate) fn join_condition(
     if !is_derived(schema, kind) {
         return Ok("v.fact_id = f.fact_id AND v.is_current = 1".to_owned());
     }
-    let by_hand = "fact_id = f.fact_id AND is_current = 1 AND made_by_rule IS NULL";
     if joined == Joined::ByHand {
-        return Ok(format!("v.{}", by_hand.replace("AND ", "AND v.")));
+        return Ok(is_by_hand("v"));
     }
     let holder = format!(
         "(SELECT version_id FROM ({} LIMIT 1))",
-        candidates(schema, kind)?
+        candidates(schema, kind, "f.fact_id")?
     );
     Ok(match joined {
         Joined::OfJobs => format!("v.version_id = {holder}"),
         Joined::Counted | Joined::ByHand => format!(
-            "v.version_id = IFNULL((SELECT version_id FROM {} WHERE {by_hand}), {holder})",
-            kind_versions_table(kind)
+            "v.version_id = IFNULL((SELECT h.version_id FROM {} h WHERE {}), {holder})",
+            kind_versions_table(kind),
+            is_by_hand("h")
         ),
     })
+}
+
+/// Returns the condition on which `version` is what the user entered for the fact `f`, if `f` is
+/// derived.
+pub(crate) fn is_by_hand(version: &str) -> String {
+    // Without the plus, SQLite reads all manual entries of the kind to find that of one fact.
+    format!(
+        "{version}.fact_id = f.fact_id AND {version}.is_current = 1
+             AND +{version}.made_by_rule IS NULL"
+    )
 }
 
 /// Returns a condition that a fact `f` meets if it is current. `v` must be [`Joined::Counted`]. A fact
@@ -92,9 +102,13 @@ pub(crate) fn is_current(schema: &Schema, kind: KindId) -> String {
     format!("((v.version_id IS NOT NULL AND v.retracted IS NOT 1) OR ({is_lost}))")
 }
 
-/// Returns a query of the live versions that jobs output of the fact `f`, in the order in which they
-/// count, with their jobs.
-pub(crate) fn candidates(schema: &Schema, kind: KindId) -> Result<String, DatabaseError> {
+/// Returns a query of the live versions that jobs output of a fact, in the order in which they count,
+/// with their jobs. `fact` is an expression for the id of the fact.
+pub(crate) fn candidates(
+    schema: &Schema,
+    kind: KindId,
+    fact: &str,
+) -> Result<String, DatabaseError> {
     let mut order = vec!["place".to_owned(), "made_by_rule".to_owned()];
     for (anchor, rules) in rules_by_anchor(schema, kind) {
         let anchor_kind = schema
@@ -113,7 +127,7 @@ pub(crate) fn candidates(schema: &Schema, kind: KindId) -> Result<String, Databa
         "SELECT version_id, made_by_rule, made_by_anchor_id FROM (
               SELECT c.version_id, c.made_by_rule, c.made_by_anchor_id, {} AS place
               FROM {} c
-              WHERE c.fact_id = f.fact_id AND c.is_current = 1
+              WHERE c.fact_id = {fact} AND c.is_current = 1
                   AND c.made_by_rule IS NOT NULL AND c.retracted IS NOT 1
           )
           WHERE place IS NOT NULL
@@ -173,9 +187,12 @@ fn place_of_anchor(schema: &Schema, kind: KindId, version: &str) -> String {
     let above = format!("{version}_a");
     let table = kind_versions_table(kind);
     let case = if is_derived(schema, kind) {
+        // Without a current version, the fact is gone if its manual entry was withdrawn. Otherwise it
+        // is damaged.
         format!(
             "WHEN COUNT(*) = 0 THEN CASE WHEN NOT EXISTS (
-                 SELECT 1 FROM {table} WHERE fact_id = {version}.made_by_anchor_id
+                 SELECT 1 FROM {table}
+                 WHERE fact_id = {version}.made_by_anchor_id AND +made_by_rule IS NULL
              ) THEN 0 END
              WHEN MAX({above}.made_by_rule IS NULL AND {above}.retracted IS 1) THEN NULL
              ELSE MIN(CASE WHEN {above}.retracted IS NOT 1 THEN {} END)",

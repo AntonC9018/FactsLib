@@ -28,7 +28,9 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
-use crate::counting::{Joined, candidates, check_maker, is_current, is_derived, join_condition};
+use crate::counting::{
+    Joined, candidates, check_maker, is_by_hand, is_current, is_derived, join_condition,
+};
 use crate::encoding::{
     Field, VersionMeta, fields_of_row, hash_version, key_of_fields, key_params, push_field_params,
     push_key_params, read_field, read_key,
@@ -683,22 +685,22 @@ impl Database for SqliteDatabase {
         query.filter(kind, "f", filter)?;
         let facts_table = kind_facts_table(kind_id);
         let versions_table = kind_versions_table(kind_id);
-        let candidates = candidates(schema, kind_id)?;
         // The first count is only there because it is much faster.
         let sql = format!(
             "SELECT f.fact_id, EXISTS (
-                 SELECT 1 FROM {versions_table} v
-                 WHERE v.fact_id = f.fact_id AND v.is_current = 1 AND v.made_by_rule IS NULL
+                 SELECT 1 FROM {versions_table} v WHERE {}
              )
              FROM {facts_table} f
              WHERE f.partition_id = ?1
                  AND (SELECT COUNT(*) FROM {versions_table} v
                       WHERE v.fact_id = f.fact_id AND v.is_current = 1) > 1
-                 AND (SELECT COUNT(*) FROM ({candidates})) > 1"
+                 AND (SELECT COUNT(*) FROM ({})) > 1",
+            is_by_hand("v"),
+            candidates(schema, kind_id, "f.fact_id")?
         );
         let mut select_candidates = self
             .conn
-            .prepare(&candidates.replace("f.fact_id", "?1"))
+            .prepare(&candidates(schema, kind_id, "?1")?)
             .map_err(map_sqlite_error)?;
         let mut collisions = Vec::new();
         let next_after = query.read(&self.conn, &sql, cancelled, |columns| {
@@ -1255,7 +1257,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
 
 #[cfg(test)]
 mod tests {
-    use facts_core::{Keep, PropertyType};
+    use facts_core::{Cardinality, Keep, PropertyType};
 
     use super::*;
 
@@ -1290,6 +1292,42 @@ mod tests {
         // This would read the whole partition.
         assert!(!plan.contains("(partition_id=?)"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_manual_entry_is_found_by_its_fact() -> Result<(), Box<dyn std::error::Error>> {
+        facts_test_support::init_sqlite()?;
+        let mut schema = Schema::default();
+        let kind_id = schema.add_kind("page")?;
+        let key = facts_test_support::prop(
+            "number",
+            PropertyType::Integer,
+            Keep::Value,
+            PropertyRole::Key,
+        );
+        schema.add_property(kind_id, key)?;
+        let rule = schema.add_rule("split", 1)?;
+        schema.add_output(rule, kind_id, Cardinality::Many)?;
+        let conn = Connection::open_in_memory()?;
+        schema_sql::create_tables(&conn, &schema)?;
+
+        for joined in [Joined::Counted, Joined::ByHand] {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT v.version_id FROM {} f LEFT JOIN {} v ON {}",
+                kind_facts_table(kind_id),
+                kind_versions_table(kind_id),
+                join_condition(&schema, kind_id, joined)?
+            );
+            let plan: Vec<String> = conn
+                .prepare(&sql)?
+                .query_map([], |row| row.get("detail"))?
+                .collect::<Result<_, _>>()?;
+            let plan = plan.join(" | ");
+            assert!(plan.contains("(fact_id=?"), "{plan}");
+            // This would read all manual entries of the kind.
+            assert!(!plan.contains("(made_by_rule=?)"), "{plan}");
+        }
         Ok(())
     }
 
