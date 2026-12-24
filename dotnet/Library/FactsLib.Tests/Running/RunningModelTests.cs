@@ -9,14 +9,21 @@ public sealed class RunningModelTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    [Theory]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
-    [InlineData(6)]
-    [InlineData(7)]
-    public async Task RandomRunsMatchTheModel(int seed)
+    [Fact]
+    public async Task RandomRunsMatchTheModel()
+    {
+        var endings = new HashSet<(SavedEnding? Ending, SavedFailure? Failure)>();
+        foreach (var seed in Enumerable.Range(start: 2, count: 6))
+        {
+            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}");
+            var model = await CompareRandomRuns(seed);
+            endings.UnionWith(model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure)));
+        }
+        // Otherwise the model would not say much. One seed alone can miss an ending.
+        Assert.Equal(expected: 6, actual: endings.Count(static attempt => attempt.Ending is not null));
+    }
+
+    private static async Task<RunningModel> CompareRandomRuns(int seed)
     {
         var random = new Random(seed);
         var model = new RunningModel();
@@ -77,12 +84,9 @@ public sealed class RunningModelTests
         }
 
         // Otherwise the model would not say much.
-        var endings = model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure))
-            .Where(static attempt => attempt.Ending is not null)
-            .Distinct();
-        Assert.Equal(expected: 6, actual: endings.Count());
         Assert.NotEqual(expected: 0, actual: collisionCount);
         Assert.NotEqual(expected: 0, actual: outdatedCount);
+        return model;
     }
 
     private static string Pick(Random random) => Paths[random.Next(Paths.Length)];
