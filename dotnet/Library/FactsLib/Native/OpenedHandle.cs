@@ -63,8 +63,41 @@ internal sealed class PartitionHandle : OpenedHandle
         NativeMethods.PartitionClose(id, out error);
 }
 
+/// <summary>Exists before the query is opened, so that it can be disposed at any time.</summary>
 internal sealed class QueryHandle : OpenedHandle
 {
+    private readonly Lock _gate = new();
+
+    /// <summary>
+    /// Takes over an open query. If this was disposed while the query was being opened, closes it and throws.
+    /// </summary>
+    internal void Open(nint id)
+    {
+        lock (_gate)
+        {
+            if (!IsClosed)
+            {
+                SetHandle(id);
+                return;
+            }
+        }
+        _ = CloseInEngine(id, out _);
+        throw new ObjectDisposedException(objectName: null, message: "The query result was disposed.");
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (!disposing)
+        {
+            base.Dispose(disposing);
+            return;
+        }
+        lock (_gate)
+        {
+            base.Dispose(disposing);
+        }
+    }
+
     protected override FactsErrorCode CloseInEngine(nint id, out NativeError error) =>
         NativeMethods.QueryClose(id, out error);
 }

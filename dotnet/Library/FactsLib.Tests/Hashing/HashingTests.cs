@@ -67,7 +67,8 @@ public sealed class HashingTests
         Fingerprint<string> expectedTextPrint = Fingerprint.Of(sampleText);
         Fingerprint<byte[]> expectedBytesPrint = Fingerprint.Of(sampleBytes);
 
-        await foreach (Accessor<BulkItem> row in part.QueryAllCurrent<BulkItem>(ct))
+        await using var items = part.QueryAllCurrent<BulkItem>(ct);
+        await foreach (Accessor<BulkItem> row in items)
         {
             Assert.Equal(expected: expectedTextHash, actual: Hash.Of(row.Text));
             Assert.Equal(expected: expectedBytesHash, actual: Hash.Of(row.Payload));

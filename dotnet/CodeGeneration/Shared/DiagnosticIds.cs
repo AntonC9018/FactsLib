@@ -15,4 +15,5 @@ public static class DiagnosticIds
     public const string FileContentFactKey = "FL0009";
     public const string InvalidFactKind = "FL0010";
     public const string NoAccessibleConstructor = "FL0011";
+    public const string QueryResultNotDisposed = "FL0012";
 }

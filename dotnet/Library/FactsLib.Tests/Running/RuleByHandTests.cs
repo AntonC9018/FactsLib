@@ -67,9 +67,8 @@ public sealed class RuleByHandTests
             },
             chunkSize: 100));
 
-        var rows = await database.Partition.QueryAllCurrent(ids.Classification, Ct)
-            .ToListAsync(Ct);
-        var row = Assert.Single(rows);
+        await using var rows = database.Partition.QueryAllCurrent(ids.Classification, Ct);
+        var row = await rows.SingleAsync(Ct);
         Assert.Equal(expected: "ion.pdf", actual: row.GetValue(ids.OfPdf));
         Assert.Equal(expected: 1, actual: row.GetValue(ids.OfNumber));
         Assert.Equal(expected: DocType.Other, actual: row.GetValue(ids.Type));
@@ -128,9 +127,8 @@ public sealed class RuleByHandTests
 
         const int copies = 2 * length;
         Assert.InRange(allocated, low: copies, high: copies + 100_000);
-        var rows = await database.Partition.QueryAllCurrent(ids.Classification, Ct)
-            .ToListAsync(Ct);
-        var row = Assert.Single(rows);
+        await using var rows = database.Partition.QueryAllCurrent(ids.Classification, Ct);
+        var row = await rows.SingleAsync(Ct);
         string pdf = row.GetValue(ids.OfPdf);
         Assert.Equal(expected: length, actual: pdf.Length);
     }
@@ -184,10 +182,9 @@ public sealed class RuleByHandTests
             await chunk.Finish(Ct);
         }
 
-        var rows = await database.Partition.QueryAllCurrent<Classification>(Ct)
-            .ToListAsync(Ct);
-        var scanner = Assert.Single(rows)
-            .GetAccessor(ids.Scanner);
+        await using var rows = database.Partition.QueryAllCurrent<Classification>(Ct);
+        var row = await rows.SingleAsync(Ct);
+        var scanner = row.GetAccessor(ids.Scanner);
         Assert.Equal(expected: "Canon", actual: scanner?.GetValue());
     }
 

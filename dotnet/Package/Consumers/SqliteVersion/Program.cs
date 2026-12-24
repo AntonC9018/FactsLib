@@ -29,7 +29,8 @@ try
 
     var key = Greeting.NewKey("hi");
     var found = new List<string>();
-    await foreach (var row in partition.QueryCurrent<Greeting>(g => g.Id == key.Value, ct))
+    await using var greetings = partition.QueryCurrent<Greeting>(g => g.Id == key.Value, ct);
+    await foreach (var row in greetings)
     {
         found.Add(row.Message.GetValue());
     }

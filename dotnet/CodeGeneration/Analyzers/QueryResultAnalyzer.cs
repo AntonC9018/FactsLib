@@ -1,0 +1,171 @@
+using System.Collections.Immutable;
+using FactsLib.Shared;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace FactsLib.Analyzers;
+
+/// <summary>Finds query results that no code can dispose anymore, or that are kept in a local and never disposed.</summary>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
+{
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
+        ImmutableArray.Create(FactsDiagnostics.QueryResultNotDisposed);
+
+    public override void Initialize(AnalysisContext context)
+    {
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.EnableConcurrentExecution();
+
+        context.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
+    }
+
+    private static void AnalyzeInvocation(OperationAnalysisContext context)
+    {
+        var invocation = (IInvocationOperation) context.Operation;
+        if (invocation.TargetMethod.Name == "ConfigureAwait")
+        {
+            // The call that returned the task is analyzed instead.
+            return;
+        }
+
+        IOperation result = invocation;
+        if (!IsQueryResult(result.Type))
+        {
+            // A method of the host can return a task of a result.
+            IAwaitOperation? awaited = FindAwait(invocation);
+            if (awaited is null || !IsQueryResult(awaited.Type))
+            {
+                return;
+            }
+            result = awaited;
+        }
+
+        Use use = FindUse(result);
+        bool isLost = use.Local is { } local ? !IsDisposedOrPassedOn(local, invocation) : use.IsLost;
+        if (isLost)
+        {
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    FactsDiagnostics.QueryResultNotDisposed,
+                    invocation.Syntax.GetLocation(),
+                    invocation.TargetMethod.Name));
+        }
+    }
+
+    /// <summary>Returns the await of the task that the call returns, also through <c>ConfigureAwait</c>.</summary>
+    private static IAwaitOperation? FindAwait(IInvocationOperation invocation)
+    {
+        IOperation? parent = invocation.Parent;
+        if (parent is IInvocationOperation { TargetMethod.Name: "ConfigureAwait" } configured
+            && configured.Instance == invocation)
+        {
+            parent = configured.Parent;
+        }
+        return parent as IAwaitOperation;
+    }
+
+    private static bool IsDisposedOrPassedOn(ILocalSymbol local, IOperation within)
+    {
+        IOperation root = within;
+        while (root.Parent is { } parent)
+        {
+            root = parent;
+        }
+        return root.Descendants()
+            .OfType<ILocalReferenceOperation>()
+            .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Local, local))
+            .Any(static reference => FindUse(reference) is { IsLost: false, Local: null });
+    }
+
+    /// <summary>Finds what happens to a result, given an expression that returns it.</summary>
+    private static Use FindUse(IOperation result)
+    {
+        IOperation value = result;
+        while (true)
+        {
+            switch (value.Parent)
+            {
+                case IConversionOperation { Type: var type } when IsAsyncEnumerable(type):
+                    // It cannot be disposed through this type.
+                    return Use.Lost;
+                case IConversionOperation or IParenthesizedOperation or IConditionalOperation or ICoalesceOperation:
+                    value = value.Parent;
+                    continue;
+                case IExpressionStatementOperation or IForEachLoopOperation:
+                    return Use.Lost;
+                case ISimpleAssignmentOperation assignment when assignment.Value == value:
+                    if (assignment.Target is ILocalReferenceOperation target)
+                    {
+                        return Use.StoredIn(target.Local);
+                    }
+                    if (assignment.Target is IDiscardOperation)
+                    {
+                        return Use.Lost;
+                    }
+                    return Use.PassedOn;
+                case ISimpleAssignmentOperation:
+                    // This replaces the result that the variable had.
+                    return Use.Lost;
+                case IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator }:
+                    if (IsUsing(declarator))
+                    {
+                        return Use.PassedOn;
+                    }
+                    return Use.StoredIn(declarator.Symbol);
+                case IInvocationOperation call when call.Instance == value:
+                    if (call.TargetMethod.Name == "DisposeAsync")
+                    {
+                        return Use.PassedOn;
+                    }
+                    return Use.Lost;
+                default:
+                    return Use.PassedOn;
+            }
+        }
+    }
+
+    private static bool IsUsing(IVariableDeclaratorOperation declarator)
+    {
+        IOperation? parent = declarator.Parent;
+        while (parent is IVariableDeclarationOperation or IVariableDeclarationGroupOperation)
+        {
+            parent = parent.Parent;
+        }
+        return parent is IUsingDeclarationOperation or IUsingOperation;
+    }
+
+    private static bool IsQueryResult(ITypeSymbol? type) => IsGeneric(type, MetadataNames.QueryResultGeneric);
+
+    private static bool IsAsyncEnumerable(ITypeSymbol? type) => IsGeneric(type, MetadataNames.IAsyncEnumerableGeneric);
+
+    private static bool IsGeneric(ITypeSymbol? type, string name)
+    {
+        return type is INamedTypeSymbol { IsGenericType: true } named
+            && TypeClassification.GetFullMetadataName(named.OriginalDefinition) == name;
+    }
+
+    /// <summary>
+    /// What happens to a result: nothing can dispose it anymore, a local keeps it, or other code can dispose it.
+    /// </summary>
+    private readonly struct Use
+    {
+        private Use(bool isLost, ILocalSymbol? local)
+        {
+            IsLost = isLost;
+            Local = local;
+        }
+
+        internal static Use Lost => new(isLost: true, local: null);
+
+        /// <summary>It is disposed, or passed to other code that can do that.</summary>
+        internal static Use PassedOn => new(isLost: false, local: null);
+
+        internal static Use StoredIn(ILocalSymbol local) => new(isLost: false, local);
+
+        internal bool IsLost { get; }
+
+        internal ILocalSymbol? Local { get; }
+    }
+}

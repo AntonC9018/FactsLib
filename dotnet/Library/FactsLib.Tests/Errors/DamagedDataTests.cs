@@ -51,7 +51,8 @@ public sealed class DamagedDataTests
         await using var part2 = await reopened.OpenPartition(years, new Year(2026), reopenOpts, Ct);
         await Assert.ThrowsAsync<DamagedDataException>(async () =>
         {
-            await foreach (var _ in part2.QueryAllCurrent(kind, Ct))
+            await using var rows = part2.QueryAllCurrent(kind, Ct);
+            await foreach (var _ in rows)
             {
             }
         });

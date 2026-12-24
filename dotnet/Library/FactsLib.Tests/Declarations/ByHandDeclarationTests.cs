@@ -98,7 +98,8 @@ public sealed class ByHandDeclarationTests
             opts.InputFolders[manFolder] = scanDir;
             await using Partition part = await manEngine.OpenPartition(manYears, new Year(2026), opts, ct);
             var loaded = new List<Page>();
-            await foreach (Accessor<Page> row in part.QueryAllCurrent<Page>(ct))
+            await using var found = part.QueryAllCurrent<Page>(ct);
+            await foreach (Accessor<Page> row in found)
             {
                 loaded.Add(row.GetValue());
             }
@@ -162,7 +163,8 @@ public sealed class ByHandDeclarationTests
             await cs.Save(ct);
         }
 
-        await foreach (Accessor<Page> p in part.QueryCurrent<Page>(x => Facts.GetValue(x, scanner) == "Canon", ct))
+        await using var matchingPages = part.QueryCurrent<Page>(x => Facts.GetValue(x, scanner) == "Canon", ct);
+        await foreach (Accessor<Page> p in matchingPages)
         {
             Assert.Equal("Canon", p.GetAccessor(scanner)?.GetValue());
             Assert.Equal(300, p.GetValue(dpi));
@@ -242,7 +244,8 @@ public sealed class ByHandDeclarationTests
 
         Filter filter = pdf.EqualTo("ion.pdf") & note.IsMissing();
         var numbers = new List<int>();
-        await foreach (Accessor row in part.QueryCurrent(page, filter, ct))
+        await using var rows = part.QueryCurrent(page, filter, ct);
+        await foreach (Accessor row in rows)
         {
             numbers.Add(row.GetValue(number));
             Assert.Equal("ion.pdf", row.GetAccessor(pdf).GetValue());
@@ -302,7 +305,8 @@ public sealed class ByHandDeclarationTests
             }
 
             var loaded = new List<HiddenDerivedFact>();
-            await foreach (Accessor<HiddenDerivedFact> row in part.QueryAllCurrent<HiddenDerivedFact>(ct))
+            await using var found = part.QueryAllCurrent<HiddenDerivedFact>(ct);
+            await foreach (Accessor<HiddenDerivedFact> row in found)
             {
                 loaded.Add(row.GetValue());
             }
@@ -385,7 +389,8 @@ public sealed class ByHandDeclarationTests
         }
 
         var items = new List<Accessor<DerivedOverrideFact>>();
-        await foreach (var item in part.QueryAllCurrent<DerivedOverrideFact>(Ct))
+        await using var matchingFacts = part.QueryAllCurrent<DerivedOverrideFact>(Ct);
+        await foreach (var item in matchingFacts)
         {
             items.Add(item);
         }
@@ -446,7 +451,8 @@ public sealed class ByHandDeclarationTests
         }
 
         var enumRows = new Dictionary<string, BigFlags>(StringComparer.Ordinal);
-        await foreach (Accessor<UlongEnumFact> row in part.QueryAllCurrent<UlongEnumFact>(ct))
+        await using var facts = part.QueryAllCurrent<UlongEnumFact>(ct);
+        await foreach (Accessor<UlongEnumFact> row in facts)
         {
             UlongEnumFact value = row.GetValue();
             enumRows[value.Key] = value.Flags;
@@ -458,7 +464,8 @@ public sealed class ByHandDeclarationTests
         var caseRows = new List<CaseDistinctFact>();
         Accessor<CaseDistinctFact> firstCaseAccessor = default;
         Accessor<CaseDistinctFact> secondCaseAccessor = default;
-        await foreach (Accessor<CaseDistinctFact> row in part.QueryAllCurrent<CaseDistinctFact>(ct))
+        await using var found = part.QueryAllCurrent<CaseDistinctFact>(ct);
+        await foreach (Accessor<CaseDistinctFact> row in found)
         {
             CaseDistinctFact value = row.GetValue();
             caseRows.Add(value);
@@ -486,7 +493,8 @@ public sealed class ByHandDeclarationTests
     private static async Task<int> CountCurrentAsync(Partition partition, FactKind kind, CancellationToken ct)
     {
         int count = 0;
-        await foreach (Accessor _ in partition.QueryAllCurrent(kind, ct))
+        await using var rows = partition.QueryAllCurrent(kind, ct);
+        await foreach (Accessor _ in rows)
         {
             count++;
         }

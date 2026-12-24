@@ -109,7 +109,8 @@ public sealed class MigrationTests
             await using Partition part = await e.OpenPartition(yearsTampered, new Year(2026), opts, ct);
             await Assert.ThrowsAsync<DamagedDataException>(async () =>
             {
-                await foreach (Accessor<Pdf> _ in part.QueryAllCurrent<Pdf>(ct))
+                await using var pdfs = part.QueryAllCurrent<Pdf>(ct);
+                await foreach (Accessor<Pdf> _ in pdfs)
                 {
                 }
             });

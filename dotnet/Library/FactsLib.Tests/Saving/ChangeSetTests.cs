@@ -123,9 +123,10 @@ public sealed class ChangeSetTests
 
         // Lambda query on Page with nested key and Facts.GetValue for extra properties.
         var matchedPages = new List<MatchedPage>();
-        await foreach (Accessor<Page> p in year.QueryCurrent<Page>(
+        await using var found = year.QueryCurrent<Page>(
             p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) > 200,
-            ct))
+            ct);
+        await foreach (Accessor<Page> p in found)
         {
             string? matchedScanner = p.GetValue(scanner);
             int matchedDpi = p.GetValue(dpi);
@@ -143,7 +144,8 @@ public sealed class ChangeSetTests
 
         // Lambda query on Pdf comparing file hash.
         var matchedPdfs = new List<string>();
-        await foreach (Accessor<Pdf> p in year.QueryCurrent<Pdf>(p => p.File.Hash == ionFile.Hash, ct))
+        await using var pdfs = year.QueryCurrent<Pdf>(p => p.File.Hash == ionFile.Hash, ct);
+        await foreach (Accessor<Pdf> p in pdfs)
         {
             matchedPdfs.Add(p.Path.GetValue());
         }
@@ -151,7 +153,8 @@ public sealed class ChangeSetTests
 
         // QueryAllCurrent on Classification + nullable checks.
         var matchedClassifications = new List<PageKey>();
-        await foreach (Accessor<Classification> c in year.QueryAllCurrent<Classification>(ct))
+        await using var classifications = year.QueryAllCurrent<Classification>(ct);
+        await foreach (Accessor<Classification> c in classifications)
         {
             if (c.Name == null && c.Count > 2 && c.Type == DocType.Title)
             {
@@ -163,14 +166,16 @@ public sealed class ChangeSetTests
         // Filter<TFact> with EqualTo, IsMissing, &, and |.
         Filter<Page> canonOrMissing = scanner.EqualTo("Canon") | scanner.IsMissing();
         var filtered300 = new List<int>();
-        await foreach (Accessor<Page> p in year.QueryCurrent(canonOrMissing & dpi.EqualTo(300), ct))
+        await using var matchingPages = year.QueryCurrent(canonOrMissing & dpi.EqualTo(300), ct);
+        await foreach (Accessor<Page> p in matchingPages)
         {
             filtered300.Add(p.Key.Number);
         }
         Assert.Equal([1], filtered300);
 
         var missingScanner = new List<int>();
-        await foreach (Accessor<Page> p in year.QueryCurrent(scanner.IsMissing(), ct))
+        await using var currentPages = year.QueryCurrent(scanner.IsMissing(), ct);
+        await foreach (Accessor<Page> p in currentPages)
         {
             missingScanner.Add(p.Key.Number);
         }
@@ -236,7 +241,8 @@ public sealed class ChangeSetTests
         }
 
         var ids = new List<int>();
-        await foreach (Accessor<BulkItem> row in part.QueryAllCurrent<BulkItem>(ct))
+        await using var items = part.QueryAllCurrent<BulkItem>(ct);
+        await foreach (Accessor<BulkItem> row in items)
         {
             ids.Add(row.Id);
         }

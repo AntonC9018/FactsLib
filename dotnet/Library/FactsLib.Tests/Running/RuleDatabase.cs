@@ -175,7 +175,8 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
 
     internal async Task<List<TFact>> ReadCurrent<TFact>() where TFact : notnull
     {
-        return await Partition.QueryAllCurrent<TFact>(Ct)
+        await using var facts = Partition.QueryAllCurrent<TFact>(Ct);
+        return await facts
             .Select(static fact => fact.GetValue())
             .ToListAsync(Ct);
     }

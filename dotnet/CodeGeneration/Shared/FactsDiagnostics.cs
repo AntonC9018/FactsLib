@@ -59,14 +59,24 @@ public static class FactsDiagnostics
         title: "No accessible constructor",
         messageFormat: "Type '{0}' must have an accessible matching constructor or an accessible parameterless constructor");
 
-    private static DiagnosticDescriptor Create(string id, string title, string messageFormat)
+    public static readonly DiagnosticDescriptor QueryResultNotDisposed = Create(
+        id: DiagnosticIds.QueryResultNotDisposed,
+        title: "Query result is never disposed",
+        messageFormat: "The result of '{0}' is never disposed; store it in a variable declared with 'await using'",
+        severity: DiagnosticSeverity.Warning);
+
+    private static DiagnosticDescriptor Create(
+        string id,
+        string title,
+        string messageFormat,
+        DiagnosticSeverity severity = DiagnosticSeverity.Error)
     {
         return new DiagnosticDescriptor(
             id: id,
             title: title,
             messageFormat: messageFormat,
             category: DiagnosticIds.Category,
-            defaultSeverity: DiagnosticSeverity.Error,
+            defaultSeverity: severity,
             isEnabledByDefault: true);
     }
 }

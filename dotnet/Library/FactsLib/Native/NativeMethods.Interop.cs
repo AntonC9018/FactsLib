@@ -327,7 +327,7 @@ internal static unsafe partial class NativeMethods
         PartitionHandle partition,
         NativeKindId kind,
         nint filter,
-        out QueryHandle query,
+        out nint query,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_query_next")]

@@ -51,7 +51,8 @@ public sealed class ForgottenHandlesTests : IDisposable
     public async Task AQueryKeepsItsPartitionOpen()
     {
         await using var engine = await OpenEngine();
-        await using var rows = await OpenAndForgetPartitionOfQuery(engine);
+        await using var items = await OpenAndForgetPartitionOfQuery(engine);
+        await using var rows = items.GetAsyncEnumerator(Ct);
         Assert.True(await rows.MoveNextAsync());
         await Garbage.Collect(Ct);
 
@@ -106,7 +107,7 @@ public sealed class ForgottenHandlesTests : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private async Task<IAsyncEnumerator<Accessor<BulkItem>>> OpenAndForgetPartitionOfQuery(FactsEngine engine)
+    private async Task<QueryResult<Accessor<BulkItem>>> OpenAndForgetPartitionOfQuery(FactsEngine engine)
     {
         var partition = await OpenPartition(engine);
         using var changes = partition.NewChangeSet();
@@ -114,8 +115,7 @@ public sealed class ForgottenHandlesTests : IDisposable
             .Select(id => new BulkItem(id, Text: "item", Payload: []));
         changes.RecordRange(items);
         await changes.Save(Ct);
-        return partition.QueryAllCurrent<BulkItem>(Ct)
-            .GetAsyncEnumerator(Ct);
+        return partition.QueryAllCurrent<BulkItem>(Ct);
     }
 
     private sealed class ForgottenHandle(OpenedHandle handle)
