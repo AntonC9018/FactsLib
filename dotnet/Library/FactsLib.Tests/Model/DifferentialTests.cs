@@ -1056,6 +1056,11 @@ public sealed class DifferentialTests
         FileContent[] files,
         int depth = 0)
     {
+        if (depth < 2 && rng.Next(100) < 15)
+        {
+            var negated = BuildRandomAllTypesFilter(rng, env, keyPool, files, depth + 1);
+            return new FilterPair(Real: !negated.Real, Model: ModelFilter.Not(negated.Model));
+        }
         if (depth < 2 && rng.Next(100) < 45)
         {
             var left = BuildRandomAllTypesFilter(rng, env, keyPool, files, depth + 1);

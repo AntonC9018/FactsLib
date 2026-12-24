@@ -139,6 +139,19 @@ public sealed class LambdaFilterTests
         var extraMatches = await CollectIds(extraQuery);
         Assert.Equal(expected: [1, 4], actual: extraMatches);
 
+        // A missing value differs from every value.
+        var notTenQuery = part.QueryCurrent<ComputedCollisionFact>(x => x.OptId != 10, Ct);
+        var notTenMatches = await CollectIds(notTenQuery);
+        Assert.Equal(expected: [3, 4], actual: notTenMatches);
+
+        var presentQuery = part.QueryCurrent<ComputedCollisionFact>(x => x.OptId != null, Ct);
+        var presentMatches = await CollectIds(presentQuery);
+        Assert.Equal(expected: [1, 4], actual: presentMatches);
+
+        var neitherQuery = part.QueryCurrent<ComputedCollisionFact>(x => !(x.OptId == null || x.Id == 1), Ct);
+        var neitherMatches = await CollectIds(neitherQuery);
+        Assert.Equal(expected: [4], actual: neitherMatches);
+
         // Unrelated static method named GetValue must not be rewritten as Facts.GetValue.
 #pragma warning disable FL0013
         var unrelatedQuery = part.QueryCurrent<ComputedCollisionFact>(x => UnrelatedHelper.GetValue(x, 10) == 13, Ct);
