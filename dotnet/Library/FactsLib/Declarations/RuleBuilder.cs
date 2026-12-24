@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Reflection;
 using FactsLib.Generated;
 
 namespace FactsLib;
@@ -20,15 +21,46 @@ public sealed class RuleBuilder<TInputs, TOutput> where TInputs : notnull
     /// <summary>Gives the rule one job for each current fact of a kind, which the job reads as this input.</summary>
     public AnchorBuilder<TInputs, TFact> Anchor<TFact>(Expression<Func<TInputs, TFact>> input) where TFact : notnull
     {
+        var member = GetMember(input);
+        var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
+        var anchor = _rule.Schema.AddAnchor(member.Name, kind);
+        return new AnchorBuilder<TInputs, TFact>(anchor);
+    }
+
+    // The two differ in how the type says that the input may be null.
+#pragma warning disable CR1001
+    /// <summary>
+    /// Makes each job search for the fact of this input. If there is none, a job runs without it if the type of the
+    /// input allows <c>null</c>, and waits otherwise.
+    /// </summary>
+    public LookupBuilder<TInputs, TFact> Lookup<TFact>(Expression<Func<TInputs, TFact?>> input) where TFact : notnull
+    {
+        var member = GetMember(input);
+        bool? mayBeNull = typeof(TFact).IsValueType ? false : InputsShape<TInputs>.MayBeNull(member);
+        return AddLookup<TFact>(member, mayBeNull);
+    }
+
+    /// <inheritdoc cref="Lookup{TFact}(Expression{Func{TInputs, TFact}})" />
+    public LookupBuilder<TInputs, TFact> Lookup<TFact>(Expression<Func<TInputs, TFact?>> input) where TFact : struct =>
+        AddLookup<TFact>(GetMember(input), mayBeNull: true);
+#pragma warning restore CR1001
+
+    private LookupBuilder<TInputs, TFact> AddLookup<TFact>(MemberInfo member, bool? mayBeNull) where TFact : notnull
+    {
+        var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
+        var lookup = _rule.Schema.AddLookup(member.Name, kind, mayBeNull);
+        return new LookupBuilder<TInputs, TFact>(lookup);
+    }
+
+    private static MemberInfo GetMember(LambdaExpression input)
+    {
         ArgumentNullException.ThrowIfNull(input);
         if (input.Body is not MemberExpression { Expression: ParameterExpression } member)
         {
             var message = $"'{input}' must name a member of {typeof(TInputs).Name}, such as `i => i.Page`.";
             throw new ArgumentException(message: message, paramName: nameof(input));
         }
-        var kind = _rule.Schema.OwnerSchema.RequireKindByType(typeof(TFact));
-        var anchor = _rule.Schema.AddAnchor(member.Member.Name, kind);
-        return new AnchorBuilder<TInputs, TFact>(anchor);
+        return member.Member;
     }
 
     /// <summary>Returns the declared rule, which is the same object each time.</summary>
@@ -61,6 +93,27 @@ public sealed class RuleBuilder
         ArgumentException.ThrowIfNullOrEmpty(input);
         var anchor = _rule.Schema.AddAnchor(input, kind.RequireSchema());
         return new AnchorBuilder(anchor);
+    }
+
+    /// <summary>
+    /// Makes each job search for one fact of <paramref name="kind" />, and wait until there is one.
+    /// </summary>
+    /// <param name="input">The saved name of the input.</param>
+    /// <param name="kind">The kind of the fact.</param>
+    public LookupBuilder Lookup(string input, FactKind kind) => AddLookup(input, kind, mayBeNull: false);
+
+    /// <summary>
+    /// Makes each job search for one fact of <paramref name="kind" />, and run without it if there is none.
+    /// </summary>
+    /// <param name="input">The saved name of the input.</param>
+    /// <param name="kind">The kind of the fact.</param>
+    public LookupBuilder LookupOptional(string input, FactKind kind) => AddLookup(input, kind, mayBeNull: true);
+
+    private LookupBuilder AddLookup(string input, FactKind kind, bool mayBeNull)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(input);
+        var lookup = _rule.Schema.AddLookup(input, kind.RequireSchema(), mayBeNull);
+        return new LookupBuilder(lookup);
     }
 
     /// <summary>Returns the declared rule, which is the same object each time.</summary>

@@ -5,7 +5,7 @@ internal enum JobAction
 {
     Complete,
 
-    /// <summary>Change the scan that the job read, then complete. Only for "split".</summary>
+    /// <summary>Change a fact that the job read, then complete. Not for "classify", which then only completes.</summary>
     ChangeAndComplete,
 
     Fail,
@@ -31,20 +31,23 @@ internal sealed record ModelPass(
     int Run,
     int SplitChunkSize,
     int ClassifyChunkSize,
+    int ReviewChunkSize,
     bool WithoutClassify,
     Func<string, JobAction> ChooseAction);
 
 /// <summary>
-/// Says what running <see cref="ThesisRules" /> should do, in the simplest way that is right. The pages of a scan
+/// Says what running <see cref="ReviewRules" /> should do, in the simplest way that is right. The pages of a scan
 /// are named after the first letter of its path, so scans with the same first letter output the same facts.
 /// </summary>
 internal sealed class RunningModel
 {
     private const int SplitVersion = 1;
+    private const int ReviewVersion = 1;
 
     private readonly List<ModelScan> _scans = [];
     private readonly ModelKind<PageKey, ScanPage> _pages;
     private readonly ModelKind<PageKey, Classification> _classifications;
+    private readonly ModelKind<PageKey, Review> _reviews;
 
     /// <summary>The latest attempt of each job, by its name. A request to run it again forgets it.</summary>
     private readonly Dictionary<string, Tried> _latest = [];
@@ -56,11 +59,16 @@ internal sealed class RunningModel
         _pages = new ModelKind<PageKey, ScanPage>(
             job => _scans.Find(scan => scan.Value is not null && NameOfSplit(scan.Path) == job)
                 ?.Joined);
-        _classifications = new ModelKind<PageKey, Classification>(
-            job => _pages.Current
-                .Where(page => NameOf(page.Key) == job)
+        _classifications = new ModelKind<PageKey, Classification>(job => FindPlace(job, NameOf));
+        _reviews = new ModelKind<PageKey, Review>(job => FindPlace(job, NameOfReview));
+
+        int? FindPlace(string job, Func<PageKey, string> getName)
+        {
+            return _pages.Current
+                .Where(page => getName(page.Key) == job)
                 .Select(page => _pages.FindPlace(page.Key))
-                .FirstOrDefault());
+                .FirstOrDefault();
+        }
     }
 
     /// <summary>The names of the jobs whose code ran, in order.</summary>
@@ -78,11 +86,24 @@ internal sealed class RunningModel
 
     internal ModelKind<PageKey, Classification> Classifications => _classifications;
 
+    internal ModelKind<PageKey, Review> Reviews => _reviews;
+
     internal static string NameOf(Scan scan) => NameOfSplit(scan.Path);
 
     private static string NameOfSplit(string path) => $"split({path})";
 
     internal static string NameOf(PageKey page) => $"classify({page.Pdf}, {page.Number})";
+
+    internal static string NameOfReview(PageKey page) => $"review({page.Pdf}, {page.Number})";
+
+    /// <summary>Changes what "review" depends on, and searches with.</summary>
+    internal static Classification ChangeClassification(Classification classification)
+    {
+        return classification with
+        {
+            Name = classification.Name is null ? "typed" : null,
+        };
+    }
 
     /// <summary>Changes what "split" depends on every other time.</summary>
     internal static Scan ChangeScan(Scan scan)
@@ -200,17 +221,31 @@ internal sealed class RunningModel
             .Where(job => MustRun(job, pass.Run))
             .ToList();
         var splitDone = ExecuteRule(pass, splits, chunkSize: pass.SplitChunkSize);
-        if (splitDone != PassEnding.ReachedEnd || pass.WithoutClassify)
+        if (splitDone != PassEnding.ReachedEnd)
         {
             return splitDone;
         }
 
-        var classifies = _pages.Current
-            .Where(page => !IsBlocked(page.Key))
-            .Select(page => NewClassifyJob(page.Value))
+        if (!pass.WithoutClassify)
+        {
+            var classifies = _pages.Current
+                .Where(page => !IsBlocked(page.Key))
+                .Select(page => NewClassifyJob(page.Value))
+                .Where(job => MustRun(job, pass.Run))
+                .ToList();
+            var classifyDone = ExecuteRule(pass, classifies, chunkSize: pass.ClassifyChunkSize);
+            if (classifyDone != PassEnding.ReachedEnd)
+            {
+                return classifyDone;
+            }
+        }
+
+        var reviews = _pages.Current
+            .Where(page => !IsReviewBlocked(page.Value))
+            .Select(page => NewReviewJob(page.Value))
             .Where(job => MustRun(job, pass.Run))
             .ToList();
-        return ExecuteRule(pass, classifies, chunkSize: pass.ClassifyChunkSize);
+        return ExecuteRule(pass, reviews, chunkSize: pass.ReviewChunkSize);
     }
 
     private ModelJob NewSplitJob(ModelScan scan)
@@ -262,6 +297,92 @@ internal sealed class RunningModel
         }
     }
 
+    private ModelJob NewReviewJob(ScanPage page)
+    {
+        var name = NameOfReview(page.Key);
+        return new ModelJob(
+            Name: name,
+            Rule: "review",
+            ReviewVersion,
+            Observe: Observe,
+            Change: Change,
+            Save: Save)
+        {
+            FindsSeveral = () => FindTwins(page.Key).Count > 1,
+        };
+
+        // The type of the classification is declared, and its name is what the next lookup searches with.
+        object Observe()
+        {
+            var classification = _classifications.FindCurrent(page.Key);
+            var twins = FindTwins(page.Key);
+            object? twin = twins.Count > 1 ? "several" : twins.SingleOrDefault();
+            var last = FindLast(page.Key);
+            return new ObservedReview(page, classification?.Type, classification?.Name, twin, last.Key);
+        }
+
+        void Change()
+        {
+            var classification = _classifications.FindCurrent(page.Key);
+            var changed = ChangeClassification(classification!);
+            EnterClassification(page.Key, changed);
+        }
+
+        void Save(int save)
+        {
+            var twin = FindTwins(page.Key)
+                .SingleOrDefault();
+            var reviews = new Dictionary<PageKey, Review>
+            {
+                [page.Key] = new(page.Key, LastNumber: FindLast(page.Key).Key.Number, Twin: twin?.Key.ToString()),
+            };
+            _reviews.SetOutputs(name, reviews, save);
+        }
+    }
+
+    /// <summary>Returns the pages whose text is the name in the classification of a page.</summary>
+    private List<ScanPage> FindTwins(PageKey page)
+    {
+        var name = _classifications.FindCurrent(page)
+            ?.Name;
+        return _pages.Current
+            .Select(static other => other.Value)
+            .Where(other => other.Text == name)
+            .ToList();
+    }
+
+    private ScanPage FindLast(PageKey page)
+    {
+        return _pages.Current
+            .Select(static other => other.Value)
+            .Where(other => other.Key.Pdf == page.Pdf)
+            .MaxBy(static other => other.Key.Number)!;
+    }
+
+    /// <summary>A review waits for its classification, and for the jobs that make what it reads.</summary>
+    private bool IsReviewBlocked(ScanPage page)
+    {
+        if (_classifications.FindCurrent(page.Key) is null)
+        {
+            return true;
+        }
+        var holder = _classifications.FindHolder(page.Key);
+        var classify = NewClassifyJob(page);
+        if (holder == classify.Name && IsStale(classify))
+        {
+            return true;
+        }
+        var last = FindLast(page.Key);
+        var pagesRead = FindTwins(page.Key)
+            .Append(page)
+            .Append(last);
+        if (pagesRead.Any(read => IsBlocked(read.Key)))
+        {
+            return true;
+        }
+        return false;
+    }
+
     /// <summary>A page waits for the job whose version counts, but not for the others that output it.</summary>
     private bool IsBlocked(PageKey page)
     {
@@ -300,7 +421,10 @@ internal sealed class RunningModel
     {
         foreach (var chunk in jobs.Chunk(chunkSize))
         {
-            var ending = FindEnding(chunk.Select(job => pass.ChooseAction(job.Name)));
+            var actions = chunk
+                .Where(static job => !job.FindsSeveral())
+                .Select(job => pass.ChooseAction(job.Name));
+            var ending = FindEnding(actions);
             ExecuteChunk(pass, chunk, ending);
             if (ending != PassEnding.ReachedEnd)
             {
@@ -318,6 +442,17 @@ internal sealed class RunningModel
         foreach (var job in chunk)
         {
             var observed = job.Observe();
+            if (job.FindsSeveral())
+            {
+                // The code of the rule does not see it.
+                Attempts.Add(new ModelAttempt(job.Rule, SavedEnding.Failed, SavedFailure.SeveralFound));
+                _latest[job.Name] = new Tried(
+                    Run: pass.Run,
+                    RuleVersion: job.Version,
+                    observed,
+                    IsAccepted: false);
+                continue;
+            }
             var attempt = NewSilentAttempt(job, ending);
             if (!stopped)
             {
@@ -417,7 +552,14 @@ internal sealed class RunningModel
         int Version,
         Func<object> Observe,
         Action Change,
-        Action<int> Save);
+        Action<int> Save)
+    {
+        /// <summary>Whether a lookup finds several facts.</summary>
+        internal Func<bool> FindsSeveral { get; init; } = static () => false;
+    }
+
+    /// <summary>What a review depends on. The twin is null, the page, or says that there are several.</summary>
+    private sealed record ObservedReview(ScanPage Page, DocType? Type, string? Name, object? Twin, PageKey Last);
 
     private sealed record Tried(int Run, int RuleVersion, object Observed, bool IsAccepted);
 }

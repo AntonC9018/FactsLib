@@ -25,6 +25,7 @@ public enum SavedFailure
 {
     Host = 1,
     NoResult = 2,
+    SeveralFound = 3,
 }
 
 /// <summary>What the database says about an attempt.</summary>

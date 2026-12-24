@@ -70,6 +70,70 @@ internal static unsafe partial class NativeMethods
         NativeInputId input,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_input_where_input")]
+    internal static partial FactsErrorCode InputWhereInput(
+        nint schema,
+        NativeInputId input,
+        NativePropertyId property,
+        NativeInputId sourceInput,
+        NativePropertyId sourceProperty,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_integer")]
+    internal static partial FactsErrorCode InputWhereInteger(
+        nint schema,
+        NativeInputId input,
+        NativePropertyId property,
+        long value,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_timestamp")]
+    internal static partial FactsErrorCode InputWhereTimestamp(
+        nint schema,
+        NativeInputId input,
+        NativePropertyId property,
+        NativeTimestamp value,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_text")]
+    internal static partial FactsErrorCode InputWhereText(
+        nint schema,
+        NativeInputId input,
+        NativePropertyId property,
+        NativeText value,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_hash")]
+    internal static partial FactsErrorCode InputWhereHash(
+        nint schema,
+        NativeInputId input,
+        NativePropertyId property,
+        in NativeHash value,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_where_fingerprint")]
+    internal static partial FactsErrorCode InputWhereFingerprint(
+        nint schema,
+        NativeInputId input,
+        NativePropertyId property,
+        NativeText value,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_pick")]
+    internal static partial FactsErrorCode InputPick(
+        nint schema,
+        NativeInputId input,
+        FactsPickOrder order,
+        NativePropertyId property,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_input_blocked_if")]
+    internal static partial FactsErrorCode InputBlockedIf(
+        nint schema,
+        NativeInputId input,
+        FactsBlockedIf condition,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_rule_count")]
     internal static partial FactsErrorCode RuleCount(EngineHandle engine, out uint count, out NativeError error);
 
@@ -530,6 +594,13 @@ internal static unsafe partial class NativeMethods
         out AttemptId attempt,
         out NativeText folder);
 
+    [LibraryImport(Library, EntryPoint = "facts_input_count")]
+    internal static partial FactsErrorCode InputCount(
+        nint data,
+        uint job,
+        NativeInputId input,
+        out uint count);
+
     [LibraryImport(Library, EntryPoint = "facts_input_row")]
     internal static partial FactsErrorCode InputRow(
         nint data,
@@ -590,6 +661,18 @@ internal enum FactsCardinality : uint
 internal enum FactsInputRole : uint
 {
     Anchor = 1,
+    Lookup = 2,
+}
+
+internal enum FactsPickOrder : uint
+{
+    Min = 1,
+    Max = 2,
+}
+
+internal enum FactsBlockedIf : uint
+{
+    Missing = 1,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -768,6 +851,7 @@ internal struct NativeJobCounts
     internal uint ToRun;
     internal uint Unchanged;
     internal uint Blocked;
+    internal uint SeveralFound;
     internal uint FailedBefore;
     internal uint UpToDate;
 }

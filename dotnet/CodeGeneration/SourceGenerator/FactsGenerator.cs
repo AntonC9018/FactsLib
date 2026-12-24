@@ -314,6 +314,13 @@ public sealed class FactsGenerator : IIncrementalGenerator
             sb.AppendLine($"        global::FactsLib.Generated.OutputsShape<{outputs.GlobalTypeName}>.Register(new {shapeName}());");
         }
 
+        foreach (InputsModel inputs in model.Inputs)
+        {
+            string optional = ListNames(inputs, mayBeNull: true);
+            string required = ListNames(inputs, mayBeNull: false);
+            sb.AppendLine($"        global::FactsLib.Generated.InputsShape<{inputs.GlobalTypeName}>.Register(optional: [{optional}], required: [{required}]);");
+        }
+
         sb.AppendLine("    }");
         sb.AppendLine("}");
         sb.AppendLine();
@@ -630,6 +637,14 @@ public sealed class FactsGenerator : IIncrementalGenerator
         sb.AppendLine();
     }
 
+    private static string ListNames(InputsModel inputs, bool mayBeNull)
+    {
+        IEnumerable<string> names = inputs.Members
+            .Where(member => member.MayBeNull == mayBeNull)
+            .Select(static member => $"\"{member.Name}\"");
+        return string.Join(", ", names);
+    }
+
     private static void EmitInputsExtensions(StringBuilder sb, string indent, InputsModel inputs)
     {
         sb.AppendLine($"{indent}extension(global::FactsLib.Inputs<{inputs.GlobalTypeName}> i)");
@@ -639,8 +654,18 @@ public sealed class FactsGenerator : IIncrementalGenerator
             string accessibility = inputs.Extension.IsPublic && member.IsPublic ? "public" : "internal";
             string name = TypeClassification.EscapeIdentifier(member.Name);
             string type = member.GlobalTypeName;
-            sb.AppendLine($"{indent}    /// <summary>Reads the input in place, until the chunk ends.</summary>");
-            sb.AppendLine($"{indent}    {accessibility} global::FactsLib.Accessor<{type}> {name} => global::FactsLib.Generated.Parts.GetInput<{inputs.GlobalTypeName}, {type}>(i, \"{member.Name}\");");
+            string remark = "";
+            string suffix = "";
+            string method = "GetInput";
+            if (member.MayBeNull == true)
+            {
+                remark = " It is <c>null</c> if the job found nothing.";
+                suffix = "?";
+                method = "FindInput";
+            }
+
+            sb.AppendLine($"{indent}    /// <summary>Reads the input in place, until the chunk ends.{remark}</summary>");
+            sb.AppendLine($"{indent}    {accessibility} global::FactsLib.Accessor<{type}>{suffix} {name} => global::FactsLib.Generated.Parts.{method}<{inputs.GlobalTypeName}, {type}>(i, \"{member.Name}\");");
         }
 
         sb.AppendLine($"{indent}}}");

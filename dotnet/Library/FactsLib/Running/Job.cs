@@ -24,9 +24,19 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     /// <summary>This try of the job.</summary>
     public Attempt Attempt => _state.Attempt;
 
-    /// <summary>Reads an input in place, until the chunk ends.</summary>
+    /// <summary>
+    /// Reads an input in place, until the chunk ends. Use <see cref="TryGetInput" /> for one that a job can run without.
+    /// </summary>
     public Accessor<TFact> GetInput<TFact>(InputId<TInputs, TFact> input) where TFact : notnull =>
         _state.GetInput<TFact>(input);
+
+    /// <summary>Reads an input in place, until the chunk ends, unless the lookup found nothing.</summary>
+    public bool TryGetInput<TFact>(InputId<TInputs, TFact> input, out Accessor<TFact> fact) where TFact : notnull
+    {
+        var found = _state.FindInput<TFact>(input);
+        fact = found.GetValueOrDefault();
+        return found is not null;
+    }
 
     /// <summary>Reports the whole result of the job.</summary>
     [OverloadResolutionPriority(1)]
@@ -65,11 +75,19 @@ public sealed class Job
     /// <summary>This try of the job.</summary>
     public Attempt Attempt => _state.Attempt;
 
-    /// <summary>Reads an input in place, until the chunk ends.</summary>
+    /// <inheritdoc cref="Job{TInputs, TOutput}.GetInput" />
     public Accessor GetInput(InputId input)
     {
         return _state.GetInputRow(input)
             .ToFact();
+    }
+
+    /// <inheritdoc cref="Job{TInputs, TOutput}.TryGetInput" />
+    public bool TryGetInput(InputId input, out Accessor fact)
+    {
+        var row = _state.FindInputRow(input);
+        fact = row?.ToFact() ?? default;
+        return row is not null;
     }
 
     /// <summary>Reports the whole result of the job: facts of the kinds that the rule outputs.</summary>
@@ -96,11 +114,24 @@ public readonly struct Inputs<TInputs> where TInputs : notnull
 
     internal Accessor<TFact> Get<TFact>(string name) where TFact : notnull
     {
+        var job = RequireJob();
+        return job.GetInput<TFact>(job.RequireInput(name));
+    }
+
+    /// <summary>Returns null if the lookup found nothing.</summary>
+    internal Accessor<TFact>? Find<TFact>(string name) where TFact : notnull
+    {
+        var job = RequireJob();
+        return job.FindInput<TFact>(job.RequireInput(name));
+    }
+
+    private JobState RequireJob()
+    {
         if (_job is null)
         {
             throw new InvalidOperationException("The inputs are not initialized.");
         }
-        return _job.GetInput<TFact>(_job.RequireInput(name));
+        return _job;
     }
 }
 
@@ -111,13 +142,22 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
 
     internal InputId RequireInput(string name) => new(chunk.RequireInput(name));
 
+    internal RowLocation? FindInputRow(InputId input) => chunk.FindInput(index, InputSchema.Require(input));
+
     internal RowLocation GetInputRow(InputId input)
     {
-        if (input.Schema is null)
+        if (FindInputRow(input) is { } row)
         {
-            throw new ArgumentException(message: "The InputId is not initialized.", paramName: nameof(input));
+            return row;
         }
-        return chunk.GetInput(index, input.Schema);
+        var message = $"The job found nothing for its input '{input.Name}'. Use TryGetInput if it can run without.";
+        throw new InvalidOperationException(message);
+    }
+
+    internal Accessor<TFact>? FindInput<TFact>(InputId input) where TFact : notnull
+    {
+        return FindInputRow(input)
+            ?.ToFact<TFact>();
     }
 
     internal Accessor<TFact> GetInput<TFact>(InputId input) where TFact : notnull

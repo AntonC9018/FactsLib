@@ -20,7 +20,7 @@ public sealed class RunningModelTests
             endings.UnionWith(model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure)));
         }
         // Otherwise the model would not say much. One seed alone can miss an ending.
-        Assert.Equal(expected: 6, actual: endings.Count(static attempt => attempt.Ending is not null));
+        Assert.Equal(expected: 7, actual: endings.Count(static attempt => attempt.Ending is not null));
     }
 
     private static async Task<RunningModel> CompareRandomRuns(int seed)
@@ -31,7 +31,7 @@ public sealed class RunningModelTests
         var runCount = 0;
         var collisionCount = 0;
         var outdatedCount = 0;
-        var database = await ThesisRules.CreateDatabase();
+        var database = await RuleDatabase<ReviewRules>.Create(static facts => new ReviewRules(facts));
         try
         {
             for (var step = 0; step < StepCount; step++)
@@ -52,7 +52,7 @@ public sealed class RunningModelTests
                     case 5:
                         model.ClassifyVersion++;
                         database = await database.Reopen(
-                            facts => new ThesisRules(facts, classifyVersion: model.ClassifyVersion));
+                            facts => new ReviewRules(facts, classifyVersion: model.ClassifyVersion));
                         break;
                     case < 9:
                         await ChangePage(database, model, random);
@@ -69,7 +69,7 @@ public sealed class RunningModelTests
                         {
                             database = await database.OpenCopy(
                                 copy,
-                                facts => new ThesisRules(facts, classifyVersion: model.ClassifyVersion));
+                                facts => new ReviewRules(facts, classifyVersion: model.ClassifyVersion));
                         }
                         break;
                 }
@@ -91,7 +91,7 @@ public sealed class RunningModelTests
 
     private static string Pick(Random random) => Paths[random.Next(Paths.Length)];
 
-    private static async Task Retract(RuleDatabase<ThesisRules> database, RunningModel model, string path)
+    private static async Task Retract(RuleDatabase<ReviewRules> database, RunningModel model, string path)
     {
         model.Retract(path);
         using var changes = database.Partition.NewChangeSet();
@@ -107,7 +107,7 @@ public sealed class RunningModelTests
     }
 
     /// <summary>Enters a page, retracts it, or withdraws that.</summary>
-    private static async Task ChangePage(RuleDatabase<ThesisRules> database, RunningModel model, Random random)
+    private static async Task ChangePage(RuleDatabase<ReviewRules> database, RunningModel model, Random random)
     {
         var key = PickPage(random);
         using var changes = database.Partition.NewChangeSet();
@@ -135,7 +135,7 @@ public sealed class RunningModelTests
 
     /// <inheritdoc cref="ChangePage" />
     private static async Task ChangeClassification(
-        RuleDatabase<ThesisRules> database,
+        RuleDatabase<ReviewRules> database,
         RunningModel model,
         Random random)
     {
@@ -145,7 +145,7 @@ public sealed class RunningModelTests
         switch (random.Next(3))
         {
             case 0:
-                var entered = new Classification(key, DocType.Title, Name: "typed", Count: null);
+                var entered = new Classification(key, DocType.Title, Name: "typed", Count: random.Next(3));
                 expected = model.EnterClassification(key, entered);
                 changes.AddManualEntry(entered);
                 break;
@@ -161,7 +161,7 @@ public sealed class RunningModelTests
         Assert.Equal(expected: expected, actual: await changes.Save(Ct));
     }
 
-    private static async Task RequestRerun(RuleDatabase<ThesisRules> database, RunningModel model, Random random)
+    private static async Task RequestRerun(RuleDatabase<ReviewRules> database, RunningModel model, Random random)
     {
         using var changes = database.Partition.NewChangeSet();
         bool exists;
@@ -170,14 +170,14 @@ public sealed class RunningModelTests
         {
             var path = Pick(random);
             exists = model.RequestSplit(path);
-            rule = database.Declarations.Split;
+            rule = database.Declarations.Thesis.Split;
             changes.RequestRerun(rule, Scan.NewKey(path));
         }
         else
         {
             var page = PickPage(random);
             exists = model.RequestClassify(page);
-            rule = database.Declarations.Classify;
+            rule = database.Declarations.Thesis.Classify;
             changes.RequestRerun(rule, ScanPage.NewKey(page));
         }
         if (!exists)
@@ -195,7 +195,7 @@ public sealed class RunningModelTests
     /// returns the path of the database that it leaves behind.
     /// </summary>
     private static async Task<string?> RunTwice(
-        RuleDatabase<ThesisRules> database,
+        RuleDatabase<ReviewRules> database,
         RunningModel model,
         List<string> ran,
         Random random,
@@ -208,11 +208,13 @@ public sealed class RunningModelTests
             var actionSeed = random.Next();
             var splitChunkSize = random.Next(minValue: 1, maxValue: 4);
             var classifyChunkSize = random.Next(minValue: 1, maxValue: 6);
+            var reviewChunkSize = random.Next(minValue: 1, maxValue: 6);
             var withoutClassify = random.Next(5) == 0;
             var pass = new ModelPass(
                 Run: runNumber,
                 SplitChunkSize: splitChunkSize,
                 ClassifyChunkSize: classifyChunkSize,
+                ReviewChunkSize: reviewChunkSize,
                 WithoutClassify: withoutClassify,
                 ChooseAction: name => ChooseAction(actionSeed, name));
             var ending = model.Execute(pass);
@@ -265,11 +267,11 @@ public sealed class RunningModelTests
     }
 
     private static ExecuteAllOptions GetOptions(
-        RuleDatabase<ThesisRules> database,
+        RuleDatabase<ReviewRules> database,
         ModelPass pass,
         List<string> ran)
     {
-        var rules = database.Declarations;
+        var rules = database.Declarations.Thesis;
         var split = rules.Split.RunWith(
             async (chunk, _) =>
             {
@@ -299,9 +301,27 @@ public sealed class RunningModelTests
                 return Task.CompletedTask;
             },
             pass.ClassifyChunkSize);
+        var review = database.Declarations.Review.RunWith(
+            async (chunk, _) =>
+            {
+                foreach (var job in chunk.Jobs)
+                {
+                    var classification = job.Inputs.Classification.GetValue();
+                    var name = RunningModel.NameOfReview(classification.Page);
+                    var output = ReviewRules.ReviewOf(job);
+                    if (pass.ChooseAction(name) == JobAction.ChangeAndComplete)
+                    {
+                        using var changes = database.Partition.NewChangeSet();
+                        changes.AddManualEntry(RunningModel.ChangeClassification(classification));
+                        await changes.Save(Ct);
+                    }
+                    Do(job, name, output);
+                }
+            },
+            pass.ReviewChunkSize);
         return new ExecuteAllOptions
         {
-            Rules = pass.WithoutClassify ? [split] : [classify, split],
+            Rules = pass.WithoutClassify ? [review, split] : [review, classify, split],
             WithoutRules = pass.WithoutClassify ? [rules.Classify] : [],
         };
 
@@ -328,7 +348,7 @@ public sealed class RunningModelTests
         }
     }
 
-    private static async Task AssertSame(RuleDatabase<ThesisRules> database, RunningModel model, List<string> ran)
+    private static async Task AssertSame(RuleDatabase<ReviewRules> database, RunningModel model, List<string> ran)
     {
         Assert.Equal(expected: model.Ran, actual: ran);
         Assert.Equal(expected: model.Runs, actual: database.ReadRuns());
@@ -347,13 +367,15 @@ public sealed class RunningModelTests
         Assert.Equal(expected: Values(model.Classifications), actual: classifications);
         Assert.Equal(expected: classifications.Select(static c => c.Page), actual: database.ReadClassifiedPagesInView());
         await AssertSameReports(database, model.Classifications, static fact => fact.Page.GetValue());
+
+        Assert.Equal(expected: Values(model.Reviews), actual: await database.ReadCurrent<Review>());
     }
 
     private static IEnumerable<TFact> Values<TFact>(ModelKind<PageKey, TFact> model) where TFact : class =>
         model.Current.Select(static fact => fact.Value);
 
     private static async Task AssertSameReports<TFact>(
-        RuleDatabase<ThesisRules> database,
+        RuleDatabase<ReviewRules> database,
         ModelKind<PageKey, TFact> model,
         Func<Accessor<TFact>, PageKey> readKey) where TFact : class
     {

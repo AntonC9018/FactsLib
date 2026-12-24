@@ -170,12 +170,27 @@ internal static class LambdaFilterCompiler
             return true;
         }
 
+        if (TryConvertValue(property, isFileHash, value, out var converted))
+        {
+            node = new EqualsFilterNode(property, converted);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Converts a value that a property is compared with, unless the engine cannot compare it as C# does.</summary>
+    internal static bool TryConvertValue(
+        PropertySchema property,
+        bool isFileHash,
+        object value,
+        out FactValue converted)
+    {
+        converted = default;
         if (isFileHash)
         {
             if (value is Hash<byte[]> fileHash)
             {
-                var hashValue = FactValue.FromHash(fileHash.ToNative());
-                node = new EqualsFilterNode(property, hashValue);
+                converted = FactValue.FromHash(fileHash.ToNative());
                 return true;
             }
             return false;
@@ -188,10 +203,27 @@ internal static class LambdaFilterCompiler
 
         if (PropertyCodec.Find(value.GetType()) is { } codec)
         {
-            node = new EqualsFilterNode(property, codec.ToFactValueBoxed(value));
+            converted = codec.ToFactValueBoxed(value);
             return true;
         }
 
+        return false;
+    }
+
+    /// <summary>Finds the arguments of a call to <c>Facts.GetValue</c>.</summary>
+    /// <param name="expr">What may be such a call.</param>
+    /// <param name="receiver">The fact that it reads.</param>
+    /// <param name="id">The property.</param>
+    internal static bool TryReadExtraProperty(Expression expr, out Expression receiver, out Expression id)
+    {
+        if (UnwrapConvert(expr, comparingToNull: false) is MethodCallExpression call && IsFactsGetValueMethod(call))
+        {
+            receiver = UnwrapConvert(call.Arguments[0], comparingToNull: false)!;
+            id = call.Arguments[1];
+            return true;
+        }
+        receiver = null!;
+        id = null!;
         return false;
     }
 
@@ -314,7 +346,7 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
-    private static bool TryExtractPropertyId(Expression expr, KindSchema kind, out PropertySchema property)
+    internal static bool TryExtractPropertyId(Expression expr, KindSchema kind, out PropertySchema property)
     {
         property = null!;
         if (Evaluate(expr) is not IFactPropertyId id)
@@ -471,14 +503,14 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
-    private static bool ContainsParameter(Expression expr, ParameterExpression param)
+    internal static bool ContainsParameter(Expression expr, ParameterExpression param)
     {
         var finder = new ParameterFinder(param);
         finder.Visit(expr);
         return finder.Found;
     }
 
-    private static object? Evaluate(Expression expr)
+    internal static object? Evaluate(Expression expr)
     {
         if (expr is ConstantExpression constant)
         {

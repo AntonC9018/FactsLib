@@ -196,18 +196,26 @@ public static class FactTypeReader
         var members = ImmutableArray.CreateBuilder<InputMemberModel>();
         foreach (MemberCandidate member in GetSavedMembers(named))
         {
-            // The others are found with lookups, or not supported. The library reports those when the engine opens.
-            if (member.IsOptional || !TypeClassification.IsNestedCompositeCandidate(member.Type))
+            UnwrappedType fact = TypeClassification.UnwrapNullableType(member.Type);
+            // The others are not supported. The library reports them when the engine opens.
+            if (!TypeClassification.IsNestedCompositeCandidate(fact.Underlying))
             {
                 continue;
             }
 
-            string factTypeName = TypeClassification.GetGlobalTypeName(member.Type);
-            bool isPublic = member.IsPublic && TypeClassification.IsEffectivelyPublic(member.Type);
+            bool? mayBeNull = fact.IsOptional;
+            if (!fact.IsValueType && member.Type.NullableAnnotation == NullableAnnotation.None)
+            {
+                mayBeNull = null;
+            }
+
+            string factTypeName = TypeClassification.GetGlobalTypeName(fact.Underlying);
+            bool isPublic = member.IsPublic && TypeClassification.IsEffectivelyPublic(fact.Underlying);
             members.Add(new InputMemberModel(
                 Name: member.Name,
                 GlobalTypeName: factTypeName,
-                IsPublic: isPublic));
+                IsPublic: isPublic,
+                MayBeNull: mayBeNull));
         }
 
         if (members.Count == 0)

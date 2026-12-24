@@ -271,7 +271,7 @@ public sealed class FactsBuilder
 
             foreach (var rule in schema.Rules)
             {
-                AddNativeRule(nativeSchema, rule);
+                NativeRuleWriter.Add(nativeSchema, rule);
             }
 
             var pathBytes = NativeCall.ToUtf8Bytes(path);
@@ -329,90 +329,6 @@ public sealed class FactsBuilder
         }
     }
 
-    private static unsafe void AddNativeRule(nint nativeSchema, RuleSchema rule)
-    {
-        NativeRuleId ruleId;
-        NativeError error;
-        var nameBytes = NativeCall.ToUtf8Bytes(rule.Name);
-        fixed (byte* namePtr = nameBytes)
-        {
-            var declaration = new NativeRuleDeclaration
-            {
-                Name = NativeText.FromBytes(namePtr, nameBytes.Length),
-                ImplementationVersion = (uint) rule.Version,
-            };
-            var code = NativeMethods.SchemaAddRule(
-                nativeSchema,
-                in declaration,
-                rule: out ruleId,
-                out error);
-            NativeCall.ThrowIfError(code, in error);
-        }
-        EnsureSameId(found: ruleId, expected: rule.NativeId, what: "rule");
-
-        foreach (var output in rule.Outputs)
-        {
-            var code = NativeMethods.RuleAddOutput(
-                nativeSchema,
-                rule: ruleId,
-                kind: output.Kind.NativeId,
-                output.Cardinality,
-                out error);
-            NativeCall.ThrowIfError(code, in error);
-        }
-        foreach (var input in rule.Inputs)
-        {
-            var inputBytes = NativeCall.ToUtf8Bytes(input.Name);
-            fixed (byte* inputPtr = inputBytes)
-            {
-                var declaration = new NativeInputDeclaration
-                {
-                    Name = NativeText.FromBytes(inputPtr, inputBytes.Length),
-                    Kind = input.Kind.NativeId,
-                    Role = FactsInputRole.Anchor,
-                };
-                var code = NativeMethods.RuleAddInput(
-                    nativeSchema,
-                    rule: ruleId,
-                    in declaration,
-                    input: out var inputId,
-                    out error);
-                NativeCall.ThrowIfError(code, in error);
-                EnsureSameId(found: inputId, expected: input.NativeId, what: "input");
-            }
-            if (input.InvalidatingProperties is { } properties)
-            {
-                DeclareInvalidation(nativeSchema, input.NativeId, properties);
-            }
-        }
-    }
-
-    private static unsafe void DeclareInvalidation(
-        nint nativeSchema,
-        NativeInputId input,
-        IReadOnlyList<PropertySchema> properties)
-    {
-        FactsErrorCode code;
-        NativeError error;
-        if (properties.Count == 0)
-        {
-            code = NativeMethods.InputInvalidatedOnlyByExistence(nativeSchema, input, out error);
-            NativeCall.ThrowIfError(code, in error);
-            return;
-        }
-        NativePropertyId[] ids = [.. properties.Select(static property => property.NativeId)];
-        fixed (NativePropertyId* items = ids)
-        {
-            var list = new NativePropertyIds
-            {
-                Items = items,
-                Count = (uint) ids.Length,
-            };
-            code = NativeMethods.InputInvalidatedWhenAnyOfTheseChange(nativeSchema, input, list, out error);
-            NativeCall.ThrowIfError(code, in error);
-        }
-    }
-
     /// <summary>Returns the rules so that each comes after those it depends on.</summary>
     private static RuleSchema[] ReadRuleOrder(EngineHandle engine, SchemaModel schema)
     {
@@ -426,7 +342,7 @@ public sealed class FactsBuilder
         return order;
     }
 
-    private static void EnsureSameId<T>(T found, T expected, string what) where T : struct, IEquatable<T>
+    internal static void EnsureSameId<T>(T found, T expected, string what) where T : struct, IEquatable<T>
     {
         if (!found.Equals(expected))
         {
