@@ -6,6 +6,7 @@ internal enum JobAction
     Complete,
 
     /// <summary>Change a fact that the job read, then complete. Not for "classify" and "gather", which then only complete.</summary>
+    /// <remarks>What "gather" reads is also read by other jobs of its run, which the model does not follow.</remarks>
     ChangeAndComplete,
 
     Fail,
@@ -366,8 +367,7 @@ internal sealed class RunningModel
             Name: name,
             Rule: "gather",
             GatherVersion,
-            // It names all that the job depends on.
-            Observe: () => FindGathered(page).ToGathering(),
+            Observe: () => FindGathered(page).Observe(),
             Change: static () => { },
             Save: Save);
 
@@ -674,6 +674,8 @@ internal sealed class RunningModel
     /// <summary>What a review depends on. The twin is null, the page, or says that there are several.</summary>
     private sealed record ObservedReview(ScanPage Page, DocType? Type, string? Name, object? Twin, PageKey Last);
 
+    private sealed record ObservedGathering(Gathering Gathering, string NamedTexts, string TwinNames);
+
     /// <summary>What a job of "gather" finds.</summary>
     private sealed record Gathered(
         PageKey Page,
@@ -682,6 +684,17 @@ internal sealed class RunningModel
         List<ScanPage> Named,
         List<Classification> Twins)
     {
+        /// <summary>Returns what the job depends on. What a match compares counts, also if the job does not read it.</summary>
+        internal ObservedGathering Observe()
+        {
+            var namedTexts = Named.Select(static page => $"{page.Key} {page.Text}");
+            var twinNames = Twins.Select(static twin => $"{twin.Page} {twin.Name}");
+            return new ObservedGathering(
+                ToGathering(),
+                NamedTexts: string.Join(", ", namedTexts.Order(StringComparer.Ordinal)),
+                TwinNames: string.Join(", ", twinNames.Order(StringComparer.Ordinal)));
+        }
+
         internal Gathering ToGathering()
         {
             return ReviewRules.NewGathering(

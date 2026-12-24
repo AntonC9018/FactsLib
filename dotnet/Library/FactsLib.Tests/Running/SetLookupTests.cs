@@ -161,6 +161,7 @@ public sealed class SetLookupTests
         await AssertMatches((word, translation) => translation.Word == word.Text, 1, 2, 3);
         await AssertMatches((word, translation) => word.Id == translation.Id, 1, 2, 3, 4);
         await AssertMatches((word, translation) => translation.Word != word.Text, 1, 2, 3, 4);
+        // Both comparisons must hold for the same word.
         await AssertMatches(
             (word, translation) => translation.Word == word.Text && translation.Id != word.Id,
             1,
