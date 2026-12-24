@@ -121,6 +121,16 @@ internal sealed class ConditionChecker
         if (member.IsFileHash != source.IsFileHash)
         {
             Report(comparison, "the hash of a file can only be compared with that of another file");
+            return;
+        }
+
+        // C# converts one of them, but their saved values are compared.
+        if (!SymbolEqualityComparer.Default.Equals(member.Type, source.Type))
+        {
+            string searchedType = TypeClassification.GetShortTypeName(member.Type);
+            string sourceType = TypeClassification.GetShortTypeName(source.Type);
+            Report(comparison, $"'{searched.Syntax}' has the type {searchedType}, but '{other.Syntax}' has {sourceType}");
+            return;
         }
 
         if (comparison.OperatorKind == BinaryOperatorKind.NotEquals && FindLeaves(member.Type) is { Length: > 1 })
@@ -147,7 +157,7 @@ internal sealed class ConditionChecker
         {
             Report(
                 comparison,
-                "it does not use the fact to find, without which an earlier fact can only be compared with `null`");
+                "it does not use the fact to find, without which an earlier fact can only be compared with a literal `null`");
             return;
         }
 
@@ -176,7 +186,10 @@ internal sealed class ConditionChecker
 
     private void CheckComparable(FactMember member)
     {
-        if (TypeClassification.IsByteArray(member.Type) || TypeClassification.IsFileContent(member.Type))
+        bool hasFile = FindLeaves(member.Type) is { } leaves
+            ? leaves.Any(static leaf => leaf.IsFile)
+            : TypeClassification.IsByteArray(member.Type) || TypeClassification.IsFileContent(member.Type);
+        if (hasFile)
         {
             Report(member.Operation, "files are compared by their hash");
         }
@@ -234,7 +247,7 @@ internal sealed class ConditionChecker
                     current = instance;
                     continue;
                 case IMemberReferenceOperation { Instance: { } instance } member when FactTypeReader.IsSavedMember(member.Member):
-                    types.Push(member.Type!);
+                    types.Push(GetDeclaredType(member.Member));
                     current = instance;
                     continue;
                 case IInvocationOperation call when IsFactsGetValue(call.TargetMethod):
@@ -299,6 +312,17 @@ internal sealed class ConditionChecker
 
         bool isUnknown = !type.IsValueType && type.NullableAnnotation == NullableAnnotation.None;
         return isUnknown;
+    }
+
+    /// <summary>Returns the type of a property or field, which does not depend on a <c>!</c> after it.</summary>
+    private static ITypeSymbol GetDeclaredType(ISymbol member)
+    {
+        if (member is IPropertySymbol property)
+        {
+            return property.Type;
+        }
+
+        return ((IFieldSymbol) member).Type;
     }
 
     private static bool IsFileHash(IPropertySymbol property)

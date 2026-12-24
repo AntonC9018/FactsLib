@@ -10,7 +10,11 @@ public sealed record LeafPropertyModel(
     bool IsInPlace,
     bool IsOptional,
     bool IsKey,
-    EquatableArray<AccessStepModel> AccessPath);
+    EquatableArray<AccessStepModel> AccessPath)
+{
+    /// <summary>Whether it holds the bytes of a file, which are compared by their hash.</summary>
+    public bool IsFile => GlobalTypeName is "global::FactsLib.FileContent" or "byte[]";
+}
 
 public sealed record MemberModel(
     string Name,

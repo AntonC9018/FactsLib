@@ -22,6 +22,9 @@ public sealed class ConditionAnalyzerTests
     [InlineData("Facts.GetValue(page, tag) == Facts.GetValue(inputs.First, tag)")]
     [InlineData("Facts.GetValue(page, tag) == null")]
     [InlineData("page.Note == inputs.Maybe!.Note")]
+    [InlineData("page.Obj == null && page.Obj!.Name != null")]
+    [InlineData("page.Key.Pdf == inputs.First.Obj!.Name && inputs.First.Obj!.Name != null")]
+    [InlineData("page.Count == inputs.First.Number")]
     public Task ALookupCanUse(string condition) => AssertAccepted($"found.Where((inputs, page) => {condition});");
 
     [Theory]
@@ -45,6 +48,11 @@ public sealed class ConditionAnalyzerTests
     [InlineData("inputs.Pages.Count == 1", "it does not use the fact to find")]
     [InlineData("page.Key.Number == inputs.Pages.Count", "it uses a set. Use Match")]
     [InlineData("(short) page.Key.Number == 1", "it is converted to another type")]
+    [InlineData("page.Big == inputs.First.Number", "'page.Big' has the type long, but 'inputs.First.Number' has int")]
+    [InlineData("(int) page.Kind == inputs.First.Number", "has the type Kind, but")]
+    [InlineData("(int) page.Kind == (int) inputs.First.Color", "has the type Kind, but")]
+    [InlineData("page.Scan == inputs.First.Scan", "files are compared by their hash")]
+    [InlineData("page.Key.Number == 1 && inputs.First.Note == name", "with a literal `null`")]
     public Task ALookupCannotUse(string condition, string reason)
     {
         return AssertRefused($"found.Where((inputs, page) => {condition});", reason);
@@ -64,6 +72,7 @@ public sealed class ConditionAnalyzerTests
     [InlineData("other.Page == page.Key || other.Text == page.Text", "joined with `&&`")]
     [InlineData("other.Page != page.Key", "which differ if one of them does")]
     [InlineData("other.Text == page.Text.ToLower()", "it is not a property of a fact")]
+    [InlineData("other.Page.Number == page.Big", "'other.Page.Number' has the type int, but 'page.Big' has long")]
     public Task AMatchCannotUse(string condition, string reason) => AssertRefused(NewMatch(condition), reason);
 
     [Theory]
@@ -125,11 +134,18 @@ public sealed class ConditionAnalyzerTests
                 bool IsBlank,
                 PageKey? Spare,
                 Loose? Loose,
-                FileContent File);
+                FileContent File,
+                Named? Obj,
+                long Big,
+                Color Color,
+                Scan Scan);
             [FactKind] public sealed record Other([FactKey] PageKey Page, string Text, string? Note);
             public readonly record struct PageKey(string Pdf, int Number);
             public readonly record struct Loose(string? Name, int? Size);
+            public sealed record Named(string Name);
+            public readonly record struct Scan(int Number, FileContent File);
             public enum Kind { Title, Text }
+            public enum Color { Red, Blue }
             public sealed record Inputs(
                 Pdf Pdf,
                 Page First,

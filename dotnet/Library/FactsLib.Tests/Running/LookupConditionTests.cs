@@ -21,9 +21,12 @@ public sealed record Sample(
     LongCode Long = LongCode.None,
     SampleWrapper Wrapped = default,
     int Version = 1,
-    SampleKey? Spare = null);
+    SampleKey? Spare = null,
+    SampleScan? Scan = null);
 
 public readonly record struct SampleWrapper(int Id);
+
+public readonly record struct SampleScan(int Number, FileContent File);
 
 public enum UnsignedCode : uint
 {
@@ -143,6 +146,10 @@ public sealed class LookupConditionTests
             static (inputs, sample) => sample.Id == inputs.Anchor.Id && inputs.Anchor.Note == null,
             first: null,
             second: 2);
+        await AssertFound(
+            static (inputs, sample) => sample.Note == inputs.Anchor.Note && sample.Note != null,
+            first: 1,
+            second: null);
         // An object is null if it has none of its properties.
         await AssertFound(static (_, sample) => sample.Spare == null, first: 2, second: 2);
         await AssertFound(static (_, sample) => sample.Spare != null, first: 1, second: 1);
@@ -267,6 +274,8 @@ public sealed class LookupConditionTests
         AssertRefused(static (_, s) => s.File == First.File, "Files are compared by their hash");
         AssertRefused(static (i, s) => s.File == i.Anchor.File, "Files are compared by their hash");
         AssertRefused(static (i, s) => s.Big == i.Anchor.Id, "has the type Int64, but");
+        AssertRefused(static (i, s) => (int) s.Type == i.Anchor.Id, "has the type DocType, but");
+        AssertRefused(static (i, s) => s.Scan == i.Anchor.Scan, "Files are compared by their hash");
     }
 
     private static void AssertRefused(Expression<Func<SampleInputs, Sample, bool>> condition, string reason)

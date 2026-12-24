@@ -321,7 +321,6 @@ public static class FactTypeReader
         return new OutputMemberModel(Name: member.Name, GlobalTypeName: factTypeName, Count: count);
     }
 
-    /// <summary>The members that the constructor or an initializer sets, so not the computed ones.</summary>
     /// <summary>Whether a member of an object is saved, unlike one that is computed from others.</summary>
     public static bool IsSavedMember(ISymbol member)
     {
@@ -330,6 +329,7 @@ public static class FactTypeReader
             && GetSavedMembers(type).Exists(saved => saved.Name == member.Name);
     }
 
+    /// <summary>Returns the members that the constructor or an initializer sets, so not the computed ones.</summary>
     private static List<MemberCandidate> GetSavedMembers(INamedTypeSymbol type)
     {
         SelectBestConstructor(type, out List<MemberCandidate> members, out _, out _);
