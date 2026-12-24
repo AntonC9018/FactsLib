@@ -26,7 +26,8 @@ the query returns, never what a job reads or whether it is blocked.
 - `QueryCurrent` filters cross the ABI as a small data tree that lookups share, though lookups
   allow only "and" (ADR 0002). Each binding translates its own expressions and rejects what does
   not fit.
-- Drift records and manual entries narrow by fact kind only.
+- Reports of manual entries and collisions narrow by fact kind and by the same filters. Only the key
+  of a collision can be filtered, since its candidates may disagree about the rest.
 
 Behaviour: [Running part of the work](../guide/13-running-part-of-the-work.md),
 [Queries](../guide/11-queries.md).

@@ -45,12 +45,15 @@ These list things that may need attention. They are worked out when asked for, n
 | Report | Lists |
 | --- | --- |
 | `QueryChangedFiles` | Files [changed or missing on disk](09-files.md) |
-| `QueryDrift` | Manual entries whose [jobs now say something else][12], and [damaged][18] facts |
-| `QueryManualEntries` | All facts entered by hand |
+| `QueryManualEntries` | All facts [entered by hand](12-corrections.md) |
+| `QueryOutdatedManualEntries` | Manual entries whose [jobs changed their mind][12] |
 | `QueryCollisions` | Facts that [several jobs output](14-collisions.md) |
 
-[12]: 12-corrections.md
-[18]: 18-damaged-data.md
+[12]: 12-corrections.md#when-the-job-changes-its-mind
+
+The last three are of one fact kind, and take a filter like `QueryCurrent`. Of a retracted fact only
+the key is known, so a filter on anything else leaves out such entries. A filter of collisions can
+use only the key.
 
 ## Why a job ran
 

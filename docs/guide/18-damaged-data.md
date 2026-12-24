@@ -38,7 +38,7 @@ would be rebuilt without it or removed. Instead, the jobs that read it wait:
 The engine does not repair rows, since it cannot know whether the value or its fingerprint is the
 wrong one. A bad manual entry does not stop the jobs underneath.
 
-All unreadable facts are in the drift report.
+A report lists all unreadable facts.
 
 ## Broken tables and files
 

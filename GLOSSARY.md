@@ -95,14 +95,13 @@ _Avoid_: override, manual fact
 **Unreadable**:
 A fact or bookkeeping row that failed an integrity check, so the engine cannot trust its content.
 Distinct from a retraction: consumers wait rather than treating the fact as missing, and the
-problem is reported as a drift record until a valid version replaces it.
+problem is reported until a valid version replaces it.
 _Avoid_: corrupt, missing, broken
 
-**Drift record**:
-A queryable report that something no longer matches what the engine recorded, such as a manual
-entry whose jobs now output something else, a published file that the user edited or an unreadable
-row. Each kind of drift is distinguishable. Found on request (a query, a full check, the startup
-file check or publishing), never stored.
+**Outdated manual entry**:
+A manual entry whose jobs now output something else than when the user entered it, unless they now
+agree with it. The user decides whether it is still needed. Found on request, never stored.
+_Avoid_: drift, stale entry
 
 ### Rules and jobs
 
