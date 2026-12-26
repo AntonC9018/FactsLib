@@ -9,7 +9,21 @@ internal static class ByHandConditions
     internal static IReadOnlyList<LookupCondition> FromFilter(InputSchema input, Filter filter)
     {
         var conditions = new List<LookupCondition>();
-        AddFilter(filter.RequireFor(input.Kind), conditions);
+        // A filter can be nested deeply, so recursion could overflow the stack.
+        var left = new Stack<FilterNode>([filter.RequireFor(input.Kind)]);
+        while (left.TryPop(out var node))
+        {
+            if (node is BinaryFilterNode { IsAnd: true } and)
+            {
+                left.Push(and.Right);
+                left.Push(and.Left);
+                continue;
+            }
+            var condition = node is NotFilterNode not
+                ? ToCondition(not.Negated, Comparison.NotEqual)
+                : ToCondition(node, Comparison.Equal);
+            conditions.Add(condition);
+        }
         return conditions;
     }
 
@@ -55,20 +69,6 @@ internal static class ByHandConditions
             comparisons[i] = (searched, Comparison.Equal, earlier);
         }
         return comparisons;
-    }
-
-    private static void AddFilter(FilterNode node, List<LookupCondition> conditions)
-    {
-        if (node is BinaryFilterNode { IsAnd: true } and)
-        {
-            AddFilter(node: and.Left, conditions);
-            AddFilter(node: and.Right, conditions);
-            return;
-        }
-        var condition = node is NotFilterNode not
-            ? ToCondition(not.Negated, Comparison.NotEqual)
-            : ToCondition(node, Comparison.Equal);
-        conditions.Add(condition);
     }
 
     private static LookupCondition ToCondition(FilterNode node, Comparison comparison)

@@ -140,6 +140,9 @@ internal sealed class ChunkState : IAsyncDisposable
         return GetInputRow(job, input, index: 0);
     }
 
+    /// <exception cref="ObjectDisposedException">The chunk has ended.</exception>
+    internal void ThrowIfEnded() => _calls.ThrowIfClosed();
+
     /// <summary>Counts the facts that a job reads for an input.</summary>
     internal int CountInput(uint job, InputSchema input)
     {

@@ -23,7 +23,39 @@ public sealed record Sample(
     int Version = 1,
     SampleKey? Spare = null,
     SampleScan? Scan = null,
-    byte[]? Photo = null);
+    byte[]? Photo = null,
+    ByteCode Small = ByteCode.None,
+    SamplePart? Part = null,
+    SampleArea? Area = null,
+    SampleRange? Range = null);
+
+/// <summary>It has no <c>==</c>, so C# compares it by reference.</summary>
+public sealed class SamplePart
+{
+    public required string Name { get; init; }
+}
+
+public readonly record struct SampleArea(int Start, int End);
+
+/// <summary>Can be compared with another type that has the same properties and more.</summary>
+public readonly record struct SampleRange(int Start, int End, int Step)
+{
+    public static bool operator ==(SampleArea area, SampleRange range) => area.Start == range.Start;
+
+    public static bool operator !=(SampleArea area, SampleRange range) => !(area == range);
+}
+
+public enum ByteCode : byte
+{
+    None = 0,
+    Greatest = byte.MaxValue,
+}
+
+public enum WideCode : long
+{
+    None = 0,
+    First = 1,
+}
 
 public readonly record struct SampleWrapper(int Id);
 
@@ -63,6 +95,11 @@ public sealed class LookupConditionTests
         Photo = [],
         Unsigned = UnsignedCode.Greatest,
         Long = LongCode.Greatest,
+        Small = ByteCode.Greatest,
+        Part = new SamplePart
+        {
+            Name = "part",
+        },
     };
 
     private static readonly Sample Second = NewSample(id: 2, "second", DateTimeOffset.MaxValue);
@@ -161,6 +198,15 @@ public sealed class LookupConditionTests
         await AssertFound(static (_, sample) => sample.Spare == null, first: 2, second: 2);
         await AssertFound(static (_, sample) => sample.Spare != null, first: 1, second: 1);
         await AssertFound(static (inputs, sample) => sample.Spare == inputs.Anchor.Spare, first: 1, second: 2);
+        await AssertFound(static (_, sample) => sample.Spare == default, first: 2, second: 2);
+        await AssertFound(static (_, sample) => sample.Part == null, first: 2, second: 2);
+        // A conversion to an object does not change what is null.
+        await AssertFound(static (_, sample) => (object?) sample.Spare == null, first: 2, second: 2);
+        await AssertFound(static (_, sample) => (object?) sample.Note != null, first: 1, second: 1);
+        await AssertFound(
+            static (inputs, sample) => sample.Id == inputs.Anchor.Id && (object?) inputs.Anchor.Photo != null,
+            first: 1,
+            second: null);
     }
 
     [Fact]
@@ -186,6 +232,14 @@ public sealed class LookupConditionTests
         await AssertFound(static (_, s) => s.Note == "first", first: 1, second: 1);
         await AssertFound(static (_, s) => s.Note == "none", first: null, second: null);
         await AssertFound(static (_, s) => (DocType) s.Id == (DocType) 1, first: 1, second: 1);
+        // Some of these integers have types that no property can have.
+        await AssertFound(static (_, s) => (ulong) s.Unsigned == uint.MaxValue, first: 1, second: 1);
+        await AssertFound(static (_, s) => (ulong) s.Unsigned == ulong.MaxValue, first: null, second: null);
+        await AssertFound(static (_, s) => (ulong) s.Long == ulong.MaxValue, first: 1, second: 1);
+        await AssertFound(static (_, s) => (uint) s.Small == 255U, first: 1, second: 1);
+        await AssertFound(static (_, s) => (short) s.Small == (short) 255, first: 1, second: 1);
+        await AssertFound(static (_, s) => (ushort) s.Small != (ushort) 255, first: 2, second: 2);
+        await AssertFound(static (_, s) => (WideCode) s.Id == WideCode.First, first: 1, second: 1);
     }
 
     /// <summary>Checks what the jobs of both samples find, or that they wait.</summary>
@@ -244,22 +298,31 @@ public sealed class LookupConditionTests
     [Fact]
     public void APickNeedsOnePropertyThatSortsAsInCSharp()
     {
-        AssertPickRefused(static s => s.Long, reason: "based on ulong");
-        AssertPickRefused(static s => s.Wrapped, reason: "must name one property");
-        AssertPickRefused(static s => s.Key, reason: "must name one property");
-        AssertPickRefused(static s => s.At.Year, reason: "must name one property");
+        AssertPickRefused(static (lookup, _) => lookup.PickMaxBy(s => s.Long), reason: "based on ulong");
+        AssertPickRefused(static (lookup, _) => lookup.PickMaxBy(s => s.Wrapped), reason: "must name one property");
+        AssertPickRefused(static (lookup, _) => lookup.PickMaxBy(s => s.Key), reason: "must name one property");
+        AssertPickRefused(static (lookup, _) => lookup.PickMaxBy(s => s.At.Year), reason: "must name one property");
+        AssertPickRefused(static (lookup, _) => lookup.PickMaxBy(s => s.File.Hash), reason: "must name one property");
+        AssertPickRefused(
+            static (lookup, copy) => lookup.PickMaxBy(s => Facts.GetValue(s, copy).Hash),
+            reason: "must name one property");
     }
 
-    private static void AssertPickRefused<T>(Expression<Func<Sample, T>> property, string reason)
+    /// <param name="pick">Adds a pick. It gets a file property that the class does not have.</param>
+    /// <param name="reason">Part of the error.</param>
+    private static void AssertPickRefused(
+        Action<LookupBuilder<SampleInputs, Sample>, PropertyId<Sample, FileContent>> pick,
+        string reason)
     {
         var facts = new FactsBuilder();
-        facts.Kind<Sample>();
+        PropertyId<Sample, FileContent> copy = facts.Kind<Sample>()
+            .AddProperty<FileContent>("Copy");
         facts.Kind<SampleResult>();
         var rule = facts.Rule<SampleInputs>()
             .Producing<SampleResult>()
             .Create("find", version: 1);
         var lookup = rule.Lookup(i => i.Found);
-        var error = Assert.Throws<ArgumentException>(() => lookup.PickMaxBy(property));
+        var error = Assert.Throws<ArgumentException>(() => pick(lookup, copy));
         Assert.Contains(expectedSubstring: reason, actualString: error.Message);
     }
 
@@ -286,6 +349,12 @@ public sealed class LookupConditionTests
         AssertRefused(static (i, s) => s.Scan == i.Anchor.Scan, "Files are compared by their hash");
         AssertRefused(static (_, s) => s.Wrapped == new SampleWrapper(1), "Compare each of its properties");
         AssertRefused(static (_, s) => (UnsignedCode) s.Type == UnsignedCode.Greatest, "is not a property");
+        AssertRefused(static (i, s) => s.Part == i.Anchor.Part, "C# compares SamplePart by reference");
+        AssertRefused(static (i, s) => s.Photo == i.Anchor.Photo, "C# compares arrays by reference");
+        AssertRefused(static (_, s) => s.Photo == First.Photo, "C# compares arrays by reference");
+        AssertRefused(
+            static (i, s) => s.Area!.Value == i.Anchor.Range!.Value,
+            "'Area' has the type SampleArea, but 'Range' has SampleRange");
     }
 
     private static void AssertRefused(Expression<Func<SampleInputs, Sample, bool>> condition, string reason)
@@ -330,6 +399,14 @@ public sealed class LookupConditionTests
             first: 1,
             second: 2);
         await AssertFoundByExtra(
+            static ids => (_, s) => Facts.GetValue(s, ids.Size)!.Value == 1,
+            first: 1,
+            second: 1);
+        await AssertFoundByExtra(
+            static ids => (_, s) => (object?) Facts.GetValue(s, ids.Remark) == null,
+            first: 2,
+            second: 2);
+        await AssertFoundByExtra(
             static ids => (_, s) => Facts.GetValue(s, ids.Copy).Hash == Second.File.Hash,
             first: 2,
             second: 2);
@@ -353,6 +430,7 @@ public sealed class LookupConditionTests
                 if (sample == First)
                 {
                     fact.Set(database.Declarations.Remark, "remark");
+                    fact.Set(database.Declarations.Size, 1);
                 }
                 changes.Record(fact);
             }
@@ -378,6 +456,7 @@ public sealed class LookupConditionTests
             var sample = facts.Kind<Sample>();
             Tag = sample.AddProperty<string>("Tag");
             Remark = sample.AddOptionalProperty<string>("Remark");
+            Size = sample.AddOptionalProperty<int>("Size");
             Copy = sample.AddProperty<FileContent>("Copy");
             facts.Kind<SampleResult>();
             var rule = facts.Rule<SampleInputs>()
@@ -393,6 +472,7 @@ public sealed class LookupConditionTests
         internal FactKind<Sample> Sample { get; }
         internal PropertyId<Sample, string> Tag { get; }
         internal OptionalPropertyId<Sample, string> Remark { get; }
+        internal OptionalPropertyId<Sample, int> Size { get; }
         internal PropertyId<Sample, FileContent> Copy { get; }
         internal Rule<SampleInputs, SampleResult> Rule { get; }
     }

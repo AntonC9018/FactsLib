@@ -48,7 +48,8 @@ internal sealed class LookupSchema(RuleSchema rule, string inputName, bool? mayB
     {
         if (mayBeNull is null && !_isDeclaredRequired)
         {
-            const string fix = "Call BlockedIfMissing(), or enable nullable reference types for the class of the inputs.";
+            const string fix = "Call BlockedIfMissing(), or enable nullable reference types for the class of the inputs. "
+                + "A type parameter also needs the constraint `notnull` or `class`.";
             var message = $"{Name}: its type does not say whether it may be null. {fix}";
             throw new InvalidOperationException(message);
         }

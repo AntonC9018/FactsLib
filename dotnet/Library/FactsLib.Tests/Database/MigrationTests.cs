@@ -53,6 +53,16 @@ public sealed class MigrationTests
             // "File not found" is 2 on both Linux and Windows.
             Assert.Equal(expected: 2, actual: fileEx.OsErrorCode);
 
+            // The operating system reports nothing about a folder that the partition was not given.
+            var noFolders = new PartitionOptions
+            {
+                Mode = PartitionMode.OpenOrCreate,
+            };
+            await using Partition withoutFolder = await e.OpenPartition(yearsAgain, new Year(2027), noFolders, ct);
+            InputFileException noFolder = await Assert.ThrowsAsync<InputFileException>(() =>
+                withoutFolder.InputFile(folderAgain, "exists.pdf", ct));
+            Assert.Null(noFolder.OsErrorCode);
+
             // Cancelled token throws OperationCanceledException.
             using var cts = new CancellationTokenSource();
             await cts.CancelAsync();

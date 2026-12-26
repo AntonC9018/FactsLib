@@ -316,6 +316,18 @@ public sealed class RuleByHandTests
         internal Rule Rule { get; }
     }
 
+    /// <summary>A filter joined in a loop is nested as deep as it is long, which must not overflow the stack.</summary>
+    private static void AssertLongFilterIsRead(LookupBuilder lookup, Untyped ids)
+    {
+        var filter = ids.Name.IsMissing();
+        for (var i = 0; i < 200_000; i++)
+        {
+            filter &= ids.Name.IsMissing();
+        }
+        lookup.Where(filter);
+        Assert.Throws<ArgumentException>(() => lookup.Where(filter & ids.Pdf.EqualTo("ion.pdf")));
+    }
+
     [Fact]
     public void ConditionsThatALookupCannotSearchWithAreRefused()
     {
@@ -333,6 +345,7 @@ public sealed class RuleByHandTests
         Assert.Throws<ArgumentException>(() => lookup.Where(!either));
         Assert.Throws<ArgumentException>(() => lookup.Where(!(ids.Name.IsMissing() & ids.Name.EqualTo("ion"))));
         Assert.Throws<ArgumentException>(() => lookup.Where(ids.Pdf.EqualTo("ion.pdf")));
+        AssertLongFilterIsRead(lookup, ids);
         Assert.Throws<ArgumentException>(() => lookup.Where(page, [(ids.OfPdf, ids.Number)]));
         Assert.Throws<ArgumentException>(() => lookup.Where(page, [(ids.OfPdf, ids.OfPdf)]));
         Assert.Throws<ArgumentException>(() => lookup.Where(self, [(ids.OfPdf, ids.OfPdf)]));

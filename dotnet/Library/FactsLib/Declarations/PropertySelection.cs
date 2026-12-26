@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using FactsLib.Native;
 
 namespace FactsLib;
 
@@ -91,10 +92,13 @@ internal static class PropertySelection
         var found = new List<PropertySchema>();
         AddProperties(input.Kind, selection.Body, selection.Parameters[0], found);
         var path = LambdaFilterCompiler.GetMemberPath(selection.Body, selection.Parameters[0], skipNullableValue: true);
-        // An object with a single property is not that property.
-        if (found is [var property] && (path is null || path == property.Name))
+        // An object with a single property is not that property, and a hash of a file is found as the file.
+        if (found is [{ Descriptor.Type: not FactsType.File } property])
         {
-            return property;
+            if (path is null || path == property.Name)
+            {
+                return property;
+            }
         }
         var message = $"`{selection}` must name one property of '{input.Kind.Name}', to pick input '{input.Name}' of rule '{input.Rule.Name}'.";
         throw new ArgumentException(message);

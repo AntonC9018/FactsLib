@@ -33,12 +33,8 @@ public readonly struct FactCollection<TFact> : IReadOnlyList<Accessor<TFact>> wh
     public FactCollection<TFact> SortedBy<TValue>(Func<Accessor<TFact>, TValue> value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        var values = new TValue[Count];
-        for (var i = 0; i < values.Length; i++)
-        {
-            values[i] = value(this[i]);
-        }
-        return new(_rows.SortedBy(values));
+        var facts = this;
+        return new(_rows.SortedBy(index => value(facts[index])));
     }
 
     /// <summary>Enumerates the facts without allocating.</summary>
@@ -105,12 +101,8 @@ public readonly struct FactCollection : IReadOnlyList<Accessor>
     public FactCollection SortedBy<TValue>(Func<Accessor, TValue> value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        var values = new TValue[Count];
-        for (var i = 0; i < values.Length; i++)
-        {
-            values[i] = value(this[i]);
-        }
-        return new(_rows.SortedBy(values));
+        var facts = this;
+        return new(_rows.SortedBy(index => value(facts[index])));
     }
 
     /// <inheritdoc cref="FactCollection{TFact}.GetEnumerator" />

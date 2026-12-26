@@ -89,6 +89,9 @@ public sealed class LambdaFilterTests
         AssertSearched(static sample => sample.Spare != null && sample.Id == 1);
         AssertSearched(static sample => null == sample.Scan);
         AssertSearched(static sample => sample.Photo == null);
+        AssertSearched(static sample => sample.Spare == default);
+        AssertSearched(static sample => (uint) sample.Small == 1U);
+        AssertSearched(static sample => (WideCode) sample.Id == WideCode.First);
 
         void AssertSearched(Expression<Func<Sample, bool>> filter)
         {

@@ -200,18 +200,18 @@ internal static class NativeRuleWriter
         switch (condition)
         {
             case ConstantCondition constant:
-                var equalTo = new NativeCondition(input, constant.Searched.NativeId, comparison);
-                constant.Value.WriteTo(PropertySink.ForLookup(schema, equalTo));
+                var compared = new NativeCondition(input, constant.Searched.NativeId, comparison);
+                constant.Value.WriteTo(PropertySink.ForLookup(schema, compared));
                 return;
             case NullCondition missing:
-                var equalToNull = new NativeCondition(input, missing.Searched.NativeId, comparison);
-                code = NativeMethods.InputWhereMissing(schema, in equalToNull, out error);
+                var comparedToNull = new NativeCondition(input, missing.Searched.NativeId, comparison);
+                code = NativeMethods.InputWhereMissing(schema, in comparedToNull, out error);
                 break;
             case SourceCondition source:
-                var equalToSource = new NativeCondition(input, source.Searched.NativeId, comparison);
+                var comparedToSource = new NativeCondition(input, source.Searched.NativeId, comparison);
                 code = NativeMethods.InputWhereInput(
                     schema,
-                    in equalToSource,
+                    in comparedToSource,
                     sourceInput: source.Source.NativeId,
                     sourceProperty: source.SourceProperty.NativeId,
                     out error);

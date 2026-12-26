@@ -84,11 +84,11 @@ internal sealed class LookupConditionReader
         }
         if (Uses(expression.Left, _fact))
         {
-            AddSearched(searched: expression.Left, comparison, other: expression.Right);
+            AddSearched(expression, comparison, searched: expression.Left, other: expression.Right);
         }
         else if (Uses(expression.Right, _fact))
         {
-            AddSearched(searched: expression.Right, comparison, other: expression.Left);
+            AddSearched(expression, comparison, searched: expression.Right, other: expression.Left);
         }
         else
         {
@@ -96,27 +96,33 @@ internal sealed class LookupConditionReader
         }
     }
 
-    private void AddSearched(Expression searched, Comparison comparison, Expression other)
+    private void AddSearched(
+        BinaryExpression expression,
+        Comparison comparison,
+        Expression searched,
+        Expression other)
     {
-        var member = FindSearched(searched);
         if (Uses(other, _earlier))
         {
-            AddSource(member, comparison, other);
-        }
-        else
-        {
-            AddConstant(member, comparison, other);
-        }
-    }
-
-    private void AddConstant(NamedMember searched, Comparison comparison, Expression constant)
-    {
-        if (LambdaFilterCompiler.Evaluate(constant) is not { } value)
-        {
-            var condition = new NullCondition(RequireNullable(searched), comparison);
-            _conditions.Add(condition);
+            AddSource(expression, FindSearched(searched), comparison, other);
             return;
         }
+        if (LambdaFilterCompiler.Evaluate(other) is { } value)
+        {
+            AddConstant(FindSearched(searched), comparison, value);
+            return;
+        }
+        var member = FindSearched(UnwrapForNull(searched));
+        var property = RequireNullable(member);
+        _conditions.Add(new NullCondition(property, comparison));
+    }
+
+    /// <summary>Leaves out what does not change whether a value is null, such as a conversion to an object.</summary>
+    private static Expression UnwrapForNull(Expression expression) =>
+        LambdaFilterCompiler.UnwrapConvert(expression, comparingToNull: true)!;
+
+    private void AddConstant(NamedMember searched, Comparison comparison, object value)
+    {
         if (_set is not null)
         {
             throw NewError($"'{searched.Path}' is compared with a value. Use Where for that");
@@ -143,7 +149,7 @@ internal sealed class LookupConditionReader
             const string supported = "Without it, a property of an earlier fact can only be compared with null";
             throw NewError($"'{expression}' does not use the fact to find. {supported}");
         }
-        var (input, member) = FindSource(source);
+        var (input, member) = FindSource(UnwrapForNull(source));
         var property = RequireNullable(member);
         _conditions.Add(new SourceNullCondition(input, property, comparison));
     }
@@ -168,7 +174,11 @@ internal sealed class LookupConditionReader
         return property;
     }
 
-    private void AddSource(NamedMember searched, Comparison comparison, Expression other)
+    private void AddSource(
+        BinaryExpression expression,
+        NamedMember searched,
+        Comparison comparison,
+        Expression other)
     {
         var (source, member) = FindSource(other);
         if (searched.IsFileHash != member.IsFileHash)
@@ -184,12 +194,20 @@ internal sealed class LookupConditionReader
             AddSourceCondition(searched: property, comparison, source, sourceProperty: sourceProperty);
             return;
         }
+        if (searched.Type != member.Type)
+        {
+            throw NewError($"'{searched.Path}' has the type {searched.Type.Name}, but '{member.Path}' has {member.Type.Name}");
+        }
+        if (expression.Method is null && !searched.Type.IsValueType)
+        {
+            const string fix = "Make it a record, or compare each of its properties";
+            throw NewError($"C# compares {searched.Type.Name} by reference. {fix}");
+        }
         if (comparison == Comparison.NotEqual && searched.Properties.Count > 1)
         {
             const string reason = "Objects with several properties differ if one of them does, and conditions cannot be joined with `||`";
             throw NewError($"'{searched.Path}' cannot be compared with `!=`. {reason}");
         }
-        // Both have the same class, since C# would not compare them otherwise.
         var sourceProperties = member.Properties.ToDictionary(
             keySelector: property => property.Name[member.Path.Length..],
             elementSelector: static property => property,
@@ -234,7 +252,10 @@ internal sealed class LookupConditionReader
 
     private ArgumentException NewNotComparableError(PropertySchema property)
     {
-        return NewError($"'{property.Name}' cannot be compared. Files are compared by their hash");
+        var reason = property.ClrType == typeof(byte[])
+            ? "C# compares arrays by reference. Add a property with the hash of its content, and compare that"
+            : "Files are compared by their hash";
+        return NewError($"'{property.Name}' cannot be compared. {reason}");
     }
 
     private NamedMember FindSearched(Expression expression) => FindFactMember(_input.Kind, _fact, expression);
@@ -244,6 +265,7 @@ internal sealed class LookupConditionReader
     {
         if (LambdaFilterCompiler.TryReadExtraProperty(
             expr: expression,
+            skipNullableValue: true,
             receiver: out var receiver,
             id: out var id,
             isFileHash: out var isFileHash))
@@ -265,6 +287,7 @@ internal sealed class LookupConditionReader
         }
         if (LambdaFilterCompiler.TryReadExtraProperty(
             expr: expression,
+            skipNullableValue: true,
             receiver: out var receiver,
             id: out var id,
             isFileHash: out var isFileHash))

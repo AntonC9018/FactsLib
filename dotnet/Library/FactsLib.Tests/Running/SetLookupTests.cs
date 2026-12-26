@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Linq.Expressions;
 
 namespace FactsLib.Tests;
@@ -278,6 +279,9 @@ public sealed class SetLookupTests
     {
         await AssertFound(static rule => Declare(rule, id: 1), expected: [1, 2, 3, 4]);
         await AssertFound(static rule => Declare(rule, id: 9), expected: null);
+        await AssertFound(static rule => DeclareBoth(rule, id: 1, translation: 2), expected: [2]);
+        await AssertFound(static rule => DeclareBoth(rule, id: 1, translation: 9), expected: null);
+        await AssertFound(static rule => DeclareBoth(rule, id: 9, translation: 9), expected: null);
 
         static void Declare(RuleBuilder<WordInputs, WordCount> rule, int id)
         {
@@ -285,6 +289,16 @@ public sealed class SetLookupTests
                 .Where((_, word) => word.Id == id)
                 .BlockedIfEmpty();
             rule.LookupSet(inputs => inputs.Translations);
+        }
+
+        static void DeclareBoth(RuleBuilder<WordInputs, WordCount> rule, int id, int translation)
+        {
+            rule.LookupSet(inputs => inputs.Words)
+                .Where((_, word) => word.Id == id)
+                .BlockedIfEmpty();
+            rule.LookupSet(inputs => inputs.Translations)
+                .Where((_, found) => found.Id == translation)
+                .BlockedIfEmpty();
         }
     }
 
@@ -358,6 +372,7 @@ public sealed class SetLookupTests
             },
             Words);
         FactCollection<Word> words;
+        FactCollection<Translation> translations;
         await using (var run = await database.Partition.StartRun(Ct))
         {
             await using var frontier = await run.Frontier(database.Declarations, Ct);
@@ -367,7 +382,11 @@ public sealed class SetLookupTests
             words = job.GetInputSet(id);
             Assert.Equal(expected: "Words", actual: id.Name);
             Assert.Equal(expected: 4, actual: words.Count);
-            Assert.Empty(job.Inputs.Translations);
+            translations = job.Inputs.Translations;
+            Assert.Empty(translations);
+            // No value is read, but the order is refused all the same.
+            AssertNoOrder(translations, static translation => translation.Word);
+            AssertNoOrder<Word, byte[]>(words, static _ => throw new UnreachableException());
             Assert.Throws<ArgumentException>(() => job.GetInputSet(default(InputSetId<WordInputs, Word>)));
 
             Assert.Equal(expected: SumIds(words), actual: words.Sum(static word => (int) word.Id));
@@ -386,7 +405,31 @@ public sealed class SetLookupTests
             Assert.Equal(expected: [3, 2, 1, 4], actual: byText.Select(static word => (int) word.Id));
         }
         Assert.Throws<ObjectDisposedException>(() => words[0].Id);
+        AssertEnded(words);
+        AssertEnded(translations);
         Assert.Empty(default(FactCollection<Word>));
+    }
+
+    private static void AssertNoOrder<TFact, TValue>(
+        FactCollection<TFact> facts,
+        Func<Accessor<TFact>, TValue> value)
+        where TFact : notnull
+    {
+        Assert.Throws<ArgumentException>(() => facts.SortedBy(value));
+    }
+
+    private static void AssertEnded<TFact>(FactCollection<TFact> facts) where TFact : notnull
+    {
+        Func<Accessor<TFact>, int> one = static _ => 1;
+        Assert.Throws<ObjectDisposedException>(() => facts.Count);
+        Assert.Throws<ObjectDisposedException>(() => facts.SortedBy(one));
+        Assert.Throws<ObjectDisposedException>(() =>
+        {
+            foreach (var fact in facts)
+            {
+                Assert.Fail($"{fact}");
+            }
+        });
     }
 
     private static int SumIds(FactCollection<Word> words)

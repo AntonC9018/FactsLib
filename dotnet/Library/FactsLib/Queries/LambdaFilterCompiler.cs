@@ -237,9 +237,9 @@ internal static class LambdaFilterCompiler
         }
 
         // C# compares enums as integers, and some of their types cannot be properties.
-        if (property.ClrType.IsEnum && Enum.GetUnderlyingType(property.ClrType) == value.GetType())
+        if (property.Descriptor.Type == FactsType.Integer && FindSavedInteger(value) is { } integer)
         {
-            value = Enum.ToObject(property.ClrType, value);
+            value = integer;
         }
 
         if (PropertyCodec.Find(value.GetType()) is { } codec)
@@ -251,18 +251,41 @@ internal static class LambdaFilterCompiler
         return false;
     }
 
+    /// <summary>Returns an integer of a type that no property has as it is saved, or null for another value.</summary>
+    private static long? FindSavedInteger(object value)
+    {
+        return value switch
+        {
+            sbyte number => number,
+            byte number => number,
+            short number => number,
+            ushort number => number,
+            uint number => number,
+            // Those above the range of long are saved as negative. Only an enum based on ulong has them: one with
+            // another unsigned type is never negative, so it still differs from them.
+            ulong number => unchecked((long) number),
+            _ => null,
+        };
+    }
+
     /// <summary>Finds the arguments of a call to <c>Facts.GetValue</c>, or of one whose file hash is read.</summary>
     /// <param name="expr">What may be such a call.</param>
+    /// <param name="skipNullableValue">Whether to leave out <see cref="Nullable{T}.Value" /> after the call.</param>
     /// <param name="receiver">The fact that it reads.</param>
     /// <param name="id">The property.</param>
     /// <param name="isFileHash">Whether it reads the hash of the file.</param>
     internal static bool TryReadExtraProperty(
         Expression expr,
+        bool skipNullableValue,
         out Expression receiver,
         out Expression id,
         out bool isFileHash)
     {
         var unwrapped = UnwrapConvert(expr, comparingToNull: false);
+        while (skipNullableValue && unwrapped is MemberExpression member && IsNullableValue(member))
+        {
+            unwrapped = UnwrapConvert(member.Expression, comparingToNull: false);
+        }
         isFileHash = false;
         if (unwrapped is MemberExpression { Member.Name: nameof(FileContent.Hash) } hash
             && hash.Member.DeclaringType == typeof(FileContent))
@@ -323,10 +346,7 @@ internal static class LambdaFilterCompiler
         var current = UnwrapConvert(expr, comparingToNull: false);
         while (current is MemberExpression member)
         {
-            var declaringType = member.Member.DeclaringType!;
-            var isNullableValue = member.Member.Name == nameof(Nullable<int>.Value)
-                && Nullable.GetUnderlyingType(declaringType) is not null;
-            if (!isNullableValue || !skipNullableValue)
+            if (!skipNullableValue || !IsNullableValue(member))
             {
                 parts.Push(member.Member.Name);
             }
@@ -337,6 +357,12 @@ internal static class LambdaFilterCompiler
             return null;
         }
         return string.Join(separator: '.', values: parts);
+    }
+
+    private static bool IsNullableValue(MemberExpression member)
+    {
+        return member.Member.Name == nameof(Nullable<int>.Value)
+            && Nullable.GetUnderlyingType(member.Member.DeclaringType!) is not null;
     }
 
     private static bool TryResolveProperty(
@@ -355,7 +381,7 @@ internal static class LambdaFilterCompiler
             return false;
         }
 
-        if (TryReadExtraProperty(expr: unwrapped, receiver: out var receiver, id: out var id, out isFileHash)
+        if (TryReadExtraProperty(expr: unwrapped, skipNullableValue: false, receiver: out var receiver, id: out var id, isFileHash: out isFileHash)
             && receiver == param
             && !ContainsParameter(id, param)
             && TryExtractPropertyId(id, kind, out property))
@@ -423,10 +449,17 @@ internal static class LambdaFilterCompiler
         {
             expr = unary.Operand;
         }
-        return expr is ConstantExpression { Value: null };
+        if (expr is DefaultExpression)
+        {
+            var isNull = !expr.Type.IsValueType || Nullable.GetUnderlyingType(expr.Type) is not null;
+            return isNull;
+        }
+        var isNullConstant = expr is ConstantExpression { Value: null };
+        return isNullConstant;
     }
 
-    private static Expression? UnwrapConvert(Expression? expr, bool comparingToNull)
+    /// <summary>Leaves out conversions after which values are equal exactly if they were before.</summary>
+    internal static Expression? UnwrapConvert(Expression? expr, bool comparingToNull)
     {
         while (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
         {
@@ -469,28 +502,14 @@ internal static class LambdaFilterCompiler
         {
             return true;
         }
-        if (fromCore.IsEnum)
+        if (fromCore.IsEnum && toCore.IsEnum)
         {
-            var enumUnderlying = Enum.GetUnderlyingType(fromCore);
-            if (enumUnderlying == toCore)
-            {
-                return true;
-            }
-            if (IsWideningIntegerConversion(from: enumUnderlying, to: toCore))
-            {
-                return true;
-            }
             return false;
         }
-        if (toCore.IsEnum && Enum.GetUnderlyingType(toCore) == fromCore)
-        {
-            return true;
-        }
-        if (IsWideningIntegerConversion(from: fromCore, to: toCore))
-        {
-            return true;
-        }
-        return false;
+        var fromInteger = fromCore.IsEnum ? Enum.GetUnderlyingType(fromCore) : fromCore;
+        var toInteger = toCore.IsEnum ? Enum.GetUnderlyingType(toCore) : toCore;
+        var isPreserving = fromInteger == toInteger || IsWideningIntegerConversion(from: fromInteger, to: toInteger);
+        return isPreserving;
     }
 
     private static bool IsWideningIntegerConversion(Type from, Type to)

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace FactsLib.Tests;
 
@@ -21,6 +22,26 @@ public sealed class ValueOrderTests
         var two = new SampleOrder(2);
         AssertOrder([one, two]);
         AssertOrder((one, "B"), (one, "a"), (two, "A"));
+        AssertOrder<IComparable>("B", "a");
+        AssertOrder((1, 1), (1, 2), (2, 0));
+        var oneUpper = Tuple.Create(one, "B");
+        var oneLower = Tuple.Create(one, "a");
+        var twoUpper = Tuple.Create(two, "A");
+        AssertOrder([oneUpper, oneLower, twoUpper]);
+    }
+
+    [Fact]
+    public void TheOrderOfAnInterfaceOrBaseTypeCounts()
+    {
+        IOrder one = new OrderedItem(1);
+        IOrder two = new OtherOrderedItem(2);
+        AssertOrder([one, two]);
+        AssertOrder((one, 1), (one, 2), (two, 0));
+        AssertOrder((one, "B"), (one, "a"), (two, "A"));
+        AssertOrder<object>(one, two);
+        var left = Tuple.Create(one, 1);
+        var right = Tuple.Create(two, 0);
+        AssertOrder([left, right]);
     }
 
     [Fact]
@@ -30,6 +51,10 @@ public sealed class ValueOrderTests
         AssertRefused<Accessor<string>?>();
         AssertRefused<(int, Accessor<string>)>();
         AssertRefused<(int, int, int, int, int, int, int, SampleKey)>();
+        AssertRefused<byte[]>();
+        AssertRefused<Accessor<string>[]>();
+        AssertRefused<(int, byte[])>();
+        AssertRefused<UnorderedTuple<int>>();
     }
 
     private static void AssertRefused<TValue>()
@@ -50,6 +75,25 @@ public sealed class ValueOrderTests
                 Assert.Equal(expected: i.CompareTo(j), actual: sign);
             }
         }
+    }
+
+    private interface IOrder : IComparable<IOrder>
+    {
+        int Value { get; }
+
+        int IComparable<IOrder>.CompareTo(IOrder? other) => Value.CompareTo(other?.Value);
+    }
+
+    private sealed record OrderedItem(int Value) : IOrder;
+
+    private sealed record OtherOrderedItem(int Value) : IOrder;
+
+    /// <summary>A tuple that is not one of .NET, and has no order.</summary>
+    private sealed class UnorderedTuple<T> : ITuple
+    {
+        public int Length => 0;
+
+        public object? this[int index] => null;
     }
 
     private readonly record struct SampleOrder(int Value) : IComparable<SampleOrder>

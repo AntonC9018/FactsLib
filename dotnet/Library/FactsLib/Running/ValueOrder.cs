@@ -20,29 +20,36 @@ internal static class ValueOrder
             var message = $"The facts cannot be sorted by values of type {unordered}, which have no order. {advice}.";
             throw new ArgumentException(message);
         }
-        if (MayHaveStrings(typeof(TValue)))
+        if (NeedsPartComparer(typeof(TValue)))
         {
             return Comparer<TValue>.Create(static (left, right) => PartComparer.Instance.Compare(left: left, right: right));
         }
         return Comparer<TValue>.Default;
     }
 
-    private static bool MayHaveStrings(Type type)
+    /// <summary>Whether values may be or have strings, or parts whose order .NET would not find.</summary>
+    private static bool NeedsPartComparer(Type type)
     {
         var value = Nullable.GetUnderlyingType(type) ?? type;
-        var isObjectOrString = value == typeof(object) || value == typeof(string);
-        if (isObjectOrString || value.IsAssignableTo(typeof(IStructuralComparable)))
+        if (!IsTuple(value))
         {
-            return true;
+            var mayBeString = value.IsAssignableFrom(typeof(string));
+            return mayBeString;
         }
-        return false;
+        // A tuple that is a class compares its parts as objects, which must have an order that is not generic.
+        var needsPartComparer = !value.IsValueType || Array.Exists(value.GetGenericArguments(), NeedsPartComparer);
+        return needsPartComparer;
     }
+
+    /// <summary>Whether it is a tuple of .NET. Those of others have the order that they declare, if any.</summary>
+    private static bool IsTuple(Type type) =>
+        type.IsAssignableTo(typeof(ITuple)) && type.IsAssignableTo(typeof(IStructuralComparable));
 
     /// <summary>Returns the type, or a part of the tuple that it is, if its values have no order.</summary>
     private static Type? FindUnordered(Type type)
     {
         var value = Nullable.GetUnderlyingType(type) ?? type;
-        if (value.IsAssignableTo(typeof(ITuple)))
+        if (IsTuple(value))
         {
             foreach (var part in value.GetGenericArguments())
             {
@@ -62,7 +69,6 @@ internal static class ValueOrder
         [
             typeof(IComparable),
             typeof(IComparable<>).MakeGenericType(value),
-            typeof(IStructuralComparable),
         ];
         if (Array.Exists(orders, value.IsAssignableTo))
         {
@@ -76,8 +82,8 @@ internal static class ValueOrder
     {
         internal static readonly PartComparer Instance = new();
 
-        /// <summary>The default comparers of types that only have a generic order.</summary>
-        private static readonly ConcurrentDictionary<Type, IComparer> Generic = new();
+        /// <summary>The default comparers of pairs of types that only have a generic order.</summary>
+        private static readonly ConcurrentDictionary<TypePair, IComparer> Generic = new();
 
         public int Compare(object? left, object? right)
         {
@@ -92,17 +98,32 @@ internal static class ValueOrder
 
         private static int CompareGeneric(object left, object right)
         {
-            var comparer = Generic.GetOrAdd(left.GetType(), FindGeneric);
+            var comparer = Generic.GetOrAdd(new TypePair(Left: left.GetType(), Right: right.GetType()), FindGeneric);
             return comparer.Compare(x: left, y: right);
         }
 
-        private static IComparer FindGeneric(Type type)
+        private static IComparer FindGeneric(TypePair types)
         {
-            var comparer = typeof(Comparer<>).MakeGenericType(type);
+            // A base type or an interface may have the order.
+            var ordered = types.Left
+                .GetInterfaces()
+                .Where(static found => found.IsGenericType && found.GetGenericTypeDefinition() == typeof(IComparable<>))
+                .Select(static found => found.GetGenericArguments()[0])
+                .Where(type => types.Left.IsAssignableTo(type) && types.Right.IsAssignableTo(type))
+                .OrderByDescending(type => type == types.Left)
+                .FirstOrDefault();
+            if (ordered is null)
+            {
+                var message = $"A value of type {types.Left} and one of type {types.Right} have no order.";
+                throw new ArgumentException(message);
+            }
+            var comparer = typeof(Comparer<>).MakeGenericType(ordered);
             var property = comparer.GetProperty(
                 name: nameof(Comparer<int>.Default),
                 bindingAttr: BindingFlags.Public | BindingFlags.Static);
             return (IComparer) property!.GetValue(null)!;
         }
+
+        private readonly record struct TypePair(Type Left, Type Right);
     }
 }

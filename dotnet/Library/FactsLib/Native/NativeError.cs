@@ -48,6 +48,10 @@ internal struct NativeError
 
     internal readonly Exception ToException(FactsErrorCode code)
     {
+        if (code is FactsErrorCode.InputFile or FactsErrorCode.EngineFile)
+        {
+            return NewFileException(code);
+        }
         var message = FormatMessage();
         return code switch
         {
@@ -76,14 +80,6 @@ internal struct NativeError
             FactsErrorCode.Database => new DatabaseException(message, Data.Database.SqliteErrorCode),
             FactsErrorCode.DatabaseBusy => new DatabaseException(message, sqliteErrorCode: 0),
             FactsErrorCode.DamagedData => new DamagedDataException(message),
-            FactsErrorCode.InputFile => new InputFileException(
-                message: FormatFileMessage(),
-                path: GetDetail(),
-                osErrorCode: Data.File.GetOsErrorCode()),
-            FactsErrorCode.EngineFile => new EngineFileException(
-                message: FormatFileMessage(),
-                path: GetDetail(),
-                osErrorCode: Data.File.GetOsErrorCode()),
             FactsErrorCode.Cancelled => new OperationCanceledException(message),
             FactsErrorCode.Internal => new EngineBugException(message),
             _ => new UnknownErrorCodeException(message, (uint) code),
@@ -102,22 +98,33 @@ internal struct NativeError
 
     internal readonly string FormatMessage()
     {
-        var message = Message.ToString();
-        if (DetailLength == 0)
-        {
-            return message;
-        }
-        return $"{message}: {GetDetail()}";
+        return AddDetail(GetDetail());
     }
 
-    private readonly string FormatFileMessage()
+    private readonly string AddDetail(string detail)
     {
-        var message = FormatMessage();
-        if (Data.File.GetOsErrorCode() is not { } code)
+        var message = Message.ToString();
+        if (detail.Length == 0)
         {
             return message;
         }
-        return $"{message}: {Marshal.GetPInvokeErrorMessage(code)}";
+        return $"{message}: {detail}";
+    }
+
+    private readonly Exception NewFileException(FactsErrorCode code)
+    {
+        var path = GetDetail();
+        var message = AddDetail(path);
+        var osErrorCode = Data.File.GetOsErrorCode();
+        if (osErrorCode is { } reported)
+        {
+            message = $"{message}: {Marshal.GetPInvokeErrorMessage(reported)}";
+        }
+        if (code == FactsErrorCode.InputFile)
+        {
+            return new InputFileException(message: message, path: path, osErrorCode);
+        }
+        return new EngineFileException(message: message, path: path, osErrorCode);
     }
 }
 
