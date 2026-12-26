@@ -281,8 +281,8 @@ enum FactsInputRole
    */
   FACTS_ANCHOR = 1,
   /**
-   * The job searches for one fact, which must meet the conditions of `facts_input_where_input` and
-   * the functions after it. Any fact matches a lookup without conditions.
+   * The job searches for one fact, which must meet the conditions of the `facts_input_where_*`
+   * functions. Any fact matches a lookup without conditions.
    */
   FACTS_LOOKUP = 2,
   /**

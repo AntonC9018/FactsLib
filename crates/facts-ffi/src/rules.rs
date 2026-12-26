@@ -53,8 +53,8 @@ impl From<FactsCardinality> for Cardinality {
 pub enum FactsInputRole {
     /// The rule has one job for each fact of the kind, and the job reads that fact.
     FactsAnchor = 1,
-    /// The job searches for one fact, which must meet the conditions of `facts_input_where_input` and
-    /// the functions after it. Any fact matches a lookup without conditions.
+    /// The job searches for one fact, which must meet the conditions of the `facts_input_where_*`
+    /// functions. Any fact matches a lookup without conditions.
     FactsLookup = 2,
     /// The job reads every fact that meets the conditions, and those of `facts_input_match`.
     FactsLookupSet = 3,
