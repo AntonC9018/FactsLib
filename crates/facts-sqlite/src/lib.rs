@@ -1026,7 +1026,9 @@ fn select_matches(
     // Starts with the versions, which have an index for these properties. A retracted version has only
     // its key.
     Ok(format!(
-        "SELECT f.fact_id, v.retracted IS NOT 0 AS is_damaged, v.version_id,
+        "SELECT f.fact_id,
+                v.retracted IS NOT 0 OR f.partition_id IS NOT v.partition_id AS is_damaged,
+                v.version_id,
                 v.attempt_id, v.made_by_rule, v.made_by_anchor_id, m.run_id
          FROM {} v
          CROSS JOIN {} f ON f.fact_id = v.fact_id

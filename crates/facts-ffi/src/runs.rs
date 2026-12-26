@@ -32,7 +32,8 @@ pub struct FactsJobCounts {
     pub to_run: u32,
     /// Read something that has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
-    /// Wait for a job that must run first, or for a fact that a required lookup does not find.
+    /// Wait for a job that must run first, or for facts: a lookup or a set lookup lacks some that
+    /// `facts_input_blocked_if` or `FactsMatch.blocks` requires.
     pub blocked: u32,
     /// A lookup finds several facts for them. `facts_frontier_claim` saves these jobs as failed.
     pub several_found: u32,
@@ -91,7 +92,7 @@ impl From<ChunkCounts> for FactsChunkCounts {
 /// @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
 /// `data.run_already_open`.
 /// @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
-/// path.
+/// path. Sets `data.file`.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.

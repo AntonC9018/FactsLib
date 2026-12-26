@@ -107,6 +107,7 @@ pub struct FactsMatchCondition {
 #[derive(Debug, Clone, Copy)]
 pub struct FactsMatchNullCheck {
     pub set_property: FactsPropertyId,
+    /// `FACTS_EQUAL` if the value must be missing, else `FACTS_NOT_EQUAL`.
     pub comparison: MaybeUninit<FactsComparison>,
 }
 
@@ -337,7 +338,8 @@ pub extern "C" fn facts_input_where_fingerprint(
 /// @param match The match. Read during the call only.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or a value of an enum is unknown.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, a value of an enum is unknown, or a list is
+/// too long for the memory of a process.
 /// @retval FACTS_ERROR_INVALID_DECLARATION `input` or `match.set` is unknown or no set lookup, the set
 /// is of another rule or not declared before `input`, there are no conditions, or a property is
 /// unknown or cannot be compared.

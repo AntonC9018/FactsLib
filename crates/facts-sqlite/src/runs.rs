@@ -1,6 +1,8 @@
 //! The tables of runs, attempts and what they read. A job has no table: it is a rule and the id of
 //! its anchor fact, or of its partition.
 
+use std::collections::HashSet;
+
 use facts_core::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FactId, FailureKind,
     Fingerprint, Input, InputId, InputRole, JobId, KindId, MadeBy, NewAttempts, NewRerunRequest,
@@ -238,16 +240,22 @@ fn read_searches(
         .filter_map(|job| job.latest_attempt.as_mut())
     {
         let id = attempt.attempt.0;
+        let found_several = attempt
+            .observed
+            .iter()
+            .any(|observation| observation.outcome == Observed::Several);
         let found = read_rows(&mut statement, params![id, input.0], |mut columns| {
             let outcome = columns.optional_integer("outcome")?;
             let fact = columns.optional_integer("fact_id")?;
             let version = columns.optional_integer("version_id")?;
             let projection = columns.optional_hash("projection")?;
             match (outcome, fact, version, projection) {
-                // The attempt did not search, because of what an earlier lookup found.
-                (None, None, None, None) => Ok(None),
+                // The attempt did not search, because an earlier lookup found several facts.
+                (None, None, None, None) if found_several => Ok(None),
                 (Some(SEARCH_FOUND_NOTHING), None, None, None) => Ok(Some(Observed::Nothing)),
-                (Some(SEARCH_FOUND_SEVERAL), None, None, None) => Ok(Some(Observed::Several)),
+                (Some(SEARCH_FOUND_SEVERAL), None, None, None) if !is_set => {
+                    Ok(Some(Observed::Several))
+                }
                 (Some(SEARCH_FOUND), Some(fact), Some(version), Some(projection)) => {
                     Ok(Some(Observed::Found {
                         fact: FactId(fact),
@@ -266,6 +274,17 @@ fn read_searches(
                 "attempt {id} found several facts for input {}",
                 input.0
             )));
+        }
+        let mut facts = HashSet::new();
+        for outcome in found.iter().flatten() {
+            if let Observed::Found { fact, .. } = outcome
+                && !facts.insert(*fact)
+            {
+                return Err(damaged(format!(
+                    "attempt {id} found fact {} twice for input {}",
+                    fact.0, input.0
+                )));
+            }
         }
         let outcomes = found.into_iter().flatten();
         attempt

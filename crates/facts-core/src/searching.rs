@@ -336,10 +336,7 @@ impl<D: Database> Reader<'_, D> {
             let properties: Vec<PropertyId> =
                 lookup.picks.iter().map(|pick| pick.property).collect();
             let facts: Vec<FactId> = matches.iter().map(|found| found.fact).collect();
-            let values = self
-                .database
-                .fingerprints(self.partition, kind, &properties, &facts)?;
-            check_count(&values, facts.len())?;
+            let values = self.fingerprints_in_order(kind, &properties, &facts)?;
             matches = apply_picks(&lookup.picks, &values)
                 .into_iter()
                 .filter_map(|index| matches.get(index).copied())

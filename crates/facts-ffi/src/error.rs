@@ -54,7 +54,7 @@ pub(crate) unsafe fn read_list<'a, T>(
                 .checked_mul(size_of::<T>())
                 .is_some_and(|bytes| isize::try_from(bytes).is_ok())
         })
-        .ok_or_else(|| Failure::invalid_argument("`count` is out of range"))?;
+        .ok_or_else(|| Failure::invalid_argument("The count of a list is out of range"))?;
     if count == 0 {
         return Ok(&[]);
     }

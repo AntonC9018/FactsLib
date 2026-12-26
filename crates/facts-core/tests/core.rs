@@ -7,10 +7,11 @@ use std::time::Duration;
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Cardinality, ChangeCounts, ChangeSet, Comparison, Database,
     DatabaseError, Engine, EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash,
-    Hasher, Keep, KindId, ManualEntryPage, Match, MatchBlocks, MatchCondition, NewAttempts,
-    NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
-    PropertyType, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage,
-    StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
+    Hasher, InputId, Keep, KindId, ManualEntryPage, Match, MatchBlocks, MatchCondition,
+    NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode, PropertyId,
+    PropertyRole, PropertyType, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
+    VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -46,6 +47,7 @@ enum Fault {
     DuplicateFactsOfKind,
     CurrentPageCancelled,
     TakeIdsOverflow,
+    ShortFingerprints,
 }
 
 /// A real database that notes what the engine does, and can fail or answer wrongly.
@@ -324,8 +326,15 @@ impl Database for TestDb {
         properties: &[PropertyId],
         facts: &[FactId],
     ) -> Result<Vec<Vec<Option<Fingerprint>>>, DatabaseError> {
-        self.database
-            .fingerprints(partition, kind, properties, facts)
+        let mut rows = self
+            .database
+            .fingerprints(partition, kind, properties, facts)?;
+        if self.fault == Fault::ShortFingerprints {
+            for row in &mut rows {
+                row.pop();
+            }
+        }
+        Ok(rows)
     }
 
     fn find_matches(
@@ -1692,9 +1701,10 @@ fn schema_difference_catches_property_type_keep_and_role_changes() -> TestResult
     Ok(())
 }
 
-#[test]
-fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResult {
-    const RULE: RuleId = RuleId(0);
+const GATHER: RuleId = RuleId(0);
+
+/// A database with ten facts in each of two sets, which the last set of `GATHER` matches.
+fn open_with_sets(fault: Fault) -> Result<(Engine<TestDb>, PartitionId, Trace), Box<dyn Error>> {
     let mut schema = Schema::default();
     let key = prop("Key", PropertyType::Integer, Keep::Value, PropertyRole::Key);
     let kinds = ["First", "Second", "Found"].map(|name| schema.add_kind(name));
@@ -1715,20 +1725,20 @@ fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResul
         ),
     )?;
     schema.add_rule("gather", 1)?;
-    schema.add_output(RULE, output, Cardinality::One)?;
+    schema.add_output(GATHER, output, Cardinality::One)?;
     let sets = [
         (
-            schema.add_lookup_set(RULE, "First", first)?,
+            schema.add_lookup_set(GATHER, "First", first)?,
             first_key,
             found_first,
         ),
         (
-            schema.add_lookup_set(RULE, "Second", second)?,
+            schema.add_lookup_set(GATHER, "Second", second)?,
             second_key,
             found_second,
         ),
     ];
-    let input = schema.add_lookup_set(RULE, "Found", found)?;
+    let input = schema.add_lookup_set(GATHER, "Found", found)?;
     for (set, set_property, property) in sets {
         let conditions = vec![MatchCondition {
             property,
@@ -1741,11 +1751,11 @@ fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResul
             null_checks: Vec::new(),
             blocks: MatchBlocks::Never,
         };
-        schema.add_match(RULE, input, matched)?;
+        schema.add_match(GATHER, input, matched)?;
     }
 
     let schema = Arc::new(schema);
-    let (db, trace) = TestDb::create(Fault::None)?;
+    let (db, trace) = TestDb::create(fault)?;
     let mut engine = Engine::open(db, schema.clone())?;
     engine.migrate()?;
     let mut key = FactBatch::new(&schema);
@@ -1767,12 +1777,29 @@ fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResul
     let mut changes = ChangeSet::new(&schema);
     changes.record(&facts, "test")?;
     engine.save(partition, &changes, Timestamp(0), &AtomicBool::new(false))?;
+    Ok((engine, partition, trace))
+}
 
+#[test]
+fn a_row_with_too_few_fingerprints_is_an_internal_error() -> TestResult {
+    let (mut engine, partition, _) = open_with_sets(Fault::ShortFingerprints)?;
     let run = engine.start_run(partition, Timestamp(0))?;
-    let mut frontier = engine.frontier(run, RULE, &AtomicBool::new(false))?;
+    let Err(refused) = engine.frontier(run, GATHER, &AtomicBool::new(false)) else {
+        return Err("the rows were accepted".into());
+    };
+    let message = "the database returned 0 entries instead of 1";
+    assert!(refused.to_string().contains(message), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResult {
+    let (mut engine, partition, trace) = open_with_sets(Fault::None)?;
+    let run = engine.start_run(partition, Timestamp(0))?;
+    let mut frontier = engine.frontier(run, GATHER, &AtomicBool::new(false))?;
     trace.lock().map_err(|err| err.to_string())?.searches = 0;
     let chunk = engine.claim(&mut frontier, 1, Timestamp(0), &AtomicBool::new(false))?;
-    assert_eq!(chunk.ok_or("no job")?.input_rows(0, input).len(), 10);
+    assert_eq!(chunk.ok_or("no job")?.input_rows(0, InputId(2)).len(), 10);
     let searches = trace.lock().map_err(|err| err.to_string())?.searches;
     assert!(
         searches <= 22,

@@ -150,6 +150,14 @@ impl Input {
         }
     }
 
+    /// Whether this input can block jobs because `set`, which it matches, is empty.
+    fn blocks_jobs_without(&self, set: InputId) -> bool {
+        match &self.role {
+            InputRole::LookupSet(lookup) => lookup.blocks_jobs_without(set),
+            InputRole::Anchor | InputRole::Lookup(_) => false,
+        }
+    }
+
     /// Whether both read the same. When a job is blocked does not count, because it says when the job
     /// runs and not what it reads.
     pub(crate) fn is_same_as(&self, other: &Self) -> bool {
@@ -220,14 +228,23 @@ impl Rule {
     /// Without an optional fact, a lookup that searches with it finds nothing, so it would block the job
     /// for good.
     fn validate_lookups(&self) -> Result<(), DeclarationError> {
+        // For each input before, an input that may be missing and without which it finds nothing.
+        let mut optional_sources: Vec<Option<&Input>> = Vec::with_capacity(self.inputs.len());
         for input in &self.inputs {
+            let of_set = |set: InputId| optional_sources.get(set.index()).copied().flatten();
+            let own_source = self.optional_source(input);
+            let matches = input.role.matches().iter();
+            let source = own_source.or_else(|| matches.clone().find_map(|it| of_set(it.set)));
+            let blocking_source = own_source.or_else(|| {
+                matches
+                    .filter(|matched| input.blocks_jobs_without(matched.set))
+                    .find_map(|matched| of_set(matched.set))
+            });
+            optional_sources.push(source);
             let Some(how_to_unblock) = input.how_to_unblock() else {
                 continue;
             };
-            let source = self
-                .optional_source(input)
-                .or_else(|| self.optional_source_of_blocking_set(input));
-            if let Some(source) = source {
+            if let Some(source) = blocking_source {
                 return Err(DeclarationError::new(format!(
                     "the input '{}' of rule '{}' blocks jobs, but finds nothing without '{}', which may \
                      be missing: require '{}', or {how_to_unblock}",
@@ -248,32 +265,6 @@ impl Rule {
                     .lookup()
                     .is_some_and(|lookup| !lookup.blocked_if_missing)
             })
-    }
-
-    /// Returns an input that may be missing, and without which a set that `input` matches is empty and
-    /// blocks jobs.
-    fn optional_source_of_blocking_set(&self, input: &Input) -> Option<&Input> {
-        let InputRole::LookupSet(lookup) = &input.role else {
-            return None;
-        };
-        lookup
-            .matches
-            .iter()
-            .filter(|matched| lookup.blocks_jobs_without(matched.set))
-            .filter_map(|matched| self.input(matched.set))
-            .find_map(|set| self.optional_source_of_set(set))
-    }
-
-    /// Returns an input that may be missing, and without which `set` is empty.
-    fn optional_source_of_set(&self, set: &Input) -> Option<&Input> {
-        self.optional_source(set).or_else(|| {
-            // A match only uses sets before it, so this ends.
-            set.role
-                .matches()
-                .iter()
-                .filter_map(|matched| self.input(matched.set))
-                .find_map(|earlier| self.optional_source_of_set(earlier))
-        })
     }
 
     /// Whether `next` reads a fact kind that this rule outputs.
@@ -417,6 +408,7 @@ impl Schema {
         earlier: InputId,
         check: NullCheck,
     ) -> Result<(), DeclarationError> {
+        self.require_input(rule, input)?;
         check.check(self.require_earlier_fact(rule, input, earlier)?)?;
         let input = self.require_input_mut(rule, input)?;
         match &mut input.role {

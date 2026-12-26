@@ -1658,6 +1658,26 @@ fn file_missing_filter_catches_null_size_and_mtime_and_duplicate_keys() -> TestR
         Err(EngineError::Database(DatabaseError::Damaged { .. }))
     ));
 
+    // A folder without the rest of the file must not count as a missing file.
+    conn.execute_batch(
+        "CREATE TEMP TABLE saved AS SELECT * FROM facts_k0_versions;
+         UPDATE facts_k0_versions
+         SET p1_path = NULL, p1_size = NULL, p1_mtime = NULL, p1_hash = NULL;",
+    )?;
+    let not = |filter| Filter::Not(Box::new(filter));
+    let present_filter = not(missing_filter.clone());
+    for filter in [present_filter.clone(), not(not(present_filter))] {
+        assert!(matches!(
+            engine.current_page(pid, k, Some(&filter), None, 10, &cancel),
+            Err(EngineError::Database(DatabaseError::Damaged { .. }))
+        ));
+    }
+    conn.execute_batch(
+        "UPDATE facts_k0_versions
+         SET (p1_path, p1_size, p1_mtime, p1_hash)
+             = (SELECT p1_path, p1_size, p1_mtime, p1_hash FROM saved);",
+    )?;
+
     // Also verify duplicate fact rows for the same key are reported as Damaged by facts_by_key.
     conn.execute_batch(
         "UPDATE facts_k0_versions SET p1_size = 10;

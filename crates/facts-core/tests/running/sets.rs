@@ -509,6 +509,12 @@ fn sets_are_checked_when_declared() -> TestResult {
     for refused in refused {
         assert!(refused.contains("which is a set: add a match"), "{refused}");
     }
+    let check = NullCheck {
+        property: OTHER,
+        is_null: true,
+    };
+    let unknown = message(schema.add_null_check(GATHER, InputId(9), GRADES, check));
+    assert!(unknown.contains("has no input 9"), "{unknown}");
     assert!(message(schema.block_if_empty(GATHER, submission)).contains("is not a set"));
     assert!(message(schema.block_if_missing(GATHER, last)).contains("does not search for one"));
     Ok(())
@@ -706,6 +712,9 @@ fn damage_to_saved_sets_is_found() -> TestResult {
         "UPDATE facts_rule_conditions
          SET source_input_position = NULL, source_property_position = NULL
          WHERE match_position = 1",
+        // The last one then belongs to the first match, but is saved after the second one.
+        "UPDATE facts_rule_conditions SET match_position = 0 WHERE input_position = 2 AND position = 3",
+        "UPDATE facts_rule_null_checks SET match_position = 0 WHERE position = 2",
         "UPDATE facts_rule_null_checks SET match_position = 7 WHERE match_position = 1",
         "UPDATE facts_rule_null_checks SET source_input_position = 0 WHERE match_position = 1",
         "UPDATE facts_rule_null_checks SET is_null = 2",
@@ -721,5 +730,52 @@ fn damage_to_saved_sets_is_found() -> TestResult {
         let opened = open(detailed(MatchBlocks::Never)?, &test.file);
         assert!(message(opened).contains("damaged"), "{damage}");
     }
+    Ok(())
+}
+
+#[test]
+fn damage_to_what_a_set_found_is_found() -> TestResult {
+    for damage in [
+        "UPDATE facts_searches SET outcome = 2 WHERE input_position = 2",
+        "DELETE FROM facts_searches WHERE input_position = 2",
+        // The older version of the only submission.
+        "INSERT INTO facts_observations
+         SELECT attempt_id, input_position, version_id - 1, projection FROM facts_observations
+         WHERE input_position = 1",
+    ] {
+        let mut test = Fixture::with_match(of_submissions(MatchBlocks::Never))?;
+        test.record_rows(STUDENT, &[row("ion", "")])?;
+        test.record_rows(SUBMISSION, &[row("1", "")])?;
+        test.record_rows(SUBMISSION, &[row("1", "ion")])?;
+        let run = test.start()?;
+        assert_eq!(test.gather(run)?, ["ion | 1 | "]);
+        Connection::open(test.file.path_str()?)?.execute(damage, [])?;
+        assert!(
+            matches!(
+                test.frontier(run, GATHER),
+                Err(EngineError::Database(DatabaseError::Damaged { .. }))
+            ),
+            "{damage}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn many_sets_that_match_each_other_are_checked_quickly() -> TestResult {
+    let mut schema = schema(Vec::new())?;
+    for number in 0..60 {
+        let set = schema.add_lookup_set(GATHER, &format!("Set {number}"), GRADE)?;
+        for earlier in [set.0 - 1, set.0 - 2].map(InputId) {
+            let matched = Match {
+                set: earlier,
+                conditions: vec![compare(KEY, Comparison::Equal, KEY)],
+                ..of_submissions(MatchBlocks::IfUnmatched)
+            };
+            schema.add_match(GATHER, set, matched)?;
+        }
+    }
+    // Checking each path between the sets would take years.
+    schema.validate()?;
     Ok(())
 }

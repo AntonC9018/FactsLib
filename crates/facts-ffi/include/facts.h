@@ -705,6 +705,9 @@ typedef struct {
  */
 typedef struct {
   FactsPropertyId set_property;
+  /**
+   * `FACTS_EQUAL` if the value must be missing, else `FACTS_NOT_EQUAL`.
+   */
   FactsComparison comparison;
 } FactsMatchNullCheck;
 
@@ -976,7 +979,8 @@ typedef struct {
    */
   uint32_t unchanged;
   /**
-   * Wait for a job that must run first, or for a fact that a required lookup does not find.
+   * Wait for a job that must run first, or for facts: a lookup or a set lookup lacks some that
+   * `facts_input_blocked_if` or `FactsMatch.blocks` requires.
    */
   uint32_t blocked;
   /**
@@ -1514,7 +1518,8 @@ FactsErrorCode facts_input_where_fingerprint(FactsSchema *schema,
  * @param match The match. Read during the call only.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or a value of an enum is unknown.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, a value of an enum is unknown, or a list is
+ * too long for the memory of a process.
  * @retval FACTS_ERROR_INVALID_DECLARATION `input` or `match.set` is unknown or no set lookup, the set
  * is of another rule or not declared before `input`, there are no conditions, or a property is
  * unknown or cannot be compared.
@@ -1941,7 +1946,8 @@ FactsErrorCode facts_partition_close(FactsPartition partition,
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, `always_hash`, undeclared folder, or
  * unsafe path.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
- * @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
+ * @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read. Sets
+ * `data.file`.
  * @retval FACTS_ERROR_CANCELLED The operation was cancelled.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
@@ -2574,7 +2580,7 @@ FactsErrorCode facts_rule_at(FactsEngine engine,
  * @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
  * `data.run_already_open`.
  * @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
- * path.
+ * path. Sets `data.file`.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.

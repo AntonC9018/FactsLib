@@ -19,14 +19,15 @@ pub(crate) fn compile_filter(
     match filter {
         Filter::Equals(id, Some(value)) => compile_any_of(kind, table, *id, &[*value], params),
         Filter::Equals(id, None) => compile_null_check(kind, table, *id, true),
-        Filter::Not(negated) => {
-            if let Filter::Equals(id, None) = **negated {
-                return compile_null_check(kind, table, id, false);
+        Filter::Not(negated) => match &**negated {
+            Filter::Equals(id, None) => compile_null_check(kind, table, *id, false),
+            Filter::Not(filter) => compile_filter(kind, table, filter, params),
+            Filter::Equals(_, Some(_)) | Filter::And(..) | Filter::Or(..) => {
+                let negated = compile_filter(kind, table, negated, params)?;
+                // SQLite has no answer for a comparison with NULL, but null differs from every value.
+                Ok(format!("({negated} IS NOT TRUE)"))
             }
-            let negated = compile_filter(kind, table, negated, params)?;
-            // SQLite has no answer for a comparison with NULL, but null differs from every value.
-            Ok(format!("({negated} IS NOT TRUE)"))
-        }
+        },
         Filter::And(left, right) => {
             let left = compile_filter(kind, table, left, params)?;
             let right = compile_filter(kind, table, right, params)?;
@@ -117,7 +118,9 @@ fn compile_null_check(
     // that.
     let other_columns: &[&str] = match (property.property_type, property.keep) {
         (PropertyType::Text | PropertyType::Bytes, Keep::Value) => &[""],
-        (PropertyType::File, _) => &["_path", "_size", "_mtime"],
+        // A file may have no folder, but a missing one has none.
+        (PropertyType::File, _) if is_null => &["_path", "_size", "_mtime"],
+        (PropertyType::File, _) => &["_folder", "_path", "_size", "_mtime"],
         _ => &[],
     };
     let check = if is_null { "IS NULL" } else { "IS NOT NULL" };

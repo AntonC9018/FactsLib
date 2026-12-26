@@ -210,7 +210,6 @@ impl<'a, D: Database> Reader<'a, D> {
             let ids: Vec<PropertyId> = properties.iter().map(|(id, _)| *id).collect();
             let facts = unique(facts.into_iter());
             for (fact, values) in self.fingerprints(input.kind, &ids, &facts)? {
-                check_count(&values, properties.len())?;
                 let values = properties.iter().map(|(_, property)| *property).zip(values);
                 projections.0.insert((id, fact), hash_projection(values));
             }
@@ -219,7 +218,7 @@ impl<'a, D: Database> Reader<'a, D> {
     }
 
     /// Reads what each of `readings` found for an input. Facts that several jobs read are read once.
-    /// Each set is shuffled if there is a seed.
+    /// A set is shuffled if there is a seed.
     pub(crate) fn facts(
         &mut self,
         id: InputId,
@@ -228,10 +227,13 @@ impl<'a, D: Database> Reader<'a, D> {
     ) -> Result<InputFacts, EngineError> {
         let found = || readings.iter().map(|reading| reading.input(id).facts());
         let ids = unique(found().flatten().map(|found| found.fact));
-        let kind_id = self.require_input(id)?.kind;
+        let input = self.require_input(id)?;
+        let kind_id = input.kind;
         let facts = self.database.facts_by_id(self.partition, kind_id, &ids)?;
         let row_of: HashMap<FactId, usize> = ids.into_iter().zip(0..).collect();
+        let is_set = matches!(input.role, InputRole::LookupSet(_));
         let shuffled = shuffle_seed
+            .filter(|_| is_set)
             .map(|seed| shuffled_places(self.require_kind(kind_id)?, &facts, seed))
             .transpose()?;
 
@@ -290,20 +292,35 @@ impl<'a, D: Database> Reader<'a, D> {
         ))
     }
 
+    /// Returns the values of `properties` of each fact.
     pub(crate) fn fingerprints(
         &mut self,
         kind: KindId,
         properties: &[PropertyId],
         facts: &[FactId],
     ) -> Result<HashMap<FactId, Vec<Option<Fingerprint>>>, EngineError> {
+        let values = self.fingerprints_in_order(kind, properties, facts)?;
+        Ok(facts.iter().copied().zip(values).collect())
+    }
+
+    /// Returns the values of `properties` of each fact, in the order of `facts`.
+    pub(crate) fn fingerprints_in_order(
+        &mut self,
+        kind: KindId,
+        properties: &[PropertyId],
+        facts: &[FactId],
+    ) -> Result<Vec<Vec<Option<Fingerprint>>>, EngineError> {
         if facts.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Vec::new());
         }
-        let values = self
+        let rows = self
             .database
             .fingerprints(self.partition, kind, properties, facts)?;
-        check_count(&values, facts.len())?;
-        Ok(facts.iter().copied().zip(values).collect())
+        check_count(&rows, facts.len())?;
+        for row in &rows {
+            check_count(row, properties.len())?;
+        }
+        Ok(rows)
     }
 
     pub(crate) fn require_input(&self, id: InputId) -> Result<&'a Input, EngineError> {

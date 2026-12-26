@@ -31,7 +31,8 @@ const HASH_CHUNK_SIZE: usize = 65_536;
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, `always_hash`, undeclared folder, or
 /// unsafe path.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
-/// @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
+/// @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read. Sets
+/// `data.file`.
 /// @retval FACTS_ERROR_CANCELLED The operation was cancelled.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]

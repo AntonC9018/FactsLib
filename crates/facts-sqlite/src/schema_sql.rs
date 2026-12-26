@@ -1575,6 +1575,7 @@ fn load_conditions(
     matches: &mut Vec<Match>,
 ) -> Result<(), DatabaseError> {
     let mut expected = 0_usize;
+    let mut last_match = None;
     query(
         conn,
         "SELECT position, match_position, property_position, comparison, constant,
@@ -1586,7 +1587,7 @@ fn load_conditions(
         |mut columns| {
             read_position(&mut columns, "condition", expected)?;
             expected = expected.saturating_add(1);
-            let match_position = read_optional_id(&mut columns, "match_position")?;
+            let match_position = read_match_position(&mut columns, &mut last_match)?;
             let property = PropertyId(read_id(&mut columns, "property_position")?);
             let comparison = decode_comparison(columns.integer("comparison")?)?;
             let constant = columns.optional_blob("constant")?;
@@ -1652,6 +1653,7 @@ fn load_null_checks(
     matches: &mut [Match],
 ) -> Result<(), DatabaseError> {
     let mut expected = 0_usize;
+    let mut last_match = None;
     query(
         conn,
         "SELECT position, match_position, source_input_position, source_property_position, is_null
@@ -1662,7 +1664,7 @@ fn load_null_checks(
         |mut columns| {
             read_position(&mut columns, "null check", expected)?;
             expected = expected.saturating_add(1);
-            let match_position = read_optional_id(&mut columns, "match_position")?;
+            let match_position = read_match_position(&mut columns, &mut last_match)?;
             let source = InputId(read_id(&mut columns, "source_input_position")?);
             let property = PropertyId(read_id(&mut columns, "source_property_position")?);
             let is_null = match columns.integer("is_null")? {
@@ -1683,6 +1685,20 @@ fn load_null_checks(
         },
     )?;
     Ok(())
+}
+
+/// Reads to which match a row belongs. Those of the lookup itself are saved first, and then those of each
+/// match together.
+fn read_match_position(
+    columns: &mut Columns<'_>,
+    last: &mut Option<u32>,
+) -> Result<Option<u32>, DatabaseError> {
+    let position = read_optional_id(columns, "match_position")?;
+    if position < *last {
+        return Err(damaged("the parts of a match are not saved in order"));
+    }
+    *last = position;
+    Ok(position)
 }
 
 /// Returns the match at `position`, which must be with the facts of `set`.

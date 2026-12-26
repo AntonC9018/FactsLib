@@ -82,6 +82,9 @@ pub(crate) fn found_by_all(matches: &[Vec<Group<'_>>]) -> Vec<StoredMatch> {
         .map(|groups| sorted(groups.iter().flat_map(Group::found).collect()));
     let mut left = found_by_each.next().unwrap_or_default();
     for found in found_by_each {
+        if left.is_empty() {
+            break;
+        }
         left.retain(|fact| contains(&found, fact));
     }
     left

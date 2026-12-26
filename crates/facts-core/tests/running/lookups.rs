@@ -759,6 +759,8 @@ fn damage_to_lookups_is_found() -> TestResult {
         "UPDATE facts_searches SET outcome = 9",
         "UPDATE facts_searches SET outcome = 0",
         "DELETE FROM facts_searches WHERE input_position = 1",
+        // This one found nothing, so it has no observation.
+        "DELETE FROM facts_searches WHERE input_position = 2",
         "DELETE FROM facts_observations WHERE input_position = 1",
         "INSERT INTO facts_observations
          SELECT attempt_id, input_position, 999999, projection FROM facts_observations
@@ -852,6 +854,7 @@ fn a_damaged_fact_is_not_taken_for_a_missing_one() -> TestResult {
         "UPDATE facts_k2_versions SET retracted = 2",
         "UPDATE facts_k2_versions SET p0_fp = x'00'",
         "UPDATE facts_k2_versions SET partition_id = 999999",
+        "UPDATE facts_k2_facts SET partition_id = 999999",
         "DELETE FROM facts_k2_versions",
     ] {
         let mut test = Fixture::with_lookups(&[])?;
