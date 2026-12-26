@@ -173,7 +173,7 @@ _Avoid_: binding, edge, slot, dependency site
 **Lookup**:
 A dependency that finds its fact by comparing a fact kind's properties with constants or properties
 the job already read, such as "the thesis assignment whose student name is the
-extraction's student name". The engine resolves lookups and adds the matched properties to their
+extraction's student name". The engine resolves lookups and adds the compared properties to their
 projection. Several matches fail the job unless the lookup declares picks: the greatest or least
 by an integer or timestamp property, such as the latest submission date. Each further pick decides
 between the facts that tie. Facts that tie in all picks count as several.

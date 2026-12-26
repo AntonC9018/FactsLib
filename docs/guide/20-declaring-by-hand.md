@@ -23,6 +23,7 @@ These calls return builders, which only declare. Each converts to the type that 
 | `PartitionKeyBuilder` | `PartitionKey`, which makes keys |
 | `RuleBuilder` | `Rule`, which runs jobs |
 | `AnchorBuilder`, `LookupBuilder` | `InputId`, which reads the input in a job |
+| `SetLookupBuilder` | `InputSetId`, which reads the set in a job |
 
 Store the result in a variable or property of the type on the right, as above. With `var` you keep
 the builder, which methods such as `GetInput` do not accept.

@@ -44,6 +44,8 @@ expression. For a calculated value, use a [computed property](15-computed-proper
 - Files are compared by their hash: `submission.Thesis.Hash == inputs.Scan.File.Hash`.
 - A member that consists of several properties, such as a key, can be compared with `==` but not
   with `!=`.
+- `byte[]` can only be compared with null. C# compares arrays, and classes without an `==` of their
+  own, by reference, which the engine cannot do. Compare such a class by its properties.
 - Several calls of `Where` must all hold. Without any, every fact of the kind matches. This is for
   a kind with a single fact, such as settings, or for a pick from all facts, such as the newest
   template.

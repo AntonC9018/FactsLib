@@ -23,8 +23,9 @@ await foreach (var attempt in attempts)
 - `QueryCurrent` returns the version that counts now, which is a correction entered by hand if
   there is one. Filters compare properties with constants or null, by `==` and `!=`, joined with
   `&&`, `||` and `!`. As in [lookups](06-lookups.md#missing-values), null equals null and differs
-  from any value. Anything else in a filter is an error when you build. Use `QueryAllCurrent` when
-  there is no filter. A filter can have at most 900 conditions and negations, and a longer one
+  from any value. Arrays, and classes without an `==` of their own, can only be compared with null.
+  Anything else in a filter is an error when you build. Use `QueryAllCurrent` when there is no
+  filter. A filter can have at most 900 conditions and negations, and a longer one
   throws an `ArgumentException`.
 - A query returns a `QueryResult<T>`, which you must dispose. The build warns if you never do. If a
   method of yours returns one, its caller must dispose it.
