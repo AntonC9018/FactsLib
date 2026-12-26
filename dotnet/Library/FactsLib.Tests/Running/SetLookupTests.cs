@@ -360,6 +360,28 @@ public sealed class SetLookupTests
     }
 
     [Fact]
+    public void AnErrorNamesTheParameterOfTheCaller()
+    {
+        var facts = new FactsBuilder();
+        DeclareWords(facts, Declare);
+
+        static void Declare(RuleBuilder<WordInputs, WordCount> rule)
+        {
+            var words = rule.LookupSet(inputs => inputs.Words);
+            AssertNamed(
+                "set",
+                () => words.Match(_ => default(FactCollection<Word>), (word, found) => found.Id == word.Id));
+            AssertNamed("input", () => rule.Lookup(_ => new Word(1, null)));
+        }
+
+        static void AssertNamed(string parameter, Action declare)
+        {
+            var error = Assert.Throws<ArgumentException>(declare);
+            Assert.Equal(expected: parameter, actual: error.ParamName);
+        }
+    }
+
+    [Fact]
     public async Task ASetIsReadInPlace()
     {
         InputSetId<WordInputs, Word> id = default;

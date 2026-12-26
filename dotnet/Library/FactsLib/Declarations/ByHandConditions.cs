@@ -37,7 +37,7 @@ internal static class ByHandConditions
         if (comparisons.IsEmpty)
         {
             const string message = "There must be at least one comparison.";
-            throw new ArgumentException(message: message, paramName: nameof(comparisons));
+            throw new ArgumentException(message);
         }
         var conditions = new List<SourceCondition>(comparisons.Length);
         foreach (var (searchedId, comparison, earlierId) in comparisons)
@@ -47,7 +47,7 @@ internal static class ByHandConditions
             if (LookupConditionReader.FindMismatch(searched: searched, source: earlier) is { } mismatch)
             {
                 var message = $"The properties cannot be compared: {mismatch}.";
-                throw new ArgumentException(message: message, paramName: nameof(comparisons));
+                throw new ArgumentException(message);
             }
             var condition = new SourceCondition(
                 Searched: searched,
