@@ -115,6 +115,26 @@ public sealed class RuleGenerationTests
     }
 
     [Fact]
+    public void ASetWithoutAFactClassIsNotAFact()
+    {
+        const string source = Kinds + """
+            public sealed record Inputs(Pdf Pdf, FactCollection Pages);
+
+            static class Use
+            {
+                static void Declare(FactsBuilder facts)
+                {
+                    facts.Rule<Inputs>().Producing<Info>().Create("count", version: 1);
+                }
+            }
+            """;
+
+        var generated = GenerateAndCompile(source);
+
+        Assert.DoesNotContain("Accessor<global::FactsLib.FactCollection>", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnInputCanBeASetOfFacts()
     {
         const string source = Kinds + """

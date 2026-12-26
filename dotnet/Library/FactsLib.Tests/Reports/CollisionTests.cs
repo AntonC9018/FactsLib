@@ -141,8 +141,8 @@ public sealed class CollisionTests
         Assert.Equal(expected: 0, actual: await Count(year.QueryCollisions<ScanPage>(p => p.Key.Number > 1, Ct)));
 
         Assert.Throws<ArgumentException>(Discard(() => year.QueryCollisions<ScanPage>(p => p.Text.Length > 1, Ct)));
-#pragma warning restore FL0013
         Assert.Throws<ArgumentException>(Discard(() => year.QueryCollisions<ScanPage>(p => p.Text == "none", Ct)));
+#pragma warning restore FL0013
 
         static async Task<int> Count(QueryResult<Collision<ScanPage>> collisions)
         {

@@ -12,6 +12,9 @@ public readonly record struct ObjectBuildResult(
     ObjectModel? Model,
     bool HasError);
 
+/// <summary>A property or field of an object that is saved.</summary>
+public readonly record struct SavedMember(ITypeSymbol Type, bool IsOptional, bool IsKey);
+
 public static class FactTypeReader
 {
     private const int MaxNestingDepth = 32;
@@ -321,12 +324,48 @@ public static class FactTypeReader
         return new OutputMemberModel(Name: member.Name, GlobalTypeName: factTypeName, Count: count);
     }
 
-    /// <summary>Whether a member of an object is saved, unlike one that is computed from others.</summary>
-    public static bool IsSavedMember(ISymbol member)
+    /// <summary>Finds a member of an object. Returns null if it is not saved, such as one computed from others.</summary>
+    /// <param name="type">The type of the object, which may inherit the member.</param>
+    /// <param name="member">The member.</param>
+    public static SavedMember? FindSavedMember(ITypeSymbol type, ISymbol member)
     {
-        INamedTypeSymbol type = member.ContainingType;
-        return TypeClassification.IsNestedCompositeCandidate(type)
-            && GetSavedMembers(type).Exists(saved => saved.Name == member.Name);
+        if (GetMemberType(member) is not { } memberType)
+        {
+            return null;
+        }
+
+        // Only the type that it stands for says what is saved.
+        if (type is ITypeParameterSymbol)
+        {
+            bool isOptional = TypeClassification.UnwrapNullableType(memberType).IsOptional;
+            return new SavedMember(memberType, IsOptional: isOptional, IsKey: false);
+        }
+
+        if (type is not INamedTypeSymbol named || !TypeClassification.IsObject(named))
+        {
+            return null;
+        }
+
+        List<MemberCandidate> members = GetSavedMembers(named);
+        MemberCandidate? saved = members.Find(candidate => candidate.Name == member.Name);
+        if (saved is null)
+        {
+            return null;
+        }
+
+        bool mayBeNull = saved.IsOptional || TypeClassification.UnwrapNullableType(saved.Type).IsOptional;
+        return new SavedMember(saved.Type, IsOptional: mayBeNull, IsKey: saved.IsKey);
+    }
+
+    /// <summary>Returns the declared type of a property or field, or null for another member.</summary>
+    public static ITypeSymbol? GetMemberType(ISymbol member)
+    {
+        return member switch
+        {
+            IPropertySymbol property => property.Type,
+            IFieldSymbol field => field.Type,
+            _ => null,
+        };
     }
 
     /// <summary>Returns the members that the constructor or an initializer sets, so not the computed ones.</summary>

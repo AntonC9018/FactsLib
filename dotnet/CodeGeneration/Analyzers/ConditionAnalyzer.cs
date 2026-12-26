@@ -37,6 +37,13 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
             // A condition that is not written here is only checked at run time.
             if (IsCondition(argument.Parameter) && FindLambda(argument.Value) is { } lambda)
             {
+                // The compiler reports a lambda with other parameters.
+                int parameterCount = form is ConditionForm.Where or ConditionForm.Match ? 2 : 1;
+                if (lambda.Symbol.Parameters.Length != parameterCount)
+                {
+                    continue;
+                }
+
                 new ConditionChecker(context, form, lambda).Check();
             }
         }
@@ -54,6 +61,7 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
             MetadataNames.LookupBuilderGeneric => ConditionForm.Where,
             MetadataNames.SetLookupBuilderGeneric when method.Name == "Match" => ConditionForm.Match,
             MetadataNames.SetLookupBuilderGeneric => ConditionForm.Where,
+            MetadataNames.Partition when method.Name == "QueryCollisions" => ConditionForm.KeyQuery,
             MetadataNames.Partition => ConditionForm.Query,
             _ => null,
         };
@@ -99,4 +107,7 @@ internal enum ConditionForm
 
     /// <summary>The filter of a query, whose only parameter is the fact.</summary>
     Query,
+
+    /// <summary>The filter of a query that knows only the keys of facts.</summary>
+    KeyQuery,
 }

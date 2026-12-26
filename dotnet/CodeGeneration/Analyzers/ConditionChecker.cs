@@ -11,6 +11,8 @@ internal sealed class ConditionChecker
 {
     private const string UsesSetReason = "it uses a set. Use Match to compare with its facts";
     private const string NotAPropertyReason = "it is not a property of a fact";
+    private const string ByteArrayReason =
+        "C# compares arrays by reference. Add a property with the hash of its content, and compare that";
 
     private readonly OperationAnalysisContext _context;
     private readonly ConditionForm _form;
@@ -28,8 +30,10 @@ internal sealed class ConditionChecker
         _lambda = lambda;
         ImmutableArray<IParameterSymbol> parameters = lambda.Symbol.Parameters;
         _fact = parameters[parameters.Length - 1];
-        _earlier = form == ConditionForm.Query ? null : parameters[0];
+        _earlier = IsQuery ? null : parameters[0];
     }
+
+    private bool IsQuery => _form is ConditionForm.Query or ConditionForm.KeyQuery;
 
     public void Check()
     {
@@ -57,18 +61,18 @@ internal sealed class ConditionChecker
                 CheckCondition(both.LeftOperand);
                 CheckCondition(both.RightOperand);
                 return;
-            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } either when _form == ConditionForm.Query:
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } either when IsQuery:
                 CheckCondition(either.LeftOperand);
                 CheckCondition(either.RightOperand);
                 return;
-            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } negation when _form == ConditionForm.Query:
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } negation when IsQuery:
                 CheckCondition(negation.Operand);
                 return;
             case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } comparison:
                 CheckComparison(comparison);
                 return;
             default:
-                string joined = _form == ConditionForm.Query ? "`&&`, `||` and `!`" : "`&&`";
+                string joined = IsQuery ? "`&&`, `||` and `!`" : "`&&`";
                 Report(condition, $"only `==` and `!=` are supported, joined with {joined}");
                 return;
         }
@@ -94,6 +98,12 @@ internal sealed class ConditionChecker
 
         (IOperation searched, IOperation other) = isLeftFact ? (left, right) : (right, left);
         bool isNullCheck = IsNull(other);
+        if (!isNullCheck && FindReferenceComparison(comparison, searched) is { } reason)
+        {
+            Report(comparison, reason);
+            return;
+        }
+
         if (ReadMember(searched, _fact, isNullCheck) is not { } member)
         {
             return;
@@ -186,13 +196,43 @@ internal sealed class ConditionChecker
 
     private void CheckComparable(FactMember member)
     {
-        bool hasFile = FindLeaves(member.Type) is { } leaves
-            ? leaves.Any(static leaf => leaf.IsFile)
-            : TypeClassification.IsByteArray(member.Type) || TypeClassification.IsFileContent(member.Type);
+        ImmutableArray<LeafPropertyModel>? leaves = FindLeaves(member.Type);
+        bool hasFile = leaves?.Any(static leaf => leaf.IsFile) ?? TypeClassification.IsFileContent(member.Type);
+        bool hasByteArray = leaves?.Any(static leaf => leaf.IsByteArray) ?? TypeClassification.IsByteArray(member.Type);
         if (hasFile)
         {
             Report(member.Operation, "files are compared by their hash");
         }
+        else if (hasByteArray)
+        {
+            Report(member.Operation, ByteArrayReason);
+        }
+    }
+
+    /// <summary>Returns why two values cannot be compared, if C# only checks whether they are the same object.</summary>
+    private static string? FindReferenceComparison(IBinaryOperation comparison, IOperation searched)
+    {
+        bool isReferenceComparison = comparison.OperatorMethod is null
+            && comparison.LeftOperand.Type?.SpecialType == SpecialType.System_Object;
+        if (!isReferenceComparison)
+        {
+            return null;
+        }
+
+        IOperation compared = searched is IConversionOperation conversion ? conversion.Operand : searched;
+        if (compared.Type is not { } type)
+        {
+            return null;
+        }
+
+        if (TypeClassification.IsByteArray(type))
+        {
+            return ByteArrayReason;
+        }
+
+        ITypeSymbol underlying = TypeClassification.UnwrapNullableType(type).Underlying;
+        string typeName = TypeClassification.GetShortTypeName(underlying);
+        return $"C# compares {typeName} by reference. Make it a record, or compare each of its properties";
     }
 
     private void CheckNullable(FactMember member)
@@ -215,12 +255,18 @@ internal sealed class ConditionChecker
     /// </summary>
     private FactMember? ReadMember(IOperation operand, IParameterSymbol parameter, bool isNullCheck)
     {
-        // From the fact to the member, but the input that has the fact comes first if the parameter is all inputs.
-        var types = new Stack<ITypeSymbol>();
+        // From the fact to the member.
+        var members = new Stack<SavedMember>();
         bool isFileHash = false;
         IOperation current = operand;
         while (true)
         {
+            if (IsFact(current, parameter))
+            {
+                FactMember? found = NewMember(operand, members, isFileHash: isFileHash);
+                return found;
+            }
+
             switch (current)
             {
                 case IConversionOperation conversion:
@@ -233,7 +279,7 @@ internal sealed class ConditionChecker
                     current = conversion.Operand;
                     continue;
                 case IPropertyReferenceOperation { Instance: { } instance } property when IsNullableValue(property.Property):
-                    if (_form == ConditionForm.Query)
+                    if (IsQuery)
                     {
                         Report(operand, "it fails if there is no value. Compare it without `.Value`");
                         return null;
@@ -243,14 +289,22 @@ internal sealed class ConditionChecker
                     continue;
                 case IPropertyReferenceOperation { Instance: { } instance } property when IsFileHash(property.Property):
                     isFileHash = true;
-                    types.Push(property.Property.Type);
+                    members.Push(new SavedMember(property.Property.Type, IsOptional: false, IsKey: false));
                     current = instance;
                     continue;
-                case IMemberReferenceOperation { Instance: { } instance } member when FactTypeReader.IsSavedMember(member.Member):
-                    types.Push(GetDeclaredType(member.Member));
+                case IMemberReferenceOperation { Instance: { Type: { } type } instance } member
+                    when FactTypeReader.FindSavedMember(type, member.Member) is { } saved:
+                    if (IsFact(instance, parameter) && !CanUse(type, saved))
+                    {
+                        Report(operand, "a filter of collisions can only use the key");
+                        return null;
+                    }
+
+                    members.Push(saved);
                     current = instance;
                     continue;
-                case IInvocationOperation call when IsFactsGetValue(call.TargetMethod):
+                case IInvocationOperation call
+                    when IsFactsGetValue(call.TargetMethod) && IsFact(call.Arguments[0].Value, parameter):
                     IOperation id = call.Arguments[1].Value;
                     if (Uses(id, _fact) || UsesEarlier(id))
                     {
@@ -258,15 +312,11 @@ internal sealed class ConditionChecker
                         return null;
                     }
 
-                    types.Push(call.TargetMethod.ReturnType);
+                    ITypeSymbol valueType = call.TargetMethod.ReturnType;
+                    bool isOptional = TypeClassification.UnwrapNullableType(valueType).IsOptional;
+                    members.Push(new SavedMember(valueType, IsOptional: isOptional, IsKey: false));
                     current = call.Arguments[0].Value;
                     continue;
-                case IParameterReferenceOperation reference
-                    when SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter):
-                    bool isInput = _form == ConditionForm.Where
-                        && SymbolEqualityComparer.Default.Equals(parameter, _earlier);
-                    FactMember? found = NewMember(operand, types, isFileHash: isFileHash, isInput: isInput);
-                    return found;
                 default:
                     string reason = UsesSet(operand) ? UsesSetReason : NotAPropertyReason;
                     Report(operand, reason);
@@ -275,42 +325,75 @@ internal sealed class ConditionChecker
         }
     }
 
-    private FactMember? NewMember(
-        IOperation operand,
-        Stack<ITypeSymbol> types,
-        bool isFileHash,
-        bool isInput)
+    /// <summary>
+    /// Whether an expression is the fact itself. If the parameter is all inputs, that is the one of an input, such as
+    /// <c>inputs.Page</c>. The type of the inputs is never created, so it may be of any form.
+    /// </summary>
+    private bool IsFact(IOperation operation, IParameterSymbol parameter)
     {
-        if (isInput && types.Count > 0)
+        IOperation? fact = operation;
+        if (_form == ConditionForm.Where && SymbolEqualityComparer.Default.Equals(parameter, _earlier))
         {
-            ITypeSymbol input = types.Pop();
-            if (TypeClassification.IsFactCollection(input))
+            if (operation is not IMemberReferenceOperation member)
             {
-                Report(operand, UsesSetReason);
-                return null;
+                return false;
             }
+
+            ITypeSymbol? type = FactTypeReader.GetMemberType(member.Member);
+            if (type is null || TypeClassification.IsFactCollection(type))
+            {
+                return false;
+            }
+
+            fact = member.Instance;
         }
 
-        if (types.Count == 0)
+        return fact is IParameterReferenceOperation reference
+            && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
+    }
+
+    /// <summary>Whether the query knows a member of the fact. What is the key of a kind declared by hand is unknown.</summary>
+    private bool CanUse(ITypeSymbol fact, SavedMember member)
+    {
+        if (_form != ConditionForm.KeyQuery || member.IsKey)
+        {
+            return true;
+        }
+
+        bool isDeclaredByHand = !TypeClassification.HasAttribute(fact, MetadataNames.FactKindAttribute);
+        return isDeclaredByHand;
+    }
+
+    private FactMember? NewMember(IOperation operand, Stack<SavedMember> members, bool isFileHash)
+    {
+        if (members.Count == 0)
         {
             Report(operand, NotAPropertyReason);
             return null;
         }
 
-        ITypeSymbol underlying = TypeClassification.UnwrapNullableType(types.Last()).Underlying;
-        bool mayBeNull = types.Any(static type => TypeClassification.UnwrapNullableType(type).IsOptional);
-        return new FactMember(operand, underlying, IsFileHash: isFileHash, MayBeNull: mayBeNull);
-    }
-
-    /// <summary>Returns the type of a property or field, which does not depend on a <c>!</c> after it.</summary>
-    private static ITypeSymbol GetDeclaredType(ISymbol member)
-    {
-        if (member is IPropertySymbol property)
+        ITypeSymbol type = TypeClassification.UnwrapNullableType(members.Last().Type).Underlying;
+        if (!CanBeSaved(type))
         {
-            return property.Type;
+            string typeName = TypeClassification.GetShortTypeName(type);
+            Report(operand, $"no property can have the type {typeName}");
+            return null;
         }
 
-        return ((IFieldSymbol) member).Type;
+        bool mayBeNull = members.Any(static member => member.IsOptional);
+        return new FactMember(operand, type, IsFileHash: isFileHash, MayBeNull: mayBeNull);
+    }
+
+    private static bool CanBeSaved(ITypeSymbol type)
+    {
+        // Only the type that a type parameter stands for says it.
+        if (type is ITypeParameterSymbol || TypeClassification.GetLeafKind(type) != LeafKind.None)
+        {
+            return true;
+        }
+
+        bool isObject = type is INamedTypeSymbol named && TypeClassification.IsObject(named);
+        return isObject;
     }
 
     private static bool IsFileHash(IPropertySymbol property)
@@ -427,9 +510,34 @@ internal sealed class ConditionChecker
         return isFacts;
     }
 
+    /// <summary>Whether it is a literal <c>null</c>, or a <c>default</c> that is the same.</summary>
     private static bool IsNull(IOperation operation)
     {
-        return operation.ConstantValue is { HasValue: true, Value: null };
+        IOperation value = operation;
+        while (value is IConversionOperation { OperatorMethod: null } conversion && CanBeNull(conversion.Type))
+        {
+            value = conversion.Operand;
+        }
+
+        if (value is IDefaultValueOperation)
+        {
+            bool isDefaultNull = CanBeNull(value.Type);
+            return isDefaultNull;
+        }
+
+        bool isNull = value.ConstantValue is { HasValue: true, Value: null };
+        return isNull;
+    }
+
+    private static bool CanBeNull(ITypeSymbol? type)
+    {
+        if (type is null)
+        {
+            return false;
+        }
+
+        bool canBeNull = type.IsReferenceType || type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+        return canBeNull;
     }
 
     private static bool UsesSet(IOperation operation)

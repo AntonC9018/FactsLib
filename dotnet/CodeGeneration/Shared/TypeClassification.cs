@@ -142,6 +142,7 @@ public static class TypeClassification
             && GetFullMetadataName(named) == MetadataNames.FileContent;
     }
 
+    /// <summary>Whether the type is an object of properties for which code can be generated.</summary>
     public static bool IsNestedCompositeCandidate(ITypeSymbol underlyingType)
     {
         if (underlyingType is not INamedTypeSymbol named)
@@ -149,17 +150,27 @@ public static class TypeClassification
             return false;
         }
 
+        if (!IsAccessible(named) || IsOpenGeneric(named))
+        {
+            return false;
+        }
+
+        bool isObject = IsObject(named);
+        return isObject;
+    }
+
+    /// <summary>
+    /// Whether the type is an object of properties, such as a fact or a key. The library can read those that generated
+    /// code cannot name too, such as private ones.
+    /// </summary>
+    public static bool IsObject(INamedTypeSymbol named)
+    {
         if (named.TypeKind is not (TypeKind.Class or TypeKind.Struct))
         {
             return false;
         }
 
         if (named.IsStatic || named.IsAbstract || named.IsRefLikeType)
-        {
-            return false;
-        }
-
-        if (!IsAccessible(named) || IsOpenGeneric(named))
         {
             return false;
         }
@@ -345,6 +356,7 @@ public static class TypeClassification
             or MetadataNames.PartitionKeyBuilder
             or MetadataNames.PartitionKeyValueBuilder
             or MetadataNames.InputFolder
+            or MetadataNames.FactCollection
             or MetadataNames.PropertyId
             or MetadataNames.PropertyId1
             or MetadataNames.PropertyId2
