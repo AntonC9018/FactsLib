@@ -59,7 +59,7 @@ public sealed class MigrationTests
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
                 part.InputFile(folderAgain, "exists.pdf", cts.Token));
 
-            FileContent f = await part.InputFile(folderAgain, "exists.pdf", ct);
+            FactFile f = await part.InputFile(folderAgain, "exists.pdf", ct);
             using ChangeSet cs = part.NewChangeSet();
             cs.Record(new Pdf("exists.pdf", f));
             await cs.Save(ct);

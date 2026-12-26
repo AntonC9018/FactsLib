@@ -78,7 +78,7 @@ public sealed class DifferentialTests
                 {
                     var chosen = existing[rng.Next(existing.Count)];
                     var copy = new Dictionary<string, object?>(chosen.Values, StringComparer.Ordinal);
-                    if (copy["FileVal"] is FileContent oldFile && rng.Next(2) == 0)
+                    if (copy["FileVal"] is FactFile oldFile && rng.Next(2) == 0)
                     {
                         var touched = await env.TouchFileMtime(target, oldFile, ct);
                         copy["FileVal"] = touched;
@@ -446,7 +446,7 @@ public sealed class DifferentialTests
         Guid Token,
         string TextVal,
         byte[] BytesVal,
-        FileContent FileVal,
+        FactFile FileVal,
         Hash<string> TextHash,
         Hash<byte[]> BytesHash,
         Fingerprint<string> TextFp,
@@ -460,7 +460,7 @@ public sealed class DifferentialTests
         Guid? OptToken,
         string? OptText,
         byte[]? OptBytes,
-        FileContent? OptFile,
+        FactFile? OptFile,
         Hash<string>? OptTextHash,
         Hash<byte[]>? OptBytesHash,
         Fingerprint<string>? OptTextFp,
@@ -533,7 +533,7 @@ public sealed class DifferentialTests
             kind.AddProperty<Guid>("Token");
             kind.AddProperty<string>("TextVal");
             kind.AddProperty<byte[]>("BytesVal");
-            kind.AddProperty<FileContent>("FileVal");
+            kind.AddProperty<FactFile>("FileVal");
             kind.AddProperty<Hash<string>>("TextHash");
             kind.AddProperty<Hash<byte[]>>("BytesHash");
             kind.AddProperty<Fingerprint<string>>("TextFp");
@@ -547,7 +547,7 @@ public sealed class DifferentialTests
             kind.AddOptionalProperty<Guid>("OptToken");
             kind.AddOptionalProperty<string>("OptText");
             kind.AddOptionalProperty<byte[]>("OptBytes");
-            kind.AddOptionalProperty<FileContent>("OptFile");
+            kind.AddOptionalProperty<FactFile>("OptFile");
             kind.AddOptionalProperty<Hash<string>>("OptTextHash");
             kind.AddOptionalProperty<Hash<byte[]>>("OptBytesHash");
             kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
@@ -763,7 +763,7 @@ public sealed class DifferentialTests
         ChangeSet realCs,
         ModelChangeSet modelCs,
         AllTypesKey[] keyPool,
-        FileContent[] files,
+        FactFile[] files,
         string note)
     {
         var roll = rng.Next(100);
@@ -819,7 +819,7 @@ public sealed class DifferentialTests
         ChangeSet realCs,
         ModelChangeSet modelCs,
         string[] keyPool,
-        FileContent[] files,
+        FactFile[] files,
         string note)
     {
         var roll = rng.Next(100);
@@ -850,7 +850,7 @@ public sealed class DifferentialTests
     private static Dictionary<string, object?> GenerateAllTypesRow(
         Random rng,
         AllTypesKey key,
-        FileContent[] files)
+        FactFile[] files)
     {
         var textChoices = TextPool();
         var bytesChoices = BytesPool();
@@ -915,7 +915,7 @@ public sealed class DifferentialTests
     private static Dictionary<string, object?> GenerateNoteRow(
         Random rng,
         string key,
-        FileContent[] files)
+        FactFile[] files)
     {
         var texts = TextPool();
         return new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -930,7 +930,7 @@ public sealed class DifferentialTests
 
     private static Dictionary<string, object?> BuildFixedAllTypesRow(
         AllTypesKey key,
-        FileContent file,
+        FactFile file,
         bool optNull,
         int variant)
     {
@@ -1053,7 +1053,7 @@ public sealed class DifferentialTests
         Random rng,
         TestHarness env,
         AllTypesKey[] keyPool,
-        FileContent[] files,
+        FactFile[] files,
         int depth = 0)
     {
         if (depth < 2 && rng.Next(100) < 15)
@@ -1231,7 +1231,7 @@ public sealed class DifferentialTests
         Random rng,
         TestHarness env,
         string[] keyPool,
-        FileContent[] files,
+        FactFile[] files,
         int depth = 0)
     {
         if (depth < 2 && rng.Next(100) < 40)
@@ -1367,7 +1367,7 @@ public sealed class DifferentialTests
         internal PropertyId<Guid> AllTypesToken { get; private set; }
         internal PropertyId<string> AllTypesTextVal { get; private set; }
         internal PropertyId<byte[]> AllTypesBytesVal { get; private set; }
-        internal PropertyId<FileContent> AllTypesFileVal { get; private set; }
+        internal PropertyId<FactFile> AllTypesFileVal { get; private set; }
         internal PropertyId<Hash<string>> AllTypesTextHash { get; private set; }
         internal PropertyId<Hash<byte[]>> AllTypesBytesHash { get; private set; }
         internal PropertyId<Fingerprint<string>> AllTypesTextFp { get; private set; }
@@ -1382,7 +1382,7 @@ public sealed class DifferentialTests
         internal OptionalPropertyId<Guid> AllTypesOptToken { get; private set; }
         internal OptionalPropertyId<string> AllTypesOptText { get; private set; }
         internal OptionalPropertyId<byte[]> AllTypesOptBytes { get; private set; }
-        internal OptionalPropertyId<FileContent> AllTypesOptFile { get; private set; }
+        internal OptionalPropertyId<FactFile> AllTypesOptFile { get; private set; }
         internal OptionalPropertyId<Hash<string>> AllTypesOptTextHash { get; private set; }
         internal OptionalPropertyId<Hash<byte[]>> AllTypesOptBytesHash { get; private set; }
         internal OptionalPropertyId<Fingerprint<string>> AllTypesOptTextFp { get; private set; }
@@ -1392,7 +1392,7 @@ public sealed class DifferentialTests
         internal PropertyId<string> NoteName { get; private set; }
         internal PropertyId<int> NoteCount { get; private set; }
         internal PropertyId<string> NoteBody { get; private set; }
-        internal OptionalPropertyId<FileContent> NoteAttachment { get; private set; }
+        internal OptionalPropertyId<FactFile> NoteAttachment { get; private set; }
         internal OptionalPropertyId<string> NoteTag { get; private set; }
 
         internal static async Task<TestHarness> Create(CancellationToken ct)
@@ -1442,7 +1442,7 @@ public sealed class DifferentialTests
             return new PartitionPair(real, model);
         }
 
-        internal FileContent[] SeedFiles()
+        internal FactFile[] SeedFiles()
         {
             var a1 = WriteFile(dir: _assetsDir, relPath: "a1.bin", "asset-one"u8.ToArray());
             var a2 = WriteFile(dir: _assetsDir, relPath: "sub/a2.bin", "asset-two-longer-content"u8.ToArray());
@@ -1462,16 +1462,16 @@ public sealed class DifferentialTests
             var hashE2 = Hash.Of(e2);
             return
             [
-                new FileContent(AssetsFolder, "a1.bin", a1.Length, baseTime, hashA1),
-                new FileContent(AssetsFolder, "sub/a2.bin", a2.Length, baseTime.AddMinutes(1), hashA2),
-                new FileContent(ExtrasFolder, "e1.bin", e1.Length, baseTime.AddMinutes(2), hashE1),
-                new FileContent(ExtrasFolder, "e2.bin", e2.Length, baseTime.AddMinutes(3), hashE2),
+                new FactFile(AssetsFolder, "a1.bin", a1.Length, baseTime, hashA1),
+                new FactFile(AssetsFolder, "sub/a2.bin", a2.Length, baseTime.AddMinutes(1), hashA2),
+                new FactFile(ExtrasFolder, "e1.bin", e1.Length, baseTime.AddMinutes(2), hashE1),
+                new FactFile(ExtrasFolder, "e2.bin", e2.Length, baseTime.AddMinutes(3), hashE2),
             ];
         }
 
-        internal async Task<FileContent> TouchFileMtime(
+        internal async Task<FactFile> TouchFileMtime(
             PartitionPair pair,
-            FileContent existing,
+            FactFile existing,
             CancellationToken ct)
         {
             var folderDir = existing.Folder!.Name == "assets" ? _assetsDir : _extrasDir;
@@ -1666,7 +1666,7 @@ public sealed class DifferentialTests
             AllTypesToken = allTypes.AddProperty<Guid>("Token");
             AllTypesTextVal = allTypes.AddProperty<string>("TextVal");
             AllTypesBytesVal = allTypes.AddProperty<byte[]>("BytesVal");
-            AllTypesFileVal = allTypes.AddProperty<FileContent>("FileVal");
+            AllTypesFileVal = allTypes.AddProperty<FactFile>("FileVal");
             AllTypesTextHash = allTypes.AddProperty<Hash<string>>("TextHash");
             AllTypesBytesHash = allTypes.AddProperty<Hash<byte[]>>("BytesHash");
             AllTypesTextFp = allTypes.AddProperty<Fingerprint<string>>("TextFp");
@@ -1681,7 +1681,7 @@ public sealed class DifferentialTests
             AllTypesOptToken = allTypes.AddOptionalProperty<Guid>("OptToken");
             AllTypesOptText = allTypes.AddOptionalProperty<string>("OptText");
             AllTypesOptBytes = allTypes.AddOptionalProperty<byte[]>("OptBytes");
-            AllTypesOptFile = allTypes.AddOptionalProperty<FileContent>("OptFile");
+            AllTypesOptFile = allTypes.AddOptionalProperty<FactFile>("OptFile");
             AllTypesOptTextHash = allTypes.AddOptionalProperty<Hash<string>>("OptTextHash");
             AllTypesOptBytesHash = allTypes.AddOptionalProperty<Hash<byte[]>>("OptBytesHash");
             AllTypesOptTextFp = allTypes.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
@@ -1692,7 +1692,7 @@ public sealed class DifferentialTests
             NoteName = notes.AddProperty<string>("Name", PropertyFlags.Key);
             NoteCount = notes.AddProperty<int>("Count");
             NoteBody = notes.AddProperty<string>("Body");
-            NoteAttachment = notes.AddOptionalProperty<FileContent>("Attachment");
+            NoteAttachment = notes.AddOptionalProperty<FactFile>("Attachment");
             NoteTag = notes.AddOptionalProperty<string>("Tag");
 
             _engine = await builder.Open($"Data Source={_dbPath}", ct);
@@ -1704,9 +1704,9 @@ public sealed class DifferentialTests
 
         private FactsFact BuildAllTypesFact(Dictionary<string, object?> row)
         {
-            var file = (FileContent) row["FileVal"]!;
+            var file = (FactFile) row["FileVal"]!;
             var remappedFile = RemapFile(file);
-            var optFile = row["OptFile"] is FileContent of ? RemapFile(of) : null;
+            var optFile = row["OptFile"] is FactFile of ? RemapFile(of) : null;
 
             return AllTypesKind.NewFact()
                 .Set(AllTypesId, (int) row["Id"]!)
@@ -1749,7 +1749,7 @@ public sealed class DifferentialTests
 
         private FactsFact BuildNoteFact(Dictionary<string, object?> row)
         {
-            var attachment = row["Attachment"] is FileContent f ? RemapFile(f) : null;
+            var attachment = row["Attachment"] is FactFile f ? RemapFile(f) : null;
             return NoteKind.NewFact()
                 .Set(NoteName, (string) row["Name"]!)
                 .Set(NoteCount, (int) row["Count"]!)
@@ -1758,10 +1758,10 @@ public sealed class DifferentialTests
                 .Set(NoteTag, (string?) row["Tag"]);
         }
 
-        private FileContent RemapFile(FileContent file)
+        private FactFile RemapFile(FactFile file)
         {
             var folder = file.Folder!.Name == "assets" ? AssetsFolder : ExtrasFolder;
-            return new FileContent(folder, file.Path, file.Size, file.ModifiedAt, file.Hash);
+            return new FactFile(folder, file.Path, file.Size, file.ModifiedAt, file.Hash);
         }
 
         private Dictionary<string, object?> ReadAllTypesRow(Accessor row)
@@ -1826,7 +1826,7 @@ public sealed class DifferentialTests
                 new("Token", typeof(Guid), PropertyFlags.None, IsOptional: false),
                 new("TextVal", typeof(string), PropertyFlags.None, IsOptional: false),
                 new("BytesVal", typeof(byte[]), PropertyFlags.None, IsOptional: false),
-                new("FileVal", typeof(FileContent), PropertyFlags.None, IsOptional: false),
+                new("FileVal", typeof(FactFile), PropertyFlags.None, IsOptional: false),
                 new("TextHash", typeof(Hash<string>), PropertyFlags.None, IsOptional: false),
                 new("BytesHash", typeof(Hash<byte[]>), PropertyFlags.None, IsOptional: false),
                 new("TextFp", typeof(Fingerprint<string>), PropertyFlags.None, IsOptional: false),
@@ -1840,7 +1840,7 @@ public sealed class DifferentialTests
                 new("OptToken", typeof(Guid), PropertyFlags.None, IsOptional: true),
                 new("OptText", typeof(string), PropertyFlags.None, IsOptional: true),
                 new("OptBytes", typeof(byte[]), PropertyFlags.None, IsOptional: true),
-                new("OptFile", typeof(FileContent), PropertyFlags.None, IsOptional: true),
+                new("OptFile", typeof(FactFile), PropertyFlags.None, IsOptional: true),
                 new("OptTextHash", typeof(Hash<string>), PropertyFlags.None, IsOptional: true),
                 new("OptBytesHash", typeof(Hash<byte[]>), PropertyFlags.None, IsOptional: true),
                 new("OptTextFp", typeof(Fingerprint<string>), PropertyFlags.None, IsOptional: true),
@@ -1852,7 +1852,7 @@ public sealed class DifferentialTests
                 new("Name", typeof(string), PropertyFlags.Key, IsOptional: false),
                 new("Count", typeof(int), PropertyFlags.None, IsOptional: false),
                 new("Body", typeof(string), PropertyFlags.None, IsOptional: false),
-                new("Attachment", typeof(FileContent), PropertyFlags.None, IsOptional: true),
+                new("Attachment", typeof(FactFile), PropertyFlags.None, IsOptional: true),
                 new("Tag", typeof(string), PropertyFlags.None, IsOptional: true),
             };
 
@@ -1917,7 +1917,7 @@ public sealed class DifferentialTests
                 byte[] b => $"bytes({Convert.ToHexStringLower(b)})",
                 DateTimeOffset dto => $"dto({dto.UtcTicks.ToString(CultureInfo.InvariantCulture)})",
                 DateOnly d => $"date({d.DayNumber.ToString(CultureInfo.InvariantCulture)})",
-                FileContent f => $"file({f.Folder?.Name ?? "<null>"}|{f.Path}|{f.Size.ToString(CultureInfo.InvariantCulture)}|{f.ModifiedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)}|{f.Hash})",
+                FactFile f => $"file({f.Folder?.Name ?? "<null>"}|{f.Path}|{f.Size.ToString(CultureInfo.InvariantCulture)}|{f.ModifiedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)}|{f.Hash})",
                 bool b => b ? "true" : "false",
                 IFormattable formattable => formattable.ToString(format: null, CultureInfo.InvariantCulture),
                 _ => value.ToString() ?? string.Empty,

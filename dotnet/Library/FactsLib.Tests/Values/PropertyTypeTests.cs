@@ -14,7 +14,7 @@ public sealed record AllTypesFact(
     string LongText,
     byte[] ShortBytes,
     byte[] LongBytes,
-    FileContent File,
+    FactFile File,
     Hash<string> TextHash,
     Hash<byte[]> BytesHash,
     Fingerprint<string> TextPrint,
@@ -47,7 +47,7 @@ public sealed class PropertyTypeTests
         };
         options.InputFolders[folder] = inputDir;
         await using Partition part = await engine.OpenPartition(years, new Year(2026), options, ct);
-        FileContent file = await part.InputFile(folder, "sample.bin", ct);
+        FactFile file = await part.InputFile(folder, "sample.bin", ct);
 
         string longText = new('L', 64);
         byte[] shortBytes = [1, 2, 3];

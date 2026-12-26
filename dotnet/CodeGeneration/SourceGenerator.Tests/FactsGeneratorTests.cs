@@ -11,10 +11,10 @@ public sealed class FactsGeneratorTests
         using FactsLib;
 
         [FactKind]
-        sealed record Pdf([FactKey] string Path, FileContent File);
+        sealed record Pdf([FactKey] string Path, FactFile File);
 
         [FactKind]
-        sealed record Page([FactKey] PageKey Key, FileContent Image);
+        sealed record Page([FactKey] PageKey Key, FactFile Image);
 
         [FactKind]
         sealed record Classification([FactKey] PageKey Page, DocType Type, string? Name, int? Count);
@@ -55,7 +55,7 @@ public sealed class FactsGeneratorTests
                 await using Partition year = await engine.OpenPartition(years, new Year(2026), options, ct);
 
                 // Recording
-                FileContent file = await year.InputFile(theses, "ion.pdf", ct);
+                FactFile file = await year.InputFile(theses, "ion.pdf", ct);
                 using ChangeSet changes = year.NewChangeSet();
                 changes.Record(new Pdf("ion.pdf", file), note: "first scan");
                 changes.RecordRange(new List<Pdf>());
@@ -102,7 +102,7 @@ public sealed class FactsGeneratorTests
                     page.Set(scanner, copied);
                     changes.Retract(Page.NewKey(p.Key));
                     Page independent = p.GetValue();
-                    FileContent image = p.Image.GetValue();
+                    FactFile image = p.Image.GetValue();
                     string path = p.Key.Pdf.GetValue();
                 }
 
@@ -137,8 +137,8 @@ public sealed class FactsGeneratorTests
                 FactKindBuilder pageBuilder = facts.AddKind("Page");
                 PropertyId<string> pdf = pageBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
                 PropertyId<int> number = pageBuilder.AddProperty<int>("Number", PropertyFlags.Key);
-                PropertyId<FileContent> image = pageBuilder.AddProperty<FileContent>("Image");
-                OptionalPropertyId<FileContent> scan = pageBuilder.AddOptionalProperty<FileContent>("Scan");
+                PropertyId<FactFile> image = pageBuilder.AddProperty<FactFile>("Image");
+                OptionalPropertyId<FactFile> scan = pageBuilder.AddOptionalProperty<FactFile>("Scan");
                 PropertyId<DocType> type = pageBuilder.AddProperty<DocType>("Type");
                 OptionalPropertyId<string> name = pageBuilder.AddOptionalProperty<string>("Name");
                 OptionalPropertyId<int> count = pageBuilder.AddOptionalProperty<int>("Count");
@@ -154,7 +154,7 @@ public sealed class FactsGeneratorTests
                     .Set(batchYear, 2026)
                     .Set(faculty, "CS");
                 await using Partition year = await engine.OpenPartition(cs2026, new PartitionOptions(), ct);
-                FileContent file = await year.InputFile(facts.InputFolder("theses"), "ion.pdf", ct);
+                FactFile file = await year.InputFile(facts.InputFolder("theses"), "ion.pdf", ct);
 
                 Fact fact = page.NewFact()
                     .Set(pdf, "ion.pdf")
@@ -242,7 +242,7 @@ public sealed class FactsGeneratorTests
         Assert.Contains("PartitionKeyShape<global::Year>", generated);
         Assert.Contains("p.Add<string>(\"Key.Pdf\", global::FactsLib.PropertyFlags.Key);", generated);
         Assert.Contains("p.Add<int>(\"Key.Number\", global::FactsLib.PropertyFlags.Key);", generated);
-        Assert.Contains("p.Add<global::FactsLib.FileContent>(\"Image\", global::FactsLib.PropertyFlags.None);", generated);
+        Assert.Contains("p.Add<global::FactsLib.FactFile>(\"Image\", global::FactsLib.PropertyFlags.None);", generated);
         Assert.Contains("p.AddOptional<string>(\"Name\");", generated);
         Assert.Contains("p.AddOptional<int>(\"Count\");", generated);
         Assert.Contains("ModuleInitializer", generated);

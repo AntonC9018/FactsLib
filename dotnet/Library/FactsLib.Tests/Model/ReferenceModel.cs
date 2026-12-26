@@ -236,9 +236,9 @@ internal abstract class ModelFilter
             {
                 return false;
             }
-            if (prop.ClrType == typeof(FileContent))
+            if (prop.ClrType == typeof(FactFile))
             {
-                if (actual is FileContent file && target is Hash<byte[]> targetHash)
+                if (actual is FactFile file && target is Hash<byte[]> targetHash)
                 {
                     if (file.Hash.Equals(targetHash))
                     {
@@ -246,7 +246,7 @@ internal abstract class ModelFilter
                     }
                     return false;
                 }
-                if (actual is FileContent fileA && target is FileContent fileB)
+                if (actual is FactFile fileA && target is FactFile fileB)
                 {
                     if (fileA.Hash.Equals(fileB.Hash))
                     {
@@ -912,7 +912,7 @@ internal static class ModelValues
                 continue;
             }
             EnsureClrType(prop, value);
-            if (value is FileContent file && file.Folder is { } folder)
+            if (value is FactFile file && file.Folder is { } folder)
             {
                 if (!schema.HasInputFolder(folder.Name))
                 {
@@ -1027,7 +1027,7 @@ internal static class ModelValues
             }
             return false;
         }
-        if (left is FileContent fa && right is FileContent fb)
+        if (left is FactFile fa && right is FactFile fb)
         {
             if (!StringComparer.Ordinal.Equals(fa.Folder?.Name, fb.Folder?.Name))
             {
@@ -1072,7 +1072,7 @@ internal static class ModelValues
                 hc.Add(3);
                 hc.Add(dto.UtcTicks);
                 break;
-            case FileContent file:
+            case FactFile file:
                 hc.Add(4);
                 hc.Add(file.Folder?.Name ?? string.Empty, StringComparer.Ordinal);
                 hc.Add(file.Path, StringComparer.Ordinal);

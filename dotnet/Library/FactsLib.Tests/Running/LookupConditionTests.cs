@@ -15,7 +15,7 @@ public sealed record Sample(
     DateTimeOffset At,
     Hash<string> Digest,
     Fingerprint<string> Print,
-    FileContent File,
+    FactFile File,
     string? Note,
     UnsignedCode Unsigned = UnsignedCode.None,
     LongCode Long = LongCode.None,
@@ -27,7 +27,7 @@ public sealed record Sample(
 
 public readonly record struct SampleWrapper(int Id);
 
-public readonly record struct SampleScan(int Number, FileContent File);
+public readonly record struct SampleScan(int Number, FactFile File);
 
 public enum UnsignedCode : uint
 {
@@ -73,7 +73,7 @@ public sealed class LookupConditionTests
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(text);
         var hash = Hash.Of(bytes);
-        var file = new FileContent(folder: null, $"{text}.pdf", bytes.Length, DateTimeOffset.UnixEpoch, hash);
+        var file = new FactFile(folder: null, $"{text}.pdf", bytes.Length, DateTimeOffset.UnixEpoch, hash);
         var key = new SampleKey(text, Number: id);
         var digest = Hash.Of(text);
         var print = Fingerprint.Of(text);
@@ -378,7 +378,7 @@ public sealed class LookupConditionTests
             var sample = facts.Kind<Sample>();
             Tag = sample.AddProperty<string>("Tag");
             Remark = sample.AddOptionalProperty<string>("Remark");
-            Copy = sample.AddProperty<FileContent>("Copy");
+            Copy = sample.AddProperty<FactFile>("Copy");
             facts.Kind<SampleResult>();
             var rule = facts.Rule<SampleInputs>()
                 .Producing<SampleResult>()
@@ -393,7 +393,7 @@ public sealed class LookupConditionTests
         internal FactKind<Sample> Sample { get; }
         internal PropertyId<Sample, string> Tag { get; }
         internal OptionalPropertyId<Sample, string> Remark { get; }
-        internal PropertyId<Sample, FileContent> Copy { get; }
+        internal PropertyId<Sample, FactFile> Copy { get; }
         internal Rule<SampleInputs, SampleResult> Rule { get; }
     }
 }

@@ -1,9 +1,9 @@
 namespace FactsLib;
 
 /// <summary>Metadata and content hash of a file stored in a fact.</summary>
-public sealed record FileContent
+public sealed record FactFile
 {
-    internal FileContent(
+    internal FactFile(
         InputFolder? folder,
         string path,
         long size,

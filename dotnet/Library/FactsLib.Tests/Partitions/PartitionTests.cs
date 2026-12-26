@@ -35,7 +35,7 @@ public sealed class PartitionTests
         create2026.InputFolders[docs] = dir2026;
         await using (Partition p2026 = await engine.OpenPartition(years, new Year(2026), create2026, ct))
         {
-            FileContent f = await p2026.InputFile(docs, "doc.pdf", ct);
+            FactFile f = await p2026.InputFile(docs, "doc.pdf", ct);
             Hash<byte[]> expected2026 = Hash.Of("from-2026"u8);
             Assert.Equal(expected: expected2026, actual: f.Hash);
             using ChangeSet cs = p2026.NewChangeSet();
@@ -57,7 +57,7 @@ public sealed class PartitionTests
         openOrCreate2025.InputFolders[docs] = dir2025;
         await using (Partition p2025 = await engine.OpenPartition(years, new Year(2025), openOrCreate2025, ct))
         {
-            FileContent f = await p2025.InputFile(docs, "doc.pdf", ct);
+            FactFile f = await p2025.InputFile(docs, "doc.pdf", ct);
             Assert.Equal(expected: Hash.Of("from-2025"u8), actual: f.Hash);
             using ChangeSet cs = p2025.NewChangeSet();
             cs.Record(new Pdf("doc.pdf", f));

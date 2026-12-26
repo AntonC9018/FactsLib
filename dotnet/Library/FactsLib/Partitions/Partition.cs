@@ -93,7 +93,7 @@ public sealed partial class Partition : IAsyncDisposable
     }
 
     /// <summary>Reads metadata and computes the BLAKE3-256 hash of a file in an input folder.</summary>
-    public async Task<FileContent> InputFile(InputFolder folder, string path, CancellationToken ct)
+    public async Task<FactFile> InputFile(InputFolder folder, string path, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(folder);
         ArgumentNullException.ThrowIfNull(path);
@@ -105,7 +105,7 @@ public sealed partial class Partition : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    private static unsafe FileContent InputFileSync(
+    private static unsafe FactFile InputFileSync(
         PartitionHandle handle,
         InputFolder folder,
         string path,
@@ -140,7 +140,7 @@ public sealed partial class Partition : IAsyncDisposable
                     throw new InputFileException(message: message, path: path, osErrorCode: null);
                 }
                 var hash = new Hash<byte[]>(in file.Hash);
-                return new FileContent(folder, path, file.Size, modifiedAt, hash);
+                return new FactFile(folder, path, file.Size, modifiedAt, hash);
             }
         }
     }

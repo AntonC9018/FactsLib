@@ -128,7 +128,7 @@ public static class Filters
             new(Filter.EqualTo(property.Property, FactValue.FromBytes(value)));
     }
 
-    extension<TFact>(PropertyId<TFact, FileContent> property) where TFact : notnull
+    extension<TFact>(PropertyId<TFact, FactFile> property) where TFact : notnull
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
         public Filter<TFact> EqualTo(Hash<byte[]> hash) =>
@@ -136,14 +136,14 @@ public static class Filters
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter<TFact> EqualTo(FileContent file) => throw null!;
+        public Filter<TFact> EqualTo(FactFile file) => throw null!;
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter<TFact> EqualTo(Accessor<FileContent> file) => throw null!;
+        public Filter<TFact> EqualTo(Accessor<FactFile> file) => throw null!;
     }
 
-    extension<TFact>(OptionalPropertyId<TFact, FileContent> property) where TFact : notnull
+    extension<TFact>(OptionalPropertyId<TFact, FactFile> property) where TFact : notnull
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
         public Filter<TFact> EqualTo(Hash<byte[]> hash) =>
@@ -151,14 +151,14 @@ public static class Filters
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter<TFact> EqualTo(FileContent file) => throw null!;
+        public Filter<TFact> EqualTo(FactFile file) => throw null!;
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter<TFact> EqualTo(Accessor<FileContent> file) => throw null!;
+        public Filter<TFact> EqualTo(Accessor<FactFile> file) => throw null!;
     }
 
-    extension(PropertyId<FileContent> property)
+    extension(PropertyId<FactFile> property)
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
         public Filter EqualTo(Hash<byte[]> hash) =>
@@ -166,14 +166,14 @@ public static class Filters
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter EqualTo(FileContent file) => throw null!;
+        public Filter EqualTo(FactFile file) => throw null!;
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter EqualTo(Accessor<FileContent> file) => throw null!;
+        public Filter EqualTo(Accessor<FactFile> file) => throw null!;
     }
 
-    extension(OptionalPropertyId<FileContent> property)
+    extension(OptionalPropertyId<FactFile> property)
     {
         /// <summary>Matches facts where this file property has the given hash.</summary>
         public Filter EqualTo(Hash<byte[]> hash) =>
@@ -181,10 +181,10 @@ public static class Filters
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter EqualTo(FileContent file) => throw null!;
+        public Filter EqualTo(FactFile file) => throw null!;
 
         /// <summary>Files are compared by hash.</summary>
         [Obsolete("Compare files by hash: EqualTo(file.Hash).", error: true)]
-        public Filter EqualTo(Accessor<FileContent> file) => throw null!;
+        public Filter EqualTo(Accessor<FactFile> file) => throw null!;
     }
 }

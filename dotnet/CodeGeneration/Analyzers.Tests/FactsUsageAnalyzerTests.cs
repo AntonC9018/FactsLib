@@ -256,7 +256,7 @@ public sealed class FactsUsageAnalyzerTests
             public sealed record UnsupportedProp([FactKey] int Id, object Extra);
 
             [FactKind]
-            public sealed record FileKey([FactKey] FileContent File);
+            public sealed record FileKey([FactKey] FactFile File);
             """;
 
         ImmutableArray<Diagnostic> diagnostics = await CompilationHelper.RunAnalyzerAsync(
@@ -273,7 +273,7 @@ public sealed class FactsUsageAnalyzerTests
                 DiagnosticIds.MissingFactKey,
                 DiagnosticIds.OptionalFactKey,
                 DiagnosticIds.UnsupportedPropertyType,
-                DiagnosticIds.FileContentFactKey,
+                DiagnosticIds.FactFileFactKey,
             ],
             ids);
     }

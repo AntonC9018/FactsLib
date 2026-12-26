@@ -72,9 +72,9 @@ public sealed class FactsBuilder
     public PartitionKey<TKey> PartitionKey<TKey>() where TKey : notnull
     {
         EnsureNotOpened();
-        if (typeof(TKey) == typeof(FileContent))
+        if (typeof(TKey) == typeof(FactFile))
         {
-            throw new ArgumentException("FileContent cannot be used as a partition key.");
+            throw new ArgumentException("FactFile cannot be used as a partition key.");
         }
         if (_schema.PartitionKey is { } existing)
         {

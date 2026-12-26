@@ -118,7 +118,7 @@ public static class TypeClassification
             return LeafKind.Value;
         }
 
-        if (metadataName == MetadataNames.FileContent)
+        if (metadataName == MetadataNames.FactFile)
         {
             return LeafKind.InPlace;
         }
@@ -136,10 +136,10 @@ public static class TypeClassification
         return LeafKind.None;
     }
 
-    public static bool IsFileContent(ITypeSymbol underlyingType)
+    public static bool IsFactFile(ITypeSymbol underlyingType)
     {
         return underlyingType is INamedTypeSymbol named
-            && GetFullMetadataName(named) == MetadataNames.FileContent;
+            && GetFullMetadataName(named) == MetadataNames.FactFile;
     }
 
     public static bool IsNestedCompositeCandidate(ITypeSymbol underlyingType)

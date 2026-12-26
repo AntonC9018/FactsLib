@@ -280,9 +280,9 @@ internal sealed class FingerprintCodec<TContent>(FactsType type)
     private protected override void AddRawHash(ref HashCode hash, in NativeText raw) => hash.AddBytes(raw.AsSpan());
 }
 
-internal sealed class FileCodec() : PropertyCodec<FileContent, NativeFileData>(FactsType.File)
+internal sealed class FileCodec() : PropertyCodec<FactFile, NativeFileData>(FactsType.File)
 {
-    internal override FactValue ToFactValue(FileContent value) => FactValue.FromFile(value);
+    internal override FactValue ToFactValue(FactFile value) => FactValue.FromFile(value);
 
     internal override void WriteCell(PropertySink sink, in PropertyCell cell)
     {
@@ -293,12 +293,12 @@ internal sealed class FileCodec() : PropertyCodec<FileContent, NativeFileData>(F
     private protected override bool TryReadRaw(in PropertyCell cell, out NativeFileData raw) =>
         cell.TryGetFile(out raw);
 
-    private protected override FileContent FromRaw(in NativeFileData raw, SchemaModel schema)
+    private protected override FactFile FromRaw(in NativeFileData raw, SchemaModel schema)
     {
         var folder = raw.GetInputFolder(schema);
         var path = raw.Path.ToString();
         var modifiedAt = FromUnixTicks(raw.File.ModifiedAt.Ticks);
-        return new FileContent(folder, path, raw.File.Size, modifiedAt, raw.ContentHash);
+        return new FactFile(folder, path, raw.File.Size, modifiedAt, raw.ContentHash);
     }
 
     private protected override bool RawEquals(in NativeFileData left, in NativeFileData right) =>

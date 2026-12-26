@@ -40,7 +40,7 @@ public sealed class InputFolderTests
         await Assert.ThrowsAsync<ArgumentException>(() =>
             part.InputFile(foreignDocs, "doc.pdf", ct));
 
-        FileContent valid = await part.InputFile(ownDocs, "doc.pdf", ct);
+        FactFile valid = await part.InputFile(ownDocs, "doc.pdf", ct);
         Assert.Equal(expected: ownDocs, actual: valid.Folder);
     }
 }

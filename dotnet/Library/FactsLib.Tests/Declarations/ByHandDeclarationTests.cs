@@ -69,7 +69,7 @@ public sealed class ByHandDeclarationTests
             };
             opts.InputFolders[genFolder] = scanDir;
             await using Partition part = await genEngine.OpenPartition(genYears, new Year(2026), opts, ct);
-            FileContent f = await part.InputFile(genFolder, "ion.pdf", ct);
+            FactFile f = await part.InputFile(genFolder, "ion.pdf", ct);
             using ChangeSet cs = part.NewChangeSet();
             var page = new Page(new PageKey("ion.pdf", 1), f);
             cs.Record(page);
@@ -83,7 +83,7 @@ public sealed class ByHandDeclarationTests
         FactKindBuilder<Page> pages = manual.AddKind<Page>("Page");
         PropertyId<Page, string> keyPdf = pages.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
         PropertyId<Page, int> keyNumber = pages.AddProperty<int>("Key.Number", PropertyFlags.Key);
-        PropertyId<Page, FileContent> image = pages.AddProperty<FileContent>("Image");
+        PropertyId<Page, FactFile> image = pages.AddProperty<FactFile>("Image");
         Assert.Equal("Key.Pdf", keyPdf.Name);
         Assert.Equal("Key.Number", keyNumber.Name);
         Assert.Equal("Image", image.Name);
@@ -145,7 +145,7 @@ public sealed class ByHandDeclarationTests
         };
         opts.InputFolders[folder] = scanDir;
         await using Partition part = await engine.OpenPartition(years, new Year(2026), opts, ct);
-        FileContent file = await part.InputFile(folder, "ion.pdf", ct);
+        FactFile file = await part.InputFile(folder, "ion.pdf", ct);
         var model = new Page(new PageKey("ion.pdf", 1), file);
 
         // Recording without required extra property Dpi fails.
@@ -192,7 +192,7 @@ public sealed class ByHandDeclarationTests
         FactKindBuilder pageBuilder = facts.AddKind("Page");
         PropertyId<string> pdf = pageBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
         PropertyId<int> number = pageBuilder.AddProperty<int>("Number", PropertyFlags.Key);
-        PropertyId<FileContent> image = pageBuilder.AddProperty<FileContent>("Image");
+        PropertyId<FactFile> image = pageBuilder.AddProperty<FactFile>("Image");
         OptionalPropertyId<string> note = pageBuilder.AddOptionalProperty<string>("Note");
         FactKind page = pageBuilder;
 
@@ -211,7 +211,7 @@ public sealed class ByHandDeclarationTests
         };
         opts.InputFolders[folder] = scanDir;
         await using Partition part = await engine.OpenPartition(keyBuilder, opts, ct);
-        FileContent file = await part.InputFile(folder, "ion.pdf", ct);
+        FactFile file = await part.InputFile(folder, "ion.pdf", ct);
 
         // Wrong-kind property throws.
         Assert.Throws<ArgumentException>(() => page.NewFact().Set(otherKey, "wrong"));

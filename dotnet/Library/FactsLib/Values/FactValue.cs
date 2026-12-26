@@ -22,14 +22,14 @@ internal readonly struct FactValue
     private readonly long _integer;
     private readonly byte[]? _bytes;
     private readonly NativeHash _hash;
-    private readonly FileContent? _file;
+    private readonly FactFile? _file;
 
     private FactValue(
         FactValueKind kind,
         long integer = 0,
         byte[]? bytes = null,
         NativeHash hash = default,
-        FileContent? file = null)
+        FactFile? file = null)
     {
         _kind = kind;
         _integer = integer;
@@ -60,7 +60,7 @@ internal readonly struct FactValue
     internal static FactValue FromFingerprint(ReadOnlySpan<byte> fingerprint) =>
         new(FactValueKind.Fingerprint, bytes: fingerprint.ToArray());
 
-    internal static FactValue FromFile(FileContent file) => new(FactValueKind.File, file: file);
+    internal static FactValue FromFile(FactFile file) => new(FactValueKind.File, file: file);
 
     internal void WriteToBatch(nint batch, NativePropertyId property)
     {

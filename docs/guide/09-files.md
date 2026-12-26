@@ -1,8 +1,8 @@
 # 9. Files
 
-A property of type `FileContent` describes a file: its folder, path, size, modification time and the
+A property of type `FactFile` describes a file: its folder, path, size, modification time and the
 hash of its content. Jobs depend only on the hash, so moving a file or touching it changes nothing.
-If the path is the key, a moved file is another fact. A `FileContent` cannot be constructed
+If the path is the key, a moved file is another fact. A `FactFile` cannot be constructed
 directly: it comes only from `InputFile`, from `OutputFile` in a job, or from a saved fact.
 
 ## Input files

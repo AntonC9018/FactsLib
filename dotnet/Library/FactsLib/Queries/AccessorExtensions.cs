@@ -70,11 +70,11 @@ public static class BytesAccessors
     }
 }
 
-/// <summary>Extension members for <see cref="Accessor{T}" /> of <see cref="FileContent" />.</summary>
+/// <summary>Extension members for <see cref="Accessor{T}" /> of <see cref="FactFile" />.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class FileAccessors
 {
-    extension(Accessor<FileContent> file)
+    extension(Accessor<FactFile> file)
     {
         /// <summary>The declared input folder, or <c>null</c> for a file written by a job.</summary>
         public InputFolder? Folder

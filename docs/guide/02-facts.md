@@ -8,8 +8,8 @@ A fact is one piece of data with a kind and a key, such as the classification of
 Fact kinds are plain classes or structs. `[FactKey]` marks the properties that identify a fact.
 
 ```csharp
-[FactKind] record Pdf([FactKey] string Path, FileContent File);
-[FactKind] record Page([FactKey] PageKey Key, FileContent Image);
+[FactKind] record Pdf([FactKey] string Path, FactFile File);
+[FactKind] record Page([FactKey] PageKey Key, FactFile Image);
 [FactKind] record Classification([FactKey] PageKey Page, DocType Type, string? Name);
 [FactKind] record PageOwner([FactKey] PageKey Page, string Student);
 

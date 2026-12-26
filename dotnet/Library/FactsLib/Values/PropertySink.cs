@@ -106,7 +106,7 @@ internal readonly unsafe struct PropertySink
         }
     }
 
-    internal void SetFile(FileContent value)
+    internal void SetFile(FactFile value)
     {
         using var folder = new Utf8Text(
             value.Folder?.Name ?? string.Empty,

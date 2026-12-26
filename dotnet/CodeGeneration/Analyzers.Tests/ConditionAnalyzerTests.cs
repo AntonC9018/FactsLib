@@ -138,7 +138,7 @@ public sealed class ConditionAnalyzerTests
                 bool IsBlank,
                 PageKey? Spare,
                 Loose? Loose,
-                FileContent File,
+                FactFile File,
                 Named? Obj,
                 long Big,
                 Color Color,
@@ -153,7 +153,7 @@ public sealed class ConditionAnalyzerTests
             {
                 public required string Name { get; init; }
             }
-            public readonly record struct Scan(int Number, FileContent File);
+            public readonly record struct Scan(int Number, FactFile File);
             public enum Kind { Title, Text }
             public enum Color { Red, Blue }
             public sealed record Inputs(

@@ -151,7 +151,7 @@ public static class FactTypeReader
             return null;
         }
 
-        if (leaves.Any(static l => l.IsOptional || l.GlobalTypeName == "global::FactsLib.FileContent"))
+        if (leaves.Any(static l => l.IsOptional || l.GlobalTypeName == "global::FactsLib.FactFile"))
         {
             return null;
         }
@@ -497,9 +497,9 @@ public static class FactTypeReader
                     hasError = true;
                 }
 
-                if (TypeClassification.IsFileContent(unwrapped.Underlying))
+                if (TypeClassification.IsFactFile(unwrapped.Underlying))
                 {
-                    AddFactKeyDiagnostic(FactsDiagnostics.FileContentFactKey, member.Location, member.Name);
+                    AddFactKeyDiagnostic(FactsDiagnostics.FactFileFactKey, member.Location, member.Name);
                     hasError = true;
                 }
             }
@@ -586,11 +586,11 @@ public static class FactTypeReader
                             hasError = true;
                         }
 
-                        if (nestedLeaf.GlobalTypeName == "global::FactsLib.FileContent")
+                        if (nestedLeaf.GlobalTypeName == "global::FactsLib.FactFile")
                         {
                             string nestedLeafName = $"{member.Name}.{nestedLeaf.FlatName}";
                             AddFactKeyDiagnostic(
-                                FactsDiagnostics.FileContentFactKey,
+                                FactsDiagnostics.FactFileFactKey,
                                 member.Location,
                                 nestedLeafName);
                             hasError = true;

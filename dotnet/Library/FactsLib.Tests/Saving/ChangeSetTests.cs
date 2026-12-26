@@ -43,9 +43,9 @@ public sealed class ChangeSetTests
         options.InputFolders[theses] = scanDir;
         await using Partition year = await engine.OpenPartition(years, new Year(2026), options, ct);
 
-        FileContent ionFile = await year.InputFile(theses, "ion.pdf", ct);
-        FileContent adaFile = await year.InputFile(theses, "ada.pdf", ct);
-        FileContent oldFile = await year.InputFile(theses, "old.pdf", ct);
+        FactFile ionFile = await year.InputFile(theses, "ion.pdf", ct);
+        FactFile adaFile = await year.InputFile(theses, "ada.pdf", ct);
+        FactFile oldFile = await year.InputFile(theses, "old.pdf", ct);
 
         Assert.Equal(theses, ionFile.Folder);
         Assert.Equal("ion.pdf", ionFile.Path);

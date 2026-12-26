@@ -10,10 +10,10 @@ public sealed class CompilationCasesTests
         using FactsLib;
 
         [FactKind]
-        sealed record Pdf([FactKey] string Path, FileContent File);
+        sealed record Pdf([FactKey] string Path, FactFile File);
 
         [FactKind]
-        sealed record Page([FactKey] PageKey Key, FileContent Image);
+        sealed record Page([FactKey] PageKey Key, FactFile Image);
 
         [FactKind]
         sealed record Classification([FactKey] PageKey Page, DocType Type, string? Name, int? Count);
@@ -46,7 +46,7 @@ public sealed class CompilationCasesTests
                 { "Fact key passed to OpenPartition", "engine.OpenPartition(Pdf.NewKey(\"a\"), options, ct);", ["CS1503"] },
                 { "Property of another kind", "pdfFact.Set(dpi, 1);", ["CS1503"] },
                 { "File compared by content", "year.QueryCurrent(kind, image.EqualTo(file), ct);", ["CS0619"] },
-                { "Constructing FileContent", "var f = new FileContent();", ["CS1729"] },
+                { "Constructing FactFile", "var f = new FactFile();", ["CS1729"] },
                 { "Required property checked for missing", "year.QueryCurrent(pages, dpi.IsMissing(), ct);", ["CS1061"] },
                 { "File accessor compared", "year.QueryCurrent(kind, image.EqualTo(fileAccessor), ct);", ["CS0619"] },
                 { "Property added after declaring", "kind.AddProperty<int>(\"Late\");", ["CS1061"] },
@@ -118,7 +118,7 @@ public sealed class CompilationCasesTests
                     OptionalPropertyId<string> name,
                     OptionalPropertyId<string> scanner,
                     FactKind kind,
-                    PropertyId<FileContent> image,
+                    PropertyId<FactFile> image,
                     Fact p1,
                     Fact<Pdf> pdfFact,
                     Accessor a,
@@ -130,8 +130,8 @@ public sealed class CompilationCasesTests
                     FactsEngine engine,
                     PartitionOptions options,
                     Partition year,
-                    FileContent file,
-                    Accessor<FileContent> fileAccessor,
+                    FactFile file,
+                    Accessor<FactFile> fileAccessor,
                     CancellationToken ct)
                 {
                     {{statement}}

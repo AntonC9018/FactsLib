@@ -15,7 +15,7 @@ public sealed class OpenValidationTests
         var folder = facts.InputFolder("docs");
         facts.Kind<MultiKeyRuntimeFact>();
 
-        Assert.Throws<ArgumentException>(() => new FactsBuilder().PartitionKey<FileContent>());
+        Assert.Throws<ArgumentException>(() => new FactsBuilder().PartitionKey<FactFile>());
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             facts.Open("Data Source=:memory:;Cache=Shared", Ct));
