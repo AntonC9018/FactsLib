@@ -76,6 +76,9 @@ public static class FileAccessors
 {
     extension(Accessor<FactFile> file)
     {
+        /// <inheritdoc cref="FactFile.OpenRead" />
+        public Stream OpenRead() => file.GetValue().OpenRead();
+
         /// <summary>The declared input folder, or <c>null</c> for a file written by a job.</summary>
         public InputFolder? Folder
         {

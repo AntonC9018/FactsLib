@@ -30,6 +30,15 @@ pub(crate) enum Readiness {
     Ready(Arc<FilesFolder>),
 }
 
+impl Drop for Readiness {
+    /// Pages of a closed engine still refer to the folder, so it cannot wait for them.
+    fn drop(&mut self) {
+        if let Self::Ready(folder) = self {
+            folder.delete_if_temporary();
+        }
+    }
+}
+
 /// Where the engine keeps what is not in the database.
 #[derive(Debug)]
 pub(crate) enum Folders {

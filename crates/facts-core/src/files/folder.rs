@@ -22,7 +22,7 @@ pub(crate) enum FoundFolder {
     OfAnother,
 }
 
-/// The folder of one database. A temporary one is deleted when it is no longer used.
+/// The folder of one database.
 #[derive(Debug)]
 pub struct FilesFolder {
     root: PathBuf,
@@ -40,7 +40,7 @@ impl FilesFolder {
         }
     }
 
-    /// The folder of a database that is gone when its engine closes.
+    /// The folder of a database that is gone when its engine closes. The engine then deletes the folder.
     pub(crate) fn temporary(id: FilesId) -> Self {
         Self {
             root: std::env::temp_dir().join(format!("facts-{id}")),
@@ -63,6 +63,12 @@ impl FilesFolder {
 
     pub(crate) fn is_temporary(&self) -> bool {
         self.locks.is_none()
+    }
+
+    pub(crate) fn delete_if_temporary(&self) {
+        if self.is_temporary() {
+            ignore_failure(fs::remove_dir_all(&self.root));
+        }
     }
 
     pub(crate) fn folder_of(&self, writer: FileWriterId) -> PathBuf {
@@ -127,14 +133,6 @@ impl FilesFolder {
                 Ok(())
             }
             result => result.map_err(engine_file(folder)),
-        }
-    }
-}
-
-impl Drop for FilesFolder {
-    fn drop(&mut self) {
-        if self.is_temporary() {
-            ignore_failure(fs::remove_dir_all(&self.root));
         }
     }
 }
