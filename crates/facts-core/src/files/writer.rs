@@ -123,7 +123,8 @@ impl WrittenFiles {
         })
     }
 
-    /// Copies a file whose hash is known. The file system shares the content if it can.
+    /// Copies a file whose hash is known. The file system shares the content if it can. Only Linux can stop
+    /// before the whole file is copied.
     pub fn copy(
         self: &Arc<Self>,
         source: &Path,
@@ -213,11 +214,13 @@ fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<
 fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<File, EngineError> {
     crate::engine::check_cancelled(cancelled)?;
     let failed = engine_file(target);
-    // This shares the content where the file system can, but replaces what is there.
+    // Otherwise the error below could be about either file.
+    drop(File::open(source).map_err(engine_file(source))?);
+    // This shares the content where the file system can, but replaces what is there. It cannot be stopped.
     if target.try_exists().map_err(&failed)? {
         return Err(failed(ErrorKind::AlreadyExists.into()));
     }
-    fs::copy(source, target).map_err(engine_file(source))?;
+    fs::copy(source, target).map_err(&failed)?;
     #[cfg(windows)]
     {
         // The copy is read-only if the source is. It could then not be forced to disk or deleted.

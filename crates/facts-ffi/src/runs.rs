@@ -549,14 +549,16 @@ pub(crate) fn add_job_file(
     let handle = get_chunk(chunk)?;
     let run = &handle.run;
     run.run(name, cancel, |stopped| {
-        let files = {
-            let mut state = lock(&handle.state)?;
-            let mut engine = run.partition.engine.lock_state(stopped)?;
-            engine
-                .engine_mut()?
-                .job_files(require_chunk(&mut state)?, attempt.into())?
-        };
-        // Other jobs can use the chunk and the engine meanwhile.
+        // This waits for the engine, so other jobs must be able to report meanwhile.
+        let folder = run
+            .partition
+            .engine
+            .lock_state(stopped)?
+            .engine_mut()?
+            .prepare_files_folder()?;
+        let files =
+            require_chunk(&mut *lock(&handle.state)?)?.job_files(&folder, attempt.into())?;
+        // Others can use the chunk and the engine meanwhile.
         add(&files, stopped)
     })
 }

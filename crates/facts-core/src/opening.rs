@@ -215,7 +215,7 @@ impl<D: Database> Engine<D> {
     }
 
     /// Returns the folder of the files, and creates it before the first file.
-    pub(crate) fn prepare_files_folder(&mut self) -> Result<Arc<FilesFolder>, EngineError> {
+    pub fn prepare_files_folder(&mut self) -> Result<Arc<FilesFolder>, EngineError> {
         let folder = Arc::clone(self.require_ready()?);
         let is_ours = folder.find()? == FoundFolder::Ours;
         let state = self.database.files_state()?;

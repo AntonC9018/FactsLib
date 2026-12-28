@@ -1,16 +1,15 @@
 //! The state of the files folder, and the files that versions have.
 
 use facts_core::{
-    AttemptId, ChangeSetId, DatabaseError, FileMeta, FileOrigin, FilePlace, FileWriterId, FilesId,
-    FilesState, PartitionId, PropertyId, Schema,
+    DatabaseError, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, PartitionId, PropertyId,
 };
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, params_from_iter};
 
 use crate::columns::{execute, query};
 use crate::encoding::origin_params;
 use crate::error::{damaged, map_sqlite_error};
-use crate::schema_sql::{FILE_PLACE_COLUMNS, file_properties, kind_versions_table};
+use crate::schema_sql::{FILE_PLACE_COLUMNS, kind_versions_table};
 
 pub(crate) fn read_state(conn: &Connection) -> Result<FilesState, DatabaseError> {
     let states = query(
@@ -93,34 +92,4 @@ pub(crate) fn update_file(
         .and_then(|mut statement| statement.execute(params_from_iter(params)))
         .map(|_changed_rows| ())
         .map_err(map_sqlite_error)
-}
-
-pub(crate) fn written_files(
-    conn: &Connection,
-    schema: &Schema,
-) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {
-    let mut files = Vec::new();
-    for (kind_id, kind) in schema.kinds_with_ids() {
-        for property in file_properties(kind) {
-            let sql = format!(
-                "SELECT p{id}_attempt, p{id}_change_set, p{id}_index FROM {}
-                 WHERE is_current = 1 AND p{id}_path IS NOT NULL AND p{id}_folder IS NULL",
-                kind_versions_table(kind_id),
-                id = property.0,
-            );
-            files.extend(query(conn, &sql, params![], |mut columns| {
-                let attempt = columns.optional_integer("attempt")?;
-                let change_set = columns.optional_integer("change_set")?;
-                let writer = match (attempt, change_set) {
-                    (Some(attempt), None) => FileWriterId::Attempt(AttemptId(attempt)),
-                    (None, Some(change_set)) => FileWriterId::ChangeSet(ChangeSetId(change_set)),
-                    _ => return Err(damaged("a file does not say what wrote it")),
-                };
-                let index = u32::try_from(columns.integer("index")?)
-                    .map_err(|error| damaged(format!("a file has a wrong index: {error}")))?;
-                Ok((writer, index))
-            })?);
-        }
-    }
-    Ok(files)
 }

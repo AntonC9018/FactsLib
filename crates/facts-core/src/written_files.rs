@@ -6,7 +6,6 @@ use std::sync::atomic::AtomicBool;
 
 use crate::batch::ValueError;
 use crate::changes::ChangeSet;
-use crate::chunk::Chunk;
 use crate::database::{Database, DatabaseError};
 use crate::engine::{Engine, in_transaction};
 use crate::error::EngineError;
@@ -53,23 +52,6 @@ impl<D: Database> Engine<D> {
         let id = in_transaction(&mut self.database, |database| Ok(database.take_ids(1)?))?;
         let files = WrittenFiles::of_change_set(&folder, ChangeSetId(id))?;
         changes.files = Some(Arc::clone(&files));
-        Ok(files)
-    }
-
-    /// Returns the files of a job that has no result yet. They can be written without the engine.
-    pub fn job_files(
-        &mut self,
-        chunk: &mut Chunk,
-        attempt: AttemptId,
-    ) -> Result<Arc<WrittenFiles>, EngineError> {
-        self.require_ready()?;
-        chunk.unreported(attempt)?;
-        if let Some(files) = chunk.files.get(&attempt) {
-            return Ok(Arc::clone(files));
-        }
-        let folder = self.prepare_files_folder()?;
-        let files = WrittenFiles::of_attempt(&folder, attempt);
-        chunk.files.insert(attempt, Arc::clone(&files));
         Ok(files)
     }
 

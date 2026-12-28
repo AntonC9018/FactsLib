@@ -204,20 +204,23 @@ impl<D: Database> Engine<D> {
             }
         }
 
-        let ids: Vec<Hash> = checked.files.iter().map(|file| file.recorded.id).collect();
+        let mut ids = Vec::new();
         let is_last = checked.next.kind >= schema.kinds().len();
         let next = checked.next;
         let changed = in_read_transaction(&mut self.database, |database| {
             let mut files = Vec::new();
             let mut attempts = Vec::new();
             for file in checked.files {
+                let id = file.recorded.id;
                 let Found::Problem(problem) = file.found else {
+                    ids.push(id);
                     continue;
                 };
                 // A fact may have got another file since it was read.
                 if !is_recorded(database, partition, &file.recorded)? {
                     continue;
                 }
+                ids.push(id);
                 if let FileOrigin::Written {
                     by: FileWriterId::Attempt(attempt),
                     ..

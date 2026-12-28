@@ -33,9 +33,10 @@ it is easy to get wrong.
 - A file that changed less than two seconds before it was hashed, or in the future, is marked to be
   hashed again, since another change could leave the same size and time. Written files have no mark,
   since nothing should change them.
-- The time and the mark are the only parts of a version that change in place. A save or check that
-  finds the same content with another time updates every current fact that has the file. It makes no
-  new version, since nothing could tell the two apart except by the time.
+- The time and the mark are the only parts of a version that change in place. If a check, or a
+  save of a fact that is otherwise the same, finds the same content with another time, it updates
+  every current fact that has the file. It makes no new version, since nothing could tell the two
+  apart except by the time.
 - In C the helpers are conveniences for input files: a host may fill in the value itself, using the
   streaming hasher (ADR 0005). In C# a `FactFile` comes only from the helpers or from a saved fact,
   so its hash always comes from a real file.

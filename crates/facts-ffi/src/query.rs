@@ -646,7 +646,6 @@ fn open_query(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
 /// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
 /// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_CANCELLED The query was cancelled.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.

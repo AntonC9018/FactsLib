@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::error::EngineError;
-use crate::files::{WrittenFiles, check_written_files};
+use crate::files::{FilesFolder, WrittenFiles, check_written_files};
 use crate::reading::InputFacts;
 use crate::rules::{Cardinality, InputId, Rule, RuleId};
 use crate::runs::{AnchorId, AttemptEnding, AttemptFailure, AttemptId, FailureKind, JobId, RunId};
@@ -200,6 +200,22 @@ impl Chunk {
         self.schema()
             .rule(self.rule)
             .ok_or_else(|| EngineError::internal("a chunk has an unknown rule"))
+    }
+
+    /// Returns the files of a job that has no report yet. `folder` is from
+    /// [`Engine::prepare_files_folder`](crate::Engine::prepare_files_folder). The rest needs no engine, so
+    /// other jobs can report meanwhile.
+    pub fn job_files(
+        &mut self,
+        folder: &Arc<FilesFolder>,
+        attempt: AttemptId,
+    ) -> Result<Arc<WrittenFiles>, EngineError> {
+        self.unreported(attempt)?;
+        let files = self
+            .files
+            .entry(attempt)
+            .or_insert_with(|| WrittenFiles::of_attempt(folder, attempt));
+        Ok(Arc::clone(files))
     }
 
     /// Returns the position of a job that has no report yet.

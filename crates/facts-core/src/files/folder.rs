@@ -1,6 +1,6 @@
 //! The folder that holds the files that jobs and change sets wrote.
 
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -115,7 +115,16 @@ impl FilesFolder {
             }
             new_folders.push(folder);
         }
-        fs::create_dir_all(&self.root).map_err(engine_file(&self.root))?;
+        let mut builder = DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        if self.is_temporary() {
+            // Everyone can look into the folder that it is in.
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        }
+        builder
+            .create(&self.root)
+            .map_err(engine_file(&self.root))?;
         for parent in new_folders.into_iter().filter_map(Path::parent) {
             self.sync_folder(parent)?;
         }

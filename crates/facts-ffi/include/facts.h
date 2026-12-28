@@ -1958,7 +1958,8 @@ void facts_data_free(FactsData *data);
  * @retval FACTS_ERROR_INVALID_DECLARATION The schema is invalid.
  * @retval FACTS_ERROR_ENGINE_FILE The files folder could not be read. `detail` holds the path.
  * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
- * @retval FACTS_ERROR_DATABASE Opening SQLite failed. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE Opening SQLite failed, or a kind takes too many steps to follow up to its
+ * input facts. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored schema metadata is damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -2101,8 +2102,8 @@ FactsErrorCode facts_delete_unused_files(FactsEngine engine,
  * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
  * @retval FACTS_ERROR_MIGRATION_REFUSED Saved schema differs from the requested schema.
- * @retval FACTS_ERROR_DATABASE A SQLite error occurred, or a kind takes too many steps to follow up
- * to its input facts. Sets `data.database`.
+ * @retval FACTS_ERROR_ENGINE_FILE The files folder could not be read. `detail` holds the path.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
  * @retval FACTS_ERROR_DAMAGED_DATA Stored schema metadata is damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -2623,7 +2624,6 @@ FactsErrorCode facts_query_facts_by_file(FactsPartition partition,
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
  * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
  * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
- * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_CANCELLED The query was cancelled.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.

@@ -331,8 +331,9 @@ fn changed_files(host: &Host, always_hash: bool) -> *mut FactsData {
 fn a_missing_files_folder_must_be_settled() {
     let mut host = Host::with_files("missing-folder");
     let scan = host.save_entry("a", "scan");
-    let folder = host.dir.join("facts.db.facts");
-    assert!(scan.starts_with(&folder), "{}", scan.display());
+    // It is in `manual/<id>` of the folder.
+    let folder = scan.ancestors().nth(3).expect("is in it").to_owned();
+    assert!(folder.ends_with("facts.db.facts"), "{}", scan.display());
     let moved = host.dir.join("moved");
     assert_eq!(close(host.engine), OK);
     fs::rename(&folder, &moved).expect("nobody uses it");

@@ -147,7 +147,7 @@ impl Files {
         let mut chunk = self.test.require_claim(run, DRAW)?;
         let mut paths = Vec::new();
         for (name, attempt) in named_attempts(&chunk)? {
-            let files = self.test.engine.job_files(&mut chunk, attempt)?;
+            let files = job_files(&mut self.test, &mut chunk, attempt)?;
             let file = write(&files, "pages/1.png", content)?;
             chunk.complete(attempt, &self.images(&[(&name, &file)])?)?;
             paths.push(file.full_path.clone());
@@ -215,6 +215,15 @@ impl Files {
 
 fn facts_folder(test: &Fixture) -> Result<PathBuf, Box<dyn Error>> {
     Ok(PathBuf::from(format!("{}.facts", test.file.path_str()?)))
+}
+
+fn job_files(
+    test: &mut Fixture,
+    chunk: &mut Chunk,
+    attempt: AttemptId,
+) -> Result<Arc<WrittenFiles>, EngineError> {
+    let folder = test.engine.prepare_files_folder()?;
+    chunk.job_files(&folder, attempt)
 }
 
 fn write(
@@ -358,7 +367,7 @@ fn facts_only_take_files_that_were_written_for_them() -> TestResult {
     assert!(message(chunk.complete(attempt, &entry)).contains("copy it"));
 
     // A copy belongs to the job.
-    let of_job = files.test.engine.job_files(&mut chunk, attempt)?;
+    let of_job = job_files(&mut files.test, &mut chunk, attempt)?;
     let copy = of_job.copy(&file.full_path, file.meta.hash, "a.png", &NEVER)?;
     assert_eq!(copy.meta.hash, file.meta.hash);
     assert!(message(of_job.create("A.PNG")).contains("already"));
@@ -468,6 +477,122 @@ fn a_cleanup_waits_for_the_change_sets_and_runs_of_others() -> TestResult {
 }
 
 #[test]
+fn a_cleanup_leaves_runs_that_started_after_it_looked_alone() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let run = files.test.start()?;
+    files.draw(run, "one")?;
+    files.test.end(run)?;
+
+    files.record_scan("s", "two")?;
+    let unused = files.test.engine.find_unused_files()?;
+    let run = files.test.start()?;
+    let drawn = files.draw(run, "two")?;
+    unused.delete(&NEVER)?;
+    assert!(drawn.iter().all(|path| path.exists()));
+    Ok(())
+}
+
+#[test]
+fn a_cleanup_deletes_nothing_if_it_cannot_tell_which_files_facts_have() -> TestResult {
+    for damage in [
+        "UPDATE facts_k1_versions SET p1_attempt = NULL",
+        "UPDATE facts_k1_versions SET p1_attempt = 999999",
+        "UPDATE facts_k1_versions SET p1_index = 7",
+        "UPDATE facts_k1_versions SET p1_path = NULL",
+        "UPDATE facts_k1_versions SET p1_folder = 'scans'",
+        "DELETE FROM facts_k1_facts",
+    ] {
+        let mut files = Files::new()?;
+        files.record_scan("s", "one")?;
+        let run = files.test.start()?;
+        files.draw(run, "one")?;
+        files.test.end(run)?;
+
+        let conn = Connection::open(files.test.file.path_str()?)?;
+        conn.pragma_update(None, "foreign_keys", false)?;
+        conn.execute(damage, [])?;
+        let found = files.test.engine.find_unused_files();
+        assert!(
+            matches!(
+                found,
+                Err(EngineError::Database(DatabaseError::Damaged { .. }))
+            ),
+            "{damage}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_that_something_else_wrote_to_is_not_completed() -> TestResult {
+    let mut files = Files::new()?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    let written = files.test.engine.change_set_files(&mut changes)?;
+    let mut writer = written.create("a")?;
+    writer.write(b"one")?;
+    let [name] = &*files_in(&files.root()?.join("manual"))? else {
+        return Err("expected one file".into());
+    };
+    fs::write(files.root()?.join("manual").join(name), "something else")?;
+    assert!(matches!(
+        writer.complete(),
+        Err(EngineError::EngineFile { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_file_of_several_facts_is_reported_once() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    files.record_as(LETTER, "s")?;
+    fs::remove_file(files.scans.join("s"))?;
+    assert_eq!(files.check(false)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_check_leaves_out_files_that_were_recorded_anew_meanwhile() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    files.record_scan("t", "one")?;
+    let mut check = FileCheck::default();
+    let partition = files.test.partition;
+    let recorded = files
+        .test
+        .engine
+        .recorded_files(partition, &check, 10, &NEVER)?;
+    files.record_scan("s", "another")?;
+    fs::write(files.scans.join("t"), "changed")?;
+    let checked = recorded.check(&files.folders()?, false, &NEVER)?;
+    let page = files
+        .test
+        .engine
+        .changed_files(partition, &mut check, checked)?;
+    let paths: Vec<_> = page.files.iter().map(|it| it.file.path.as_str()).collect();
+    assert_eq!(paths, ["t"]);
+    Ok(())
+}
+
+#[test]
+fn a_check_goes_on_if_it_cannot_save_the_new_times() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let before = files.known("s")?;
+    make_old(&files.scans.join("s"), 3)?;
+    let other = Connection::open(files.test.file.path_str()?)?;
+    other.execute_batch("BEGIN IMMEDIATE")?;
+    assert!(files.check(false)?.is_empty());
+    assert_eq!(files.known("s")?, before);
+
+    other.execute_batch("ROLLBACK")?;
+    assert!(files.check(false)?.is_empty());
+    assert_ne!(files.known("s")?, before);
+    Ok(())
+}
+
+#[test]
 fn a_cleanup_keeps_the_files_of_outputs_that_are_held_back() -> TestResult {
     let mut files = Files::new()?;
     for scan in ["a", "b"] {
@@ -477,7 +602,7 @@ fn a_cleanup_keeps_the_files_of_outputs_that_are_held_back() -> TestResult {
     let mut chunk = files.test.require_claim(run, DRAW)?;
     let mut paths = Vec::new();
     for (scan, attempt) in named_attempts(&chunk)? {
-        let written = files.test.engine.job_files(&mut chunk, attempt)?;
+        let written = job_files(&mut files.test, &mut chunk, attempt)?;
         let image = write(&written, "image", &scan)?;
         chunk.complete(attempt, &files.images(&[("same", &image)])?)?;
         paths.push(image.full_path.clone());
@@ -501,8 +626,9 @@ fn ids_that_a_restored_database_gives_again_have_no_old_files() -> TestResult {
     for folder in ["attempts", "manual"] {
         for id in 0..50 {
             let folder = files.root()?.join(format!("{folder}/{id}"));
-            fs::create_dir_all(&folder)?;
+            fs::create_dir_all(folder.join("pages"))?;
             fs::write(folder.join("0_s"), "old")?;
+            fs::write(folder.join("pages/0_1.png"), "old")?;
         }
     }
     let run = files.test.start()?;
@@ -523,7 +649,7 @@ fn the_next_run_deletes_what_an_interrupted_one_wrote() -> TestResult {
     let run = files.test.start()?;
     let mut chunk = files.test.require_claim(run, DRAW)?;
     let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
-    let written = files.test.engine.job_files(&mut chunk, attempt)?;
+    let written = job_files(&mut files.test, &mut chunk, attempt)?;
     let file = write(&written, "1.png", "one")?;
     files.test.engine = Engine::open(open_database(&files.test.file)?, Arc::new(schema()?), None)?;
     files.test.start()?;
@@ -589,7 +715,7 @@ fn the_next_run_deletes_what_a_cancelled_one_wrote() -> TestResult {
     let run = files.test.start()?;
     let mut chunk = files.test.require_claim(run, DRAW)?;
     let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
-    let written = files.test.engine.job_files(&mut chunk, attempt)?;
+    let written = job_files(&mut files.test, &mut chunk, attempt)?;
     let file = write(&written, "1.png", "one")?;
     files.test.engine.cancel_run(run, NOW)?;
     assert!(file.full_path.exists());
@@ -768,6 +894,10 @@ fn an_engine_notices_when_another_one_replaced_the_files_folder() -> TestResult 
 
     assert!(matches!(
         files.save(&changes),
+        Err(EngineError::NeedsFilesFolder { .. })
+    ));
+    assert!(matches!(
+        files.test.engine.find_unused_files(),
         Err(EngineError::NeedsFilesFolder { .. })
     ));
     Ok(())
