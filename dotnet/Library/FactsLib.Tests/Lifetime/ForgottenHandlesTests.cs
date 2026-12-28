@@ -32,7 +32,6 @@ public sealed class ForgottenHandlesTests : IDisposable
 
         var code = NativeMethods.PartitionClose(forgotten.Id, out _);
         Assert.Equal(expected: FactsErrorCode.InvalidHandle, actual: code);
-        Assert.False(engine.NeedsMigration);
     }
 
     [Fact]
@@ -70,8 +69,7 @@ public sealed class ForgottenHandlesTests : IDisposable
         var facts = new FactsBuilder();
         _years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
-        var engine = await facts.Open($"Data Source={_temp.PathOf("forgotten.db")}", Ct);
-        await engine.Migrate(Ct);
+        var engine = await facts.Open($"Data Source={_temp.PathOf("forgotten.db")}", TestHandlers.Migrate, Ct);
         return engine;
     }
 

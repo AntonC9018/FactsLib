@@ -137,11 +137,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
             BusyTimeout = busyTimeout ?? TimeSpan.FromSeconds(30),
             ShuffleSeed = shuffleSeed,
         };
-        var engine = await facts.Open(options, Ct);
-        if (engine.NeedsMigration)
-        {
-            await engine.Migrate(Ct);
-        }
+        var engine = await facts.Open(options, TestHandlers.Migrate, Ct);
         var partitionOptions = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

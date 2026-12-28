@@ -91,6 +91,7 @@ internal static class NativeCall
             FactsErrorCode.InvalidValue => new ArgumentException("Invalid value passed to the engine."),
             FactsErrorCode.AlreadySaved => new InvalidOperationException("The change set was already saved."),
             FactsErrorCode.NeedsMigration => new InvalidOperationException("The database needs migration."),
+            FactsErrorCode.NeedsFilesFolder => new InvalidOperationException("The files folder is missing."),
             FactsErrorCode.CallsRunning => new InvalidOperationException("Calls were still running."),
             FactsErrorCode.OutOfOrder => new InvalidOperationException("The call is out of order."),
             FactsErrorCode.SqliteAlreadyChosen => new InvalidOperationException("SQLite was already chosen."),

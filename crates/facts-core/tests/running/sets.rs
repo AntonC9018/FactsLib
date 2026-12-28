@@ -677,7 +677,7 @@ fn only_what_a_set_finds_needs_a_migration() -> TestResult {
     let test = Fixture::with_schema(detailed(MatchBlocks::Never)?)?;
     let mut blocked = detailed(MatchBlocks::IfNullOrUnmatched)?;
     blocked.block_if_empty(GATHER, GRADES)?;
-    assert!(!open(blocked, &test.file)?.needs_migration());
+    assert!(open(blocked, &test.file)?.need().is_none());
 
     let mut another_match = detailed(MatchBlocks::Never)?;
     another_match.add_match(GATHER, GRADES, of_submissions(MatchBlocks::Never))?;
@@ -689,7 +689,7 @@ fn only_what_a_set_finds_needs_a_migration() -> TestResult {
     another_check.add_null_check(GATHER, GRADES, STUDENT_INPUT, check)?;
     for other in [schema(Vec::new())?, another_match, another_check] {
         let mut engine = open(other, &test.file)?;
-        assert!(engine.needs_migration());
+        assert_eq!(engine.need(), Some(facts_core::Need::Migration));
         assert!(message(engine.migrate()).contains("'gather' was saved with other inputs"));
     }
     Ok(())

@@ -1,0 +1,395 @@
+//! Files of jobs and change sets.
+
+use super::*;
+use crate::changes::facts_change_set_add_manual_entries;
+use crate::data::{facts_row_set_count, facts_row_set_kind};
+use crate::engine::{facts_create_files_folder, facts_delete_unused_files, facts_use_files_folder};
+use crate::query::{
+    FactsChangedFilesOptions, facts_query_changed_files, facts_query_facts_by_file,
+};
+use crate::reports::{
+    FactsChangedFile, FactsFileProblem, facts_changed_file_count, facts_get_changed_file,
+};
+use crate::written_files::{
+    FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,
+    facts_file_writer_complete, facts_file_writer_free, facts_file_writer_write,
+    facts_job_copy_file, facts_job_create_file,
+};
+
+const SCAN: FactsKindId = FactsKindId { number: 3 };
+const FILE: FactsPropertyId = FactsPropertyId { number: 1 };
+const SCANS: FactsRuleId = FactsRuleId { number: 2 };
+
+/// `scan` outputs a file for each page.
+fn schema_with_files() -> *mut FactsSchema {
+    let pointer = build_schema();
+    let schema = as_mut(pointer);
+    let kind = read(|kind, error| facts_schema_add_kind(Some(schema), txt("scan"), kind, error));
+    assert_eq!(kind, SCAN);
+    let value = FactsKeep::FactsKeepValue;
+    add_prop(schema, kind, "name", FactsType::FactsText, value, KEY);
+    add_prop(schema, kind, "file", FactsType::FactsFile, value, 0);
+    let rule =
+        read(|id, error| facts_schema_add_rule(Some(schema), Some(&rule_named("scan")), id, error));
+    assert_eq!(rule, SCANS);
+    let one = MaybeUninit::new(FactsCardinality::FactsOne);
+    let added = outcome(|error| facts_rule_add_output(Some(schema), rule, SCAN, one, error));
+    assert_eq!(added, OK);
+    let anchor = page_input(MaybeUninit::new(FactsInputRole::FactsAnchor));
+    let _ =
+        read(|input, error| facts_rule_add_input(Some(schema), rule, Some(&anchor), input, error));
+    pointer
+}
+
+fn free_writer(writer: *mut FactsFileWriter) {
+    // SAFETY: the tests free every writer once.
+    unsafe { facts_file_writer_free(writer) };
+}
+
+/// Writes `content` and completes the file.
+fn fill(writer: *mut FactsFileWriter, content: &str) -> FactsFileValue {
+    let writer = as_mut(writer);
+    let (start, rest) = content.split_at(1);
+    for part in [start, rest] {
+        let written = outcome(|error| facts_file_writer_write(Some(writer), txt(part), error));
+        assert_eq!(written, OK);
+    }
+    read(|file, error| facts_file_writer_complete(Some(writer), file, error))
+}
+
+fn full_path(file: &FactsFileValue) -> PathBuf {
+    PathBuf::from(read_text(file.full_path))
+}
+
+impl Host {
+    fn with_files(name: &str) -> Self {
+        Self::create_with(name, schema_with_files())
+    }
+
+    fn change_set(&self) -> *mut FactsChangeSet {
+        read(|changes, error| facts_change_set_create(self.partition, changes, error))
+    }
+
+    fn scan(&self, name: &str, file: &FactsFileValue) -> *mut FactsBatch {
+        let pointer = read(|batch, error| facts_batch_create(self.engine, batch, error));
+        let batch = as_mut(pointer);
+        assert_eq!(outcome(|e| facts_batch_add(Some(batch), SCAN, e)), OK);
+        let set = outcome(|error| facts_batch_set_text(Some(batch), NAME, txt(name), error));
+        assert_eq!(set, OK);
+        let set = outcome(|error| {
+            let meta = Some(&file.file);
+            facts_batch_set_file(Some(batch), FILE, file.folder, file.path, meta, error)
+        });
+        assert_eq!(set, OK);
+        pointer
+    }
+
+    fn enter(
+        &self,
+        changes: *mut FactsChangeSet,
+        name: &str,
+        file: &FactsFileValue,
+    ) -> (FactsErrorCode, String) {
+        let facts = self.scan(name, file);
+        let entered = outcome(|error| {
+            let (changes, facts) = (Some(as_mut(changes)), Some(as_ref(facts)));
+            facts_change_set_add_manual_entries(changes, facts, empty_txt(), error)
+        });
+        free_batch(facts);
+        entered
+    }
+
+    /// Enters a scan of a page by hand and returns where its file is.
+    fn save_entry(&self, name: &str, content: &str) -> PathBuf {
+        let changes = self.change_set();
+        let writer = create_file(changes, "scan.png");
+        let file = fill(writer, content);
+        let path = full_path(&file);
+        assert_eq!(self.enter(changes, name, &file), OK);
+        free_writer(writer);
+        save(changes);
+        free_change_set(changes);
+        path
+    }
+}
+
+fn create_file(changes: *mut FactsChangeSet, name: &str) -> *mut FactsFileWriter {
+    read(|writer, error| {
+        facts_change_set_create_file(Some(as_mut(changes)), txt(name), writer, error)
+    })
+}
+
+fn save(changes: *mut FactsChangeSet) {
+    let counts = read(|counts, error| {
+        facts_change_set_save(Some(as_mut(changes)), NO_CANCEL, counts, error)
+    });
+    assert_eq!(counts.manual_entries, 1);
+}
+
+fn file_at(data: *const FactsData, row: FactsRow) -> FactsFileValue {
+    let mut present = poisoned_uninit();
+    let data = Some(as_ref(data));
+    let file = read_code(|file| facts_get_file(data, row, FILE, file, Some(&mut present)));
+    assert!(assume_init(present));
+    file
+}
+
+fn delete_unused_files(engine: FactsEngine) -> (FactsErrorCode, String) {
+    outcome(|error| facts_delete_unused_files(engine, NO_CANCEL, error))
+}
+
+#[test]
+fn files_of_a_change_set_stay_only_if_an_entry_has_them() {
+    let host = Host::with_files("change-set-files");
+    let changes = host.change_set();
+    let used = create_file(changes, "pages/scan.png");
+    let file = fill(used, "scan");
+    assert_eq!(read_text(file.path), "pages/scan.png");
+    assert_eq!(read_text(file.folder), "");
+    assert_eq!(file.file.size, 4);
+    assert_eq!(file.file.hash, hash_str("scan"));
+    let again = read(|file, error| facts_file_writer_complete(Some(as_mut(used)), file, error));
+    assert_eq!(again.file.index, file.file.index);
+    let write = outcome(|error| facts_file_writer_write(Some(as_mut(used)), txt("x"), error));
+    out_of_order(&write, "complete already");
+
+    let unused = create_file(changes, "pages/scan.png");
+    let unused_path = full_path(&fill(unused, "unused"));
+    let unfinished = create_file(changes, "unfinished.png");
+    let folder = unused_path.parent().and_then(Path::parent).expect("exists");
+    let count = || fs::read_dir(folder).expect("exists").count();
+    assert_eq!(count(), 2);
+    free_writer(unfinished);
+    assert_eq!(count(), 1);
+
+    let name = outcome(|error| {
+        let writer = Some(&mut MaybeUninit::uninit());
+        facts_change_set_create_file(Some(as_mut(changes)), txt("a:b"), writer, error)
+    });
+    invalid_value(&name, "a:b");
+
+    assert_eq!(host.enter(changes, "a", &file), OK);
+    save(changes);
+    let late = outcome(|error| {
+        let writer = Some(&mut MaybeUninit::uninit());
+        facts_change_set_create_file(Some(as_mut(changes)), txt("late"), writer, error)
+    });
+    assert_eq!(late.0, FactsErrorCode::FactsErrorAlreadySaved);
+    let used_path = full_path(&file);
+    free_writer(used);
+    free_writer(unused);
+    // An open change set is left alone.
+    assert_eq!(delete_unused_files(host.engine), OK);
+    assert!(unused_path.exists());
+    free_change_set(changes);
+    assert!(!unused_path.exists());
+
+    let scans = first_page(host.partition, SCAN);
+    let saved = file_at(scans, row_at(0));
+    assert_eq!(full_path(&saved), used_path);
+    assert_eq!(fs::read(&used_path).expect("exists"), b"scan");
+
+    // A file belongs to one change set. Another one needs a copy.
+    let changes = host.change_set();
+    invalid_value(&host.enter(changes, "b", &saved), "copy it");
+    let copy = read(|writer, error| {
+        let changes = Some(as_mut(changes));
+        facts_change_set_copy_file(
+            changes,
+            Some(&saved),
+            txt("b.png"),
+            NO_CANCEL,
+            writer,
+            error,
+        )
+    });
+    let copied = read(|file, error| facts_file_writer_complete(Some(as_mut(copy)), file, error));
+    assert_eq!(copied.file.hash, saved.file.hash);
+    assert_eq!(host.enter(changes, "b", &copied), OK);
+    free_writer(copy);
+    free_data(scans);
+    save(changes);
+    free_change_set(changes);
+    host.delete();
+}
+
+#[test]
+fn a_job_writes_and_copies_files() {
+    let host = Host::with_files("job-files");
+    let (run, _) = host.start_run();
+    let (chunk, data) = claim_all(run, SCANS);
+    let attempt = attempt_of(data, 0);
+    let create = |name: &str, writer: &mut MaybeUninit<*mut FactsFileWriter>| {
+        outcome(|error| facts_job_create_file(chunk, attempt, txt(name), Some(writer), error))
+    };
+    let mut writer = poisoned_uninit();
+    assert_eq!(create("1.png", &mut writer), OK);
+    let writer = assume_init(writer);
+    invalid_value(&create("1.PNG", &mut poisoned_uninit()), "already");
+    let file = fill(writer, "scan");
+
+    let facts = host.scan("a", &file);
+    assert_eq!(
+        outcome(|error| facts_complete(chunk, attempt, Some(as_ref(facts)), error)),
+        OK
+    );
+    free_batch(facts);
+    out_of_order(&create("2.png", &mut poisoned_uninit()), "already");
+
+    let second = attempt_of(data, 1);
+    let copy = read(|writer, error| {
+        let source = Some(&file);
+        facts_job_copy_file(
+            chunk,
+            second,
+            source,
+            txt("copy.png"),
+            NO_CANCEL,
+            writer,
+            error,
+        )
+    });
+    let copied = read(|file, error| facts_file_writer_complete(Some(as_mut(copy)), file, error));
+    let facts = host.scan("b", &copied);
+    assert_eq!(
+        outcome(|error| facts_complete(chunk, second, Some(as_ref(facts)), error)),
+        OK
+    );
+    free_batch(facts);
+    let copied_path = full_path(&copied);
+    free_writer(copy);
+    free_writer(writer);
+    assert_eq!(finish(chunk).accepted, 2);
+    free_data(data);
+
+    // Jobs of an open run may still write files.
+    assert_eq!(
+        delete_unused_files(host.engine).0,
+        FactsErrorCode::FactsErrorRunAlreadyOpen
+    );
+    assert_eq!(outcome(|error| facts_run_finish(run, error)), OK);
+    assert_eq!(outcome(|error| facts_run_close(run, error)), OK);
+    assert_eq!(delete_unused_files(host.engine), OK);
+    assert_eq!(fs::read(&copied_path).expect("kept"), b"scan");
+
+    changed_and_found_files(&host, &copied_path);
+    host.delete();
+}
+
+/// `path` is the file of the scan of page b, which a job wrote.
+fn changed_and_found_files(host: &Host, path: &Path) {
+    let by_file = read(|query, error| {
+        let path = path.to_str().expect("is UTF-8");
+        facts_query_facts_by_file(host.partition, txt(path), query, error)
+    });
+    let page = next_of(by_file);
+    let data = Some(as_ref(page));
+    assert_eq!(read_code(|count| facts_row_set_count(data, count)), 1);
+    assert_eq!(read_code(|kind| facts_row_set_kind(data, 0, kind)), SCAN);
+    assert_eq!(read_code(|count| facts_row_count(data, 0, count)), 1);
+    assert_eq!(full_path(&file_at(page, row_at(0))), path);
+    free_data(page);
+    assert!(next_of(by_file).is_null());
+
+    assert!(changed_files(host, false).is_null());
+    fs::write(path, b"other").expect("exists");
+    let page = changed_files(host, true);
+    let data = Some(as_ref(page));
+    assert_eq!(read_code(|count| facts_changed_file_count(data, count)), 1);
+    let changed: FactsChangedFile = read_code(|file| facts_get_changed_file(data, 0, file));
+    assert_eq!(changed.problem, FactsFileProblem::FactsFileChanged);
+    assert_eq!(full_path(&changed.file), path);
+    assert!(changed.has_job && changed.has_key);
+    assert_eq!(changed.rule, SCANS);
+    let mut present = poisoned_uninit();
+    let key = read_code(|name| facts_get_text(data, changed.key, NAME, name, Some(&mut present)));
+    assert_eq!(read_text(key), "b");
+    let mut none = poisoned_uninit::<FactsChangedFile>();
+    assert_eq!(
+        facts_get_changed_file(data, 1, Some(&mut none)),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    free_data(page);
+}
+
+fn next_of(query: FactsQuery) -> *mut FactsData {
+    read(|data, error| facts_query_next(query, 1, NO_CANCEL, data, error))
+}
+
+/// The first page.
+fn changed_files(host: &Host, always_hash: bool) -> *mut FactsData {
+    let options = FactsChangedFilesOptions { always_hash };
+    let query = read(|query, error| {
+        facts_query_changed_files(host.partition, Some(&options), query, error)
+    });
+    let page = next_of(query);
+    assert_eq!(outcome(|error| facts_query_close(query, error)), OK);
+    page
+}
+
+#[test]
+fn a_missing_files_folder_must_be_settled() {
+    let mut host = Host::with_files("missing-folder");
+    let scan = host.save_entry("a", "scan");
+    // It is in `manual/<id>` of the folder.
+    let folder = scan.ancestors().nth(3).expect("is in it").to_owned();
+    assert!(folder.ends_with("facts.db.facts"), "{}", scan.display());
+    let moved = host.dir.join("moved");
+    assert_eq!(close(host.engine), OK);
+    fs::rename(&folder, &moved).expect("nobody uses it");
+
+    let reopen = |host: &Host| {
+        open_engine(
+            &host.path,
+            FactsOpenMode::FactsOpenExisting,
+            as_ref(host.schema),
+        )
+    };
+    host.engine = reopen(&host);
+    let expected = folder.to_str().expect("is UTF-8").to_owned();
+    assert_eq!(
+        need_of(host.engine),
+        (FactsNeed::FactsNeedFilesFolder, expected.clone())
+    );
+    let refused = delete_unused_files(host.engine);
+    assert_eq!(
+        refused,
+        (FactsErrorCode::FactsErrorNeedsFilesFolder, expected)
+    );
+    let use_folder = |folder: &Path| {
+        let folder = txt(folder.to_str().expect("is UTF-8"));
+        outcome(|error| facts_use_files_folder(host.engine, folder, error))
+    };
+    invalid_value(&use_folder(&host.dir), "no files");
+    assert_eq!(use_folder(&moved), OK);
+    assert_eq!(need_of(host.engine).0, FactsNeed::FactsNeedNothing);
+    out_of_order(&use_folder(&moved), "already has");
+    assert_eq!(close(host.engine), OK);
+
+    // The path is not saved.
+    host.engine = reopen(&host);
+    assert_eq!(need_of(host.engine).0, FactsNeed::FactsNeedFilesFolder);
+    assert_eq!(
+        outcome(|error| facts_create_files_folder(host.engine, error)),
+        OK
+    );
+    assert_eq!(need_of(host.engine).0, FactsNeed::FactsNeedNothing);
+    host.partition = open_only_partition(host.engine);
+    let page = changed_files(&host, false);
+    let changed = read_code(|file| facts_get_changed_file(Some(as_ref(page)), 0, file));
+    assert_eq!(changed.problem, FactsFileProblem::FactsFileMissing);
+    assert!(!changed.has_job && !changed.has_key);
+    free_data(page);
+    assert_eq!(close(host.engine), OK);
+
+    let options = FactsOpenOptions {
+        files_folder: txt("anywhere"),
+        ..open_options(":memory:")
+    };
+    let Err((code, _)) = try_open(Some(&options), as_ref(host.schema)) else {
+        panic!("a database in memory has a files folder");
+    };
+    assert_eq!(code, FactsErrorCode::FactsErrorInvalidValue);
+    host.engine = reopen(&host);
+    host.delete();
+}

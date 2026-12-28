@@ -188,7 +188,7 @@ internal sealed class ConditionChecker
     {
         bool hasFile = FindLeaves(member.Type) is { } leaves
             ? leaves.Any(static leaf => leaf.IsFile)
-            : TypeClassification.IsByteArray(member.Type) || TypeClassification.IsFileContent(member.Type);
+            : TypeClassification.IsByteArray(member.Type) || TypeClassification.IsFactFile(member.Type);
         if (hasFile)
         {
             Report(member.Operation, "files are compared by their hash");
@@ -315,7 +315,7 @@ internal sealed class ConditionChecker
 
     private static bool IsFileHash(IPropertySymbol property)
     {
-        return property.Name == "Hash" && TypeClassification.IsFileContent(property.ContainingType);
+        return property.Name == "Hash" && TypeClassification.IsFactFile(property.ContainingType);
     }
 
     private ImmutableArray<LeafPropertyModel>? FindLeaves(ITypeSymbol type)

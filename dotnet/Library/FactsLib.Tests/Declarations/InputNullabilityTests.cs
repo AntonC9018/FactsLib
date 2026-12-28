@@ -68,7 +68,7 @@ public sealed class InputNullabilityTests
         rule.Lookup(i => i.Size);
         rule.Lookup(i => i.OptionalSize);
         var path = temp.PathOf("facts.db");
-        await using var engine = await facts.Open($"Data Source={path}", Ct);
+        await using var engine = await facts.Open($"Data Source={path}", TestHandlers.Migrate, Ct);
 
         Rule<Seen, ScanPage> declared = rule;
         var required = declared.Schema.Inputs.Select(static input => (input.Search as LookupSchema)?.IsRequired);
@@ -101,10 +101,10 @@ public sealed class InputNullabilityTests
             if (blocks)
             {
                 lookup.BlockedIfMissing();
-                await using var engine = await facts.Open($"Data Source={path}", Ct);
+                await using var engine = await facts.Open($"Data Source={path}", TestHandlers.Migrate, Ct);
                 return;
             }
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => facts.Open($"Data Source={path}", Ct));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => facts.Open($"Data Source={path}", TestHandlers.Migrate, Ct));
             Assert.Equal(
                 expected: "Rule 'rule', input 'Info': its type does not say whether it may be null. "
                     + "Call BlockedIfMissing(), or enable nullable reference types for the class of the inputs.",

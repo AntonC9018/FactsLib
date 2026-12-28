@@ -7,8 +7,8 @@ students and a rule that makes one ZIP for each:
 [FactKind] record Student([FactKey] int Id, string Name, string? Supervisor);
 [FactKind] record Supervisor([FactKey] string Name, string Email);
 [FactKind] record Submission([FactKey] int Id, int Student, DateTimeOffset SubmittedAt,
-    FileContent Thesis);
-[FactKind] record Package([FactKey] int Student, FileContent Zip);
+    FactFile Thesis);
+[FactKind] record Package([FactKey] int Student, FactFile Zip);
 
 record PackageInputs(Student Student, Submission Submission, Supervisor? Supervisor);
 ```

@@ -36,8 +36,7 @@ public sealed class LambdaFilterTests
         kind.AddOptionalProperty<Hash<string>>("OptTextHash");
         kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
         var opts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,
@@ -110,8 +109,7 @@ public sealed class LambdaFilterTests
 
         var dbPath = temp.PathOf("lambda.db");
         var dbConn = $"Data Source={dbPath}";
-        await using var engine = await facts.Open(dbConn, Ct);
-        await engine.Migrate(Ct);
+        await using var engine = await facts.Open(dbConn, TestHandlers.Migrate, Ct);
         var openOpts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

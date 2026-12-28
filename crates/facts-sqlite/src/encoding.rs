@@ -1,8 +1,9 @@
 //! How property values, keys and integrity hashes are stored.
 
 use facts_core::{
-    BatchRow, DatabaseError, FileMeta, Fingerprint, Hash, Hasher, Keep, Kind, MadeBy, Property,
-    PropertyId, PropertyRole, PropertyType, StoredValue, Timestamp, Value, properties_with_ids,
+    AttemptId, BatchRow, ChangeSetId, DatabaseError, FileMeta, FileOrigin, FileWriterId,
+    Fingerprint, Hash, Hasher, Keep, Kind, MadeBy, Property, PropertyId, PropertyRole,
+    PropertyType, StoredFile, StoredValue, Timestamp, Value, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 
@@ -38,12 +39,8 @@ impl<'a> Field<'a> {
     }
 
     pub(crate) fn to_stored_value(self) -> Option<StoredValue> {
-        if let Value::File { folder, path, meta } = self.value {
-            return Some(StoredValue::File {
-                folder: folder.map(str::to_owned),
-                path: path.to_owned(),
-                hash: meta.hash,
-            });
+        if let Value::File { origin, path, meta } = self.value {
+            return Some(StoredValue::File(StoredFile::new(origin, path, meta)));
         }
         self.fingerprint.map(StoredValue::Fingerprint)
     }
@@ -234,11 +231,12 @@ pub(crate) fn push_field_params(
         | (PropertyType::Text | PropertyType::Bytes, Keep::Fingerprint, Value::Fingerprint(_)) => {
             params.push(fingerprint_param(field)?);
         }
-        (PropertyType::File, Keep::Value, Value::File { folder, path, meta }) => {
-            params.push(folder.map_or(SqlValue::Null, |name| SqlValue::Text(name.to_owned())));
+        (PropertyType::File, Keep::Value, Value::File { origin, path, meta }) => {
+            params.extend(origin_params(origin));
             params.push(SqlValue::Text(path.to_owned()));
             params.push(SqlValue::Integer(meta.size));
             params.push(SqlValue::Integer(meta.modified_at.0));
+            params.push(SqlValue::Integer(i64::from(meta.hash_again)));
             params.push(SqlValue::Blob(meta.hash.0.to_vec()));
         }
         _ => {
@@ -249,6 +247,32 @@ pub(crate) fn push_field_params(
         }
     }
     Ok(())
+}
+
+/// Returns the parameters for the folder, the attempt, the change set and the index of a file.
+pub(crate) fn origin_params(origin: FileOrigin<'_>) -> [SqlValue; 4] {
+    match origin {
+        FileOrigin::InputFolder(name) => [
+            SqlValue::Text(name.to_owned()),
+            SqlValue::Null,
+            SqlValue::Null,
+            SqlValue::Null,
+        ],
+        FileOrigin::Written { by, index } => {
+            let [attempt, change_set] = match by {
+                FileWriterId::Attempt(attempt) => [SqlValue::Integer(attempt.0), SqlValue::Null],
+                FileWriterId::ChangeSet(change_set) => {
+                    [SqlValue::Null, SqlValue::Integer(change_set.0)]
+                }
+            };
+            [
+                SqlValue::Null,
+                attempt,
+                change_set,
+                SqlValue::Integer(i64::from(index)),
+            ]
+        }
+    }
 }
 
 fn fingerprint_param(field: Field<'_>) -> Result<SqlValue, DatabaseError> {
@@ -317,26 +341,37 @@ fn read_file<'a>(
     columns: &mut Columns<'a>,
     name: &str,
 ) -> Result<Option<Value<'a>>, DatabaseError> {
-    let folder = columns.optional_text(name)?;
+    let origin = read_origin(columns, name)?;
     let path = columns.optional_text(name)?;
     let size = columns.optional_integer(name)?;
     let modified_at = columns.optional_integer(name)?;
+    let hash_again = match columns.optional_integer(name)? {
+        None => None,
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(other) => {
+            return Err(damaged(format!(
+                "file property '{name}' has the mark {other}"
+            )));
+        }
+    };
     let hash = columns.optional_hash(name)?;
-    match (folder, path, size, modified_at, hash) {
-        (None, None, None, None, None) => Ok(None),
-        (folder, Some(path), Some(size), Some(modified_at), Some(hash)) => {
+    match (origin, path, size, modified_at, hash_again, hash) {
+        (None, None, None, None, None, None) => Ok(None),
+        (Some(origin), Some(path), Some(size), Some(modified_at), Some(hash_again), Some(hash)) => {
             if size < 0 {
                 return Err(damaged(format!(
                     "file property '{name}' has negative size {size}"
                 )));
             }
             Ok(Some(Value::File {
-                folder,
+                origin,
                 path,
                 meta: FileMeta {
                     size,
                     modified_at: Timestamp(modified_at),
                     hash,
+                    hash_again,
                 },
             }))
         }
@@ -344,6 +379,33 @@ fn read_file<'a>(
             "some columns of file property '{name}' are NULL"
         ))),
     }
+}
+
+/// Reads where a file is, or `None` if there is no file.
+fn read_origin<'a>(
+    columns: &mut Columns<'a>,
+    name: &str,
+) -> Result<Option<FileOrigin<'a>>, DatabaseError> {
+    let folder = columns.optional_text(name)?;
+    let attempt = columns.optional_integer(name)?;
+    let change_set = columns.optional_integer(name)?;
+    let index = columns
+        .optional_integer(name)?
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|err| damaged(format!("file property '{name}' has a wrong index: {err}")))?;
+    let by = match (folder, attempt, change_set, index) {
+        (None, None, None, None) => return Ok(None),
+        (Some(folder), None, None, None) => return Ok(Some(FileOrigin::InputFolder(folder))),
+        (None, Some(attempt), None, Some(_)) => FileWriterId::Attempt(AttemptId(attempt)),
+        (None, None, Some(change_set), Some(_)) => FileWriterId::ChangeSet(ChangeSetId(change_set)),
+        _ => {
+            return Err(damaged(format!(
+                "file property '{name}' does not say where the file is"
+            )));
+        }
+    };
+    Ok(index.map(|index| FileOrigin::Written { by, index }))
 }
 
 /// The columns that every version has.
@@ -423,14 +485,22 @@ fn hash_value(
             hash_with_length(hasher, fingerprint.as_bytes())?;
         }
         Value::Fingerprint(_) => hash_with_length(hasher, fingerprint.as_bytes())?,
-        // The modification time is left out, so that changing only it does not break integrity.
-        Value::File { folder, path, meta } => {
-            match folder {
-                Some(name) => {
+        // The modification time and the mark to hash again are left out, because they change in place.
+        Value::File { origin, path, meta } => {
+            match origin {
+                FileOrigin::InputFolder(name) => {
                     hasher.update(&[1]);
                     hash_with_length(hasher, name.as_bytes())?;
                 }
-                None => hasher.update(&[0]),
+                FileOrigin::Written { by, index } => {
+                    let (tag, id) = match by {
+                        FileWriterId::Attempt(attempt) => (2, attempt.0),
+                        FileWriterId::ChangeSet(change_set) => (3, change_set.0),
+                    };
+                    hasher.update(&[tag]);
+                    hasher.update(&id.to_le_bytes());
+                    hasher.update(&index.to_le_bytes());
+                }
             }
             hash_with_length(hasher, path.as_bytes())?;
             hasher.update(&meta.size.to_le_bytes());

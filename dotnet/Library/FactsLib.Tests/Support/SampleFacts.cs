@@ -1,10 +1,10 @@
 namespace FactsLib.Tests;
 
 [FactKind]
-public sealed record Pdf([FactKey] string Path, FileContent File);
+public sealed record Pdf([FactKey] string Path, FactFile File);
 
 [FactKind]
-public sealed record Page([FactKey] PageKey Key, FileContent Image);
+public sealed record Page([FactKey] PageKey Key, FactFile Image);
 
 public readonly record struct PageKey(string Pdf, int Number);
 

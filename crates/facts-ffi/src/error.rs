@@ -98,6 +98,9 @@ pub enum FactsErrorCode {
     FactsErrorCallsRunning = 0x0001_0007,
     /// The call does not fit what happened before, such as a second result for a job.
     FactsErrorOutOfOrder = 0x0001_0008,
+    /// The files of jobs and change sets are not in their folder, or it belongs to another database.
+    /// `detail` holds its path. See `facts_get_need`.
+    FactsErrorNeedsFilesFolder = 0x0001_0009,
     /// The process already uses another copy of SQLite.
     FactsErrorSqliteAlreadyChosen = 0x0002_0001,
     /// The requested partition does not exist.
@@ -121,7 +124,7 @@ pub enum FactsErrorCode {
     FactsErrorDamagedData = 0x0003_0004,
     /// An input file could not be read. `detail` holds the path. Sets `data.file`.
     FactsErrorInputFile = 0x0003_0005,
-    /// A file in the engine's own folder, next to the database, could not be used. `detail` holds the
+    /// A file that the engine writes or locks could not be used, or a file to copy. `detail` holds the
     /// path. Sets `data.file`.
     FactsErrorEngineFile = 0x0003_0006,
     /// The operation was cancelled.
@@ -284,6 +287,14 @@ impl Failure {
         )
     }
 
+    pub(crate) fn out_of_order(detail: String) -> Self {
+        Self::with_detail(
+            FactsErrorCode::FactsErrorOutOfOrder,
+            "The call is out of order",
+            detail,
+        )
+    }
+
     pub(crate) fn already_saved() -> Self {
         Self::new(
             FactsErrorCode::FactsErrorAlreadySaved,
@@ -412,15 +423,23 @@ impl From<EngineError> for Failure {
         match error {
             EngineError::Declaration(err) => err.into(),
             EngineError::Value(err) => err.into(),
-            EngineError::OutOfOrder(problem) => Self::with_detail(
-                FactsErrorCode::FactsErrorOutOfOrder,
-                "The call is out of order",
-                problem,
-            ),
+            EngineError::OutOfOrder(problem) => Self::out_of_order(problem),
             EngineError::NeedsMigration => Self::new(
                 FactsErrorCode::FactsErrorNeedsMigration,
                 "The database needs migration",
             ),
+            EngineError::NeedsFilesFolder { folder } => Self::with_detail(
+                FactsErrorCode::FactsErrorNeedsFilesFolder,
+                "The files of the database are not in their folder",
+                folder.display().to_string(),
+            ),
+            EngineError::InputFile { path, cause } => {
+                let path = path.display().to_string();
+                match cause {
+                    Some(cause) => Self::unreadable_input_file(&path, &cause),
+                    None => Self::refused_input_file(&path),
+                }
+            }
             EngineError::MigrationRefused(difference) => Self::with_detail(
                 FactsErrorCode::FactsErrorMigrationRefused,
                 "The database schema cannot be migrated",

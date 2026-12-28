@@ -31,11 +31,14 @@ public sealed partial class Partition : IAsyncDisposable
 {
     private readonly PartitionHandle _handle;
     private readonly FactsEngine _engine;
+    /// <summary>The paths of the input folders, or null for those that the host did not give.</summary>
+    private readonly string?[] _folderPaths;
 
-    internal Partition(PartitionHandle handle, FactsEngine engine)
+    internal Partition(PartitionHandle handle, FactsEngine engine, string?[] folderPaths)
     {
         _handle = handle;
         _engine = engine;
+        _folderPaths = folderPaths;
         Calls = new RunningCalls(owner: "partition", handle, engine.Calls);
     }
 
@@ -92,23 +95,36 @@ public sealed partial class Partition : IAsyncDisposable
         }
     }
 
-    /// <summary>Reads metadata and computes the BLAKE3-256 hash of a file in an input folder.</summary>
-    public async Task<FileContent> InputFile(InputFolder folder, string path, CancellationToken ct)
+    /// <summary>
+    /// Reads the size, time and BLAKE3-256 hash of a file in an input folder. If a current fact has the file with the
+    /// same size and time, the hash comes from that fact.
+    /// </summary>
+    public Task<FactFile> InputFile(InputFolder folder, string path, CancellationToken ct) =>
+        InputFile(folder, path, new InputFileOptions(), ct);
+
+    /// <summary>Reads the size, time and BLAKE3-256 hash of a file in an input folder.</summary>
+    public async Task<FactFile> InputFile(
+        InputFolder folder,
+        string path,
+        InputFileOptions options,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(folder);
         ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(options);
         var handle = RequireHandle();
         _engine.Schema.EnsureInputFolderOwned(folder, nameof(folder));
         ct.ThrowIfCancellationRequested();
 
-        return await Calls.Run(nameof(InputFile), () => InputFileSync(handle, folder, path, ct), ct)
+        return await Calls.Run(nameof(InputFile), () => InputFileSync(handle, folder, path, options, ct), ct)
             .ConfigureAwait(false);
     }
 
-    private static unsafe FileContent InputFileSync(
+    private unsafe FactFile InputFileSync(
         PartitionHandle handle,
         InputFolder folder,
         string path,
+        InputFileOptions options,
         CancellationToken ct)
     {
         using var cancel = NativeCancelScope.Create(ct);
@@ -120,11 +136,15 @@ public sealed partial class Partition : IAsyncDisposable
             {
                 var folderText = NativeText.FromBytes(folderPtr, folderBytes.Length);
                 var pathText = NativeText.FromBytes(pathPtr, pathBytes.Length);
+                var nativeOptions = new NativeInputFileOptions
+                {
+                    AlwaysHash = new NativeBool(options.AlwaysHash),
+                };
                 var code = NativeMethods.InputFile(
                     handle,
                     folder: folderText,
                     path: pathText,
-                    alwaysHash: true,
+                    in nativeOptions,
                     cancel.Handle,
                     file: out var file,
                     error: out var error);
@@ -140,7 +160,16 @@ public sealed partial class Partition : IAsyncDisposable
                     throw new InputFileException(message: message, path: path, osErrorCode: null);
                 }
                 var hash = new Hash<byte[]>(in file.Hash);
-                return new FileContent(folder, path, file.Size, modifiedAt, hash);
+                // The engine returned the file, so it has a path for the folder.
+                var fullPath = Path.Join(path1: _folderPaths[folder.Index], path2: path);
+                return new FactFile(
+                    folder,
+                    path: path,
+                    file.Size,
+                    modifiedAt,
+                    hash,
+                    FileOrigin.FromNative(in file),
+                    fullPath: fullPath);
             }
         }
     }
@@ -198,8 +227,11 @@ public sealed partial class Partition : IAsyncDisposable
         Func<Accessor<TFact>, bool>? residual,
         CancellationToken ct) where TFact : notnull
     {
-        return new QueryResult<Accessor<TFact>>(
-            new QueryPages(name, this, NativeMethods.QueryCurrent, kind, filterNode),
+        return NewResult(
+            name,
+            NativeMethods.QueryCurrent,
+            kind,
+            filterNode,
             readRow: static (page, row) => new RowLocation(page.Facts, row).ToFact<TFact>(),
             residual,
             ct);
@@ -211,11 +243,59 @@ public sealed partial class Partition : IAsyncDisposable
         FilterNode? filterNode,
         CancellationToken ct)
     {
-        return new QueryResult<Accessor>(
-            new QueryPages(name, this, NativeMethods.QueryCurrent, kind, filterNode),
+        return NewResult(
+            name,
+            NativeMethods.QueryCurrent,
+            kind,
+            filterNode,
             readRow: static (page, row) => new RowLocation(page.Facts, row).ToFact(),
-            filter: null,
+            residual: null,
             ct);
+    }
+
+    /// <param name="name">The method that the host called.</param>
+    /// <param name="open">Opens the query in the engine.</param>
+    /// <param name="kind">The kind of the facts.</param>
+    /// <param name="filter">What the engine checks, or null for all facts of the kind.</param>
+    /// <param name="readRow">Makes the result from its row.</param>
+    /// <param name="residual">What the engine could not check. Null accepts every row.</param>
+    /// <param name="ct">Stops reading.</param>
+#pragma warning disable CR1000 // Every query of facts needs all of these.
+    private QueryResult<T> NewResult<T>(
+        string name,
+        OpenFactQuery open,
+        KindSchema kind,
+        FilterNode? filter,
+        Func<QueryPage, uint, T> readRow,
+        Func<T, bool>? residual,
+        CancellationToken ct)
+#pragma warning restore CR1000
+    {
+        var pages = new QueryPages<T>(name, this, Open, Read);
+        return new QueryResult<T>(pages, residual, ct);
+
+        FactsErrorCode Open(PartitionHandle partition, out nint query, out NativeError error)
+        {
+            if (filter is null)
+            {
+                return open(partition, kind.NativeId, filter: 0, query: out query, out error);
+            }
+            var compiled = FilterCompiler.Compile(_engine.RequireHandle(), kind, filter);
+            try
+            {
+                return open(partition, kind.NativeId, filter: compiled, query: out query, out error);
+            }
+            finally
+            {
+                NativeMethods.FilterFree(compiled);
+            }
+        }
+
+        ResultPage<T> Read(NativeData data)
+        {
+            var page = new QueryPage(data, kind);
+            return new ResultPage<T>(page.GetRowCount(), row => readRow(page, row));
+        }
     }
 
     /// <summary>

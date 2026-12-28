@@ -22,8 +22,7 @@ public sealed class FactKeyTests
 
         var dbPath = temp.PathOf("keys.db");
         var dbConn = $"Data Source={dbPath}";
-        await using var engine = await facts.Open(dbConn, Ct);
-        await engine.Migrate(Ct);
+        await using var engine = await facts.Open(dbConn, TestHandlers.Migrate, Ct);
         var openOpts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

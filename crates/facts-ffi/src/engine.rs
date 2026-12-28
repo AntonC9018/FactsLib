@@ -1,12 +1,12 @@
 //! Engine lifecycle, schema id lookups, cancellation handles, and partitions.
 
 use std::mem::MaybeUninit;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use facts_core::{Engine, PartitionMode};
+use facts_core::{Engine, InputFolders, Need, PartitionMode, Schema};
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 
 use crate::batch::FactsBatch;
@@ -14,13 +14,14 @@ use crate::error::{FactsError, FactsErrorCode, FactsText, FactsTexts, Failure};
 use crate::guard;
 use crate::handles::{
     CANCELS, CLOSED_ENGINE, CLOSED_PARTITION, CancelHandle, ENGINES, EngineHandle, EngineState,
-    FactsCancel, FactsEngine, FactsPartition, FolderRoots, Gate, PARTITIONS, PartitionHandle,
-    QUERIES, get_engine, lock, lock_recover,
+    FactsCancel, FactsEngine, FactsPartition, Folders, Gate, PARTITIONS, PartitionHandle, QUERIES,
+    get_engine, lock, lock_recover,
 };
 use crate::runs::close_runs;
 use crate::schema::FactsSchema;
 use crate::types::{
-    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyId, read_enum, text_as_str,
+    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyId, bytes_to_facts_text,
+    read_enum, text_as_str,
 };
 
 /// The database that `facts_open` opens, and how. Only `path` must be set: the others can be zero.
@@ -33,6 +34,10 @@ pub struct FactsOpenOptions {
     pub password: FactsText,
     /// Name of the SQLite VFS as UTF-8. Empty for SQLite's default.
     pub vfs: FactsText,
+    /// The folder of the files of jobs and change sets as UTF-8. Empty for the engine's own folder, which
+    /// is next to the database and has its name with `.facts` added. The locks are always in that
+    /// one. Must be empty for a database in memory, whose files are in a temporary folder.
+    pub files_folder: FactsText,
     /// Whether to create a missing database file.
     pub mode: MaybeUninit<FactsOpenMode>,
     /// How many milliseconds to wait for locks, at most `INT32_MAX`. 0 does not wait.
@@ -43,7 +48,28 @@ pub struct FactsOpenOptions {
 }
 
 impl FactsOpenOptions {
-    /// Checks the options and borrows their texts.
+    /// Returns `None` for the default folder.
+    ///
+    /// # Safety
+    /// The text must be valid for reading for `'a`.
+    unsafe fn read_files_folder<'a>(&self) -> Result<Option<&'a Path>, Failure> {
+        // SAFETY: forwarded from caller.
+        let folder = unsafe {
+            text_as_str(
+                self.files_folder,
+                "`files_folder.data` is NULL",
+                "`files_folder` is not valid UTF-8",
+            )
+        }?;
+        if folder.contains('\0') {
+            return Err(Failure::invalid_argument(
+                "`files_folder` must not contain NUL bytes",
+            ));
+        }
+        Ok((!folder.is_empty()).then(|| Path::new(folder)))
+    }
+
+    /// Checks the options and borrows their texts, except that of the files folder.
     ///
     /// # Safety
     /// The options must be initialized, and their texts valid for reading for `'a`.
@@ -105,17 +131,31 @@ impl FactsOpenOptions {
     }
 }
 
-/// @brief Opens or creates a FactsLib database and returns an engine handle.
+/// What the host must settle before it can use an engine.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsNeed {
+    FactsNeedNothing = 0,
+    /// The saved schema differs: `facts_migrate`.
+    FactsNeedMigration = 1,
+    /// The files are not in their folder: `facts_use_files_folder` or `facts_create_files_folder`.
+    FactsNeedFilesFolder = 2,
+}
+
+/// @brief Opens or creates a FactsLib database and returns an engine handle. Call `facts_get_need`
+/// next.
 /// @param options The database and how to open it. Read during the call only.
 /// @param schema Declared schema for this engine. Copied during the call.
 /// @param[out] engine Receives the opened engine handle.
-/// @param[out] needs_migrate Receives whether `facts_migrate` must be called before use.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` has an invalid value.
+/// @retval FACTS_ERROR_INVALID_VALUE `files_folder` is set for a database in memory.
 /// @retval FACTS_ERROR_INVALID_DECLARATION The schema is invalid.
+/// @retval FACTS_ERROR_ENGINE_FILE The files folder could not be read. `detail` holds the path.
 /// @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
-/// @retval FACTS_ERROR_DATABASE Opening SQLite failed. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE Opening SQLite failed, or a kind takes too many steps to follow up to its
+/// input facts. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored schema metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -125,17 +165,16 @@ pub extern "C" fn facts_open(
     options: Option<&FactsOpenOptions>,
     schema: Option<&FactsSchema>,
     engine: Option<&mut MaybeUninit<FactsEngine>>,
-    needs_migrate: Option<&mut MaybeUninit<bool>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let options = options.ok_or_else(|| Failure::invalid_argument("`options` is NULL"))?;
         let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
         let engine_out = engine.ok_or_else(|| Failure::invalid_argument("`engine` is NULL"))?;
-        let needs_migrate_out =
-            needs_migrate.ok_or_else(|| Failure::invalid_argument("`needs_migrate` is NULL"))?;
         // SAFETY: C callers pass initialized options whose texts are valid for the call.
         let database_options = unsafe { options.read() }?;
+        // SAFETY: as above.
+        let files_folder = unsafe { options.read_files_folder() }?;
         // The engine checks this again, but only after the database file is created.
         schema.inner.validate()?;
 
@@ -145,11 +184,10 @@ pub extern "C" fn facts_open(
         }
 
         let db = SqliteDatabase::open(&database_options)?;
-        let mut core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
+        let mut core_engine = Engine::open(db, Arc::new(schema.inner.clone()), files_folder)?;
         if options.shuffle_seed != 0 {
             core_engine.shuffle_sets(options.shuffle_seed);
         }
-        let migrate_flag = core_engine.needs_migration();
 
         let handle = Arc::new(EngineHandle {
             schema: Arc::clone(core_engine.schema()),
@@ -161,10 +199,10 @@ pub extern "C" fn facts_open(
                 queries: Vec::new(),
                 runs: Vec::new(),
             }),
+            missing_folder: OnceLock::new(),
         });
         let id = lock(&ENGINES)?.insert(handle)?;
         engine_out.write(FactsEngine { id });
-        needs_migrate_out.write(migrate_flag);
         Ok(())
     })
 }
@@ -241,6 +279,175 @@ pub extern "C" fn facts_close(
     })
 }
 
+/// @brief Returns what the host must settle before it can use an engine. Ask again after settling it,
+/// because there can be more. Until nothing is left, other calls on the engine fail.
+/// @param engine Open engine handle.
+/// @param[out] need Receives what to settle first.
+/// @param[out] folder Receives where the files should have been for `FACTS_NEED_FILES_FOLDER`, and is
+/// empty otherwise. It stays valid until the engine is closed.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_get_need(
+    engine: FactsEngine,
+    need: Option<&mut MaybeUninit<FactsNeed>>,
+    folder: Option<&mut MaybeUninit<FactsText>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let need_out = need.ok_or_else(|| Failure::invalid_argument("`need` is NULL"))?;
+        let folder_out = folder.ok_or_else(|| Failure::invalid_argument("`folder` is NULL"))?;
+        let handle = get_engine(engine)?;
+        handle.run("facts_get_need", |stopped| {
+            let state = handle.lock_state(stopped)?;
+            let core_engine = state.engine()?;
+            let (need, folder) = match core_engine.need() {
+                None => (FactsNeed::FactsNeedNothing, ""),
+                Some(Need::Migration) => (FactsNeed::FactsNeedMigration, ""),
+                Some(Need::FilesFolder) => {
+                    let folder = core_engine
+                        .files_folder()
+                        .and_then(Path::to_str)
+                        .ok_or_else(|| {
+                            Failure::internal("the missing folder has no path".to_owned())
+                        })?;
+                    let folder = handle.missing_folder.get_or_init(|| folder.to_owned());
+                    (FactsNeed::FactsNeedFilesFolder, folder.as_str())
+                }
+            };
+            need_out.write(need);
+            folder_out.write(bytes_to_facts_text(folder.as_bytes()));
+            Ok(())
+        })
+    })
+}
+
+/// @brief Uses the files in `folder`, for an engine that needs its files folder. The path is not
+/// saved, so give it to `facts_open` the next time.
+/// @param engine Open engine handle.
+/// @param folder The folder as UTF-8. It must have the files of this database.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL, or `folder` is empty or not valid.
+/// @retval FACTS_ERROR_INVALID_VALUE `folder` has no files of a database, or those of another one.
+/// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+/// @retval FACTS_ERROR_OUT_OF_ORDER The files folder is not missing.
+/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_ENGINE_FILE The folder could not be read. `detail` holds the path.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_use_files_folder(
+    engine: FactsEngine,
+    folder: FactsText,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        // SAFETY: C callers pass a readable `FactsText` valid for the call.
+        let folder = unsafe {
+            text_as_str(
+                folder,
+                "`folder.data` is NULL",
+                "`folder` is not valid UTF-8",
+            )
+        }?;
+        if folder.is_empty() || folder.contains('\0') {
+            return Err(Failure::invalid_argument(
+                "`folder` must not be empty or contain NUL bytes",
+            ));
+        }
+        let handle = get_engine(engine)?;
+        handle.run("facts_use_files_folder", |stopped| {
+            let mut state = handle.lock_state(stopped)?;
+            state.engine_mut()?.use_files_folder(Path::new(folder))?;
+            Ok(())
+        })
+    })
+}
+
+/// @brief Creates an empty files folder where the files should have been, for an engine that needs
+/// its files folder. The facts whose files are lost stay as they are. If the old folder turns up again, it no
+/// longer belongs to the database.
+/// @param engine Open engine handle.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+/// @retval FACTS_ERROR_INVALID_VALUE The folder has the files of another database.
+/// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+/// @retval FACTS_ERROR_OUT_OF_ORDER The files folder is not missing.
+/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER Someone else gave the database a new files folder just now.
+/// `detail` holds the path of this one.
+/// @retval FACTS_ERROR_ENGINE_FILE The folder could not be created. `detail` holds the path.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_create_files_folder(
+    engine: FactsEngine,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let handle = get_engine(engine)?;
+        handle.run("facts_create_files_folder", |stopped| {
+            handle
+                .lock_state(stopped)?
+                .engine_mut()?
+                .create_files_folder()?;
+            Ok(())
+        })
+    })
+}
+
+/// @brief Deletes the files of jobs and change sets that no current fact has, in all partitions. Leaves
+/// out those of change sets that are not freed yet. A file that cannot be deleted is left to the
+/// next cleanup.
+/// @param engine Open engine handle.
+/// @param cancel Cancellation handle, or id 0 if not cancellable.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE `engine` or `cancel` is invalid or closed.
+/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
+/// @retval FACTS_ERROR_RUN_ALREADY_OPEN A partition has an open run. Sets `data.run_already_open`.
+/// @retval FACTS_ERROR_ENGINE_FILE The files folder or a lock could not be read. `detail` holds the
+/// path.
+/// @retval FACTS_ERROR_CANCELLED The call was cancelled. Some files may be deleted already.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_delete_unused_files(
+    engine: FactsEngine,
+    cancel: FactsCancel,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let handle = get_engine(engine)?;
+        handle.run_cancellable("facts_delete_unused_files", cancel, |stopped| {
+            let unused = handle
+                .lock_state(stopped)?
+                .engine_mut()?
+                .find_unused_files()?;
+            // Others can use the engine meanwhile.
+            unused.delete(stopped)?;
+            Ok(())
+        })
+    })
+}
+
 /// @brief Migrates the database to match the schema the engine was opened with.
 /// @param engine Open engine handle.
 /// @param[out] error Set on failure. Must not be NULL.
@@ -248,8 +455,8 @@ pub extern "C" fn facts_close(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
 /// @retval FACTS_ERROR_MIGRATION_REFUSED Saved schema differs from the requested schema.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred, or a kind takes too many steps to follow up
-/// to its input facts. Sets `data.database`.
+/// @retval FACTS_ERROR_ENGINE_FILE The files folder could not be read. `detail` holds the path.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
 /// @retval FACTS_ERROR_DAMAGED_DATA Stored schema metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -418,6 +625,7 @@ pub extern "C" fn facts_cancel_close(
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
 /// @retval FACTS_ERROR_INVALID_VALUE `key` is invalid.
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
 /// @retval FACTS_ERROR_PARTITION_NOT_FOUND Partition does not exist for `FACTS_PARTITION_OPEN`.
 /// @retval FACTS_ERROR_PARTITION_EXISTS Partition already exists for `FACTS_PARTITION_CREATE`.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
@@ -458,14 +666,14 @@ pub unsafe extern "C" fn facts_partition_open(
             let mut state = handle.lock_state(stopped)?;
             let core_engine = state.engine_mut()?;
             // SAFETY: C callers pass readable `FactsText` entries valid for the call.
-            let folder_roots =
-                unsafe { read_folder_roots(core_engine.schema().input_folders(), folders) }?;
+            let input = unsafe { read_input_folders(core_engine.schema(), folders) }?;
             let partition_id = core_engine.open_partition(&key.inner, partition_mode)?;
+            let written = core_engine.written_files_folder()?;
 
             let id = lock(&PARTITIONS)?.insert(Arc::new(PartitionHandle {
                 engine: Arc::clone(&handle),
                 partition_id,
-                folder_roots,
+                folders: Folders { input, written },
                 gate: Gate::new(),
             }))?;
             state.partitions.push(id);
@@ -475,43 +683,37 @@ pub unsafe extern "C" fn facts_partition_open(
     })
 }
 
-/// Matches the paths of the host with the input folders of the schema. An empty path means that the
-/// folder is not configured.
+/// Reads the paths of the input folders. An empty path means that the folder is not configured.
 ///
 /// # Safety
 /// `paths` must be valid for reading.
-unsafe fn read_folder_roots(
-    declared: &[String],
+unsafe fn read_input_folders(
+    schema: &Schema,
     paths: &[FactsText],
-) -> Result<FolderRoots, Failure> {
-    if paths.len() != declared.len() {
+) -> Result<InputFolders, Failure> {
+    if paths.len() != schema.input_folders().len() {
         return Err(Failure::invalid_argument(
             "`folders.count` does not match the schema's input folders",
         ));
     }
-    let mut roots = Vec::with_capacity(declared.len());
-    for (folder, path) in declared.iter().zip(paths) {
-        let root = if path.length == 0 {
-            None
-        } else {
-            // SAFETY: forwarded from caller.
-            let path = unsafe {
-                text_as_str(
-                    *path,
-                    "`folders.items[i].data` is NULL",
-                    "`folders.items[i]` is not valid UTF-8",
-                )
-            }?;
-            if path.contains('\0') {
-                return Err(Failure::invalid_argument(
-                    "`folders.items[i]` must not contain NUL bytes",
-                ));
-            }
-            Some(path.to_owned())
-        };
-        roots.push((folder.clone(), root));
+    let mut roots = Vec::with_capacity(paths.len());
+    for path in paths {
+        // SAFETY: forwarded from caller.
+        let path = unsafe {
+            text_as_str(
+                *path,
+                "`folders.items[i].data` is NULL",
+                "`folders.items[i]` is not valid UTF-8",
+            )
+        }?;
+        if path.contains('\0') {
+            return Err(Failure::invalid_argument(
+                "`folders.items[i]` must not contain NUL bytes",
+            ));
+        }
+        roots.push((!path.is_empty()).then_some(path));
     }
-    Ok(FolderRoots(roots))
+    Ok(InputFolders::new(schema, &roots)?)
 }
 
 /// @brief Closes a partition handle, its queries and its runs, and cancels an open run. Calls that

@@ -5,17 +5,17 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use facts_core::{
-    AttemptId, Chunk, FactBatch, Fingerprint, InputId, Keep, KindId, Property, PropertyId,
-    PropertyType, Rule, RuleId, Value,
+    AttemptId, Chunk, FactBatch, FileOrigin, Fingerprint, InputId, Keep, KindId, Property,
+    PropertyId, PropertyType, Rule, RuleId, Value,
 };
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
-use crate::handles::{EngineHandle, FolderLookup, FolderRoots};
+use crate::handles::{EngineHandle, Folders};
 use crate::reports::{Page, Report};
 use crate::types::{
-    FactsAttemptId, FactsFileValue, FactsHash, FactsInputId, FactsPropertyId, FactsTimestamp,
-    bytes_to_facts_text,
+    FactsAttemptId, FactsFileValue, FactsHash, FactsInputId, FactsKindId, FactsPropertyId,
+    FactsTimestamp, bytes_to_facts_text,
 };
 
 /// Immutable result of a query, owned by the caller and freed with `facts_data_free`.
@@ -26,7 +26,8 @@ use crate::types::{
 /// It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
 /// getters find a value by its row and property. A page of current facts has only row set 0,
 /// whose rows are the facts. In a page of a report, such as of collisions, row set 0 has a row for each
-/// of its items, whose getter tells where the other facts are. The data of a claimed chunk has the facts that its jobs read:
+/// of its items, whose getter tells where the other facts are. A page of changed files has no facts but
+/// the keys of jobs, and one of facts by file has a row set for each kind. The data of a claimed chunk has the facts that its jobs read:
 /// `facts_input_row` tells where they are.
 pub struct FactsData {
     row_sets: Vec<RowSet>,
@@ -34,7 +35,7 @@ pub struct FactsData {
     jobs: Option<ClaimedJobs>,
     /// What the rows are, if this is a page of a report.
     pub(crate) report: Option<Report>,
-    folder_roots: FolderRoots,
+    folders: Folders,
     engine: Arc<EngineHandle>,
 }
 
@@ -129,7 +130,7 @@ struct Cell<'a> {
 impl FactsData {
     pub(crate) fn from_page(
         page: Page,
-        folder_roots: FolderRoots,
+        folders: Folders,
         engine: Arc<EngineHandle>,
     ) -> Result<Self, Failure> {
         let row_sets = page
@@ -140,7 +141,7 @@ impl FactsData {
             row_sets: row_sets.collect::<Result<_, _>>()?,
             jobs: None,
             report: page.report,
-            folder_roots,
+            folders,
             engine,
         })
     }
@@ -149,7 +150,7 @@ impl FactsData {
     pub(crate) fn from_chunk(
         chunk: &Chunk,
         (rule_id, rule): (RuleId, &Rule),
-        folder_roots: FolderRoots,
+        folders: Folders,
         engine: Arc<EngineHandle>,
     ) -> Result<Self, Failure> {
         // Row set `i` has the facts that the jobs read for input `i`.
@@ -194,7 +195,7 @@ impl FactsData {
                 jobs,
             }),
             report: None,
-            folder_roots,
+            folders,
             engine,
         })
     }
@@ -273,23 +274,25 @@ impl FactsData {
         }))
     }
 
-    fn full_path(&self, folder: Option<&str>, path: &str) -> String {
-        match folder.map(|name| self.folder_roots.find(name)) {
-            Some(FolderLookup::Configured(root)) => {
-                Path::new(root).join(path).to_string_lossy().into_owned()
-            }
-            Some(FolderLookup::Undeclared | FolderLookup::Unconfigured) | None => String::new(),
-        }
+    fn full_path(&self, origin: FileOrigin<'_>, path: &str) -> String {
+        let full_path = match origin {
+            FileOrigin::InputFolder(name) => match self.folders.input.path_of(name) {
+                Ok(Some(root)) => Path::new(root).join(path),
+                Ok(None) | Err(_) => return String::new(),
+            },
+            FileOrigin::Written { by, index } => self.folders.written.path_of(by, index, path),
+        };
+        full_path.to_string_lossy().into_owned()
     }
 }
 
 impl<'a> Cell<'a> {
-    fn full_path(&self, folder: Option<&str>, path: &str) -> Option<&'a str> {
+    fn full_path(&self, origin: FileOrigin<'_>, path: &str) -> Option<&'a str> {
         match self.row_set.derived.get(self.property.index())? {
             Derived::FullPaths(cells) => Some(
                 cells
                     .get(self.row)?
-                    .get_or_init(|| self.data.full_path(folder, path)),
+                    .get_or_init(|| self.data.full_path(origin, path)),
             ),
             Derived::None | Derived::Fingerprints(_) => None,
         }
@@ -363,6 +366,44 @@ pub extern "C" fn facts_row_count(
     })
 }
 
+/// @brief Returns the number of row sets of `data`.
+/// @param data Result data returned by a query or `facts_frontier_claim`.
+/// @param[out] count Receives the number of row sets.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_row_set_count(
+    data: Option<&FactsData>,
+    count: Option<&mut MaybeUninit<u32>>,
+) -> FactsErrorCode {
+    get_position(data, count, "`count` is NULL", |data| {
+        count_of(&data.row_sets)
+    })
+}
+
+/// @brief Returns the kind of the facts of a row set of `data`.
+/// @param data Result data returned by a query or `facts_frontier_claim`.
+/// @param row_set Number of the row set, see `FactsData`.
+/// @param[out] kind Receives the kind id.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `row_set` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_row_set_kind(
+    data: Option<&FactsData>,
+    row_set: u32,
+    kind: Option<&mut MaybeUninit<FactsKindId>>,
+) -> FactsErrorCode {
+    get_position(data, kind, "`kind` is NULL", |data| {
+        Ok(data.require_row_set(row_set)?.kind.into())
+    })
+}
+
 /// Does the work of a getter that is not about a value.
 pub(crate) fn get_position<T>(
     data: Option<&FactsData>,
@@ -408,8 +449,6 @@ pub extern "C" fn facts_job_count(
 /// @param data Data returned by `facts_frontier_claim`.
 /// @param job Job number.
 /// @param[out] attempt Receives the id of the attempt.
-/// @param[out] folder Receives the folder where the job can write files. Empty until the engine
-/// supports such files.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
 /// `job` is out of range.
@@ -421,13 +460,9 @@ pub extern "C" fn facts_job_attempt(
     data: Option<&FactsData>,
     job: u32,
     attempt: Option<&mut MaybeUninit<FactsAttemptId>>,
-    folder: Option<&mut MaybeUninit<FactsText>>,
 ) -> FactsErrorCode {
     get_position(data, attempt, "`attempt` is NULL", |data| {
-        let folder = folder.ok_or_else(|| Failure::invalid_argument("`folder` is NULL"))?;
-        let attempt = data.require_job(job)?.attempt;
-        folder.write(bytes_to_facts_text(&[]));
-        Ok(attempt.into())
+        Ok(data.require_job(job)?.attempt.into())
     })
 }
 
@@ -713,16 +748,11 @@ pub extern "C" fn facts_get_file(
         present,
         (reads, "Property is not a file"),
         |cell| {
-            let Value::File { folder, path, meta } = cell.value else {
+            let Value::File { origin, path, meta } = cell.value else {
                 return None;
             };
-            let full_path = cell.full_path(folder, path)?;
-            Some(FactsFileValue {
-                folder: bytes_to_facts_text(folder.unwrap_or("").as_bytes()),
-                path: bytes_to_facts_text(path.as_bytes()),
-                full_path: bytes_to_facts_text(full_path.as_bytes()),
-                file: meta.into(),
-            })
+            let full_path = cell.full_path(origin, path)?;
+            Some(FactsFileValue::new((origin, path, meta), full_path))
         },
     )
 }

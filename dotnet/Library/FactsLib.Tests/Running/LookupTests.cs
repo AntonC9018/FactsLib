@@ -7,7 +7,7 @@ public sealed record Student([FactKey] int Id, string Name, string? Supervisor);
 public sealed record Supervisor([FactKey] string Name, string Email);
 
 [FactKind]
-public sealed record Submission([FactKey] int Id, int Student, DateTimeOffset SubmittedAt, FileContent Thesis);
+public sealed record Submission([FactKey] int Id, int Student, DateTimeOffset SubmittedAt, FactFile Thesis);
 
 [FactKind]
 public sealed record Package([FactKey] int Student, int Submission, string? Email);
@@ -42,6 +42,7 @@ public sealed class LookupTests
         return RuleDatabase<Rule<PackageInputs, Package>>.Create(
             facts =>
             {
+                facts.InputFolder(SampleFile.Folder.Name);
                 facts.Kind<Student>();
                 facts.Kind<Supervisor>();
                 facts.Kind<Submission>();
@@ -60,7 +61,7 @@ public sealed class LookupTests
         var at = new DateTimeOffset(year: 2026, month: 5, day: day, hour: 0, minute: 0, second: 0, TimeSpan.Zero);
         var content = BitConverter.GetBytes(id);
         var hash = Hash.Of(content);
-        var file = new FileContent(folder: null, $"{id}.pdf", content.Length, at, hash);
+        var file = SampleFile.New(SampleFile.Folder, $"{id}.pdf", content.Length, at, hash);
         return new Submission(id, student, at, file);
     }
 
@@ -218,7 +219,7 @@ public sealed class LookupTests
         rule.Lookup(i => i.Colleague)
             .Where((i, s) => s.Supervisor == i.Supervisor!.Name);
 
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => facts.Open($"Data Source={path}", Ct));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => facts.Open($"Data Source={path}", TestHandlers.Migrate, Ct));
         Assert.Contains("'Colleague'", error.Message, StringComparison.Ordinal);
         Assert.Contains("'Supervisor'", error.Message, StringComparison.Ordinal);
     }

@@ -130,3 +130,38 @@ internal sealed class ChunkHandle : OpenedHandle
         SetHandleAsInvalid();
     }
 }
+
+/// <summary>
+/// A file that a job or change set writes. Unlike the others it is a pointer, so the engine knows nothing of it once
+/// it is freed. That deletes the file if it is not complete.
+/// </summary>
+internal sealed class FileWriterHandle() : SafeHandleZeroOrMinusOneIsInvalid(ownsHandle: true)
+{
+    /// <summary>Appends to the file. Only one thread can use the handle at a time.</summary>
+    internal unsafe void Write(ReadOnlySpan<byte> bytes)
+    {
+        fixed (byte* ptr = bytes)
+        {
+            var text = NativeText.FromBytes(ptr, bytes.Length);
+            NativeCall.ThrowIfError(NativeMethods.FileWriterWrite(this, text, out var error), in error);
+        }
+    }
+
+    /// <summary>Forces the file to disk, unless it is complete already.</summary>
+    internal FactFile Complete(SchemaModel schema)
+    {
+        var code = NativeMethods.FileWriterComplete(this, out var file, out var error);
+        NativeCall.ThrowIfError(code, in error);
+        var data = NativeFileData.From(in file);
+        var copy = FactFile.FromNative(in data, schema);
+        // The texts are in the writer.
+        GC.KeepAlive(this);
+        return copy;
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        NativeMethods.FileWriterFree(handle);
+        return true;
+    }
+}

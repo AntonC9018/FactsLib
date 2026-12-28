@@ -165,7 +165,28 @@ internal static unsafe partial class NativeMethods
         in NativeOpenOptions options,
         nint schema,
         out EngineHandle engine,
-        [MarshalAs(UnmanagedType.U1)] out bool needsMigrate,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_need")]
+    internal static partial FactsErrorCode GetNeed(
+        EngineHandle engine,
+        out FactsNeed need,
+        out NativeText folder,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_use_files_folder")]
+    internal static partial FactsErrorCode UseFilesFolder(
+        EngineHandle engine,
+        NativeText folder,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_create_files_folder")]
+    internal static partial FactsErrorCode CreateFilesFolder(EngineHandle engine, out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_delete_unused_files")]
+    internal static partial FactsErrorCode DeleteUnusedFiles(
+        EngineHandle engine,
+        NativeCancel cancel,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_close")]
@@ -215,7 +236,7 @@ internal static unsafe partial class NativeMethods
         PartitionHandle partition,
         NativeText folder,
         NativeText path,
-        [MarshalAs(UnmanagedType.U1)] bool alwaysHash,
+        in NativeInputFileOptions options,
         NativeCancel cancel,
         out NativeFile file,
         out NativeError error);
@@ -460,6 +481,20 @@ internal static unsafe partial class NativeMethods
         out nint query,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_query_changed_files")]
+    internal static partial FactsErrorCode QueryChangedFiles(
+        PartitionHandle partition,
+        in NativeChangedFilesOptions options,
+        out nint query,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_query_facts_by_file")]
+    internal static partial FactsErrorCode QueryFactsByFile(
+        PartitionHandle partition,
+        NativeText fullPath,
+        out nint query,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_query_next")]
     internal static partial FactsErrorCode QueryNext(
         QueryHandle query,
@@ -489,6 +524,18 @@ internal static unsafe partial class NativeMethods
         uint collision,
         uint index,
         out NativeCandidate candidate);
+
+    [LibraryImport(Library, EntryPoint = "facts_changed_file_count")]
+    internal static partial FactsErrorCode ChangedFileCount(nint data, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_changed_file")]
+    internal static partial FactsErrorCode GetChangedFile(nint data, uint index, out NativeChangedFile file);
+
+    [LibraryImport(Library, EntryPoint = "facts_row_set_count")]
+    internal static partial FactsErrorCode RowSetCount(nint data, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_row_set_kind")]
+    internal static partial FactsErrorCode RowSetKind(nint data, uint rowSet, out NativeKindId kind);
 
     [LibraryImport(Library, EntryPoint = "facts_row_count")]
     internal static partial FactsErrorCode RowCount(nint data, uint rowSet, out uint count);
@@ -612,8 +659,56 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode JobAttempt(
         nint data,
         uint job,
-        out AttemptId attempt,
-        out NativeText folder);
+        out AttemptId attempt);
+
+    [LibraryImport(Library, EntryPoint = "facts_change_set_create_file")]
+    internal static partial FactsErrorCode ChangeSetCreateFile(
+        nint changes,
+        NativeText name,
+        out FileWriterHandle writer,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_change_set_copy_file")]
+    internal static partial FactsErrorCode ChangeSetCopyFile(
+        nint changes,
+        in NativeFileValue source,
+        NativeText name,
+        NativeCancel cancel,
+        out FileWriterHandle writer,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_job_create_file")]
+    internal static partial FactsErrorCode JobCreateFile(
+        ChunkHandle chunk,
+        AttemptId attempt,
+        NativeText name,
+        out FileWriterHandle writer,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_job_copy_file")]
+    internal static partial FactsErrorCode JobCopyFile(
+        ChunkHandle chunk,
+        AttemptId attempt,
+        in NativeFileValue source,
+        NativeText name,
+        NativeCancel cancel,
+        out FileWriterHandle writer,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_file_writer_write")]
+    internal static partial FactsErrorCode FileWriterWrite(
+        FileWriterHandle writer,
+        NativeText bytes,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_file_writer_complete")]
+    internal static partial FactsErrorCode FileWriterComplete(
+        FileWriterHandle writer,
+        out NativeFileValue file,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_file_writer_free")]
+    internal static partial void FileWriterFree(nint writer);
 
     [LibraryImport(Library, EntryPoint = "facts_input_count")]
     internal static partial FactsErrorCode InputCount(
@@ -638,6 +733,34 @@ internal enum FactsOpenMode : uint
 {
     OpenOrCreate = 0,
     OpenExisting = 1,
+}
+
+internal enum FactsNeed : uint
+{
+    Nothing = 0,
+    Migration = 1,
+    FilesFolder = 2,
+}
+
+internal enum FactsFileSource : uint
+{
+    Input = 0,
+    Job = 1,
+    ChangeSet = 2,
+}
+
+[Flags]
+internal enum FactsFileFlags : uint
+{
+    None = 0,
+    HashAgain = 1,
+}
+
+internal enum FactsFileProblem : uint
+{
+    Missing = 1,
+    Changed = 2,
+    CannotRead = 3,
 }
 
 internal enum FactsPartitionMode : uint
@@ -799,6 +922,7 @@ internal struct NativeOpenOptions
     internal NativeText Path;
     internal NativeText Password;
     internal NativeText Vfs;
+    internal NativeText FilesFolder;
     internal FactsOpenMode Mode;
     internal uint BusyTimeoutMs;
     internal ulong ShuffleSeed;
@@ -842,6 +966,10 @@ internal struct NativeFile
     internal long Size;
     internal NativeTimestamp ModifiedAt;
     internal NativeHash Hash;
+    internal FactsFileSource Source;
+    internal long WrittenBy;
+    internal uint Index;
+    internal FactsFileFlags Flags;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -851,6 +979,29 @@ internal struct NativeFileValue
     internal NativeText Path;
     internal NativeText FullPath;
     internal NativeFile File;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeInputFileOptions
+{
+    internal NativeBool AlwaysHash;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeChangedFilesOptions
+{
+    internal NativeBool AlwaysHash;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeChangedFile
+{
+    internal NativeFileValue File;
+    internal FactsFileProblem Problem;
+    internal NativeBool HasJob;
+    internal NativeRuleId Rule;
+    internal NativeBool HasKey;
+    internal NativeRow Key;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -867,9 +1018,9 @@ internal struct NativeChanges
 
 /// <summary>A <c>bool</c> of C in a struct.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal readonly struct NativeBool
+internal readonly struct NativeBool(bool value)
 {
-    private readonly byte _value;
+    private readonly byte _value = value ? (byte) 1 : (byte) 0;
 
     public static implicit operator bool(NativeBool value) => value._value != 0;
 }

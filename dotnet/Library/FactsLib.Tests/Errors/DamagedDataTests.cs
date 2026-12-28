@@ -19,9 +19,8 @@ public sealed class DamagedDataTests
         var small = kindBuilder.AddProperty<int>("Small");
         FactKind kind = kindBuilder;
 
-        await using (var engine = await facts.Open($"Data Source={dbPath}", Ct))
+        await using (var engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, Ct))
         {
-            await engine.Migrate(Ct);
             var openOpts = new PartitionOptions
             {
                 Mode = PartitionMode.OpenOrCreate,
@@ -43,7 +42,7 @@ public sealed class DamagedDataTests
             await cmd.ExecuteNonQueryAsync(Ct);
         }
 
-        await using var reopened = await facts.Open($"Data Source={dbPath}", Ct);
+        await using var reopened = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, Ct);
         var reopenOpts = new PartitionOptions
         {
             Mode = PartitionMode.Open,

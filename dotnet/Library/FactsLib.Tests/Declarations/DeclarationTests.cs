@@ -53,7 +53,7 @@ public sealed class DeclarationTests
         Assert.Throws<InvalidOperationException>(() => facts.PartitionKey<int>());
 
         var path = folder.PathOf("facts.db");
-        await using var engine = await facts.Open($"Data Source={path}", TestContext.Current.CancellationToken);
+        await using var engine = await facts.Open($"Data Source={path}", TestHandlers.Migrate, TestContext.Current.CancellationToken);
         Assert.True(File.Exists(path));
     }
 
@@ -66,7 +66,7 @@ public sealed class DeclarationTests
         facts.AddKind("Page").AddProperty<int>("Number", PropertyFlags.Key);
 
         var error = await Assert.ThrowsAsync<ArgumentException>(
-            () => facts.Open($"Data Source={path};Password=secret", TestContext.Current.CancellationToken));
+            () => facts.Open($"Data Source={path};Password=secret", TestHandlers.Migrate, TestContext.Current.CancellationToken));
 
         Assert.Equal(
             expected: "Databases with a password are not supported yet",

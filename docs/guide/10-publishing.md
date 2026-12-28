@@ -17,8 +17,8 @@ foreach (var file in report.Files)
 ```mermaid
 graph LR
     subgraph internal [theses.db.facts]
-        a[attempts/8123/Popescu Ion.zip]
-        b[attempts/8200/Popescu Ion.zip: current]
+        a[attempts/8123/0_Popescu Ion.zip]
+        b[attempts/8200/0_Popescu Ion.zip: current]
     end
     subgraph published [Output folder]
         c[Popescu Ion.zip]

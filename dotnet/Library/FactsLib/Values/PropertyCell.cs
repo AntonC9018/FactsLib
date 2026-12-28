@@ -102,7 +102,7 @@ internal readonly ref struct PropertyCell : IDisposable
             value: out var file,
             present: out var present);
         NativeCall.ThrowIfErrorCode(code);
-        value = new NativeFileData(Folder: file.Folder, Path: file.Path, File: file.File);
+        value = NativeFileData.From(in file);
         return present;
     }
 
@@ -136,8 +136,16 @@ internal readonly ref struct PropertyCell : IDisposable
     }
 }
 
-internal readonly record struct NativeFileData(NativeText Folder, NativeText Path, NativeFile File)
+internal readonly record struct NativeFileData(
+    NativeText Folder,
+    NativeText Path,
+    NativeText FullPath,
+    NativeFile File)
 {
+    internal static NativeFileData From(in NativeFileValue value) =>
+        new(Folder: value.Folder, Path: value.Path, FullPath: value.FullPath, File: value.File);
+
+    /// <summary>Like the equality of <see cref="FactFile" />, this leaves out who wrote the file.</summary>
     internal bool HasSameContent(in NativeFileData other)
     {
         if (!Folder.AsSpan().SequenceEqual(other.Folder.AsSpan()))
@@ -174,7 +182,7 @@ internal readonly record struct NativeFileData(NativeText Folder, NativeText Pat
         }
     }
 
-    /// <summary>The input folder, or <c>null</c> for a file written by a job.</summary>
+    /// <summary>The input folder, or <c>null</c> for a file written by a job or a change set.</summary>
     internal InputFolder? GetInputFolder(SchemaModel schema)
     {
         if (Folder.Length == 0)

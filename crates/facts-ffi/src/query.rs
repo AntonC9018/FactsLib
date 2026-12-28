@@ -1,7 +1,8 @@
 //! Filter builders and paginated current-facts queries.
 
 use std::mem::MaybeUninit;
-use std::sync::atomic::Ordering;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use facts_core::{Filter, Fingerprint, KindId, Property, PropertyRole, Schema, Value};
@@ -13,16 +14,24 @@ use crate::data::FactsData;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    CLOSED_QUERY, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate, NO_CANCEL,
+    CLOSED_QUERY, FactQuery, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate, NO_CANCEL,
     PartitionChild, QUERIES, Queried, QueryHandle, QueryState, get_engine, get_partition,
     get_query, lock, lock_recover,
 };
-use crate::reports::read_page;
-use crate::types::{FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp};
+use crate::reports::{Next, Page, check_files, read_page};
+use crate::types::{FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, text_as_str};
 
 /// SQLite refuses expressions nested more than 1000 deep, and each condition can add a level. The
 /// limit also keeps code that recurses through a filter from overflowing the stack.
 const MAX_CONDITIONS: usize = 900;
+
+/// How `facts_query_changed_files` compares files. All zero is the default.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsChangedFilesOptions {
+    /// Whether to hash files even if their size and time are as recorded.
+    pub always_hash: bool,
+}
 
 /// Postfix filter expression owned by the caller and freed with `facts_filter_free`.
 pub struct FactsFilter {
@@ -49,6 +58,26 @@ impl FactsFilter {
             .kind(self.kind)
             .and_then(|kind| kind.property(property.into()))
             .ok_or_else(|| Failure::invalid_property("Property index is out of range", property))
+    }
+
+    /// Returns the whole filter, for a query of facts of `kind`.
+    fn expression(&self, kind: KindId, schema: &Arc<Schema>) -> Result<Filter, Failure> {
+        if self.kind != kind {
+            return Err(Failure::invalid_argument(
+                "Filter was created for a different kind",
+            ));
+        }
+        if !Arc::ptr_eq(&self.schema, schema) && self.schema != *schema {
+            return Err(Failure::invalid_argument(
+                "Filter schema does not match engine schema",
+            ));
+        }
+        match self.stack.as_slice() {
+            [filter] => Ok(filter.clone()),
+            _ => Err(Failure::invalid_argument(
+                "Filter must contain exactly one combined expression",
+            )),
+        }
     }
 
     /// Makes sure that the filter can become one level deeper.
@@ -358,7 +387,6 @@ pub unsafe extern "C" fn facts_filter_free(filter: *mut FactsFilter) {
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -369,8 +397,8 @@ pub extern "C" fn facts_query_current(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = Queried::Current;
-    open_query(
+    let reads = FactQuery::Current;
+    open_fact_query(
         "facts_query_current",
         reads,
         partition,
@@ -394,7 +422,6 @@ pub extern "C" fn facts_query_current(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -405,8 +432,8 @@ pub extern "C" fn facts_query_manual_entries(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = Queried::ManualEntries;
-    open_query(
+    let reads = FactQuery::ManualEntries;
+    open_fact_query(
         "facts_query_manual_entries",
         reads,
         partition,
@@ -429,7 +456,6 @@ pub extern "C" fn facts_query_manual_entries(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -440,9 +466,9 @@ pub extern "C" fn facts_query_outdated_manual_entries(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = Queried::OutdatedManualEntries;
+    let reads = FactQuery::OutdatedManualEntries;
     let name = "facts_query_outdated_manual_entries";
-    open_query(name, reads, partition, kind, filter, query, error)
+    open_fact_query(name, reads, partition, kind, filter, query, error)
 }
 
 /// @brief Opens a cursor over the facts of `kind` in `partition` that several jobs output.
@@ -458,7 +484,6 @@ pub extern "C" fn facts_query_outdated_manual_entries(
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -469,8 +494,8 @@ pub extern "C" fn facts_query_collisions(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = Queried::Collisions;
-    open_query(
+    let reads = FactQuery::Collisions;
+    open_fact_query(
         "facts_query_collisions",
         reads,
         partition,
@@ -481,10 +506,83 @@ pub extern "C" fn facts_query_collisions(
     )
 }
 
-/// Does the work of the C function `name`, which opens a query.
-fn open_query(
+/// @brief Opens a query for the files of current facts that are missing or not as they were recorded.
+/// Read it with `facts_query_next`, whose `max_rows` then limits how many facts are checked at once, and
+/// `facts_get_changed_file`.
+///
+/// It checks the files of input folders, jobs and manual entries, and reports one that several facts have
+/// once. A file with the recorded size and time counts as unchanged. If only the time of a file
+/// changed, its new time is saved.
+/// @param partition Open partition handle.
+/// @param options How to compare the files, or NULL for the defaults.
+/// @param[out] query Receives the opened query handle.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_changed_files(
+    partition: FactsPartition,
+    options: Option<&FactsChangedFilesOptions>,
+    query: Option<&mut MaybeUninit<FactsQuery>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let query = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
+        let always_hash = options.is_some_and(|options| options.always_hash);
+        let reads = Queried::ChangedFiles { always_hash };
+        open_query("facts_query_changed_files", partition, query, |_| Ok(reads))
+    })
+}
+
+/// @brief Opens a query for the current facts that have the file at a path on disk. `facts_query_next`
+/// returns all of them in one page, with a row set for each kind that has any. See
+/// `facts_row_set_count` and `facts_row_set_kind`.
+///
+/// The file can be in an input folder of the partition, or one that a job or change set wrote. It does
+/// not have to exist. There are no facts if the engine does not know the path.
+/// @param partition Open partition handle.
+/// @param full_path Path on disk as UTF-8.
+/// @param[out] query Receives the opened query handle.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, or an empty path.
+/// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_facts_by_file(
+    partition: FactsPartition,
+    full_path: FactsText,
+    query: Option<&mut MaybeUninit<FactsQuery>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let query = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
+        // SAFETY: C callers pass a readable `FactsText` valid for the call.
+        let full_path = unsafe {
+            text_as_str(
+                full_path,
+                "`full_path.data` is NULL",
+                "`full_path` is not valid UTF-8",
+            )
+        }?;
+        if full_path.is_empty() || full_path.contains('\0') {
+            return Err(Failure::invalid_argument(
+                "`full_path` must not be empty or contain NUL bytes",
+            ));
+        }
+        let reads = Queried::FactsByFile(PathBuf::from(full_path));
+        open_query("facts_query_facts_by_file", partition, query, |_| Ok(reads))
+    })
+}
+
+/// Does the work of the C function `name`, which opens a query for facts of one kind.
+fn open_fact_query(
     name: &'static str,
-    reads: Queried,
+    query_kind: FactQuery,
     partition: FactsPartition,
     kind: FactsKindId,
     filter: Option<&FactsFilter>,
@@ -492,66 +590,49 @@ fn open_query(
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
-        let query_out = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
-        let partition_handle_id = partition.id;
-        let partition = get_partition(partition)?;
-        partition.run(name, NO_CANCEL, |stopped| {
-            let kind_id = KindId::from(kind);
-
-            // Stays locked until the query is in both lists.
-            let mut state = partition.engine.lock_state(stopped)?;
-            let cloned_filter = {
-                let core_engine = state.engine()?;
-                if core_engine.needs_migration() {
-                    return Err(Failure::new(
-                        FactsErrorCode::FactsErrorNeedsMigration,
-                        "The database needs migration",
-                    ));
-                }
-                let schema = core_engine.schema();
-                if schema.kind(kind_id).is_none() {
-                    return Err(Failure::invalid_argument("`kind` is out of range"));
-                }
-                if let Some(f) = filter {
-                    if f.kind != kind_id {
-                        return Err(Failure::invalid_argument(
-                            "Filter was created for a different kind",
-                        ));
-                    }
-                    if !Arc::ptr_eq(&f.schema, schema) && f.schema != *schema {
-                        return Err(Failure::invalid_argument(
-                            "Filter schema does not match engine schema",
-                        ));
-                    }
-                    if f.stack.len() != 1 {
-                        return Err(Failure::invalid_argument(
-                            "Filter must contain exactly one combined expression",
-                        ));
-                    }
-                    f.stack.first().cloned()
-                } else {
-                    None
-                }
-            };
-
-            let id = lock(&QUERIES)?.insert(Arc::new(QueryHandle {
-                partition: Arc::clone(&partition),
-                kind: kind_id,
-                filter: cloned_filter,
-                reads,
-                gate: Gate::new(),
-                state: Mutex::new(QueryState {
-                    next_after: None,
-                    done: false,
-                }),
-            }))?;
-            state.queries.push(PartitionChild {
-                id,
-                partition: partition_handle_id,
-            });
-            query_out.write(FactsQuery { id });
-            Ok(())
+        let query = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
+        open_query(name, partition, query, |schema| {
+            let kind = KindId::from(kind);
+            if schema.kind(kind).is_none() {
+                return Err(Failure::invalid_argument("`kind` is out of range"));
+            }
+            let filter = filter
+                .map(|filter| filter.expression(kind, schema))
+                .transpose()?;
+            Ok(Queried::Facts {
+                kind,
+                filter,
+                query: query_kind,
+            })
         })
+    })
+}
+
+/// Does the work of the C function `name`, which opens a query. `reads` tells what it reads.
+fn open_query(
+    name: &'static str,
+    partition: FactsPartition,
+    query: &mut MaybeUninit<FactsQuery>,
+    reads: impl FnOnce(&Arc<Schema>) -> Result<Queried, Failure>,
+) -> Result<(), Failure> {
+    let partition_handle_id = partition.id;
+    let partition = get_partition(partition)?;
+    partition.run(name, NO_CANCEL, |stopped| {
+        // Stays locked until the query is in both lists.
+        let mut state = partition.engine.lock_state(stopped)?;
+        let reads = reads(state.engine()?.schema())?;
+        let id = lock(&QUERIES)?.insert(Arc::new(QueryHandle {
+            partition: Arc::clone(&partition),
+            reads,
+            gate: Gate::new(),
+            state: Mutex::default(),
+        }))?;
+        state.queries.push(PartitionChild {
+            id,
+            partition: partition_handle_id,
+        });
+        query.write(FactsQuery { id });
+        Ok(())
     })
 }
 
@@ -565,7 +646,6 @@ fn open_query(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
 /// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
 /// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_CANCELLED The query was cancelled.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
@@ -598,33 +678,68 @@ pub extern "C" fn facts_query_next(
                 return Ok(());
             }
 
-            let page = read_page(
-                handle.partition.engine.lock_state(stopped)?.engine_mut()?,
-                &handle,
-                query_state.next_after,
-                max_rows,
-                stopped,
-            )?;
-            if page.is_empty() && page.next_after.is_none() {
+            let page = next_page(&handle, &mut query_state, max_rows, stopped)?;
+            let next = page.next;
+            if page.is_empty() && next == Next::End {
                 query_state.done = true;
                 data_out.write(std::ptr::null_mut());
                 return Ok(());
             }
 
-            let next_after = page.next_after;
             let wrapped = Box::new(FactsData::from_page(
                 page,
-                handle.partition.folder_roots.clone(),
+                handle.partition.folders.clone(),
                 Arc::clone(&handle.partition.engine),
             )?);
-            query_state.next_after = next_after;
-            if next_after.is_none() {
-                query_state.done = true;
+            match next {
+                Next::After(fact) => query_state.next_after = Some(fact),
+                Next::Check => {}
+                Next::End => query_state.done = true,
             }
             data_out.write(Box::into_raw(wrapped));
             Ok(())
         })
     })
+}
+
+/// Reads the page that `state` is at.
+fn next_page(
+    query: &QueryHandle,
+    state: &mut QueryState,
+    max_rows: u32,
+    stopped: &AtomicBool,
+) -> Result<Page, Failure> {
+    let partition = &query.partition;
+    match &query.reads {
+        Queried::Facts {
+            kind,
+            filter,
+            query,
+        } => Ok(read_page(
+            partition.engine.lock_state(stopped)?.engine_mut()?,
+            partition.partition_id,
+            (*kind, filter.as_ref(), *query),
+            state.next_after,
+            max_rows,
+            stopped,
+        )?),
+        Queried::ChangedFiles { always_hash } => {
+            check_files(partition, &mut state.check, *always_hash, max_rows, stopped)
+        }
+        Queried::FactsByFile(path) => {
+            let mut engine = partition.engine.lock_state(stopped)?;
+            let facts = engine.engine_mut()?.facts_by_file(
+                partition.partition_id,
+                &partition.folders.input,
+                path,
+            )?;
+            Ok(Page {
+                row_sets: facts,
+                report: None,
+                next: Next::End,
+            })
+        }
+    }
 }
 
 /// @brief Closes a query handle. Calls that still use it are stopped, as by `facts_close`.

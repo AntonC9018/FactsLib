@@ -1,5 +1,8 @@
 //! Hashes, fingerprints, timestamps, file metadata, and borrowed values.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::runs::AttemptId;
 use crate::schema::{Keep, PropertyType};
 
 const FINGERPRINT_MAX_LEN: usize = 32;
@@ -109,12 +112,53 @@ fn raw_or_hash(bytes: &[u8]) -> Fingerprint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub i64);
 
+impl Timestamp {
+    /// Returns `None` if `time` is too far from 1970, about 29,000 years.
+    #[must_use]
+    pub fn of(time: SystemTime) -> Option<Self> {
+        let (distance, is_before) = match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => (after, false),
+            Err(error) => (error.duration(), true),
+        };
+        let distance = i64::try_from(distance.as_nanos() / 100).ok()?;
+        Some(Self(if is_before {
+            distance.saturating_neg()
+        } else {
+            distance
+        }))
+    }
+}
+
 /// Size, modification timestamp, and content hash for a file value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileMeta {
     pub size: i64,
     pub modified_at: Timestamp,
     pub hash: Hash,
+    /// Whether the file changed so shortly before it was hashed that another change could have the same
+    /// time. Its hash cannot be reused then. Only files of input folders can have it.
+    pub hash_again: bool,
+}
+
+/// A change set that wrote files. Its number is from the same counter as those of attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChangeSetId(pub i64);
+
+/// What wrote files into a folder of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileWriterId {
+    Attempt(AttemptId),
+    ChangeSet(ChangeSetId),
+}
+
+/// Where a file is. Its path is relative to this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOrigin<'a> {
+    /// A declared input folder, by its name.
+    InputFolder(&'a str),
+    /// The folder of an attempt or a change set. Its file with this `index` has the index in its name on
+    /// disk, but not in its path.
+    Written { by: FileWriterId, index: u32 },
 }
 
 /// A borrowed property value.
@@ -128,9 +172,8 @@ pub enum Value<'a> {
     Bytes(&'a [u8]),
     Hash(Hash),
     Fingerprint(Fingerprint),
-    /// `folder` is `None` for a file a job wrote.
     File {
-        folder: Option<&'a str>,
+        origin: FileOrigin<'a>,
         path: &'a str,
         meta: FileMeta,
     },

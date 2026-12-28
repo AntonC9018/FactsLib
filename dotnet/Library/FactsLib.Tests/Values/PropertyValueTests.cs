@@ -256,8 +256,7 @@ public sealed class PropertyValueTests
             var kind = facts.AddKind<WideFact>("Wide");
             var store = new Store(kind);
             var path = store._temp.PathOf("values.db");
-            store._engine = await facts.Open($"Data Source={path}", ct);
-            await store._engine.Migrate(ct);
+            store._engine = await facts.Open($"Data Source={path}", TestHandlers.Migrate, ct);
             var options = new PartitionOptions
             {
                 Mode = PartitionMode.OpenOrCreate,

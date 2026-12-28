@@ -236,9 +236,9 @@ internal abstract class ModelFilter
             {
                 return false;
             }
-            if (prop.ClrType == typeof(FileContent))
+            if (prop.ClrType == typeof(FactFile))
             {
-                if (actual is FileContent file && target is Hash<byte[]> targetHash)
+                if (actual is FactFile file && target is Hash<byte[]> targetHash)
                 {
                     if (file.Hash.Equals(targetHash))
                     {
@@ -246,7 +246,7 @@ internal abstract class ModelFilter
                     }
                     return false;
                 }
-                if (actual is FileContent fileA && target is FileContent fileB)
+                if (actual is FactFile fileA && target is FactFile fileB)
                 {
                     if (fileA.Hash.Equals(fileB.Hash))
                     {
@@ -542,6 +542,7 @@ internal sealed class ModelChangeSet
                 continue;
             }
             var facts = stagedFacts[kind.Name];
+            var seenFiles = new List<FactFile>();
 
             foreach (var entry in plan.Entries)
             {
@@ -573,6 +574,7 @@ internal sealed class ModelChangeSet
                     else if (ModelValues.FactRowsEqual(kind, currentValues, entry.Values!))
                     {
                         unchanged++;
+                        AddFilesWithOtherTimes(seenFiles, currentValues, entry.Values!);
                     }
                     else
                     {
@@ -630,11 +632,59 @@ internal sealed class ModelChangeSet
                     }
                 }
             }
+
+            foreach (var seen in seenFiles)
+            {
+                UpdateTime(stagedFacts.Values.SelectMany(static it => it.Values), seen);
+            }
         }
 
         _partition.CommitFacts(stagedFacts, nextId);
         Saved = true;
         return Counts.Of(added: added, changed: changed, retracted: retracted, unchanged: unchanged);
+    }
+
+    /// <summary>Adds the recorded files that have the same content as before, but another time.</summary>
+    private static void AddFilesWithOtherTimes(
+        List<FactFile> seenFiles,
+        IReadOnlyDictionary<string, object?> before,
+        IReadOnlyDictionary<string, object?> now)
+    {
+        foreach (var (name, value) in now)
+        {
+            if (value is not FactFile file || before[name] is not FactFile fileBefore)
+            {
+                continue;
+            }
+            if (file.ModifiedAt != fileBefore.ModifiedAt)
+            {
+                seenFiles.Add(file);
+            }
+        }
+    }
+
+    /// <summary>Gives the time to every current fact that has the file, since it is the same file on disk.</summary>
+    private static void UpdateTime(IEnumerable<ModelFact> facts, FactFile seen)
+    {
+        foreach (var fact in facts)
+        {
+            if (fact.CurrentValues is not { } values)
+            {
+                continue;
+            }
+            var updated = new Dictionary<string, object?>(values, StringComparer.Ordinal);
+            foreach (var (name, value) in values)
+            {
+                if (value is FactFile && ModelValues.CanonicalEqual(left: value, right: seen))
+                {
+                    updated[name] = seen;
+                }
+            }
+            fact.Versions[^1] = fact.Versions[^1] with
+            {
+                Values = updated,
+            };
+        }
     }
 
     private void EnsureNotSaved()
@@ -912,7 +962,7 @@ internal static class ModelValues
                 continue;
             }
             EnsureClrType(prop, value);
-            if (value is FileContent file && file.Folder is { } folder)
+            if (value is FactFile file && file.Folder is { } folder)
             {
                 if (!schema.HasInputFolder(folder.Name))
                 {
@@ -1027,7 +1077,7 @@ internal static class ModelValues
             }
             return false;
         }
-        if (left is FileContent fa && right is FileContent fb)
+        if (left is FactFile fa && right is FactFile fb)
         {
             if (!StringComparer.Ordinal.Equals(fa.Folder?.Name, fb.Folder?.Name))
             {
@@ -1072,7 +1122,7 @@ internal static class ModelValues
                 hc.Add(3);
                 hc.Add(dto.UtcTicks);
                 break;
-            case FileContent file:
+            case FactFile file:
                 hc.Add(4);
                 hc.Add(file.Folder?.Name ?? string.Empty, StringComparer.Ordinal);
                 hc.Add(file.Path, StringComparer.Ordinal);

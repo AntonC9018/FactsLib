@@ -17,8 +17,7 @@ public sealed class AccessorTests
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var openOpts = new PartitionOptions
         {
@@ -157,8 +156,7 @@ public sealed class AccessorTests
 
         var dbPath = temp.PathOf("extra-eq.db");
         var dbConn = $"Data Source={dbPath}";
-        await using var engine = await facts.Open(dbConn, Ct);
-        await engine.Migrate(Ct);
+        await using var engine = await facts.Open(dbConn, TestHandlers.Migrate, Ct);
         var openOpts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

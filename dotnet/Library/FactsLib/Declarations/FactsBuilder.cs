@@ -30,6 +30,7 @@ public sealed class FactsBuilder
             return new FactKindBuilder<TFact>(existing);
         }
         var kind = _schema.AddKind(kindName, typeof(TFact), shape);
+        kind.SetReader<TFact>();
         var builder = new ShapeBuilder();
         shape.Declare(builder);
         kind.AddProperties(builder);
@@ -42,6 +43,7 @@ public sealed class FactsBuilder
         EnsureNotOpened();
         ArgumentException.ThrowIfNullOrEmpty(name);
         var kind = _schema.AddKind(name, typeof(TFact), shape: null);
+        kind.SetReader<TFact>();
         return new FactKindBuilder<TFact>(kind);
     }
 
@@ -72,9 +74,9 @@ public sealed class FactsBuilder
     public PartitionKey<TKey> PartitionKey<TKey>() where TKey : notnull
     {
         EnsureNotOpened();
-        if (typeof(TKey) == typeof(FileContent))
+        if (typeof(TKey) == typeof(FactFile))
         {
-            throw new ArgumentException("FileContent cannot be used as a partition key.");
+            throw new ArgumentException("FactFile cannot be used as a partition key.");
         }
         if (_schema.PartitionKey is { } existing)
         {
@@ -134,17 +136,25 @@ public sealed class FactsBuilder
     /// Opens or creates the database described by a connection string of <c>Microsoft.Data.Sqlite</c>. Settings
     /// that only matter to other connections are ignored.
     /// </summary>
-    public async Task<FactsEngine> Open(string connectionString, CancellationToken ct)
+    /// <inheritdoc cref="Open(DatabaseOptions, OpenHandlers, CancellationToken)" path="/exception" />
+    public async Task<FactsEngine> Open(string connectionString, OpenHandlers handlers, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionString);
         var options = ParseConnectionString(connectionString);
-        return await Open(options, ct)
+        return await Open(options, handlers, ct)
             .ConfigureAwait(false);
     }
 
-    /// <summary>Opens or creates the database described by <paramref name="options" />.</summary>
-    public async Task<FactsEngine> Open(DatabaseOptions options, CancellationToken ct)
+    /// <summary>
+    /// Opens or creates the database described by <paramref name="options" />. If it cannot be used as it is,
+    /// <paramref name="handlers" /> decide what to do.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// A handler returned without doing what the database needs. The exception names the handler.
+    /// </exception>
+    public async Task<FactsEngine> Open(DatabaseOptions options, OpenHandlers handlers, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(handlers);
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrEmpty(options.Path))
         {
@@ -157,11 +167,12 @@ public sealed class FactsBuilder
         _schema.Freeze();
         _schema.FinalizeAndValidate();
 
-        return await Task.Run(
+        var engine = await Task.Run(
                 () => OpenCore(
                     path: options.Path,
                     password: options.Password ?? string.Empty,
                     vfs: options.Vfs ?? string.Empty,
+                    filesFolder: options.FilesFolder ?? string.Empty,
                     openMode: openMode,
                     busyTimeoutMs: busyTimeoutMs,
                     shuffleSeed: options.ShuffleSeed,
@@ -169,6 +180,22 @@ public sealed class FactsBuilder
                     ct: ct),
                 ct)
             .ConfigureAwait(false);
+        var isReady = false;
+        try
+        {
+            await engine.Settle(handlers, ct)
+                .ConfigureAwait(false);
+            isReady = true;
+            return engine;
+        }
+        finally
+        {
+            if (!isReady)
+            {
+                await engine.DisposeAsync()
+                    .ConfigureAwait(false);
+            }
+        }
     }
 
     private static DatabaseOptions ParseConnectionString(string connectionString)
@@ -229,6 +256,7 @@ public sealed class FactsBuilder
         string path,
         string password,
         string vfs,
+        string filesFolder,
         FactsOpenMode openMode,
         uint busyTimeoutMs,
         ulong shuffleSeed,
@@ -279,13 +307,15 @@ public sealed class FactsBuilder
             var pathBytes = NativeCall.ToUtf8Bytes(path);
             var passwordBytes = NativeCall.ToUtf8Bytes(password);
             var vfsBytes = NativeCall.ToUtf8Bytes(vfs);
-            fixed (byte* pathPtr = pathBytes, passwordPtr = passwordBytes, vfsPtr = vfsBytes)
+            var folderBytes = NativeCall.ToUtf8Bytes(filesFolder);
+            fixed (byte* pathPtr = pathBytes, passwordPtr = passwordBytes, vfsPtr = vfsBytes, folderPtr = folderBytes)
             {
                 var options = new NativeOpenOptions
                 {
                     Path = NativeText.FromBytes(pathPtr, pathBytes.Length),
                     Password = NativeText.FromBytes(passwordPtr, passwordBytes.Length),
                     Vfs = NativeText.FromBytes(vfsPtr, vfsBytes.Length),
+                    FilesFolder = NativeText.FromBytes(folderPtr, folderBytes.Length),
                     Mode = openMode,
                     BusyTimeoutMs = busyTimeoutMs,
                     ShuffleSeed = shuffleSeed,
@@ -294,10 +324,9 @@ public sealed class FactsBuilder
                     in options,
                     schema: nativeSchema,
                     engine: out var engineHandle,
-                    needsMigrate: out var needsMigrate,
                     error: out error);
                 NativeCall.ThrowIfError(openCode, in error);
-                return new FactsEngine(engineHandle, schema, needsMigrate, ReadRuleOrder(engineHandle, schema));
+                return new FactsEngine(engineHandle, schema, ReadRuleOrder(engineHandle, schema));
             }
         }
         finally

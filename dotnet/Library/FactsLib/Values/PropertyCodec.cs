@@ -21,7 +21,7 @@ internal abstract class PropertyCodec
             [typeof(string)] = new StringCodec(),
             [typeof(byte[])] = new BytesCodec(),
             [typeof(Guid)] = new GuidCodec(),
-            [typeof(FileContent)] = new FileCodec(),
+            [typeof(FactFile)] = new FileCodec(),
             [typeof(Hash<string>)] = new HashCodec<string>(FactsType.Text),
             [typeof(Hash<byte[]>)] = new HashCodec<byte[]>(FactsType.Bytes),
             [typeof(Fingerprint<string>)] = new FingerprintCodec<string>(FactsType.Text),

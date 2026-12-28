@@ -116,7 +116,7 @@ internal sealed class ChunkState : IAsyncDisposable
         var jobs = new JobState[count];
         for (uint job = 0; job < count; job++)
         {
-            code = NativeMethods.JobAttempt(data, job, out var id, out _);
+            code = NativeMethods.JobAttempt(data, job, out var id);
             NativeCall.ThrowIfErrorCode(code);
             var attempt = new Attempt(id, _run.Id, _rule.Name);
             jobs[job] = new JobState(this, job, attempt);
@@ -208,6 +208,54 @@ internal sealed class ChunkState : IAsyncDisposable
                 details: NativeText.FromBytes(detailsPtr, detailsBytes.Length),
                 out var error);
             NativeCall.ThrowIfError(code, in error);
+        }
+    }
+
+    internal FactFileWriter CreateFile(AttemptId attempt, string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        using var running = _calls.Enter(nameof(CreateFile));
+        var writer = FileCalls.CreateFile(name, Create);
+        return new FactFileWriter(writer, _calls, _run.Engine.Schema, _calls.ThrowIfClosed);
+
+        FactsErrorCode Create(NativeText nameText, out FileWriterHandle created, out NativeError error) =>
+            NativeMethods.JobCreateFile(_handle, attempt, nameText, out created, out error);
+    }
+
+    internal async Task<FactFile> CopyFile(AttemptId attempt, FactFile file, string name, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ct.ThrowIfCancellationRequested();
+        return await _calls.Run(nameof(CopyFile), CopySync, ct)
+            .ConfigureAwait(false);
+
+        FactFile CopySync()
+        {
+            using var cancel = NativeCancelScope.Create(ct);
+            var stop = cancel.Handle;
+            var code = FileCalls.CopyFile(file, name, Copy, out var writer, out var error);
+            using (writer)
+            {
+                NativeCall.ThrowIfError(code, in error, ct);
+                return writer.Complete(_run.Engine.Schema);
+            }
+
+            FactsErrorCode Copy(
+                in NativeFileValue source,
+                NativeText nameText,
+                out FileWriterHandle copied,
+                out NativeError copyError)
+            {
+                return NativeMethods.JobCopyFile(
+                    _handle,
+                    attempt,
+                    in source,
+                    nameText,
+                    stop,
+                    out copied,
+                    out copyError);
+            }
         }
     }
 

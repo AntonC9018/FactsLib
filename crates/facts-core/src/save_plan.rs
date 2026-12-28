@@ -10,7 +10,7 @@ use crate::database::{
 use crate::error::EngineError;
 use crate::schema::{FactId, Kind, KindId, SaveNumber, VersionId, properties_with_ids};
 use crate::validation::{fact_kind_of, rows_in, value_of};
-use crate::value::{Fingerprint, Value};
+use crate::value::{FileMeta, FileOrigin, Fingerprint, Value};
 
 /// What a change set does to one fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,12 +143,22 @@ pub(crate) struct PlannedWrite<'a> {
     pub(crate) jobs_version: Option<VersionId>,
 }
 
+/// A file of a fact that does not change, with what is known about it now.
+#[derive(Debug)]
+pub(crate) struct KnownFile<'a> {
+    pub(crate) origin: FileOrigin<'a>,
+    pub(crate) path: &'a str,
+    pub(crate) meta: FileMeta,
+}
+
 /// What a save does to the facts of one kind.
 #[derive(Debug, Default)]
 pub(crate) struct KindPlan<'a> {
     pub(crate) writes: Vec<PlannedWrite<'a>>,
     /// The facts whose manual entries are withdrawn.
     pub(crate) withdrawn: Vec<FactId>,
+    /// The files that have the same content as before, but another time.
+    pub(crate) known_files: Vec<KnownFile<'a>>,
     pub(crate) counts: ChangeCounts,
 }
 
@@ -194,7 +204,12 @@ impl<'a> KindPlan<'a> {
                 &mut self.counts.retracted,
                 Some(VersionContent::Retraction(Some(desired.row))),
             ),
-            (Change::Set, Some(_)) | (Change::Retract, None) => (&mut self.counts.unchanged, None),
+            (Change::Set, Some(values)) => {
+                self.known_files
+                    .extend(files_with_other_time(kind, values, desired.row)?);
+                (&mut self.counts.unchanged, None)
+            }
+            (Change::Retract, None) => (&mut self.counts.unchanged, None),
             (Change::Withdraw, _) => {
                 return Err(EngineError::internal("a recorded fact has a manual entry"));
             }
@@ -407,27 +422,71 @@ pub(crate) fn values_equal(
     Ok(true)
 }
 
-/// Returns `None` if only one of the values is a file.
+/// Returns the files of `row` whose saved time or [`FileMeta::hash_again`] is another. `stored` has the
+/// same values otherwise.
+fn files_with_other_time<'a>(
+    kind: &Kind,
+    stored: &[Option<StoredValue>],
+    row: BatchRow<'a>,
+) -> Result<Vec<KnownFile<'a>>, EngineError> {
+    let mut files = Vec::new();
+    for ((id, _), stored) in properties_with_ids(&kind.properties).zip(stored) {
+        if let Value::File { origin, path, meta } =
+            value_of(row, id).map_err(EngineError::internal)?
+            && let Some(StoredValue::File(stored)) = stored
+            && stored.meta != meta
+        {
+            files.push(KnownFile { origin, path, meta });
+        }
+    }
+    Ok(files)
+}
+
+/// Returns the indexes of the files in `content` that jobs or change sets wrote.
+pub(crate) fn written_files_in(content: &VersionContent<'_>) -> Result<Vec<u32>, EngineError> {
+    let VersionContent::Values(row) = content else {
+        return Ok(Vec::new());
+    };
+    let (_, kind) = fact_kind_of(*row).map_err(EngineError::internal)?;
+    let mut indexes = Vec::new();
+    for (id, _) in properties_with_ids(&kind.properties) {
+        if let Value::File {
+            origin: FileOrigin::Written { index, .. },
+            ..
+        } = value_of(*row, id).map_err(EngineError::internal)?
+        {
+            indexes.push(index);
+        }
+    }
+    Ok(indexes)
+}
+
+/// Returns `None` if only one of the values is a file. A file that another attempt or change set wrote is
+/// another value, even with the same content. So running a job again repairs a file that was deleted.
 fn value_equals(stored: Option<&StoredValue>, incoming: Value<'_>) -> Option<bool> {
     match (stored, incoming) {
         (None, Value::Missing) => Some(true),
         (None, _) | (Some(_), Value::Missing) => Some(false),
-        (
-            Some(StoredValue::File { folder, path, hash }),
-            Value::File {
-                folder: new_folder,
-                path: new_path,
-                meta,
-            },
-        ) => Some(folder.as_deref() == new_folder && path == new_path && *hash == meta.hash),
-        (Some(StoredValue::File { .. }), _) | (Some(_), Value::File { .. }) => None,
+        (Some(StoredValue::File(stored)), Value::File { origin, path, meta }) => {
+            Some(stored.origin() == origin && stored.path == path && stored.meta.hash == meta.hash)
+        }
+        (Some(StoredValue::File(_)), _) | (Some(_), Value::File { .. }) => None,
         (Some(StoredValue::Fingerprint(stored)), incoming) => {
             Some(Fingerprint::of(incoming) == Some(*stored))
         }
     }
 }
 
-/// Whether two facts of `kind` have the same values. `None` is a fact without content.
+/// The name of the input folder, or `None` for a written file.
+fn input_folder(origin: FileOrigin<'_>) -> Option<&str> {
+    match origin {
+        FileOrigin::InputFolder(name) => Some(name),
+        FileOrigin::Written { .. } => None,
+    }
+}
+
+/// Whether two facts of `kind` have the same values, no matter what wrote their files. `None` is a fact
+/// without content.
 pub(crate) fn is_same_fact(
     kind: &Kind,
     left: Option<BatchRow<'_>>,
@@ -441,13 +500,17 @@ pub(crate) fn is_same_fact(
         let right = value_of(right, id).map_err(EngineError::internal)?;
         let is_same = match (left, right) {
             (
-                Value::File { folder, path, meta },
+                Value::File { origin, path, meta },
                 Value::File {
-                    folder: other_folder,
+                    origin: other_origin,
                     path: other_path,
                     meta: other_meta,
                 },
-            ) => folder == other_folder && path == other_path && meta.hash == other_meta.hash,
+            ) => {
+                input_folder(origin) == input_folder(other_origin)
+                    && path == other_path
+                    && meta.hash == other_meta.hash
+            }
             _ => Fingerprint::of(left) == Fingerprint::of(right),
         };
         if !is_same {

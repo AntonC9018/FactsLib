@@ -6,10 +6,15 @@ on a local disk.
 ```text
 theses.db
 theses.db.facts/
-    files/attempts/<attempt>/...
-    manual/<kind>/<version>/...
+    facts-files-id                      the same random id as in the database
+    attempts/<attempt>/<index>_<name>   files that a job wrote
+    manual/<change set>/<index>_<name>  files of manual entries
     locks/<partition>                   held while a run of the partition is open
+    locks/manual-<change set>           held while a change set with files is open
 ```
+
+The files, but not the locks, can be [in another folder](09-files.md#where-the-files-are). A copy of
+the database needs a copy of the files too.
 
 ## Tables
 

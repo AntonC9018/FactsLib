@@ -1,11 +1,12 @@
 //! The jobs that a host claimed, and what it reports about them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::error::EngineError;
+use crate::files::{FilesFolder, WrittenFiles, check_written_files};
 use crate::reading::InputFacts;
 use crate::rules::{Cardinality, InputId, Rule, RuleId};
 use crate::runs::{AnchorId, AttemptEnding, AttemptFailure, AttemptId, FailureKind, JobId, RunId};
@@ -46,6 +47,8 @@ pub struct Chunk {
     inputs: Vec<InputFacts>,
     /// The facts of all results.
     facts: FactBatch,
+    /// The files of the jobs that created some.
+    pub(crate) files: HashMap<AttemptId, Arc<WrittenFiles>>,
     ended: bool,
 }
 
@@ -82,6 +85,7 @@ impl Chunk {
             jobs,
             facts: FactBatch::new(schema),
             inputs,
+            files: HashMap::new(),
             ended: false,
         }
     }
@@ -120,6 +124,7 @@ impl Chunk {
         }
         validate_fact_rows(facts, None)?;
         validate_result(self.rule()?, facts)?;
+        check_written_files(facts, self.files.get(&attempt).map(AsRef::as_ref))?;
 
         let start = self.facts.len();
         for row in rows_of(facts) {
@@ -197,8 +202,24 @@ impl Chunk {
             .ok_or_else(|| EngineError::internal("a chunk has an unknown rule"))
     }
 
+    /// Returns the files of a job that has no report yet. `folder` is from
+    /// [`Engine::prepare_files_folder`](crate::Engine::prepare_files_folder). The rest needs no engine, so
+    /// other jobs can report meanwhile.
+    pub fn job_files(
+        &mut self,
+        folder: &Arc<FilesFolder>,
+        attempt: AttemptId,
+    ) -> Result<Arc<WrittenFiles>, EngineError> {
+        self.unreported(attempt)?;
+        let files = self
+            .files
+            .entry(attempt)
+            .or_insert_with(|| WrittenFiles::of_attempt(folder, attempt));
+        Ok(Arc::clone(files))
+    }
+
     /// Returns the position of a job that has no report yet.
-    fn unreported(&self, attempt: AttemptId) -> Result<usize, EngineError> {
+    pub(crate) fn unreported(&self, attempt: AttemptId) -> Result<usize, EngineError> {
         self.require_open()?;
         let index = self
             .jobs

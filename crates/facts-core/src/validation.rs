@@ -9,7 +9,7 @@ use crate::schema::{
     Keep, Kind, KindId, Property, PropertyId, PropertyRole, PropertyType, Schema, is_same_schema,
     properties_with_ids,
 };
-use crate::value::{Fingerprint, Value};
+use crate::value::{FileOrigin, Fingerprint, Value};
 
 pub(crate) fn unknown_kind(kind: KindId) -> ValueError {
     ValueError::new(format!("unknown kind id: {}", kind.0))
@@ -84,7 +84,7 @@ fn validate_fact_value(
             row.row, kind.name, property.role, property.name
         ))),
         Value::File {
-            folder: Some(folder),
+            origin: FileOrigin::InputFolder(folder),
             ..
         } if !schema.has_input_folder(folder) => Err(ValueError::new(format!(
             "undeclared input folder '{folder}'"

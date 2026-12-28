@@ -19,7 +19,7 @@ public sealed class FactsUsageAnalyzer : DiagnosticAnalyzer
             FactsDiagnostics.MissingFactKey,
             FactsDiagnostics.OptionalFactKey,
             FactsDiagnostics.UnsupportedPropertyType,
-            FactsDiagnostics.FileContentFactKey,
+            FactsDiagnostics.FactFileFactKey,
             FactsDiagnostics.InvalidFactKind,
             FactsDiagnostics.NoAccessibleConstructor);
 

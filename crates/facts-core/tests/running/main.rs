@@ -1,6 +1,7 @@
 //! Runs, claims and results.
 
 mod collisions;
+mod files;
 mod lookups;
 mod manual_entries;
 mod sets;
@@ -16,9 +17,9 @@ use std::time::Duration;
 
 use facts_core::{
     AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError,
-    DeclarationError, Engine, EngineError, FactBatch, FileMeta, FolderId, Frontier, Hash, InputId,
-    JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
-    RowKind, RuleId, RunId, Schema, Timestamp, Value,
+    DeclarationError, Engine, EngineError, FactBatch, FileMeta, FileOrigin, FolderId, Frontier,
+    Hash, InputId, JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole,
+    PropertyType, RowKind, RuleId, RunId, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -115,7 +116,7 @@ fn open_database(file: &TempDbFile) -> Result<SqliteDatabase, Box<dyn Error>> {
 }
 
 fn open(schema: Schema, file: &TempDbFile) -> Result<Engine<SqliteDatabase>, Box<dyn Error>> {
-    Ok(Engine::open(open_database(file)?, Arc::new(schema))?)
+    Ok(Engine::open(open_database(file)?, Arc::new(schema), None)?)
 }
 
 impl Fixture {
@@ -124,9 +125,11 @@ impl Fixture {
     }
 
     fn with_schema(schema: Schema) -> Result<Self, Box<dyn Error>> {
-        let file = TempDbFile::new("running");
+        Self::on(TempDbFile::new("running"), schema)
+    }
+
+    fn on(file: TempDbFile, schema: Schema) -> Result<Self, Box<dyn Error>> {
         let mut engine = open(schema, &file)?;
-        engine.migrate()?;
         let partition = open_year(&mut engine, 2026)?;
         Ok(Self {
             engine,
@@ -448,7 +451,7 @@ fn a_job_runs_again_after_its_anchor_or_its_version_changed() -> TestResult {
 
     test.record(PDF, &[("a", "changed"), ("b", "")])?;
     test.engine = open(sample_schema(2)?, &test.file)?;
-    assert!(!test.engine.needs_migration());
+    assert!(test.engine.need().is_none());
     let run = test.start()?;
     let to_split = test.frontier(run, SPLIT)?.counts();
     assert_eq!((to_split.to_run, to_split.up_to_date), (1, 1));
@@ -520,7 +523,7 @@ fn only_what_a_job_depends_on_makes_it_run_again() -> TestResult {
 
         // The declaration is saved, so opening the database again finds nothing new.
         test.engine = open(schema, &test.file)?;
-        assert!(!test.engine.needs_migration());
+        assert!(test.engine.need().is_none());
         test.record(PDF, &[("a", "changed")])?;
         let run = test.start()?;
         test.split_into(run, &[("a/1", "changed"), ("a/2", "two")])?;
@@ -783,11 +786,12 @@ fn a_file_counts_by_its_content() -> TestResult {
             size: 3,
             modified_at: Timestamp(modified_at),
             hash: Hash::of_bytes(content.as_bytes()),
+            hash_again: false,
         };
         facts.set(
             file,
             Value::File {
-                folder: Some("scans"),
+                origin: FileOrigin::InputFolder("scans"),
                 path,
                 meta,
             },
@@ -892,7 +896,11 @@ fn stray_properties_of_an_input_are_damage() -> TestResult {
             "INSERT INTO facts_rule_input_properties VALUES (0, ?1, 1)",
             [input],
         )?;
-        let opened = Engine::open(open_database(&test.file)?, Arc::new(sample_schema(1)?));
+        let opened = Engine::open(
+            open_database(&test.file)?,
+            Arc::new(sample_schema(1)?),
+            None,
+        );
         assert!(matches!(
             opened,
             Err(EngineError::Database(DatabaseError::Damaged { .. }))
@@ -1169,8 +1177,7 @@ fn a_database_in_memory_needs_no_lock() -> TestResult {
         busy_timeout: Duration::ZERO,
     })?;
     assert_eq!(database.engine_folder(), None);
-    let mut engine = Engine::open(database, Arc::new(sample_schema(1)?))?;
-    engine.migrate()?;
+    let mut engine = Engine::open(database, Arc::new(sample_schema(1)?), None)?;
     let year = open_year(&mut engine, 2026)?;
     let run = engine.start_run(year, NOW)?;
     let second = engine.start_run(year, NOW);
@@ -1197,7 +1204,7 @@ fn claim_and_wait_to_be_killed() -> TestResult {
         mode: OpenMode::OpenExisting,
         busy_timeout: Duration::from_secs(5),
     })?;
-    let mut engine = Engine::open(database, Arc::new(sample_schema(1)?))?;
+    let mut engine = Engine::open(database, Arc::new(sample_schema(1)?), None)?;
     let year = open_year(&mut engine, 2026)?;
     let run = engine.start_run(year, NOW)?;
     let mut frontier = engine.frontier(run, SPLIT, &NEVER)?;
@@ -1313,7 +1320,7 @@ fn other_rules_need_a_migration() -> TestResult {
         ),
     ] {
         let mut engine = open(schema, &test.file)?;
-        assert!(engine.needs_migration());
+        assert_eq!(engine.need(), Some(facts_core::Need::Migration));
         assert!(message(engine.migrate()).contains(expected));
     }
     Ok(())

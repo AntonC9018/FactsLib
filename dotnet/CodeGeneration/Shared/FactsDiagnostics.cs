@@ -44,10 +44,10 @@ public static class FactsDiagnostics
         title: "Unsupported fact property type",
         messageFormat: "Property '{0}' on '{1}' has unsupported type '{2}'");
 
-    public static readonly DiagnosticDescriptor FileContentFactKey = Create(
-        id: DiagnosticIds.FileContentFactKey,
-        title: "FactKey cannot be FileContent",
-        messageFormat: "Key property '{0}' on fact kind '{1}' cannot be FileContent");
+    public static readonly DiagnosticDescriptor FactFileFactKey = Create(
+        id: DiagnosticIds.FactFileFactKey,
+        title: "FactKey cannot be FactFile",
+        messageFormat: "Key property '{0}' on fact kind '{1}' cannot be FactFile");
 
     public static readonly DiagnosticDescriptor InvalidFactKind = Create(
         id: DiagnosticIds.InvalidFactKind,

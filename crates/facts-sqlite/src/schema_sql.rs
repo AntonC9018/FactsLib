@@ -35,10 +35,14 @@ const LOOKUP_SET: i64 = 2;
 pub(crate) type ColumnSpec<Name> = (Name, &'static str, i64);
 
 /// The tables whose columns do not depend on the declarations.
-const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 18] = [
+const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 19] = [
     (
         "facts_meta",
         &[("key", "TEXT", 1), ("int_value", "INTEGER", 0)],
+    ),
+    (
+        "facts_files",
+        &[("files_id", "BLOB", 0), ("in_use", "INTEGER", 0)],
     ),
     (
         "facts_input_folders",
@@ -354,6 +358,31 @@ fn lookup_indexes(
         .collect()
 }
 
+/// Returns the indexes that find the versions of `kind` by their files, and their names. There is one for
+/// each file property.
+fn file_indexes(kind_id: KindId, kind: &Kind) -> Vec<(String, String)> {
+    let table = kind_versions_table(kind_id);
+    file_properties(kind)
+        .map(|id| {
+            let name = format!("facts_idx_k{}_versions_file_p{}", kind_id.0, id.0);
+            let columns = FILE_PLACE_COLUMNS.map(|suffix| format!("p{}{suffix}", id.0));
+            let sql = format!(
+                "CREATE INDEX {name} ON {table}(partition_id, {})
+                 WHERE is_current = 1 AND p{}_path IS NOT NULL",
+                columns.join(", "),
+                id.0
+            );
+            (sql, name)
+        })
+        .collect()
+}
+
+pub(crate) fn file_properties(kind: &Kind) -> impl Iterator<Item = PropertyId> {
+    properties_with_ids(&kind.properties)
+        .filter(|(_, property)| property.property_type == PropertyType::File)
+        .map(|(id, _)| id)
+}
+
 /// Returns for each search that an input makes the properties that must equal a value, by their
 /// positions. A set searches once for each of its matches.
 fn searched_combinations(role: &InputRole) -> Vec<Vec<PropertyId>> {
@@ -384,6 +413,10 @@ fn searched_combinations(role: &InputRole) -> Vec<Vec<PropertyId>> {
         .collect()
 }
 
+/// What the names of the columns that say where a file is add to the name of its property.
+pub(crate) const FILE_PLACE_COLUMNS: [&str; 5] =
+    ["_path", "_folder", "_attempt", "_change_set", "_index"];
+
 /// The columns that store a property: what their names add to the name of the property, and their
 /// types. The last one has the fingerprint, or the value that it encodes.
 fn property_storage(
@@ -399,10 +432,15 @@ fn property_storage(
             Ok(&[("", "BLOB")])
         }
         (PropertyType::File, Keep::Value) => Ok(&[
+            // One of these three says where the file is.
             ("_folder", "TEXT"),
+            ("_attempt", "INTEGER"),
+            ("_change_set", "INTEGER"),
+            ("_index", "INTEGER"),
             ("_path", "TEXT"),
             ("_size", "INTEGER"),
             ("_mtime", "INTEGER"),
+            ("_hash_again", "INTEGER"),
             ("_hash", "BLOB"),
         ]),
         (
@@ -502,6 +540,11 @@ fn create_meta_tables(conn: &Connection) -> Result<(), DatabaseError> {
              key TEXT PRIMARY KEY,
              int_value INTEGER
          );
+         CREATE TABLE facts_files (
+             files_id BLOB NOT NULL,
+             in_use INTEGER NOT NULL
+         );
+         INSERT INTO facts_files (files_id, in_use) VALUES (randomblob(16), 0);
          CREATE TABLE facts_input_folders (
              position INTEGER PRIMARY KEY,
              name TEXT NOT NULL UNIQUE
@@ -959,6 +1002,7 @@ fn create_kind_tables(
     let version_indexes: Vec<String> = current_version_indexes(kind_id)
         .into_iter()
         .chain(lookup_indexes(schema, kind_id, kind)?)
+        .chain(file_indexes(kind_id, kind))
         .map(|(sql, _)| sql)
         .collect();
     let version_indexes = version_indexes.join(";\n");
@@ -1160,6 +1204,7 @@ fn verify_structure(
         for (sql, index) in current_version_indexes(kind_id)
             .into_iter()
             .chain(lookup_indexes)
+            .chain(file_indexes(kind_id, kind))
         {
             verify_sql(conn, "index", &index, &sql)?;
             expected_objects.insert(("index", index));

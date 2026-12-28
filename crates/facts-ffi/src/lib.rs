@@ -28,6 +28,7 @@ mod sqlite;
 mod types;
 #[cfg(windows)]
 mod windows;
+mod written_files;
 
 #[cfg(test)]
 mod tests;
@@ -53,12 +54,13 @@ pub use conditions::{
 pub use data::{
     FactsData, FactsRow, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_input_count, facts_input_row,
-    facts_job_attempt, facts_job_count, facts_row_count,
+    facts_job_attempt, facts_job_count, facts_row_count, facts_row_set_count, facts_row_set_kind,
 };
 pub use engine::{
-    FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create, facts_close,
+    FactsNeed, FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create,
+    facts_close, facts_create_files_folder, facts_delete_unused_files, facts_get_need,
     facts_kind_id, facts_migrate, facts_open, facts_partition_close, facts_partition_open,
-    facts_property_id,
+    facts_property_id, facts_use_files_folder,
 };
 pub use error::{
     FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
@@ -66,23 +68,25 @@ pub use error::{
     FactsTexts,
 };
 pub use files::{
-    facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
-    facts_input_file,
+    FactsInputFileOptions, facts_hash, facts_hasher_close, facts_hasher_create,
+    facts_hasher_finish, facts_hasher_update, facts_input_file,
 };
 pub use handles::{
     FactsCancel, FactsChunk, FactsEngine, FactsFrontier, FactsHasher, FactsPartition, FactsQuery,
     FactsRun,
 };
 pub use query::{
-    FactsFilter, facts_filter_and, facts_filter_create, facts_filter_fingerprint,
-    facts_filter_free, facts_filter_hash, facts_filter_integer, facts_filter_missing,
-    facts_filter_not, facts_filter_or, facts_filter_text, facts_filter_timestamp,
-    facts_query_close, facts_query_collisions, facts_query_current, facts_query_manual_entries,
-    facts_query_next, facts_query_outdated_manual_entries,
+    FactsChangedFilesOptions, FactsFilter, facts_filter_and, facts_filter_create,
+    facts_filter_fingerprint, facts_filter_free, facts_filter_hash, facts_filter_integer,
+    facts_filter_missing, facts_filter_not, facts_filter_or, facts_filter_text,
+    facts_filter_timestamp, facts_query_changed_files, facts_query_close, facts_query_collisions,
+    facts_query_current, facts_query_facts_by_file, facts_query_manual_entries, facts_query_next,
+    facts_query_outdated_manual_entries,
 };
 pub use reports::{
-    FactsCandidate, FactsCollision, FactsManualEntry, FactsOutdatedManualEntry,
-    facts_get_candidate, facts_get_collision, facts_get_manual_entry,
+    FactsCandidate, FactsChangedFile, FactsCollision, FactsFileProblem, FactsManualEntry,
+    FactsOutdatedManualEntry, facts_changed_file_count, facts_get_candidate,
+    facts_get_changed_file, facts_get_collision, facts_get_manual_entry,
     facts_get_outdated_manual_entry,
 };
 pub use rules::{
@@ -107,7 +111,12 @@ pub use sqlite::{
 };
 pub use types::{
     FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER, FactsAttemptId, FactsChanges, FactsFile,
-    FactsFileValue, FactsHash, FactsInputId, FactsKeep, FactsKindId, FactsOpenMode,
-    FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsPropertyIds, FactsRuleId,
-    FactsRunId, FactsTimestamp, FactsType,
+    FactsFileFlags, FactsFileSource, FactsFileValue, FactsHash, FactsInputId, FactsKeep,
+    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
+    FactsPropertyIds, FactsRuleId, FactsRunId, FactsTimestamp, FactsType,
+};
+pub use written_files::{
+    FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,
+    facts_file_writer_complete, facts_file_writer_free, facts_file_writer_write,
+    facts_job_copy_file, facts_job_create_file,
 };

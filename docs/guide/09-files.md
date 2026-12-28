@@ -1,9 +1,10 @@
 # 9. Files
 
-A property of type `FileContent` describes a file: its folder, path, size, modification time and the
+A property of type `FactFile` describes a file: its folder, path, size, modification time and the
 hash of its content. Jobs depend only on the hash, so moving a file or touching it changes nothing.
-If the path is the key, a moved file is another fact. A `FileContent` cannot be constructed
-directly: it comes only from `InputFile`, from `OutputFile` in a job, or from a saved fact.
+If the path is the key, a moved file is another fact. A `FactFile` cannot be constructed
+directly: it comes only from `InputFile`, from a file that a job or a change set wrote, or from a
+saved fact. `OpenRead` opens it.
 
 ## Input files
 
@@ -27,21 +28,31 @@ await changes.Save(ct);
 Facts store the folder's name and the path inside it, so moving the folder changes a setting and no
 facts.
 
-`InputFile` hashes the file. If size and modification time are the same as last time, it reuses the
-old hash. A file modified just before it is checked is always hashed, since a second change in the
-same clock tick would go unnoticed. The host can also ask to hash everything, which finds edits that
-kept both size and time. Do this when a rescan is meant as a full check.
+`InputFile` hashes the file, unless a current fact has it with the same size and modification time:
+then it reuses that hash. A file that was modified less than two seconds before it was hashed is
+hashed again next time, since a second change in the same clock tick would go unnoticed. To find
+edits that kept both size and time, ask for it. Do this when a rescan is meant as a full check:
 
-`InputFile` throws an `InputFileException` if it cannot read the file. Its `OsErrorCode` is the error
-code of the operating system, or null if the engine itself refused the file, for example because the
-file changed while it was read.
+```csharp
+var options = new InputFileOptions { AlwaysHash = true };
+var file = await year.InputFile(rules.Theses, "ion.pdf", options, ct);
+```
+
+If only the time changed, `Save` updates it in the saved fact and counts the fact as unchanged.
+
+`InputFile` throws an `InputFileException` if it cannot read the file. Its `OsErrorCode` is the
+error code of the operating system, or null if the engine itself refused the file, for example
+because the file changed while it was read.
 
 Windows allows file names with an unpaired surrogate, which cannot be stored as UTF-8. `InputFile`
 throws `InvalidTextException` for them, so a scan can catch it to skip or report the file.
 
 ## Files a job makes
 
-Each attempt gets a folder of its own:
+`CreateFile` starts a new file. Write to its `Stream`, then call `Complete`: it closes the stream,
+forces the file to disk and returns the `FactFile` for the output. A writer that is disposed without
+`Complete`, for example because of an exception, deletes its file. `Complete` fails if a write to the
+stream was not awaited, since those bytes could be lost.
 
 ```csharp
 public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationToken ct)
@@ -55,11 +66,10 @@ public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationTok
             await foreach (var image in PdfImages.Read(pdf.File.OpenRead(), ct))
             {
                 var number = pages.Count + 1;
-                await using (var file = job.CreateFile($"{number}.png"))
-                    await image.CopyToAsync(file, ct);
-                pages.Add(new Page(
-                    new PageKey(pdf.Path.GetValue(), number),
-                    await job.OutputFile($"{number}.png", ct)));
+                await using FactFileWriter writer = job.CreateFile($"{number}.png");
+                await image.CopyToAsync(writer.Stream, ct);
+                var key = new PageKey(pdf.Path.GetValue(), number);
+                pages.Add(new Page(key, await writer.Complete(ct)));
             }
             job.Complete(pages.ToArray());
         }
@@ -71,18 +81,24 @@ public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationTok
 }
 ```
 
+Each attempt gets a folder of its own, and each file in it an index before its name:
+
 ```text
 theses.db
 theses.db.facts/
-    files/attempts/8123/1.png
-    files/attempts/8123/2.png
-    files/attempts/8124/1.png      a later attempt of the same job
+    attempts/8123/0_1.png
+    attempts/8123/1_2.png
+    attempts/8124/0_1.png          a later attempt of the same job
 ```
 
 A fact therefore always points to a complete file, whatever a later attempt does. Files are written
 to disk before the facts that name them, and never replaced.
 
-- A path outside the attempt's folder is an error. To output another fact's file, copy it.
+- A name can have folders, such as `pages/1.png`. It must be allowed on every system, so `a?.png`
+  and `NUL.txt` are errors everywhere.
+- A job cannot use a name twice, ignoring case.
+- Several outputs of a job can have the same file. A file of anything else is an error: copy it with
+  `job.CopyFile(file, name, ct)`. Where the file system can, the copy takes no extra space.
 - Job code sees files it can open or create, but not where the folders are.
 - A new version of the rule is the only way to rename files, since names are part of the result.
 - If the same inputs always give the same bytes, jobs below do not run. For a ZIP, this means fixed
@@ -90,23 +106,73 @@ to disk before the facts that name them, and never replaced.
 
 The user should not browse this folder. [Publishing](10-publishing.md) makes one for them.
 
+## Files of manual entries
+
+A change set writes files in the same way, for its [manual entries](12-corrections.md):
+
+```csharp
+using var changes = year.NewChangeSet();
+await using FactFileWriter writer = changes.CreateFile("Popescu Ion.zip");
+await edited.CopyToAsync(writer.Stream, ct);
+FactFile zip = await writer.Complete(ct);
+changes.AddManualEntry(new Package(student, zip), note: "edited");
+await changes.Save(ct);
+```
+
+`changes.CopyFile(file, name, ct)` copies the file of another fact. The files are in a folder of the
+change set, such as `manual/8207/0_Popescu Ion.zip`. Disposing the change set deletes those that no
+saved entry has. If `Save` fails, they stay until then, so it can be tried again. Unlike a job, a
+change set can use a name several times.
+
+## Where the files are
+
+By default, files are in the folder next to the database. `DatabaseOptions.FilesFolder` chooses
+another one, for example on a larger disk. The path is not saved, so give it each time.
+
+The database and its folder have the same random id, so that files of one database are never taken
+for those of another. If the folder is missing or belongs to another database, `Open` asks the host:
+
+```csharp
+OnFilesFolderMissing = async (files, ct) =>
+{
+    string? folder = await AskWhereTheFilesAre(files.Folder);
+    if (folder is not null)
+        await files.UseFolder(folder, ct);
+    else
+        await files.CreateFolder(ct);
+},
+```
+
+`UseFolder` takes only the folder of this database. `CreateFolder` makes an empty one with a new id.
+The facts stay, and [checking](#checking-the-files) reports their files as missing. It does not
+replace the folder of another database: for that, move the old folder away or set `FilesFolder`.
+
+- When you copy a database, copy its folder too. Two databases must not share one.
+- A database in memory has a temporary folder, which is deleted when the engine closes. If the
+  process crashes, the folder stays in the temporary folder of the system.
+- The locks are always next to the database.
+
 ## Checking the files
 
 Someone may edit or delete a file behind the engine's back. A check on startup reports it:
 
 ```csharp
-await foreach (FileProblem file in year.QueryChangedFiles(new() { HashAll = false }, ct))
-    Console.WriteLine($"{file.Path}: {file.Problem}, made by {file.Job}");
+await foreach (FileProblem file in year.QueryChangedFiles(new() { AlwaysHash = false }, ct))
+    Console.WriteLine($"{file.FullPath}: {file.Problem}, made by {file.Job}");
 ```
 
-`HashAll` also finds edits that kept the size and time. The check only reports. For a file made by
-a job, the host can [request a rerun](12-corrections.md), perhaps after asking the user. The
-engine does not do it by itself, because the job may be slow. A file from a manual entry can only
-be supplied again by the user. The check goes page by page, so the host can show progress or
-cancel.
+It goes through the files of all current facts. `Job` is null for an input file and for one of a
+manual entry. `AlwaysHash` also finds edits that kept the size and time. Without a problem, the
+check changes at most the saved time of a file.
 
-The engine can also tell which fact a path belongs to with `year.QueryFactsByFile(fullPath, ct)`.
-A file it never recorded, such as one the user dropped in, stays unknown.
+For an input file, record it again or retract its fact. For a file made by a job, the host can
+[request a rerun](12-corrections.md), perhaps after asking the user. The engine does not do it by
+itself, because the job may be slow. A file from a manual entry can only be supplied again by the
+user. The check goes page by page, so other calls can run meanwhile, and it can be cancelled.
+
+The engine can also tell which facts have a file with `year.QueryFactsByFile(fullPath, ct)`. It
+returns objects of their classes, or an `Accessor` for a kind without a class. A file it never
+recorded, such as one the user dropped in, stays unknown.
 
 ## Cleaning up
 
@@ -122,11 +188,12 @@ await engine.DeleteUnusedFiles(ct);
 | Files of current versions | Files of replaced versions |
 | Files of orphaned outputs, which may return | Files of rejected and failed attempts |
 | Files [held back or under a manual entry](14-collisions.md) | Files of withdrawn manual entries |
-| | Files no fact names |
+| Files of open change sets | Files no fact names, such as after a crash |
 
 It runs only when the host asks, so the files of a failed job can be inspected first. It covers the
-whole database and fails while any run is open. Folders of cancelled and interrupted attempts are
-deleted when the next run starts. The rows in the database stay.
+whole database and fails while any run is open. A file that cannot be deleted, such as one that is
+open on Windows, stays for the next time. Folders of cancelled and interrupted attempts are deleted
+when the next run of the partition starts. The rows in the database stay.
 
 ## A known gap
 
@@ -141,8 +208,9 @@ every input first would prevent this, but costs too much.
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 1 | `theses` | `ion.pdf` | 48210 | 09:58 | `a41f…` |
 
-For a job's file there is no folder: the version names its attempt, and the path is inside that
-attempt's folder. The modification time is the only value the engine ever updates in place. It
+For a written file there is no folder. The version has the number of the attempt or change set
+instead, the index of the file in it, and the name without the index. The modification time, and
+whether to hash the file again anyway, are the only values that the engine ever updates in place. It
 does so when only the time changed, so that the next check can skip hashing again.
 
 Next: [Publishing](10-publishing.md)

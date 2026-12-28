@@ -22,14 +22,14 @@ use crate::data::{
     facts_get_integer, facts_get_text, facts_get_timestamp, facts_row_count,
 };
 use crate::engine::{
-    FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create, facts_close,
-    facts_kind_id, facts_migrate, facts_open, facts_partition_close, facts_partition_open,
-    facts_property_id,
+    FactsNeed, FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create,
+    facts_close, facts_delete_unused_files, facts_get_need, facts_kind_id, facts_migrate,
+    facts_open, facts_partition_close, facts_partition_open, facts_property_id,
 };
 use crate::error::{FactsError, FactsErrorCode, FactsText, FactsTexts};
 use crate::files::{
-    facts_hash, facts_hasher_close, facts_hasher_create, facts_hasher_finish, facts_hasher_update,
-    facts_input_file,
+    FactsInputFileOptions, facts_hash, facts_hasher_close, facts_hasher_create,
+    facts_hasher_finish, facts_hasher_update, facts_input_file,
 };
 use crate::handles::{FactsCancel, FactsEngine, FactsHasher, FactsPartition, FactsQuery};
 use crate::query::{
@@ -47,9 +47,9 @@ use crate::schema::{
     facts_schema_add_property, facts_schema_create, facts_schema_free,
 };
 use crate::types::{
-    FACTS_PARTITION_KEY, FactsFile, FactsFileValue, FactsHash, FactsKeep, FactsKindId,
-    FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsTimestamp,
-    FactsType,
+    FACTS_PARTITION_KEY, FactsFile, FactsFileSource, FactsFileValue, FactsHash, FactsKeep,
+    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
+    FactsTimestamp, FactsType,
 };
 
 /// The property of the partition key.
@@ -328,10 +328,9 @@ fn open_options(path: &str) -> FactsOpenOptions {
     }
 }
 
-fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsEngine, bool) {
+fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> FactsEngine {
     let mut err = MaybeUninit::uninit();
     let mut engine = MaybeUninit::uninit();
-    let mut needs_migrate = MaybeUninit::uninit();
     let code = facts_open(
         Some(&FactsOpenOptions {
             mode: MaybeUninit::new(mode),
@@ -340,11 +339,35 @@ fn open_engine(path: &str, mode: FactsOpenMode, schema: &FactsSchema) -> (FactsE
         }),
         Some(schema),
         Some(&mut engine),
-        Some(&mut needs_migrate),
         Some(&mut err),
     );
     assert_eq!(code, FactsErrorCode::FactsOk);
-    (assume_init(engine), assume_init(needs_migrate))
+    assume_init(engine)
+}
+
+/// What the engine needs, and the folder that `facts_get_need` gives.
+fn need_of(engine: FactsEngine) -> (FactsNeed, String) {
+    let mut need = poisoned_uninit();
+    let mut folder = poisoned_uninit();
+    let mut err = poisoned_uninit();
+    assert_eq!(
+        facts_get_need(engine, Some(&mut need), Some(&mut folder), Some(&mut err)),
+        FactsErrorCode::FactsOk
+    );
+    (assume_init(need), read_text(assume_init(folder)).to_owned())
+}
+
+/// A file of an input folder.
+fn input_file_of(size: i64, ticks: i64, hash: FactsHash) -> FactsFile {
+    FactsFile {
+        size,
+        modified_at: FactsTimestamp { ticks },
+        hash,
+        source: MaybeUninit::new(FactsFileSource::FactsFileInput),
+        written_by: 0,
+        index: 0,
+        flags: 0,
+    }
 }
 
 fn make_partition_key_batch(engine: FactsEngine, tenant: &str) -> *mut FactsBatch {
@@ -645,8 +668,8 @@ fn open_migrate_and_child_handle_invalidation() {
     let schema = as_ref(schema_ptr);
     let mut err = MaybeUninit::uninit();
 
-    let (engine, needs_migrate) = open_engine(&db_path, FactsOpenMode::FactsOpenOrCreate, schema);
-    assert!(needs_migrate);
+    let engine = open_engine(&db_path, FactsOpenMode::FactsOpenOrCreate, schema);
+    assert_eq!(need_of(engine).0, FactsNeed::FactsNeedNothing);
 
     let mut looked_kind = MaybeUninit::uninit();
     assert_eq!(
@@ -667,23 +690,7 @@ fn open_migrate_and_child_handle_invalidation() {
     );
     assert_eq!(assume_init(looked_prop), ids.p_file);
 
-    let key_ptr = make_partition_key_batch(engine, "p1");
     let folders = [empty_txt(), empty_txt()];
-    let mut p_out = MaybeUninit::uninit();
-    // SAFETY: `folders` has 2 valid entries.
-    let pre_migrate = unsafe {
-        facts_partition_open(
-            engine,
-            Some(as_ref(key_ptr)),
-            MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
-            texts(&folders),
-            Some(&mut p_out),
-            Some(&mut err),
-        )
-    };
-    assert_eq!(pre_migrate, FactsErrorCode::FactsErrorNeedsMigration);
-    free_batch(key_ptr);
-
     assert_eq!(
         facts_migrate(engine, Some(&mut err)),
         FactsErrorCode::FactsOk
@@ -715,9 +722,8 @@ fn open_migrate_and_child_handle_invalidation() {
         FactsErrorCode::FactsErrorInvalidHandle
     );
 
-    let (reopened, reopened_migrate) =
-        open_engine(&db_path, FactsOpenMode::FactsOpenExisting, schema);
-    assert!(!reopened_migrate);
+    let reopened = open_engine(&db_path, FactsOpenMode::FactsOpenExisting, schema);
+    assert_eq!(need_of(reopened).0, FactsNeed::FactsNeedNothing);
     assert_eq!(
         facts_close(reopened, Some(&mut err)),
         FactsErrorCode::FactsOk
@@ -732,7 +738,7 @@ fn reopen_with_different_schema_refuses_migration() {
     let db_path = dir.join("facts.db").to_string_lossy().into_owned();
     let (schema_ptr, _) = build_full_schema();
     let mut err = MaybeUninit::uninit();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         &db_path,
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -768,8 +774,12 @@ fn reopen_with_different_schema_refuses_migration() {
         FactsKeep::FactsKeepValue,
         KEY,
     );
-    let (engine2, needs_migrate) = open_engine(&db_path, FactsOpenMode::FactsOpenExisting, other);
-    assert!(needs_migrate);
+    let engine2 = open_engine(&db_path, FactsOpenMode::FactsOpenExisting, other);
+    assert_eq!(need_of(engine2).0, FactsNeed::FactsNeedMigration);
+    assert_eq!(
+        facts_delete_unused_files(engine2, NO_CANCEL, Some(&mut err)),
+        FactsErrorCode::FactsErrorNeedsMigration
+    );
     assert_eq!(
         facts_migrate(engine2, Some(&mut err)),
         FactsErrorCode::FactsErrorMigrationRefused
@@ -783,6 +793,8 @@ fn reopen_with_different_schema_refuses_migration() {
     remove_dir_quietly(&dir);
 }
 
+const ALWAYS_HASH: FactsInputFileOptions = FactsInputFileOptions { always_hash: true };
+
 /// The operating system's code of a call that fails with `FactsErrorInputFile`.
 fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i32 {
     let mut err = MaybeUninit::uninit();
@@ -790,7 +802,7 @@ fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i
         partition,
         txt(folder),
         txt(path),
-        true,
+        Some(&ALWAYS_HASH),
         NO_CANCEL,
         Some(&mut MaybeUninit::uninit()),
         Some(&mut err),
@@ -811,7 +823,7 @@ fn call_input_file_err(
         partition,
         txt(folder),
         txt(path),
-        true,
+        Some(&ALWAYS_HASH),
         cancel,
         Some(&mut MaybeUninit::uninit()),
         Some(&mut err),
@@ -834,7 +846,7 @@ fn input_file_hashing_traversal_and_cancel() {
 
     let (schema_ptr, _) = build_full_schema();
     let mut err = MaybeUninit::uninit();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -857,7 +869,7 @@ fn input_file_hashing_traversal_and_cancel() {
             partition,
             txt("docs"),
             txt("hello.txt"),
-            true,
+            Some(&ALWAYS_HASH),
             NO_CANCEL,
             Some(&mut meta),
             Some(&mut err),
@@ -872,17 +884,12 @@ fn input_file_hashing_traversal_and_cancel() {
         partition,
         txt("docs"),
         txt("hello.txt"),
-        false,
+        None,
         NO_CANCEL,
         Some(&mut MaybeUninit::uninit()),
         Some(&mut err),
     );
-    assert_refused(
-        reuse_code,
-        &err,
-        "`always_hash` must be true: reusing the hash of a file is not supported yet",
-        "",
-    );
+    assert_eq!(reuse_code, FactsErrorCode::FactsOk);
 
     let (missing_code, missing_detail) =
         call_input_file_err(partition, "docs", "missing.txt", NO_CANCEL);
@@ -893,11 +900,11 @@ fn input_file_hashing_traversal_and_cancel() {
     assert_eq!(input_file_os_error(partition, "extra", "a.txt"), 0);
     assert_eq!(
         call_input_file_err(partition, "unknown", "a.txt", NO_CANCEL).0,
-        FactsErrorCode::FactsErrorInvalidArgument
+        FactsErrorCode::FactsErrorInvalidValue
     );
     assert_eq!(
         call_input_file_err(partition, "docs", "../secret.txt", NO_CANCEL).0,
-        FactsErrorCode::FactsErrorInvalidArgument
+        FactsErrorCode::FactsErrorInvalidValue
     );
 
     let mut cancel = MaybeUninit::uninit();
@@ -952,7 +959,8 @@ fn verify_row0_file_and_missing(
     assert_eq!(read_text(file.folder), "docs");
     assert_eq!(read_text(file.path), "a.bin");
     assert_eq!(read_text(file.full_path), full_path);
-    assert_eq!(file.file, file_meta);
+    let parts = |file: FactsFile| (file.size, file.modified_at, file.hash, file.flags);
+    assert_eq!(parts(file.file), parts(file_meta));
 
     let mut i_val = MaybeUninit::new(42);
     let opt = facts_get_integer(
@@ -1262,7 +1270,7 @@ fn end_to_end_batches_changes_filters_queries_and_getters() {
 
     let (schema_ptr, ids) = build_full_schema();
     let mut err = MaybeUninit::uninit();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -1284,7 +1292,7 @@ fn end_to_end_batches_changes_filters_queries_and_getters() {
         partition,
         txt("docs"),
         txt("a.bin"),
-        true,
+        Some(&ALWAYS_HASH),
         NO_CANCEL,
         Some(&mut file_meta),
         Some(&mut err),
@@ -1569,7 +1577,6 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
     );
 
     let mut engine_out = MaybeUninit::uninit();
-    let mut needs_migrate = MaybeUninit::uninit();
     assert_eq!(
         facts_open(
             Some(&FactsOpenOptions {
@@ -1578,13 +1585,12 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             }),
             Some(schema),
             Some(&mut engine_out),
-            Some(&mut needs_migrate),
             Some(&mut err),
         ),
         FactsErrorCode::FactsErrorInvalidArgument
     );
 
-    let (engine, _) = open_engine(":memory:", FactsOpenMode::FactsOpenOrCreate, schema);
+    let engine = open_engine(":memory:", FactsOpenMode::FactsOpenOrCreate, schema);
     assert_eq!(
         facts_migrate(engine, Some(&mut err)),
         FactsErrorCode::FactsOk
@@ -1668,11 +1674,7 @@ fn seed_single_item(
     items: &[(&str, &[u8])],
 ) {
     let mut err = MaybeUninit::uninit();
-    let file_meta = FactsFile {
-        size: 1,
-        modified_at: FactsTimestamp { ticks: 1 },
-        hash: hash_str("f"),
-    };
+    let file_meta = input_file_of(1, 1, hash_str("f"));
     let h = hash_str("h");
     let mut batch_ptr = MaybeUninit::uninit();
     assert_eq!(
@@ -1795,7 +1797,7 @@ fn read_everything(data: &FactsData, ids: &FullSchemaIds) -> [FactsErrorCode; 7]
 fn data_cannot_be_read_after_its_engine_was_closed() {
     let mut err = MaybeUninit::uninit();
     let (schema_ptr, ids) = build_full_schema();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -1847,7 +1849,7 @@ fn data_cannot_be_read_after_its_engine_was_closed() {
 fn get_fingerprint_returns_stable_heap_slice() {
     let mut err = MaybeUninit::uninit();
     let (schema_ptr, ids) = build_full_schema();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -1915,11 +1917,7 @@ fn prepare_unsaved_change_set(
         FactsErrorCode::FactsOk
     );
     let batch_ptr = assume_init(batch_ptr);
-    let file_meta = FactsFile {
-        size: 1,
-        modified_at: FactsTimestamp { ticks: 1 },
-        hash: hash_str("f"),
-    };
+    let file_meta = input_file_of(1, 1, hash_str("f"));
     let h = hash_str("h");
     add_item(
         as_mut(batch_ptr),
@@ -1957,7 +1955,7 @@ fn close_releases_engine_even_with_live_change_set() {
     let (schema_ptr, ids) = build_full_schema();
     let mut err = MaybeUninit::uninit();
 
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         &db_path,
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -1977,12 +1975,12 @@ fn close_releases_engine_even_with_live_change_set() {
     assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
 
     // Another engine can immediately open and write the database file.
-    let (reopened, needs_migrate) = open_engine(
+    let reopened = open_engine(
         &db_path,
         FactsOpenMode::FactsOpenExisting,
         as_ref(schema_ptr),
     );
-    assert!(!needs_migrate);
+    assert_eq!(need_of(reopened).0, FactsNeed::FactsNeedNothing);
     let p2 = open_partition(
         reopened,
         "live",
@@ -2015,19 +2013,12 @@ fn close_releases_engine_even_with_live_change_set() {
 fn try_open(
     options: Option<&FactsOpenOptions>,
     schema: &FactsSchema,
-) -> Result<(FactsEngine, bool), (FactsErrorCode, Box<FactsError>)> {
+) -> Result<FactsEngine, (FactsErrorCode, Box<FactsError>)> {
     let mut err = poisoned_uninit();
     let mut engine = poisoned_uninit();
-    let mut needs_migrate = poisoned_uninit();
-    let code = facts_open(
-        options,
-        Some(schema),
-        Some(&mut engine),
-        Some(&mut needs_migrate),
-        Some(&mut err),
-    );
+    let code = facts_open(options, Some(schema), Some(&mut engine), Some(&mut err));
     if code == FactsErrorCode::FactsOk {
-        Ok((assume_init(engine), assume_init(needs_migrate)))
+        Ok(assume_init(engine))
     } else {
         Err((code, Box::new(assume_init(err))))
     }
@@ -2148,10 +2139,10 @@ fn open_needs_only_a_path_and_uses_the_given_vfs() {
         ..default_vfs
     };
     for (options, creates_file) in [(memdb, false), (empty_non_null_vfs, true)] {
-        let Ok((engine, needs_migrate)) = try_open(Some(&options), as_ref(schema_ptr)) else {
+        let Ok(engine) = try_open(Some(&options), as_ref(schema_ptr)) else {
             panic!("could not open the database");
         };
-        assert!(needs_migrate);
+        assert_eq!(need_of(engine).0, FactsNeed::FactsNeedNothing);
         assert_eq!(
             facts_migrate(engine, Some(&mut err)),
             FactsErrorCode::FactsOk
@@ -2172,7 +2163,6 @@ fn open_validates_password_and_schema_before_creating_file() {
     let (schema_ptr, _) = build_full_schema();
     let mut err = MaybeUninit::uninit();
     let mut engine = MaybeUninit::uninit();
-    let mut needs_migrate = MaybeUninit::uninit();
     let pw_code = facts_open(
         Some(&FactsOpenOptions {
             password: txt("secret"),
@@ -2180,7 +2170,6 @@ fn open_validates_password_and_schema_before_creating_file() {
         }),
         Some(as_ref(schema_ptr)),
         Some(&mut engine),
-        Some(&mut needs_migrate),
         Some(&mut err),
     );
     assert_eq!(pw_code, FactsErrorCode::FactsErrorInvalidArgument);
@@ -2210,7 +2199,6 @@ fn open_validates_password_and_schema_before_creating_file() {
         Some(&open_options(&bad_str)),
         Some(as_ref(bad_schema_ptr)),
         Some(&mut engine),
-        Some(&mut needs_migrate),
         Some(&mut err),
     );
     assert_eq!(bad_code, FactsErrorCode::FactsErrorInvalidDeclaration);
@@ -2237,7 +2225,7 @@ fn input_file_and_batch_set_file_validation() {
 
     let (schema_ptr, ids) = build_full_schema();
     let mut err = MaybeUninit::uninit();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -2257,7 +2245,7 @@ fn input_file_and_batch_set_file_validation() {
     // NUL byte in relative path is rejected.
     assert_eq!(
         call_input_file_err(partition, "docs", "a\0b.txt", NO_CANCEL).0,
-        FactsErrorCode::FactsErrorInvalidArgument
+        FactsErrorCode::FactsErrorInvalidValue
     );
     // Directory passed to facts_input_file is rejected.
     assert_eq!(
@@ -2296,16 +2284,8 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
         facts_batch_add(Some(batch), ids.kind, Some(&mut err)),
         FactsErrorCode::FactsOk
     );
-    let good_meta = FactsFile {
-        size: 10,
-        modified_at: FactsTimestamp { ticks: 1 },
-        hash: hash_str("x"),
-    };
-    let neg_meta = FactsFile {
-        size: -1,
-        modified_at: FactsTimestamp { ticks: 1 },
-        hash: hash_str("x"),
-    };
+    let good_meta = input_file_of(10, 1, hash_str("x"));
+    let neg_meta = input_file_of(-1, 1, hash_str("x"));
     assert_eq!(
         facts_batch_set_file(
             Some(batch),
@@ -2326,7 +2306,7 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
             Some(&good_meta),
             Some(&mut err)
         ),
-        FactsErrorCode::FactsErrorInvalidArgument
+        FactsErrorCode::FactsErrorInvalidValue
     );
     assert_eq!(
         facts_batch_set_file(
@@ -2337,7 +2317,7 @@ fn verify_batch_set_file_validation(engine: FactsEngine, ids: &FullSchemaIds) {
             Some(&good_meta),
             Some(&mut err)
         ),
-        FactsErrorCode::FactsErrorInvalidArgument
+        FactsErrorCode::FactsErrorInvalidValue
     );
     assert_eq!(
         facts_batch_set_file(
@@ -2417,7 +2397,7 @@ fn engine_panic_poisons_handle() {
     let db_path = dir.join("facts.db").to_string_lossy().into_owned();
     let (schema_ptr, ids) = build_full_schema();
     let mut err = poisoned_uninit();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         &db_path,
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -2482,12 +2462,12 @@ fn engine_panic_poisons_handle() {
     );
 
     // The database file must be released and immediately reopenable.
-    let (reopened, needs_migrate) = open_engine(
+    let reopened = open_engine(
         &db_path,
         FactsOpenMode::FactsOpenExisting,
         as_ref(schema_ptr),
     );
-    assert!(!needs_migrate);
+    assert_eq!(need_of(reopened).0, FactsNeed::FactsNeedNothing);
     assert_eq!(
         facts_close(reopened, Some(&mut err)),
         FactsErrorCode::FactsOk
@@ -2500,7 +2480,7 @@ fn engine_panic_poisons_handle() {
 fn close_children_of_poisoned_engine_cleans_up() {
     let (schema_ptr, ids) = build_full_schema();
     let mut err = poisoned_uninit();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -2567,19 +2547,16 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
     let (schema_ptr, _) = build_full_schema();
     let mut err = poisoned_uninit::<FactsError>();
     let mut engine = poisoned_uninit::<FactsEngine>();
-    let mut needs_migrate = poisoned_uninit::<bool>();
     assert_eq!(
         facts_open(
             Some(&open_options(":memory:")),
             Some(as_ref(schema_ptr)),
             Some(&mut engine),
-            Some(&mut needs_migrate),
             Some(&mut err),
         ),
         FactsErrorCode::FactsOk
     );
     let engine = assume_init(engine);
-    assert!(assume_init(needs_migrate));
 
     // Trigger an error into a 0xAA-filled FactsError buffer.
     let mut err_fail = poisoned_uninit::<FactsError>();
@@ -2615,7 +2592,7 @@ fn skip_locals_init_poisoned_out_buffers_are_written_cleanly() {
             partition,
             txt("docs"),
             txt("f.txt"),
-            true,
+            Some(&ALWAYS_HASH),
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
@@ -2658,19 +2635,17 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
     let (schema_ptr, _) = build_full_schema();
     let mut err = poisoned_uninit();
     let mut engine_out = poisoned_uninit();
-    let mut needs_migrate = poisoned_uninit();
     assert_eq!(
         facts_open(
             Some(&open_options("bad\0path.db")),
             Some(as_ref(schema_ptr)),
             Some(&mut engine_out),
-            Some(&mut needs_migrate),
             Some(&mut err),
         ),
         FactsErrorCode::FactsErrorInvalidArgument
     );
 
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -2703,13 +2678,13 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
         "C:foo", "C:/foo", "c:\\bar",
     ] {
         assert!(
-            crate::files::validate_relative_path(bad).is_err(),
+            facts_core::check_relative_path(bad).is_err(),
             "expected '{bad}' to be rejected"
         );
     }
     for ok in ["a.txt", "sub/a.txt", "a/.hidden", "a/b..c/d"] {
         assert!(
-            crate::files::validate_relative_path(ok).is_ok(),
+            facts_core::check_relative_path(ok).is_ok(),
             "expected '{ok}' to be accepted"
         );
     }
@@ -2727,11 +2702,7 @@ fn seed_one_item_and_query(
         FactsErrorCode::FactsOk
     );
     let batch = assume_init(batch_out);
-    let file = FactsFile {
-        size: 1,
-        modified_at: FactsTimestamp { ticks: 10 },
-        hash: FactsHash { bytes: [2; 32] },
-    };
+    let file = input_file_of(1, 10, FactsHash { bytes: [2; 32] });
     let hash = FactsHash { bytes: [1; 32] };
     add_item(
         as_mut(batch),
@@ -2798,7 +2769,7 @@ fn seed_one_item_and_query(
 #[test]
 fn poisoned_engine_blocks_data_getters_and_change_set_mutations() {
     let (schema_ptr, ids) = build_full_schema();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -2908,7 +2879,7 @@ fn oversized_text_length_is_rejected() {
 fn input_file_edge_cases_and_password_non_leakage() {
     let mut err = poisoned_uninit();
     let (schema_ptr, _) = build_full_schema();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),
@@ -2927,19 +2898,19 @@ fn input_file_edge_cases_and_password_non_leakage() {
         FactsPartitionMode::FactsPartitionCreate,
     );
 
-    // Unconfigured folder + invalid relative path must fail with INVALID_ARGUMENT, not INPUT_FILE.
+    // Unconfigured folder + invalid relative path must fail with INVALID_VALUE, not INPUT_FILE.
     let mut file_out = poisoned_uninit();
     assert_eq!(
         facts_input_file(
             partition,
             txt("extra"),
             txt("../escape.pdf"),
-            true,
+            Some(&ALWAYS_HASH),
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
         ),
-        FactsErrorCode::FactsErrorInvalidArgument
+        FactsErrorCode::FactsErrorInvalidValue
     );
 
     // Empty 0-byte file and large (> 64 KiB) file hash cleanly.
@@ -2949,7 +2920,7 @@ fn input_file_edge_cases_and_password_non_leakage() {
             partition,
             txt("docs"),
             txt("empty.bin"),
-            true,
+            Some(&ALWAYS_HASH),
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
@@ -2967,7 +2938,7 @@ fn input_file_edge_cases_and_password_non_leakage() {
             partition,
             txt("docs"),
             txt("big.bin"),
-            true,
+            Some(&ALWAYS_HASH),
             NO_CANCEL,
             Some(&mut file_out),
             Some(&mut err),
@@ -2983,7 +2954,6 @@ fn input_file_edge_cases_and_password_non_leakage() {
 
     // Password text never leaks into error message or detail.
     let mut eng_out = poisoned_uninit();
-    let mut nm_out = poisoned_uninit();
     let mut open_err = poisoned_uninit();
     assert_eq!(
         facts_open(
@@ -2993,7 +2963,6 @@ fn input_file_edge_cases_and_password_non_leakage() {
             }),
             Some(as_ref(schema_ptr)),
             Some(&mut eng_out),
-            Some(&mut nm_out),
             Some(&mut open_err),
         ),
         FactsErrorCode::FactsErrorInvalidArgument
@@ -3026,7 +2995,7 @@ fn handle_table_reuses_slots_and_rejects_zero_generation() {
 #[test]
 fn a_filter_can_have_900_conditions() {
     let (schema_ptr, ids) = build_full_schema();
-    let (engine, _) = open_engine(
+    let engine = open_engine(
         ":memory:",
         FactsOpenMode::FactsOpenOrCreate,
         as_ref(schema_ptr),

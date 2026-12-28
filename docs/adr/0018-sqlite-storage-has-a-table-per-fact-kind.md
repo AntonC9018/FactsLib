@@ -17,7 +17,8 @@ views directly (#30).
 
 ## Consequences
 
-- The engine compares its saved declarations with the code's on open, for every host. Other
+- The engine compares its saved declarations with the code's on open, for every host. A database
+  without the engine's tables gets them then, since there is nothing to migrate (ADR 0032). Other
   changes to fact kinds are refused in v1 (#31).
 - Tables and columns are numbered in the declared order, so after a change of order `Migrate`
   renames them and copies no facts. Each key property has its own column in the tables of facts and

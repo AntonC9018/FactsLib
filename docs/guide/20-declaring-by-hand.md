@@ -11,7 +11,7 @@ only kinds and properties, with names and numbers.
 var kind = facts.AddKind<Page>("Page");
 PropertyId<Page, string> pdf = kind.AddProperty<string>("Key.Pdf", PropertyFlags.Key);
 PropertyId<Page, int> number = kind.AddProperty<int>("Key.Number", PropertyFlags.Key);
-PropertyId<Page, FileContent> image = kind.AddProperty<FileContent>("Image");
+PropertyId<Page, FactFile> image = kind.AddProperty<FactFile>("Image");
 InputId<ClassifyInputs, Page> page = classify.Anchor(inputs => inputs.Page);
 ```
 
@@ -75,7 +75,7 @@ A kind can also have no class, for data whose shape is known only when the progr
 var pageBuilder = facts.AddKind("Page");
 PropertyId<string> pdf = pageBuilder.AddProperty<string>("Pdf", PropertyFlags.Key);
 PropertyId<int> number = pageBuilder.AddProperty<int>("Number", PropertyFlags.Key);
-PropertyId<FileContent> image = pageBuilder.AddProperty<FileContent>("Image");
+PropertyId<FactFile> image = pageBuilder.AddProperty<FactFile>("Image");
 FactKind page = pageBuilder;
 
 var classificationBuilder = facts.AddKind("Classification");

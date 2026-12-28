@@ -30,8 +30,7 @@ public sealed class InvalidTextTests
         FactKind<ComputedCollisionFact> kind = facts.Kind<ComputedCollisionFact>();
 
         var dbPath = temp.PathOf("surrogate.db");
-        await using var engine = await facts.Open($"Data Source={dbPath}", Ct);
-        await engine.Migrate(Ct);
+        await using var engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, Ct);
         var openOpts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

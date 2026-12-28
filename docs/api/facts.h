@@ -23,12 +23,6 @@
 extern "C" {
 #endif
 
-/* ---- Passing facts or keys in ---- */
-
-/* For facts_change_set_add_manual_entries: saving copies this file and records the copy. */
-FactsErrorCode facts_batch_set_file_copy(FactsBatch *batch, FactsPropertyId property,
-                                         FactsText name, FactsText source_path, FactsError *error);
-
 /* ---- Declarations ---- */
 
 /* Another of the FactsPropertyFlags: queries often filter by this property. Until it is
@@ -93,10 +87,6 @@ void facts_options_free(FactsOptions *options);
 
 /* ---- Files ---- */
 
-/* Hashes a file a job wrote; `path` is relative to the attempt's folder. */
-FactsErrorCode facts_attempt_file(FactsChunk chunk, FactsAttemptId attempt, FactsText path,
-                                  FactsCancel cancel, FactsFile *file, FactsError *error);
-
 typedef enum {
     FACTS_PUBLISH_CHECK_ONLY = 1,
     FACTS_PUBLISH_OVERWRITE_EDITED = 2
@@ -105,9 +95,6 @@ typedef enum {
 FactsErrorCode facts_publish(FactsPartition partition, FactsText folder, FactsKindId kind,
                              FactsPropertyId property, uint32_t flags, FactsCancel cancel,
                              FactsData **report, FactsError *error);
-FactsErrorCode facts_delete_unused_files(FactsEngine engine, FactsCancel cancel,
-                                         uint64_t *deleted_files, uint64_t *deleted_bytes,
-                                         FactsError *error);
 FactsErrorCode facts_full_check(FactsEngine engine, FactsCancel cancel, FactsData **problems,
                                 FactsError *error);
 
@@ -130,12 +117,6 @@ FactsErrorCode facts_column(const FactsData *data, uint32_t row_set, FactsText n
 /* Row set 0 holds the anchors' keys; row set 1 the state, reason, what blocks it and last error. */
 FactsErrorCode facts_query_jobs(FactsPartition partition, FactsRuleId rule, uint32_t states,
                                 const FactsOptions *options, FactsQuery *query, FactsError *error);
-/* Files changed or missing on disk; checks one page of files per facts_query_next. */
-FactsErrorCode facts_query_changed_files(FactsPartition partition, bool always_hash,
-                                         FactsQuery *query, FactsError *error);
-/* The facts whose file is at `full_path`; an unknown path gives none. */
-FactsErrorCode facts_query_facts_by_file(FactsPartition partition, FactsText full_path,
-                                         FactsQuery *query, FactsError *error);
 FactsErrorCode facts_query_runs(FactsPartition partition, FactsQuery *query, FactsError *error);
 FactsErrorCode facts_query_run_attempts(FactsPartition partition, FactsRunId run_id,
                                         FactsQuery *query, FactsError *error);

@@ -31,10 +31,7 @@ public sealed class ChangeSetTests
         FactKind<Page> pages = pagesBuilder;
         facts.Kind<Classification>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        Assert.True(engine.NeedsMigration);
-        await engine.Migrate(ct);
-        Assert.False(engine.NeedsMigration);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var options = new PartitionOptions
         {
@@ -43,9 +40,9 @@ public sealed class ChangeSetTests
         options.InputFolders[theses] = scanDir;
         await using Partition year = await engine.OpenPartition(years, new Year(2026), options, ct);
 
-        FileContent ionFile = await year.InputFile(theses, "ion.pdf", ct);
-        FileContent adaFile = await year.InputFile(theses, "ada.pdf", ct);
-        FileContent oldFile = await year.InputFile(theses, "old.pdf", ct);
+        FactFile ionFile = await year.InputFile(theses, "ion.pdf", ct);
+        FactFile adaFile = await year.InputFile(theses, "ada.pdf", ct);
+        FactFile oldFile = await year.InputFile(theses, "old.pdf", ct);
 
         Assert.Equal(theses, ionFile.Folder);
         Assert.Equal("ion.pdf", ionFile.Path);
@@ -196,8 +193,7 @@ public sealed class ChangeSetTests
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var opts = new PartitionOptions
         {

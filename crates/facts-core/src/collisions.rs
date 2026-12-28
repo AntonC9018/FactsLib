@@ -9,6 +9,7 @@ use crate::database::{Database, Filter, StoredCandidate};
 use crate::engine::{Engine, in_read_transaction};
 use crate::error::EngineError;
 use crate::rules::RuleId;
+use crate::runs::JobId;
 use crate::save_plan::is_same_fact;
 use crate::schema::{FactId, KindId, PartitionId, Schema};
 use crate::validation::{rows_in, unknown_kind, validate_key_filter};
@@ -96,7 +97,8 @@ impl<D: Database> Engine<D> {
                     "the database returned a wrong number of versions",
                 ));
             }
-            let jobs = read_jobs(database, partition, schema, &stored)?;
+            let jobs: Vec<_> = stored.iter().map(|candidate| candidate.job).collect();
+            let jobs = read_jobs(database, partition, schema, &jobs)?;
 
             let mut keys = FactBatch::new(schema);
             let mut collisions = Vec::with_capacity(found.collisions.len());
@@ -131,24 +133,25 @@ impl<D: Database> Engine<D> {
     }
 }
 
-struct Jobs {
-    candidates: Vec<Candidate>,
-    keys: Vec<(KindId, FactBatch)>,
+/// Jobs with the keys of their anchor facts.
+pub(crate) struct Jobs {
+    pub(crate) candidates: Vec<Candidate>,
+    pub(crate) keys: Vec<(KindId, FactBatch)>,
 }
 
-/// Reads the keys of the jobs of `stored`.
-fn read_jobs<D: Database>(
+/// Reads the keys of `jobs`, whose anchor facts must be current.
+pub(crate) fn read_jobs<D: Database>(
     database: &mut D,
     partition: PartitionId,
     schema: &Arc<Schema>,
-    stored: &[StoredCandidate],
+    jobs: &[JobId],
 ) -> Result<Jobs, EngineError> {
     let mut anchors: Vec<(KindId, Vec<FactId>)> = Vec::new();
-    let candidates = stored
+    let candidates = jobs
         .iter()
-        .map(|candidate| {
+        .map(|job| {
             let rule = schema
-                .rule(candidate.job.rule)
+                .rule(job.rule)
                 .ok_or_else(|| EngineError::internal("a candidate has an unknown rule"))?;
             let job_key = rule.anchor().map(|(_, anchor)| {
                 let batch = anchors
@@ -161,12 +164,12 @@ fn read_jobs<D: Database>(
                 let mut row = 0;
                 if let Some((_, facts)) = anchors.get_mut(batch) {
                     row = facts.len();
-                    facts.push(FactId(candidate.job.anchor.0));
+                    facts.push(FactId(job.anchor.0));
                 }
                 JobKey { batch, row }
             });
             Ok(Candidate {
-                rule: candidate.job.rule,
+                rule: job.rule,
                 job_key,
             })
         })

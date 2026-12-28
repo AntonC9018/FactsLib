@@ -4,6 +4,7 @@ use std::mem::MaybeUninit;
 
 use facts_core::{
     FactBatch, Hash, PropertyId, PropertyType, RowKind, Timestamp, Value, ValueError,
+    check_relative_path,
 };
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -198,13 +199,14 @@ pub extern "C" fn facts_batch_set_fingerprint(
 /// @brief Sets a file property on the last row of `batch`.
 /// @param batch Batch to update.
 /// @param property Property id on the current row's kind.
-/// @param folder Declared input folder name, or empty for a file written by a job.
-/// @param path File path relative to `folder`.
-/// @param file File size, modification time, and hash.
+/// @param folder Input folder name, or empty for a file written by a job or change set.
+/// @param path File path relative to `folder`, or the name that the file was created with.
+/// @param file What the engine returned about the file.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, path, or UTF-8.
-/// @retval FACTS_ERROR_INVALID_VALUE `folder` is not declared, or the size is negative.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, or UTF-8, or `folder` does
+/// not fit `file`.
+/// @retval FACTS_ERROR_INVALID_VALUE `folder` is not declared, `path` is unsafe, or the size is negative.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -219,43 +221,35 @@ pub extern "C" fn facts_batch_set_file(
     guard::call(error, || {
         let batch = batch.ok_or_else(|| Failure::invalid_argument("`batch` is NULL"))?;
         let file = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
-        let folder = if folder.length == 0 {
-            None
-        } else {
-            // SAFETY: C callers pass a readable `FactsText` valid for the call.
-            let name = unsafe {
-                text_as_str(
-                    folder,
-                    "`folder.data` is NULL",
-                    "`folder` is not valid UTF-8",
-                )
-            }?;
+        // SAFETY: C callers pass a readable `FactsText` valid for the call.
+        let folder = unsafe {
+            text_as_str(
+                folder,
+                "`folder.data` is NULL",
+                "`folder` is not valid UTF-8",
+            )
+        }?;
+        if !folder.is_empty() {
             let declared = batch.inner.schema().input_folders();
-            if !declared.iter().any(|folder| folder == name) {
+            if !declared.iter().any(|name| name == folder) {
                 return Err(Failure::invalid_value(format!(
-                    "undeclared input folder '{name}'"
+                    "undeclared input folder '{folder}'"
                 )));
             }
-            Some(name)
-        };
+        }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
-        crate::files::validate_relative_path(path)?;
-        if file.size < 0 {
+        check_relative_path(path)?;
+        // SAFETY: C callers pass an initialized file.
+        let origin = unsafe { file.origin(folder) }?;
+        let meta = file.meta()?;
+        if meta.size < 0 {
             return Err(Failure::invalid_value(
                 "file size must not be negative".to_owned(),
             ));
         }
-        set_value(
-            batch,
-            property,
-            Value::File {
-                folder,
-                path,
-                meta: (*file).into(),
-            },
-        )
+        set_value(batch, property, Value::File { origin, path, meta })
     })
 }
 

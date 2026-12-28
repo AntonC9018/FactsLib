@@ -23,7 +23,7 @@ public static class MetadataNames
     public const string OptionalStructFacts = "FactsLib.OptionalStructFacts";
     public const string OptionalClassFacts = "FactsLib.OptionalClassFacts";
     public const string IFactKey = "FactsLib.IFactKey";
-    public const string FileContent = "FactsLib.FileContent";
+    public const string FactFile = "FactsLib.FactFile";
     public const string HashGeneric = "FactsLib.Hash`1";
     public const string FingerprintGeneric = "FactsLib.Fingerprint`1";
     public const string PartitionKey = "FactsLib.PartitionKey";

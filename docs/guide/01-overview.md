@@ -37,9 +37,12 @@ The engine never runs your jobs or interprets your data.
 var facts = new FactsBuilder();
 var rules = new ThesisRules(facts);            // chapters 2 and 3
 
-await using var engine = await facts.Open(new DatabaseOptions { Path = "theses.db" }, ct);
-if (engine.NeedsMigration)
-    await engine.Migrate(ct);                  // creates the tables
+var options = new DatabaseOptions { Path = "theses.db" };
+await using var engine = await facts.Open(options, new OpenHandlers
+{
+    OnMigrationNeeded = (migration, ct) => migration.Migrate(ct),        // the declarations changed
+    OnFilesFolderMissing = (files, ct) => throw new DirectoryNotFoundException(files.Folder),
+}, ct);
 
 await using var year = await engine.OpenPartition(rules.Years, new Year(2026), new PartitionOptions
 {

@@ -264,8 +264,8 @@ internal static class LambdaFilterCompiler
     {
         var unwrapped = UnwrapConvert(expr, comparingToNull: false);
         isFileHash = false;
-        if (unwrapped is MemberExpression { Member.Name: nameof(FileContent.Hash) } hash
-            && hash.Member.DeclaringType == typeof(FileContent))
+        if (unwrapped is MemberExpression { Member.Name: nameof(FactFile.Hash) } hash
+            && hash.Member.DeclaringType == typeof(FactFile))
         {
             isFileHash = true;
             unwrapped = UnwrapConvert(hash.Expression, comparingToNull: false);

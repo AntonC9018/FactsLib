@@ -6,23 +6,25 @@ mod columns;
 mod counting;
 mod encoding;
 mod error;
+mod files;
 mod filter;
 mod runs;
 mod schema_sql;
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
-    Filter, Fingerprint, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest,
-    NewVersion, Page, PartitionId, Property, PropertyId, PropertyRole, RowKind, RuleId, RunEnding,
-    RunId, SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage,
-    StoredContent, StoredFact, StoredJob, StoredManualEntry, StoredMatch, StoredRun, StoredVersion,
-    Timestamp, Value, VersionContent, VersionId, properties_with_ids,
+    FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint, JobId, Kind,
+    KindId, ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, Property,
+    PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredJob,
+    StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp, Value, VersionContent,
+    VersionId, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
@@ -38,8 +40,8 @@ use crate::encoding::{
 use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
 use crate::schema_sql::{
-    ColumnSpec, NEXT_ID, NEXT_SAVE, compared_column, compared_columns, kind_facts_table,
-    kind_versions_table, names, read_id, take_numbers, version_columns,
+    ColumnSpec, NEXT_ID, NEXT_SAVE, compared_column, compared_columns, file_properties,
+    kind_facts_table, kind_versions_table, names, read_id, take_numbers, version_columns,
 };
 
 /// Controls whether opening a SQLite database creates a missing file.
@@ -149,7 +151,7 @@ fn engine_folder_of(options: &OpenOptions<'_>) -> Result<Option<PathBuf>, Databa
     if path == IN_MEMORY || is_private_memdb {
         return Ok(None);
     }
-    let mut folder = std::fs::canonicalize(path)
+    let database = std::fs::canonicalize(path)
         .or_else(|error| {
             // A VFS may keep the database somewhere else. Then there is only its name.
             if error.kind() == ErrorKind::NotFound && options.vfs.is_some() {
@@ -158,10 +160,31 @@ fn engine_folder_of(options: &OpenOptions<'_>) -> Result<Option<PathBuf>, Databa
                 Err(error)
             }
         })
-        .map_err(|error| refused(&format!("the path cannot be resolved: {error}")))?
-        .into_os_string();
+        .map_err(|error| refused(&format!("the path cannot be resolved: {error}")))?;
+    let mut folder = without_verbatim_prefix(database).into_os_string();
     folder.push(".facts");
     Ok(Some(folder.into()))
+}
+
+/// Returns the usual form of a path like `\\?\C:\theses.db`, which Windows gives for a resolved one. The host
+/// gets the paths of files, and many programs cannot open that form.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let usual = path.to_str().and_then(|text| {
+        let rest = text.strip_prefix(r"\\?\")?;
+        Some(match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_owned(),
+        })
+    });
+    match usual {
+        // Some names, such as those that end with a dot, have only the other form.
+        Some(usual)
+            if std::path::absolute(&usual).is_ok_and(|absolute| absolute == Path::new(&usual)) =>
+        {
+            usual.into()
+        }
+        Some(_) | None => path,
+    }
 }
 
 /// Rounds a busy timeout up to whole milliseconds, or refuses one that SQLite cannot hold.
@@ -383,6 +406,18 @@ impl Database for SqliteDatabase {
         schema_sql::create_tables(&self.conn, schema)?;
         self.schema = Some(Arc::new(schema.clone()));
         Ok(())
+    }
+
+    fn files_state(&mut self) -> Result<FilesState, DatabaseError> {
+        files::read_state(&self.conn)
+    }
+
+    fn renew_files_id(&mut self) -> Result<(), DatabaseError> {
+        files::renew_id(&self.conn)
+    }
+
+    fn set_files_in_use(&mut self) -> Result<(), DatabaseError> {
+        files::set_in_use(&self.conn)
     }
 
     fn find_partition(
@@ -880,6 +915,83 @@ impl Database for SqliteDatabase {
             .collect()
     }
 
+    fn facts_with_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+    ) -> Result<FactBatch, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(place.kind)?;
+        // Starts with the versions, which have an index for their files.
+        let sql = format!(
+            "SELECT {}
+             FROM {} v
+             CROSS JOIN {} f ON f.fact_id = v.fact_id
+             WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{}
+                 AND {}
+             ORDER BY f.fact_id ASC",
+            fact_columns(kind)?,
+            kind_versions_table(place.kind),
+            kind_facts_table(place.kind),
+            files::place_condition("v.", place.property, 2),
+            join_condition(schema, place.kind, Joined::Counted)?
+        );
+        let mut params = vec![SqlValue::Integer(partition.0)];
+        params.extend(files::place_params(place.origin, place.path));
+        let mut facts = FactBatch::new(schema);
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        for_each_row(&mut statement, params_from_iter(params), |mut columns| {
+            let version = read_version(&mut columns, partition, schema, place.kind)?;
+            add_version(&mut facts, place.kind, kind, &version)
+        })?;
+        Ok(facts)
+    }
+
+    fn update_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+        meta: &FileMeta,
+    ) -> Result<(), DatabaseError> {
+        files::update_file(&self.conn, partition, place, meta)
+    }
+
+    fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {
+        let schema = self.require_schema()?;
+        let mut files = Vec::new();
+        for (kind_id, kind) in schema.kinds_with_ids() {
+            // Only facts that rules make have written files.
+            if file_properties(kind).next().is_none() || !is_derived(schema, kind_id) {
+                continue;
+            }
+            // A version whose fact is missing stays in the result, so that reading it reports damage.
+            let sql = format!(
+                "SELECT v.partition_id, {} FROM {} v LEFT JOIN {} f ON f.fact_id = v.fact_id
+                 WHERE v.is_current = 1",
+                fact_columns(kind)?,
+                kind_versions_table(kind_id),
+                kind_facts_table(kind_id)
+            );
+            let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+            for_each_row(&mut statement, [], |mut columns| {
+                let partition = PartitionId(columns.integer("partition_id")?);
+                let version = read_version(&mut columns, partition, schema, kind_id)?;
+                for field in &version.fields {
+                    if let Value::File {
+                        origin: FileOrigin::Written { by, index },
+                        ..
+                    } = field.value
+                    {
+                        files.push((by, index));
+                    }
+                }
+
+                Ok(())
+            })?;
+        }
+        Ok(files)
+    }
+
     fn insert_run(
         &mut self,
         run: RunId,
@@ -906,6 +1018,10 @@ impl Database for SqliteDatabase {
         runs::find_open_run(&self.conn, partition)
     }
 
+    fn open_runs(&mut self) -> Result<Vec<(PartitionId, RunId)>, DatabaseError> {
+        runs::open_runs(&self.conn)
+    }
+
     fn jobs(
         &mut self,
         partition: PartitionId,
@@ -925,6 +1041,17 @@ impl Database for SqliteDatabase {
 
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError> {
         runs::open_attempts(&self.conn, run)
+    }
+
+    fn stopped_attempts(
+        &mut self,
+        partition: PartitionId,
+    ) -> Result<Vec<AttemptId>, DatabaseError> {
+        runs::stopped_attempts(&self.conn, partition)
+    }
+
+    fn jobs_of_attempts(&mut self, attempts: &[AttemptId]) -> Result<Vec<JobId>, DatabaseError> {
+        runs::jobs_of_attempts(&self.conn, attempts)
     }
 
     fn end_attempts(
@@ -1350,6 +1477,18 @@ mod tests {
     use facts_core::{Cardinality, Condition, Keep, PropertyType, SearchedValue};
 
     use super::*;
+
+    #[test]
+    fn windows_paths_get_their_usual_form() {
+        let usual = |path: &str| without_verbatim_prefix(path.into());
+        assert_eq!(usual("/theses.db"), Path::new("/theses.db"));
+        if cfg!(windows) {
+            assert_eq!(usual(r"\\?\C:\theses.db"), Path::new(r"C:\theses.db"));
+            assert_eq!(usual(r"\\?\UNC\pc\a\b.db"), Path::new(r"\\pc\a\b.db"));
+            let only_verbatim = r"\\?\C:\a.\b.db";
+            assert_eq!(usual(only_verbatim), Path::new(only_verbatim));
+        }
+    }
 
     #[test]
     fn the_outputs_of_a_job_are_found_by_index() -> Result<(), Box<dyn std::error::Error>> {

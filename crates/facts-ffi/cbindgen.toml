@@ -24,7 +24,7 @@ after_includes = """
 #endif"""
 
 [export]
-include = ["FactsPropertyFlags"]
+include = ["FactsFileFlags", "FactsPropertyFlags"]
 
 [enum]
 rename_variants = "ScreamingSnakeCase"

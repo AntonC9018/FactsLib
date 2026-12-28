@@ -27,7 +27,7 @@ another, so a rescan of 2026 never touches 2025.
   the same time.
 - Fact kinds and rules are shared by all partitions.
 
-Every call works on one partition, except `Migrate`, `FullCheck` and `DeleteUnusedFiles`, which
+Every call works on one partition, except a migration, `FullCheck` and `DeleteUnusedFiles`, which
 cover the whole database.
 
 A partition is not the same as a [closure](13-running-part-of-the-work.md): a closure only narrows
