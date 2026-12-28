@@ -59,7 +59,7 @@ internal sealed class QueryPages<T> : IAsyncDisposable
     /// <summary>Returns the page at <paramref name="index" />, or null after the last one.</summary>
     /// <param name="index">At most one after the last page that this returned.</param>
     /// <param name="ct">Stops reading the page. Another call can then read it.</param>
-    internal async Task<ResultPage<T>?> Get(int index, CancellationToken ct)
+    internal async ValueTask<ResultPage<T>?> Get(int index, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         _partition.Calls.ThrowIfClosed();

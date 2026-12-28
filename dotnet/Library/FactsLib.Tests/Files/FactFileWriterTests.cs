@@ -14,7 +14,8 @@ public sealed class FactFileWriterTests
         await using var database = await FileDatabase.Create();
         using (var changes = database.Year.NewChangeSet())
         {
-            await using var writer = changes.CreateFile("pages/Popescu Ion.png");
+            var files = await changes.GetFileSet(Ct);
+            await using var writer = files.CreateFile("pages/Popescu Ion.png");
             await writer.Stream.WriteAsync("edited"u8.ToArray(), Ct);
             var image = await writer.Complete(Ct);
             changes.AddManualEntry(new Page(First, image), note: "edited");
@@ -37,7 +38,8 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         using var changes = database.Year.NewChangeSet();
-        await using var writer = changes.CreateFile("1.txt");
+        var files = await changes.GetFileSet(Ct);
+        await using var writer = files.CreateFile("1.txt");
         await using (var text = new StreamWriter(writer.Stream))
         {
             await text.WriteAsync("știință");
@@ -56,14 +58,15 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         using var changes = database.Year.NewChangeSet();
-        var writer = changes.CreateFile("1.png");
+        var files = await changes.GetFileSet(Ct);
+        var writer = files.CreateFile("1.png");
         await writer.Stream.WriteAsync(new byte[100_000], Ct);
         Assert.Single(database.ListWrittenFiles());
 
         await writer.DisposeAsync();
 
         Assert.Empty(database.ListWrittenFiles());
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.Complete(Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await writer.Complete(Ct));
         Assert.Throws<ObjectDisposedException>(() => writer.Stream.WriteByte(1));
     }
 
@@ -72,11 +75,12 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         using var changes = database.Year.NewChangeSet();
-        await using var writer = changes.CreateFile("1.png");
+        var files = await changes.GetFileSet(Ct);
+        await using var writer = files.CreateFile("1.png");
         // It takes long enough that it is still running below.
         var write = writer.Stream.WriteAsync(new byte[200_000_000], Ct);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.Complete(Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await writer.Complete(Ct));
 
         await write;
         var file = await writer.Complete(Ct);
@@ -88,7 +92,8 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         var changes = database.Year.NewChangeSet();
-        var writer = changes.CreateFile("1.png");
+        var files = await changes.GetFileSet(Ct);
+        var writer = files.CreateFile("1.png");
         await writer.Stream.WriteAsync(new byte[10], Ct);
 
         changes.Dispose();
@@ -102,7 +107,8 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         var changes = database.Year.NewChangeSet();
-        var writer = changes.CreateFile("1.png");
+        var files = await changes.GetFileSet(Ct);
+        var writer = files.CreateFile("1.png");
         await writer.Stream.WriteAsync(new byte[50_000_000], Ct);
         var completing = writer.Complete(Ct);
 
@@ -110,7 +116,7 @@ public sealed class FactFileWriterTests
 
         Assert.Contains(expectedSubstring: "Complete", actualString: error.Message);
         // It either ended before the change set was disposed, or found it disposed.
-        await Record.ExceptionAsync(() => completing);
+        await Record.ExceptionAsync(async () => await completing);
         Assert.Empty(database.ListWrittenFiles());
         await writer.DisposeAsync();
     }
@@ -120,8 +126,9 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         var changes = database.Year.NewChangeSet();
-        var used = await FileDatabase.Write(changes.CreateFile("1.png"), "used");
-        await FileDatabase.Write(changes.CreateFile("1.png"), "unused");
+        var files = await changes.GetFileSet(Ct);
+        var used = await FileDatabase.Write(files.CreateFile("1.png"), "used");
+        await FileDatabase.Write(files.CreateFile("1.png"), "unused");
         changes.AddManualEntry(new Page(First, used));
         changes.AddManualEntry(new Page(Second, used));
         await changes.Save(Ct);
@@ -141,12 +148,13 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         var changes = database.Year.NewChangeSet();
-        await using var writer = changes.CreateFile("1.png");
+        var files = await changes.GetFileSet(Ct);
+        await using var writer = files.CreateFile("1.png");
         changes.Dispose();
 
-        Assert.Throws<ObjectDisposedException>(() => changes.CreateFile("2.png"));
+        Assert.Throws<ObjectDisposedException>(() => files.CreateFile("2.png"));
         Assert.Throws<ObjectDisposedException>(() => writer.Stream.WriteByte(1));
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.Complete(Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await writer.Complete(Ct));
         await writer.DisposeAsync();
         Assert.Empty(database.ListWrittenFiles());
     }
@@ -160,8 +168,9 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         using var changes = database.Year.NewChangeSet();
+        var files = await changes.GetFileSet(Ct);
 
-        Assert.Throws<ArgumentException>(() => changes.CreateFile(name));
+        Assert.Throws<ArgumentException>(() => files.CreateFile(name));
     }
 
     [Fact]
@@ -169,10 +178,11 @@ public sealed class FactFileWriterTests
     {
         await using var database = await FileDatabase.Create();
         using var changes = database.Year.NewChangeSet();
-        await FileDatabase.Write(changes.CreateFile("0_a"), "a");
+        var files = await changes.GetFileSet(Ct);
+        await FileDatabase.Write(files.CreateFile("0_a"), "a");
 
         // The first file is "0_0_a" on disk.
-        Assert.Throws<EngineFileException>(() => changes.CreateFile("0_0_a/b"));
+        Assert.Throws<EngineFileException>(() => files.CreateFile("0_0_a/b"));
     }
 
     [Fact]
@@ -182,7 +192,8 @@ public sealed class FactFileWriterTests
         database.WriteScan(name: "ion.pdf", text: "ion");
         var input = await database.Year.InputFile(database.Scans, "ion.pdf", Ct);
         using var other = database.Year.NewChangeSet();
-        var foreign = await FileDatabase.Write(other.CreateFile("1.png"), "other");
+        var otherFiles = await other.GetFileSet(Ct);
+        var foreign = await FileDatabase.Write(otherFiles.CreateFile("1.png"), "other");
         using var changes = database.Year.NewChangeSet();
 
         Assert.Throws<ArgumentException>(() => changes.AddManualEntry(new Page(First, input)));
@@ -199,8 +210,9 @@ public sealed class FactFileWriterTests
         var input = await database.Year.InputFile(database.Scans, "ion.pdf", Ct);
         using (var changes = database.Year.NewChangeSet())
         {
-            var copy = await changes.CopyFile(input, "copy.png", Ct);
-            var again = await changes.CopyFile(copy, "again.png", Ct);
+            var files = await changes.GetFileSet(Ct);
+            var copy = await files.CopyFile(input, "copy.png", Ct);
+            var again = await files.CopyFile(copy, "again.png", Ct);
             changes.AddManualEntry(new Page(First, copy));
             changes.AddManualEntry(new Page(Second, again));
             await changes.Save(Ct);
@@ -226,13 +238,14 @@ public sealed class FactFileWriterTests
         // The size and time are the same.
         database.WriteScan(name: "ion.pdf", text: "ana");
         using var changes = database.Year.NewChangeSet();
+        var files = await changes.GetFileSet(Ct);
 
-        await Assert.ThrowsAsync<EngineFileException>(() => changes.CopyFile(input, "copy.png", Ct));
+        await Assert.ThrowsAsync<EngineFileException>(() => files.CopyFile(input, "copy.png", Ct));
 
         Assert.Empty(database.ListWrittenFiles());
         var stopped = new CancellationToken(canceled: true);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            changes.CopyFile(input, "copy.png", stopped));
+            files.CopyFile(input, "copy.png", stopped));
     }
 
     [Fact]
@@ -247,8 +260,9 @@ public sealed class FactFileWriterTests
             .Select(static pdf => pdf.GetValue())
             .SingleAsync(Ct);
         using var changes = year.NewChangeSet();
+        var files = await changes.GetFileSet(Ct);
 
         Assert.Throws<InputFileException>(() => pdf.File.OpenRead());
-        await Assert.ThrowsAsync<InputFileException>(() => changes.CopyFile(pdf.File, "copy.png", Ct));
+        await Assert.ThrowsAsync<InputFileException>(() => files.CopyFile(pdf.File, "copy.png", Ct));
     }
 }

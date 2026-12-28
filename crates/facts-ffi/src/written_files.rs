@@ -70,7 +70,7 @@ fn source_path(source: &FactsFileValue) -> Result<&Path, Failure> {
 }
 
 /// @brief Creates a file for facts of a change set, which the caller then writes. Entries that are
-/// added afterwards can have it.
+/// added afterwards can have it. Call `facts_change_set_prepare_files` first.
 /// @param changes Change set to update.
 /// @param name Name of the file as UTF-8. It can be inside folders, such as `pages/1.png`. It must be
 /// allowed on every system. Several files of a change set can have the same name.
@@ -81,11 +81,9 @@ fn source_path(source: &FactsFileValue) -> Result<&Path, Failure> {
 /// @retval FACTS_ERROR_INVALID_VALUE The name is not allowed.
 /// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+/// @retval FACTS_ERROR_OUT_OF_ORDER `facts_change_set_prepare_files` was not called before.
 /// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE The file could not be created. `detail` holds the path.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
-/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
-/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -107,7 +105,7 @@ pub extern "C" fn facts_change_set_create_file(
 }
 
 /// @brief Copies the file of a fact for facts of a change set. Entries that are added afterwards can have
-/// the copy.
+/// the copy. Call `facts_change_set_prepare_files` first.
 /// @param changes Change set to update.
 /// @param source The file, as `facts_get_file`, `facts_get_changed_file` or
 /// `facts_file_writer_complete` returned it.
@@ -122,14 +120,12 @@ pub extern "C" fn facts_change_set_create_file(
 /// @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition or engine of `changes` was
 /// closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
-/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
+/// @retval FACTS_ERROR_OUT_OF_ORDER `facts_change_set_prepare_files` was not called before.
 /// @retval FACTS_ERROR_INPUT_FILE The input folder of `source` is not configured.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE A file could not be read or written, or `source` is not as it was
 /// recorded. `detail` holds the path.
 /// @retval FACTS_ERROR_CANCELLED The call was cancelled.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
-/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
-/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -167,13 +163,11 @@ pub extern "C" fn facts_change_set_copy_file(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
 /// @retval FACTS_ERROR_INVALID_VALUE The name is not allowed or was used before, or `attempt` is not in
 /// the chunk.
-/// @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
+/// @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure, or its rule outputs no
+/// kind with a file.
 /// @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
 /// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE The file could not be created. `detail` holds the path.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
-/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
-/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -213,17 +207,15 @@ pub extern "C" fn facts_job_create_file(
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
 /// @retval FACTS_ERROR_INVALID_VALUE The name is not allowed or was used before, or `attempt` is not in
 /// the chunk.
-/// @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
+/// @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure, or its rule outputs no
+/// kind with a file.
 /// @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, `cancel` is invalid, or a parent was
 /// closed.
-/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_INPUT_FILE The input folder of `source` is not configured.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE A file could not be read or written, or `source` is not as it was
 /// recorded. `detail` holds the path.
 /// @retval FACTS_ERROR_CANCELLED The call was cancelled.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
-/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
-/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]

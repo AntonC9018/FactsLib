@@ -73,12 +73,17 @@ impl CompletedFile {
 }
 
 impl WrittenFiles {
-    pub(crate) fn of_attempt(files_folder: &Arc<FilesFolder>, attempt: AttemptId) -> Arc<Self> {
-        Arc::new(Self::new(
+    pub(crate) fn of_attempt(
+        files_folder: &Arc<FilesFolder>,
+        attempt: AttemptId,
+    ) -> Result<Arc<Self>, EngineError> {
+        // Otherwise this could delete files of another database.
+        files_folder.require_ours()?;
+        Ok(Arc::new(Self::new(
             files_folder,
             FileWriterId::Attempt(attempt),
             None,
-        ))
+        )))
     }
 
     /// Locks the folder of a change set before it exists.
@@ -249,6 +254,7 @@ impl NewFile {
     /// Takes the next index, and creates the folders of the file.
     fn reserve(files: &Arc<WrittenFiles>, name: &str) -> Result<Self, EngineError> {
         check_new_name(name)?;
+        files.files_folder.require_ours()?;
         let index = {
             let mut state = files.state();
             let index = state.next_index;

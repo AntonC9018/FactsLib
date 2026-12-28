@@ -54,6 +54,10 @@ forces the file to disk and returns the `FactFile` for the output. A writer that
 `Complete`, for example because of an exception, deletes its file. `Complete` fails if a write to the
 stream was not awaited, since those bytes could be lost.
 
+`CreateFile` only waits for the disk, like `File.Create`, so it is not async. The run checks the
+files folder in the database before that, when it finds the jobs of a rule. It does so only for
+rules that output a kind with a file, so jobs of other rules cannot create files.
+
 ```csharp
 public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationToken ct)
 {
@@ -108,21 +112,27 @@ The user should not browse this folder. [Publishing](10-publishing.md) makes one
 
 ## Files of manual entries
 
-A change set writes files in the same way, for its [manual entries](12-corrections.md):
+A change set writes files in the same way, for its [manual entries](12-corrections.md). Its
+`FileSet` creates them:
 
 ```csharp
 using var changes = year.NewChangeSet();
-await using FactFileWriter writer = changes.CreateFile("Popescu Ion.zip");
+FileSet files = await changes.GetFileSet(ct);
+await using FactFileWriter writer = files.CreateFile("Popescu Ion.zip");
 await edited.CopyToAsync(writer.Stream, ct);
 FactFile zip = await writer.Complete(ct);
 changes.AddManualEntry(new Package(student, zip), note: "edited");
 await changes.Save(ct);
 ```
 
-`changes.CopyFile(file, name, ct)` copies the file of another fact. The files are in a folder of the
-change set, such as `manual/8207/0_Popescu Ion.zip`. Disposing the change set deletes those that no
-saved entry has. If `Save` fails, they stay until then, so it can be tried again. Unlike a job, a
-change set can use a name several times.
+The first `GetFileSet` uses the database, to give the change set a folder of its own, such as
+`manual/8207`. Later calls return the same object right away, so there is no need to pass it around.
+If the first call fails or is cancelled, it can be tried again.
+
+`files.CopyFile(file, name, ct)` copies the file of another fact. The first file above is
+`manual/8207/0_Popescu Ion.zip`. The `FileSet` belongs to the change set and is not disposed itself.
+Disposing the change set deletes the files that no saved entry has. If `Save` fails, they stay until
+then, so it can be tried again. Unlike a job, a change set can use a name several times.
 
 ## Where the files are
 

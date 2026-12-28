@@ -605,6 +605,8 @@ impl RunHandle {
 pub(crate) struct FrontierHandle {
     pub(crate) run: Arc<RunHandle>,
     pub(crate) gate: Gate,
+    /// Where its jobs write files. `None` if the rule outputs no kind with a file.
+    pub(crate) files_folder: Option<Arc<FilesFolder>>,
     /// Locked before the state of the engine.
     pub(crate) state: Mutex<Frontier>,
 }
@@ -637,6 +639,8 @@ impl FrontierHandle {
 #[derive(Debug)]
 pub(crate) struct ChunkHandle {
     pub(crate) run: Arc<RunHandle>,
+    /// As in [`FrontierHandle`].
+    pub(crate) files_folder: Option<Arc<FilesFolder>>,
     /// `None` once the chunk ended. Locked before the state of the engine, so that recording results
     /// does not wait for SQLite.
     pub(crate) state: Mutex<Option<Chunk>>,

@@ -134,8 +134,9 @@ public sealed class FileModelTests
     private static async Task Enter(FileDatabase database, FileModel model, Random random)
     {
         using var changes = database.Year.NewChangeSet();
+        var files = await changes.GetFileSet(Ct);
         // Nothing uses it, so it is deleted.
-        await FileDatabase.Write(changes.CreateFile("image.png"), "unused");
+        await FileDatabase.Write(files.CreateFile("image.png"), "unused");
         var name = Pick(random, Names);
         FactFile image;
         string text;
@@ -145,15 +146,15 @@ public sealed class FileModelTests
             text = model.ReadInput(name).Text;
             if (text != model.ScansOnDisk[name].Text)
             {
-                await Assert.ThrowsAsync<EngineFileException>(() => changes.CopyFile(input, "image.png", Ct));
+                await Assert.ThrowsAsync<EngineFileException>(() => files.CopyFile(input, "image.png", Ct));
                 return;
             }
-            image = await changes.CopyFile(input, "image.png", Ct);
+            image = await files.CopyFile(input, "image.png", Ct);
         }
         else
         {
             text = Pick(random, Texts);
-            image = await FileDatabase.Write(changes.CreateFile("image.png"), text);
+            image = await FileDatabase.Write(files.CreateFile("image.png"), text);
         }
         foreach (var path in Names.Take(random.Next(minValue: 1, maxValue: 3)))
         {

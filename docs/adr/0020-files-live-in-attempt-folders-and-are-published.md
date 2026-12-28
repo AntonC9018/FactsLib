@@ -27,6 +27,9 @@ published folder holds only readable names and current files.
 - **Write through a function that the host passes**: closes and hashes the file by itself, but nests
   the host's code. A writer with `Complete` is one step more, and forgetting it deletes the file.
 - **A folder for each file** (`0/Popescu Ion.pdf`): the same, with twice as many entries on disk.
+- **Create files directly on the change set**: the first one needs an id from the database, so
+  creating a file could wait for another writer. The change set returns a `FileSet` instead, once
+  its folder is locked.
 - **Keep one file when a rerun produces an identical one**: saves space until cleanup, but needs
   extra rows linking each attempt to versions it did not write.
 

@@ -106,6 +106,22 @@ impl FilesFolder {
         }
     }
 
+    /// Fails unless the folder still has the files of its database. Something else can move or replace it
+    /// at any time.
+    pub(crate) fn require_ours(&self) -> Result<(), EngineError> {
+        match self.find()? {
+            FoundFolder::Ours => Ok(()),
+            FoundFolder::WithoutId | FoundFolder::OfAnother => Err(self.missing()),
+        }
+    }
+
+    /// The error for a folder that is not where it was.
+    pub(crate) fn missing(&self) -> EngineError {
+        EngineError::NeedsFilesFolder {
+            folder: self.root.clone(),
+        }
+    }
+
     /// Creates the folder and its id. The id is complete once it has its name.
     pub(crate) fn create(&self) -> Result<(), EngineError> {
         let mut new_folders = Vec::new();

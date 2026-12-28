@@ -4,7 +4,7 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Chunk, ChunkCounts, JobCounts, WrittenFiles};
+use facts_core::{Chunk, ChunkCounts, JobCounts, PropertyType, RuleId, Schema, WrittenFiles};
 
 use crate::batch::FactsBatch;
 use crate::data::FactsData;
@@ -270,6 +270,9 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
 /// @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown.
 /// @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished, or still has an open chunk.
 /// @retval FACTS_ERROR_INVALID_HANDLE `run` or `cancel` is invalid, or `run` or a parent was closed.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The jobs can write files, but the files folder has disappeared.
+/// `detail` holds its path.
+/// @retval FACTS_ERROR_ENGINE_FILE The files folder could not be created. `detail` holds the path.
 /// @retval FACTS_ERROR_CANCELLED The call was cancelled.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
@@ -298,14 +301,22 @@ pub extern "C" fn facts_frontier_open(
         let handle = get_run(run)?;
         handle.run("facts_frontier_open", cancel, |stopped| {
             let mut state = handle.partition.engine.lock_state(stopped)?;
-            let frontier = state
-                .engine_mut()?
-                .frontier(handle.run_id, rule.into(), stopped)?;
+            let engine = state.engine_mut()?;
+            let frontier = engine.frontier(handle.run_id, rule.into(), stopped)?;
             let counts = frontier.counts();
+            // Now, so that creating a file does not wait for the database.
+            let can_write_files =
+                !frontier.is_empty() && outputs_files(engine.schema(), frontier.rule());
+            let files_folder = if can_write_files {
+                Some(engine.prepare_files_folder()?)
+            } else {
+                None
+            };
 
             let id = lock(&FRONTIERS)?.insert(Arc::new(FrontierHandle {
                 run: Arc::clone(&handle),
                 gate: Gate::new(),
+                files_folder,
                 state: Mutex::new(frontier),
             }))?;
             lock(&handle.state)?.frontiers.push(id);
@@ -373,6 +384,7 @@ pub extern "C" fn facts_frontier_claim(
             )?);
             let id = lock(&CHUNKS)?.insert(Arc::new(ChunkHandle {
                 run: Arc::clone(&handle.run),
+                files_folder: handle.files_folder.clone(),
                 state: Mutex::new(Some(chunk)),
             }))?;
             lock(&handle.run.state)?.chunk = Some(id);
@@ -538,6 +550,16 @@ pub extern "C" fn facts_chunk_finish(
     })
 }
 
+/// Whether a kind that the rule outputs has a file.
+fn outputs_files(schema: &Schema, rule: RuleId) -> bool {
+    let outputs = schema.rule(rule).map_or(&[][..], |rule| &rule.outputs);
+    outputs
+        .iter()
+        .filter_map(|output| schema.kind(output.kind))
+        .flat_map(|kind| &kind.properties)
+        .any(|property| property.property_type == PropertyType::File)
+}
+
 /// Adds a file of a job for the C function `name`.
 pub(crate) fn add_job_file(
     chunk: FactsChunk,
@@ -549,15 +571,10 @@ pub(crate) fn add_job_file(
     let handle = get_chunk(chunk)?;
     let run = &handle.run;
     run.run(name, cancel, |stopped| {
-        // This waits for the engine, so other jobs must be able to report meanwhile.
-        let folder = run
-            .partition
-            .engine
-            .lock_state(stopped)?
-            .engine_mut()?
-            .prepare_files_folder()?;
-        let files =
-            require_chunk(&mut *lock(&handle.state)?)?.job_files(&folder, attempt.into())?;
+        let folder = handle.files_folder.as_ref().ok_or_else(|| {
+            Failure::out_of_order("the rule of the job outputs no kind with a file".to_owned())
+        })?;
+        let files = require_chunk(&mut *lock(&handle.state)?)?.job_files(folder, attempt.into())?;
         // Others can use the chunk and the engine meanwhile.
         add(&files, stopped)
     })

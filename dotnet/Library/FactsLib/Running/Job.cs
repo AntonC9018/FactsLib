@@ -48,12 +48,14 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     /// a name only once, ignoring case.
     /// </param>
     /// <remarks>
-    /// The file is deleted later if the result is not saved, or does not have it. This uses the database, so it can
-    /// block for a short time.
+    /// The file is deleted later if the result is not saved, or does not have it. Like
+    /// <see cref="File.Create(string)" />, this only waits for the disk. If the chunk is just being finished, it waits
+    /// for that, and then fails.
     /// </remarks>
     /// <exception cref="ArgumentException">A system does not allow the name, or this job has used it.</exception>
-    /// <exception cref="InvalidOperationException">The job has a result or a failure already.</exception>
-    /// <exception cref="DatabaseException">The database is busy for too long, or cannot be used.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The job has a result or a failure already, or its rule outputs no kind with a file.
+    /// </exception>
     /// <exception cref="EngineFileException">The file could not be created.</exception>
     public FactFileWriter CreateFile(string name) => _state.CreateFile(name);
 

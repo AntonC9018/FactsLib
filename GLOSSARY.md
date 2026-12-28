@@ -86,6 +86,10 @@ for manual entries, which are deleted if no saved entry has them. Results of job
 one; they are saved with their chunk.
 _Avoid_: batch, unit of work, transaction
 
+**File set**:
+The files that one change set writes, in a folder of their own.
+_Avoid_: file batch, file store
+
 **Retraction**:
 A fact version without content: the fact no longer applies and nothing is current in its place.
 The host retracts input facts, a job retracts outputs its latest result omits, and a user retracts

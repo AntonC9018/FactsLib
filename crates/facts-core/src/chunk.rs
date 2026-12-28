@@ -1,5 +1,6 @@
 //! The jobs that a host claimed, and what it reports about them.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -211,10 +212,10 @@ impl Chunk {
         attempt: AttemptId,
     ) -> Result<Arc<WrittenFiles>, EngineError> {
         self.unreported(attempt)?;
-        let files = self
-            .files
-            .entry(attempt)
-            .or_insert_with(|| WrittenFiles::of_attempt(folder, attempt));
+        let files = match self.files.entry(attempt) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(WrittenFiles::of_attempt(folder, attempt)?),
+        };
         Ok(Arc::clone(files))
     }
 

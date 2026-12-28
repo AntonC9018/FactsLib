@@ -18,6 +18,8 @@ use crate::types::{FactsChanges, FactsKindId, FactsRuleId, now, text_as_str};
 pub struct FactsChangeSet {
     partition: Arc<PartitionHandle>,
     inner: ChangeSet,
+    /// The files of `inner`, once they were prepared. Writing them needs no engine.
+    files: Option<Arc<WrittenFiles>>,
     saved: bool,
 }
 
@@ -52,6 +54,7 @@ pub extern "C" fn facts_change_set_create(
             let created = Box::new(FactsChangeSet {
                 partition: Arc::clone(&partition),
                 inner: ChangeSet::new(&partition.engine.schema),
+                files: None,
                 saved: false,
             });
             changes_out.write(Box::into_raw(created));
@@ -60,7 +63,53 @@ pub extern "C" fn facts_change_set_create(
     })
 }
 
+/// @brief Prepares `changes` for files: gives them a folder of their own, and locks it. Call this before
+/// `facts_change_set_create_file` and `facts_change_set_copy_file`, which do not use the database. Does
+/// nothing if that was done already.
+/// @param changes Change set to update.
+/// @param cancel Cancellation handle, or id 0 if not cancellable.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition or engine of `changes` was
+/// closed.
+/// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
+/// @retval FACTS_ERROR_ENGINE_FILE A folder or lock could not be created. `detail` holds the path.
+/// @retval FACTS_ERROR_CANCELLED The call was cancelled.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_change_set_prepare_files(
+    changes: Option<&mut FactsChangeSet>,
+    cancel: FactsCancel,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let changes = changes.ok_or_else(|| Failure::invalid_argument("`changes` is NULL"))?;
+        changes.prepare_files(cancel)
+    })
+}
+
 impl FactsChangeSet {
+    fn prepare_files(&mut self, cancel: FactsCancel) -> Result<(), Failure> {
+        let partition = Arc::clone(&self.partition);
+        partition.run("facts_change_set_prepare_files", cancel, |stopped| {
+            if self.saved {
+                return Err(Failure::already_saved());
+            }
+            if self.files.is_none() {
+                let mut state = partition.engine.lock_state(stopped)?;
+                let files = state.engine_mut()?.change_set_files(&mut self.inner)?;
+                self.files = Some(files);
+            }
+            Ok(())
+        })
+    }
+
     /// Adds a file for the C function `name`.
     pub(crate) fn add_file(
         &mut self,
@@ -73,13 +122,11 @@ impl FactsChangeSet {
             if self.saved {
                 return Err(Failure::already_saved());
             }
-            let files = partition
-                .engine
-                .lock_state(stopped)?
-                .engine_mut()?
-                .change_set_files(&mut self.inner)?;
+            let files = self.files.as_ref().ok_or_else(|| {
+                Failure::out_of_order("the files of the change set were not prepared".to_owned())
+            })?;
             // Others can use the engine meanwhile.
-            add(&files, stopped)
+            add(files, stopped)
         })
     }
 }

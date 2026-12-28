@@ -13,7 +13,8 @@ public sealed class FilesFolderTests
         var database = await FileDatabase.Create();
         using (var changes = database.Year.NewChangeSet())
         {
-            var image = await FileDatabase.Write(changes.CreateFile("1.png"), "typed");
+            var files = await changes.GetFileSet(Ct);
+            var image = await FileDatabase.Write(files.CreateFile("1.png"), "typed");
             changes.AddManualEntry(new Page(First, image));
             await changes.Save(Ct);
         }
@@ -47,7 +48,8 @@ public sealed class FilesFolderTests
         Assert.False(Directory.Exists(database.FilesPath));
 
         using var changes = database.Year.NewChangeSet();
-        await using var writer = changes.CreateFile("1.png");
+        var files = await changes.GetFileSet(Ct);
+        await using var writer = files.CreateFile("1.png");
 
         Assert.True(Directory.Exists(database.FilesPath));
     }
@@ -138,7 +140,8 @@ public sealed class FilesFolderTests
         await database.Open(options, TestHandlers.None);
         using (var changes = database.Year.NewChangeSet())
         {
-            var image = await FileDatabase.Write(changes.CreateFile("1.png"), "memory");
+            var files = await changes.GetFileSet(Ct);
+            var image = await FileDatabase.Write(files.CreateFile("1.png"), "memory");
             changes.AddManualEntry(new Page(First, image));
             await changes.Save(Ct);
         }

@@ -40,9 +40,9 @@ pub use batch::{
 };
 pub use changes::{
     FactsChangeSet, facts_change_set_add_manual_entries, facts_change_set_create,
-    facts_change_set_free, facts_change_set_record, facts_change_set_request_rerun,
-    facts_change_set_rescan, facts_change_set_retract, facts_change_set_save,
-    facts_change_set_withdraw_manual_entries,
+    facts_change_set_free, facts_change_set_prepare_files, facts_change_set_record,
+    facts_change_set_request_rerun, facts_change_set_rescan, facts_change_set_retract,
+    facts_change_set_save, facts_change_set_withdraw_manual_entries,
 };
 pub use conditions::{
     FactsComparison, FactsCondition, FactsMatch, FactsMatchBlocks, FactsMatchCondition,
