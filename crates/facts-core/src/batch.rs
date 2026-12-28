@@ -9,7 +9,9 @@ use crate::schema::{
     Keep, KindId, Property, PropertyId, PropertyType, Schema, properties_with_ids,
 };
 use crate::validation::{fact_kind_of, unknown_kind, value_of};
-use crate::value::{FileMeta, Fingerprint, Hash, Timestamp, Value, value_matches};
+use crate::value::{
+    FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Timestamp, Value, value_matches,
+};
 
 /// An error returned when a fact batch, change set, filter, or partition key is invalid.
 #[derive(Debug)]
@@ -57,19 +59,27 @@ impl Span {
 
 #[derive(Debug, Clone, Copy)]
 struct FileCell {
-    folder: Option<Span>,
+    origin: OriginCell,
     path: Span,
     meta: FileMeta,
 }
 
+/// A [`FileOrigin`] whose text is in the table.
+#[derive(Debug, Clone, Copy)]
+enum OriginCell {
+    InputFolder(Span),
+    Written { by: FileWriterId, index: u32 },
+}
+
 impl FileCell {
     const EMPTY: Self = Self {
-        folder: None,
+        origin: OriginCell::InputFolder(Span::EMPTY),
         path: Span::EMPTY,
         meta: FileMeta {
             size: 0,
             modified_at: Timestamp(0),
             hash: EMPTY_HASH,
+            hash_again: false,
         },
     };
 }
@@ -137,12 +147,17 @@ impl Column {
             }
             (Self::Hash(values), Value::Hash(value)) => write_at(values, row, value),
             (Self::Fingerprint(values), Value::Fingerprint(value)) => write_at(values, row, value),
-            (Self::File(values), Value::File { folder, path, meta }) => {
+            (Self::File(values), Value::File { origin, path, meta }) => {
                 if meta.size < 0 {
                     return Err(ValueError::new("file size must not be negative"));
                 }
                 let cell = FileCell {
-                    folder: folder.map(|folder| push_text(texts, folder)),
+                    origin: match origin {
+                        FileOrigin::InputFolder(name) => {
+                            OriginCell::InputFolder(push_text(texts, name))
+                        }
+                        FileOrigin::Written { by, index } => OriginCell::Written { by, index },
+                    },
                     path: push_text(texts, path),
                     meta,
                 };
@@ -175,9 +190,11 @@ impl Column {
             Self::File(values) => {
                 let cell = values.get(row)?;
                 Value::File {
-                    folder: match cell.folder {
-                        Some(folder) => Some(texts.get(folder.range())?),
-                        None => None,
+                    origin: match cell.origin {
+                        OriginCell::InputFolder(name) => {
+                            FileOrigin::InputFolder(texts.get(name.range())?)
+                        }
+                        OriginCell::Written { by, index } => FileOrigin::Written { by, index },
                     },
                     path: texts.get(cell.path.range())?,
                     meta: cell.meta,
@@ -533,12 +550,13 @@ mod tests {
             (
                 (PropertyType::File, Keep::Value),
                 Value::File {
-                    folder: Some("folder"),
+                    origin: FileOrigin::InputFolder("folder"),
                     path: "path",
                     meta: FileMeta {
                         size: 1,
                         modified_at: Timestamp(2),
                         hash,
+                        hash_again: false,
                     },
                 },
             ),

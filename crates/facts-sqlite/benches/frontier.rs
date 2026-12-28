@@ -97,8 +97,7 @@ impl Cohort {
             mode: OpenMode::OpenOrCreate,
             busy_timeout: Duration::ZERO,
         })?;
-        let mut engine = Engine::open(database, Arc::new(schema))?;
-        engine.migrate()?;
+        let mut engine = Engine::open(database, Arc::new(schema), None)?;
         let mut key = FactBatch::new(engine.schema());
         key.add(RowKind::PartitionKey)?;
         key.set(KEY, Value::Integer(2026))?;

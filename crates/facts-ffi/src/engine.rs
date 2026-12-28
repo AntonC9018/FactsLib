@@ -145,7 +145,7 @@ pub extern "C" fn facts_open(
         }
 
         let db = SqliteDatabase::open(&database_options)?;
-        let mut core_engine = Engine::open(db, Arc::new(schema.inner.clone()))?;
+        let mut core_engine = Engine::open(db, Arc::new(schema.inner.clone()), None)?;
         if options.shuffle_seed != 0 {
             core_engine.shuffle_sets(options.shuffle_seed);
         }

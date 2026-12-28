@@ -4,12 +4,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::batch::{FactBatch, ValueError};
+use crate::files::{WrittenFiles, check_written_files};
 use crate::rules::RuleId;
 use crate::schema::{Kind, KindId, Schema, is_same_schema, properties_with_ids};
 use crate::validation::{
     fact_kind_of, rows_of, unknown_kind, validate_fact_rows, validate_key_rows, value_of,
 };
-use crate::value::Value;
+use crate::value::{FileOrigin, Value};
 
 /// What to do with the rows of an [`Operation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,12 +36,14 @@ pub(crate) struct Operation {
 }
 
 /// Operations that are saved together, applied in the order they were added. Copies the rows it is
-/// given.
+/// given. Dropping it deletes the files it wrote that no saved entry has.
 #[derive(Debug)]
 pub struct ChangeSet {
     /// The rows of all operations.
     pub(crate) rows: FactBatch,
     pub(crate) operations: Vec<Operation>,
+    /// The files that it wrote, once it has created one.
+    pub(crate) files: Option<Arc<WrittenFiles>>,
 }
 
 impl ChangeSet {
@@ -50,6 +53,7 @@ impl ChangeSet {
         Self {
             rows: FactBatch::new(schema),
             operations: Vec::new(),
+            files: None,
         }
     }
 
@@ -58,6 +62,7 @@ impl ChangeSet {
         self.require_same_schema(facts)?;
         validate_fact_rows(facts, None)?;
         self.require_recorded_by_host(facts)?;
+        refuse_written_files(facts)?;
         self.push(Action::Record, facts, note)
     }
 
@@ -75,7 +80,7 @@ impl ChangeSet {
         self.require_same_schema(facts)?;
         validate_fact_rows(facts, None)?;
         self.require_derived(facts)?;
-        refuse_files(facts)?;
+        check_written_files(facts, self.files.as_deref())?;
         self.push(Action::AddManualEntries, facts, note)
     }
 
@@ -140,6 +145,7 @@ impl ChangeSet {
         let kind_schema = self.schema().kind(kind).ok_or_else(|| unknown_kind(kind))?;
         refuse_derived(self.schema(), kind, kind_schema)?;
         validate_fact_rows(facts, Some(kind))?;
+        refuse_written_files(facts)?;
         self.push(Action::Rescan(kind), facts, note)
     }
 
@@ -203,13 +209,20 @@ fn refuse_derived(schema: &Schema, kind_id: KindId, kind: &Kind) -> Result<(), V
     }
 }
 
-fn refuse_files(facts: &FactBatch) -> Result<(), ValueError> {
+/// What the host records comes from outside, so it cannot have files that jobs or change sets wrote.
+fn refuse_written_files(facts: &FactBatch) -> Result<(), ValueError> {
     for row in rows_of(facts) {
         let (_, kind) = fact_kind_of(row)?;
         for (id, property) in properties_with_ids(&kind.properties) {
-            if let Value::File { .. } = value_of(row, id)? {
+            if let Value::File {
+                origin: FileOrigin::Written { .. },
+                path,
+                ..
+            } = value_of(row, id)?
+            {
                 return Err(ValueError::new(format!(
-                    "property '{}' of kind '{}' has a file, which manual entries do not support yet",
+                    "property '{}' of kind '{}' has the file '{path}', which is not from an input \
+                     folder",
                     property.name, kind.name
                 )));
             }

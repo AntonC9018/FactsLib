@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use crate::database::DatabaseError;
 use crate::error::EngineError;
+use crate::opening::locks_in;
 use crate::runs::RunId;
 use crate::schema::PartitionId;
 
-/// How long to wait for the lock of a run that has already ended: one second in all.
+/// How long to wait for a lock that is about to be released: one second in all.
 const MAX_TRIES: u32 = 100;
 const WAIT_BETWEEN_TRIES: Duration = Duration::from_millis(10);
 
@@ -31,6 +32,23 @@ pub(crate) enum RunLock {
 /// The runs that this engine has open, with their locks.
 pub(crate) type OpenRuns = HashMap<RunId, RunLock>;
 
+/// Locks a file that nobody else holds for long.
+pub(crate) fn lock_file(file: &File, path: &Path) -> Result<(), EngineError> {
+    for _ in 0..MAX_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => sleep(WAIT_BETWEEN_TRIES),
+            Err(TryLockError::Error(cause)) => {
+                return Err(EngineError::EngineFile {
+                    path: path.to_owned(),
+                    cause,
+                });
+            }
+        }
+    }
+    Err(DatabaseError::Busy.into())
+}
+
 /// Takes the lock of `partition` in a transaction that writes. Fails if the process of its `open` run
 /// is still alive.
 pub(crate) fn take_run_lock(
@@ -46,7 +64,7 @@ pub(crate) fn take_run_lock(
         };
     };
     // The file is never deleted: another process could then lock a new one at the same time.
-    let folder = engine_folder.join("locks");
+    let folder = locks_in(engine_folder);
     let path = folder.join(partition.0.to_string());
     let failed = |cause: io::Error| EngineError::EngineFile {
         path: path.clone(),
@@ -59,16 +77,14 @@ pub(crate) fn take_run_lock(
         .write(true)
         .open(&path)
         .map_err(failed)?;
-    for _ in 0..MAX_TRIES {
-        match (file.try_lock(), open) {
-            (Ok(()), _) => return Ok(RunLock::File { file }),
-            (Err(TryLockError::WouldBlock), Some(run)) => {
-                return Err(EngineError::RunAlreadyOpen(run));
-            }
-            // Its run has just ended, and it is about to release the lock.
-            (Err(TryLockError::WouldBlock), None) => sleep(WAIT_BETWEEN_TRIES),
-            (Err(TryLockError::Error(error)), _) => return Err(failed(error)),
-        }
+    let Some(open) = open else {
+        // A run that has just ended is about to release the lock.
+        lock_file(&file, &path)?;
+        return Ok(RunLock::File { file });
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(RunLock::File { file }),
+        Err(TryLockError::WouldBlock) => Err(EngineError::RunAlreadyOpen(open)),
+        Err(TryLockError::Error(cause)) => Err(failed(cause)),
     }
-    Err(DatabaseError::Busy.into())
 }

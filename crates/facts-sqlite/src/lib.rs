@@ -6,6 +6,7 @@ mod columns;
 mod counting;
 mod encoding;
 mod error;
+mod files;
 mod filter;
 mod runs;
 mod schema_sql;
@@ -18,11 +19,12 @@ use std::time::Duration;
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
-    Filter, Fingerprint, JobId, Kind, KindId, ManualEntryPage, NewAttempts, NewRerunRequest,
-    NewVersion, Page, PartitionId, Property, PropertyId, PropertyRole, RowKind, RuleId, RunEnding,
-    RunId, SaveNumber, Schema, StoredCandidate, StoredCollision, StoredCollisionPage,
-    StoredContent, StoredFact, StoredJob, StoredManualEntry, StoredMatch, StoredRun, StoredVersion,
-    Timestamp, Value, VersionContent, VersionId, properties_with_ids,
+    FileMeta, FilePlace, FileWriterId, FilesState, Filter, Fingerprint, JobId, Kind, KindId,
+    ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, Property,
+    PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredJob,
+    StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp, Value, VersionContent,
+    VersionId, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
@@ -383,6 +385,18 @@ impl Database for SqliteDatabase {
         schema_sql::create_tables(&self.conn, schema)?;
         self.schema = Some(Arc::new(schema.clone()));
         Ok(())
+    }
+
+    fn files_state(&mut self) -> Result<FilesState, DatabaseError> {
+        files::read_state(&self.conn)
+    }
+
+    fn renew_files_id(&mut self) -> Result<(), DatabaseError> {
+        files::renew_id(&self.conn)
+    }
+
+    fn set_files_in_use(&mut self) -> Result<(), DatabaseError> {
+        files::set_in_use(&self.conn)
     }
 
     fn find_partition(
@@ -880,6 +894,51 @@ impl Database for SqliteDatabase {
             .collect()
     }
 
+    fn facts_with_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+    ) -> Result<FactBatch, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(place.kind)?;
+        // Starts with the versions, which have an index for their files.
+        let sql = format!(
+            "SELECT {}
+             FROM {} v
+             CROSS JOIN {} f ON f.fact_id = v.fact_id
+             WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{}
+                 AND {}
+             ORDER BY f.fact_id ASC",
+            fact_columns(kind)?,
+            kind_versions_table(place.kind),
+            kind_facts_table(place.kind),
+            files::place_condition("v.", place.property, 2),
+            join_condition(schema, place.kind, Joined::Counted)?
+        );
+        let mut params = vec![SqlValue::Integer(partition.0)];
+        params.extend(files::place_params(place.origin, place.path));
+        let mut facts = FactBatch::new(schema);
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        for_each_row(&mut statement, params_from_iter(params), |mut columns| {
+            let version = read_version(&mut columns, partition, schema, place.kind)?;
+            add_version(&mut facts, place.kind, kind, &version)
+        })?;
+        Ok(facts)
+    }
+
+    fn update_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+        meta: &FileMeta,
+    ) -> Result<(), DatabaseError> {
+        files::update_file(&self.conn, partition, place, meta)
+    }
+
+    fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {
+        files::written_files(&self.conn, self.require_schema()?)
+    }
+
     fn insert_run(
         &mut self,
         run: RunId,
@@ -906,6 +965,10 @@ impl Database for SqliteDatabase {
         runs::find_open_run(&self.conn, partition)
     }
 
+    fn open_runs(&mut self) -> Result<Vec<(PartitionId, RunId)>, DatabaseError> {
+        runs::open_runs(&self.conn)
+    }
+
     fn jobs(
         &mut self,
         partition: PartitionId,
@@ -925,6 +988,17 @@ impl Database for SqliteDatabase {
 
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError> {
         runs::open_attempts(&self.conn, run)
+    }
+
+    fn stopped_attempts(
+        &mut self,
+        partition: PartitionId,
+    ) -> Result<Vec<AttemptId>, DatabaseError> {
+        runs::stopped_attempts(&self.conn, partition)
+    }
+
+    fn jobs_of_attempts(&mut self, attempts: &[AttemptId]) -> Result<Vec<JobId>, DatabaseError> {
+        runs::jobs_of_attempts(&self.conn, attempts)
     }
 
     fn end_attempts(

@@ -389,47 +389,6 @@ fn only_derived_facts_have_entries() -> TestResult {
 }
 
 #[test]
-fn an_entry_with_a_file_is_refused() -> TestResult {
-    let mut schema = Schema::default();
-    let kind = schema.add_kind("image")?;
-    schema.add_property(
-        kind,
-        prop("name", PropertyType::Text, Keep::Value, PropertyRole::Key),
-    )?;
-    let file = schema.add_property(
-        kind,
-        prop(
-            "file",
-            PropertyType::File,
-            Keep::Value,
-            PropertyRole::Optional,
-        ),
-    )?;
-    let rule = schema.add_rule("draw", 1)?;
-    schema.add_output(rule, kind, Cardinality::Many)?;
-    let schema = Arc::new(schema);
-    let mut facts = FactBatch::new(&schema);
-    facts.add(RowKind::Kind(kind))?;
-    facts.set(NAME, Value::Text("a"))?;
-    let mut changes = ChangeSet::new(&schema);
-    changes.add_manual_entries(&facts, "")?;
-    facts.set(
-        file,
-        Value::File {
-            folder: None,
-            path: "a.png",
-            meta: FileMeta {
-                size: 0,
-                modified_at: NOW,
-                hash: Hash::of_bytes(b""),
-            },
-        },
-    )?;
-    assert!(message(changes.add_manual_entries(&facts, "")).contains("file"));
-    Ok(())
-}
-
-#[test]
 fn a_requested_job_is_stale_until_a_later_attempt_is_accepted() -> TestResult {
     let (mut test, run) = Fixture::with_classes()?;
     test.request(CLASSIFY, (PAGE, "a/1"))?;

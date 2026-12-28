@@ -5,14 +5,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::batch::{FactBatch, ValueError};
 use crate::changes::{Action, ChangeCounts, ChangeSet};
-use crate::database::{Database, DatabaseError, Filter, NewRerunRequest, Page, PartitionMode};
+use crate::database::{
+    Database, DatabaseError, FilePlace, Filter, NewRerunRequest, Page, PartitionMode,
+};
 use crate::error::EngineError;
 use crate::manual_entries::plan_manual_entries;
+use crate::opening::{Folders, Readiness, require_files_id};
 use crate::run_lock::OpenRuns;
 use crate::runs::{AnchorId, JobId};
-use crate::save_plan::{DesiredFacts, KindPlan, collect_desired, key_of, plan_by_key, plan_rescan};
+use crate::save_plan::{
+    DesiredFacts, KindPlan, KnownFile, collect_desired, key_of, plan_by_key, plan_rescan,
+    written_files_in,
+};
 use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, is_same_schema};
-use crate::schema_difference::check_same_declarations;
 use crate::validation::{partition_key_of, rows_in, unknown_kind, validate_filter};
 use crate::value::{Fingerprint, Timestamp};
 use crate::version_writer::VersionWriter;
@@ -24,26 +29,22 @@ pub struct Engine<D> {
     /// Shared, so that the batches, pages and change sets of a closed engine never read freed memory
     /// (ADR 0031). Clone it once for each of them, never for each value.
     pub(crate) schema: Arc<Schema>,
-    needs_migration: bool,
+    pub(crate) folders: Folders,
+    pub(crate) readiness: Readiness,
     pub(crate) open_runs: OpenRuns,
     pub(crate) shuffle_seed: Option<u64>,
 }
 
 impl<D: Database> Engine<D> {
-    /// Opens an engine over `database` for `schema`, checking whether migration is needed.
-    pub fn open(mut database: D, schema: Arc<Schema>) -> Result<Self, EngineError> {
-        schema.validate()?;
-        let needs_migration = match database.read_schema()? {
-            Some(saved) => check_same_declarations(&schema, &saved).is_err(),
-            None => true,
-        };
-        Ok(Self {
+    pub(crate) fn new(database: D, schema: Arc<Schema>, folders: Folders) -> Self {
+        Self {
             database,
             schema,
-            needs_migration,
+            folders,
+            readiness: Readiness::NeedsMigration,
             open_runs: OpenRuns::new(),
             shuffle_seed: None,
-        })
+        }
     }
 
     /// Shuffles every set that a job reads, the same way each time for the same seed. For tests.
@@ -57,38 +58,13 @@ impl<D: Database> Engine<D> {
         &self.schema
     }
 
-    /// Returns `true` when the database has no schema or a different schema.
-    #[must_use]
-    pub fn needs_migration(&self) -> bool {
-        self.needs_migration
-    }
-
-    /// Creates tables for an empty database, or refuses if a different schema is already saved.
-    pub fn migrate(&mut self) -> Result<(), EngineError> {
-        if !self.needs_migration {
-            return Ok(());
-        }
-        let schema = &self.schema;
-        in_transaction(&mut self.database, |database| {
-            // Another process may have migrated the database since it was opened.
-            match database.read_schema()? {
-                Some(saved) => {
-                    check_same_declarations(schema, &saved).map_err(EngineError::MigrationRefused)
-                }
-                None => Ok(database.create_tables(schema)?),
-            }
-        })?;
-        self.needs_migration = false;
-        Ok(())
-    }
-
     /// Opens, creates, or opens-or-creates a partition matching `key`.
     pub fn open_partition(
         &mut self,
         key: &FactBatch,
         mode: PartitionMode,
     ) -> Result<PartitionId, EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         let key = partition_key_of(&self.schema, key)?;
 
         // Only creating needs a write transaction.
@@ -143,7 +119,7 @@ impl<D: Database> Engine<D> {
         recorded_at: Timestamp,
         cancelled: &AtomicBool,
     ) -> Result<ChangeCounts, EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         check_cancelled(cancelled)?;
         if !is_same_schema(changes.schema(), &self.schema) {
             return Err(ValueError::new("change set schema does not match engine schema").into());
@@ -155,9 +131,13 @@ impl<D: Database> Engine<D> {
 
         let desired = collect_desired(changes)?;
         in_transaction(&mut self.database, |database| {
+            if let Some(files) = &changes.files {
+                require_files_id(database, files.files_folder())?;
+            }
             let schema = changes.schema();
             let mut writer = VersionWriter::new(database, partition, recorded_at, cancelled);
             let mut counts = ChangeCounts::default();
+            let mut saved_files = Vec::new();
             // A manual entry remembers what the jobs output, which depends on the kinds before it.
             for (kind_id, kind) in schema.kinds_in_order()? {
                 let Some(desired) = desired.get(kind_id.index()).filter(|kind| !kind.is_empty())
@@ -173,7 +153,11 @@ impl<D: Database> Engine<D> {
                 counts = counts
                     .checked_add(plan.counts)
                     .ok_or_else(|| EngineError::internal("change count overflow"))?;
+                for write in &plan.writes {
+                    saved_files.extend(written_files_in(&write.content)?);
+                }
                 writer.write(kind_id, plan.writes)?;
+                update_files(writer.database(), partition, kind_id, &plan.known_files)?;
                 if !plan.withdrawn.is_empty() {
                     writer.database().withdraw_manual_entries(
                         partition,
@@ -186,6 +170,10 @@ impl<D: Database> Engine<D> {
             // The other changes can make a job exist.
             counts.rerun_requests = request_reruns(database, partition, changes, recorded_at)?;
             check_cancelled(cancelled)?;
+            // Before the commit, because one that fails may still have saved them.
+            if let Some(files) = &changes.files {
+                files.keep(saved_files);
+            }
             Ok(counts)
         })
     }
@@ -196,17 +184,10 @@ impl<D: Database> Engine<D> {
         max_rows: u32,
         cancelled: &AtomicBool,
     ) -> Result<(), EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         check_cancelled(cancelled)?;
         if max_rows == 0 {
             return Err(ValueError::new("max_rows must be greater than zero").into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn require_migrated(&self) -> Result<(), EngineError> {
-        if self.needs_migration {
-            return Err(EngineError::NeedsMigration);
         }
         Ok(())
     }
@@ -266,6 +247,25 @@ fn plan_kind<'a, D: Database>(
         let stored = database.facts_by_key(partition, kind_id, &desired.keys())?;
         plan_by_key(kind, &stored, desired)
     }
+}
+
+/// Updates the times of files whose content is still the same.
+fn update_files<D: Database>(
+    database: &mut D,
+    partition: PartitionId,
+    kind: KindId,
+    files: &[KnownFile<'_>],
+) -> Result<(), EngineError> {
+    for file in files {
+        let place = FilePlace {
+            kind,
+            property: file.property,
+            origin: file.origin,
+            path: file.path,
+        };
+        database.update_file(partition, &place, &file.meta)?;
+    }
+    Ok(())
 }
 
 /// Finds the jobs that `changes` requests to run again, and saves the requests.

@@ -16,17 +16,78 @@ use crate::schema::{
     FactId, Kind, KindId, PartitionId, Property, PropertyId, PropertyRole, SaveNumber, Schema,
     VersionId,
 };
-use crate::value::{Fingerprint, Hash, Timestamp};
+use crate::value::{FileMeta, FileOrigin, FileWriterId, Fingerprint, Timestamp};
 
 /// A stored property value returned by the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredValue {
     Fingerprint(Fingerprint),
-    File {
-        folder: Option<String>,
-        path: String,
-        hash: Hash,
-    },
+    File(StoredFile),
+}
+
+/// A stored value of a file property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFile {
+    pub origin: StoredFileOrigin,
+    pub path: String,
+    pub meta: FileMeta,
+}
+
+/// A [`FileOrigin`] that owns its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredFileOrigin {
+    InputFolder(String),
+    Written { by: FileWriterId, index: u32 },
+}
+
+impl StoredFile {
+    /// Copies the parts of a [`Value::File`].
+    #[must_use]
+    pub fn new(origin: FileOrigin<'_>, path: &str, meta: FileMeta) -> Self {
+        Self {
+            origin: match origin {
+                FileOrigin::InputFolder(name) => StoredFileOrigin::InputFolder(name.to_owned()),
+                FileOrigin::Written { by, index } => StoredFileOrigin::Written { by, index },
+            },
+            path: path.to_owned(),
+            meta,
+        }
+    }
+
+    #[must_use]
+    pub fn origin(&self) -> FileOrigin<'_> {
+        match &self.origin {
+            StoredFileOrigin::InputFolder(name) => FileOrigin::InputFolder(name),
+            &StoredFileOrigin::Written { by, index } => FileOrigin::Written { by, index },
+        }
+    }
+}
+
+/// The id of the files of a database, which their folder has too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilesId(pub [u8; 16]);
+
+impl fmt::Display for FilesId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// What a database knows about the folder of its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilesState {
+    pub id: FilesId,
+    /// Whether the folder was created. If it is missing then, files are lost.
+    pub in_use: bool,
+}
+
+/// Where a file is recorded.
+#[derive(Debug, Clone, Copy)]
+pub struct FilePlace<'a> {
+    pub kind: KindId,
+    pub property: PropertyId,
+    pub origin: FileOrigin<'a>,
+    pub path: &'a str,
 }
 
 /// The current content of a stored fact.
@@ -273,6 +334,12 @@ pub trait Database {
     fn roll_back(&mut self) -> Result<(), DatabaseError>;
     fn read_schema(&mut self) -> Result<Option<Schema>, DatabaseError>;
     fn create_tables(&mut self, schema: &Schema) -> Result<(), DatabaseError>;
+    /// Returns the id of the files, which [`Self::create_tables`] chose at random.
+    fn files_state(&mut self) -> Result<FilesState, DatabaseError>;
+    /// Chooses another id, which no folder has yet.
+    fn renew_files_id(&mut self) -> Result<(), DatabaseError>;
+    /// Remembers that the folder with the current id exists.
+    fn set_files_in_use(&mut self) -> Result<(), DatabaseError>;
     fn find_partition(&mut self, key: &[Fingerprint])
     -> Result<Option<PartitionId>, DatabaseError>;
     fn insert_partition(
@@ -402,6 +469,24 @@ pub trait Database {
         searches: &[Vec<Option<Fingerprint>>],
     ) -> Result<Vec<Vec<StoredMatch>>, DatabaseError>;
 
+    /// Returns the current facts whose file was recorded at `place`.
+    fn facts_with_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+    ) -> Result<FactBatch, DatabaseError>;
+    /// Changes the time of the file at `place`, and whether to hash it again, in every current version
+    /// that has it with the same size and hash.
+    fn update_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+        meta: &FileMeta,
+    ) -> Result<(), DatabaseError>;
+    /// Returns every file that was written and that a current version of any partition has, by what
+    /// wrote it and its index. A file can be in the result more than once.
+    fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError>;
+
     fn insert_run(
         &mut self,
         run: RunId,
@@ -418,6 +503,8 @@ pub trait Database {
     fn find_run(&mut self, run: RunId) -> Result<Option<StoredRun>, DatabaseError>;
     /// Returns the run of `partition` that has not ended, if there is one.
     fn find_open_run(&mut self, partition: PartitionId) -> Result<Option<RunId>, DatabaseError>;
+    /// Returns the runs of all partitions that have not ended.
+    fn open_runs(&mut self) -> Result<Vec<(PartitionId, RunId)>, DatabaseError>;
 
     /// Returns the jobs of `rule` in the order of their anchors, or only those of `anchors` that
     /// exist. Orphaned jobs are left out.
@@ -430,6 +517,11 @@ pub trait Database {
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError>;
     /// Returns the attempts of `run` that have not ended.
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError>;
+    /// Returns the attempts of the last run of `partition` that were cancelled or interrupted.
+    fn stopped_attempts(&mut self, partition: PartitionId)
+    -> Result<Vec<AttemptId>, DatabaseError>;
+    /// Returns the job of each of these attempts, in the same order.
+    fn jobs_of_attempts(&mut self, attempts: &[AttemptId]) -> Result<Vec<JobId>, DatabaseError>;
     /// `ended_at` is `None` if nobody knows it.
     fn end_attempts(
         &mut self,

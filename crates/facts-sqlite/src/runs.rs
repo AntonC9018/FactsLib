@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use crate::columns::{Columns, execute, query, read_rows};
 use crate::counting::{Joined, check_maker, is_current, is_lost, join_condition};
 use crate::error::{damaged, internal, map_sqlite_error};
-use crate::schema_sql::{compared_columns, kind_facts_table, kind_versions_table};
+use crate::schema_sql::{compared_columns, kind_facts_table, kind_versions_table, read_id};
 
 const RUN_FINISHED: i64 = 1;
 const RUN_CANCELLED: i64 = 2;
@@ -104,6 +104,21 @@ pub(crate) fn find_open_run(
             partition.0
         ))),
     }
+}
+
+/// Returns the runs of all partitions that have not ended.
+pub(crate) fn open_runs(conn: &Connection) -> Result<Vec<(PartitionId, RunId)>, DatabaseError> {
+    query(
+        conn,
+        "SELECT partition_id, run_id FROM facts_runs WHERE ending IS NULL",
+        [],
+        |mut columns| {
+            Ok((
+                PartitionId(columns.integer("partition_id")?),
+                RunId(columns.integer("run_id")?),
+            ))
+        },
+    )
 }
 
 pub(crate) fn read_jobs(
@@ -575,6 +590,43 @@ pub(crate) fn open_attempts(
         params![run.0],
         |mut columns| Ok(AttemptId(columns.integer("attempt_id")?)),
     )
+}
+
+/// Returns the attempts of the last run of `partition` that were cancelled or interrupted.
+pub(crate) fn stopped_attempts(
+    conn: &Connection,
+    partition: PartitionId,
+) -> Result<Vec<AttemptId>, DatabaseError> {
+    query(
+        conn,
+        "SELECT attempt_id FROM facts_attempts
+         WHERE run_id = (SELECT MAX(run_id) FROM facts_runs WHERE partition_id = ?1)
+             AND ending IN (?2, ?3)",
+        params![partition.0, ATTEMPT_CANCELLED, ATTEMPT_INTERRUPTED],
+        |mut columns| Ok(AttemptId(columns.integer("attempt_id")?)),
+    )
+}
+
+pub(crate) fn jobs_of_attempts(
+    conn: &Connection,
+    attempts: &[AttemptId],
+) -> Result<Vec<JobId>, DatabaseError> {
+    let mut statement = conn
+        .prepare("SELECT rule_position, anchor_id FROM facts_attempts WHERE attempt_id = ?1")
+        .map_err(map_sqlite_error)?;
+    attempts
+        .iter()
+        .map(|attempt| {
+            read_rows(&mut statement, params![attempt.0], |mut columns| {
+                Ok(JobId {
+                    rule: RuleId(read_id(&mut columns, "rule_position")?),
+                    anchor: AnchorId(columns.integer("anchor_id")?),
+                })
+            })?
+            .pop()
+            .ok_or_else(|| damaged(format!("attempt {} is missing", attempt.0)))
+        })
+        .collect()
 }
 
 pub(crate) fn end_attempts(

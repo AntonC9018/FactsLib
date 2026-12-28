@@ -19,6 +19,10 @@ pub enum EngineError {
     /// The call does not fit what happened before, such as a second result for a job.
     OutOfOrder(String),
     NeedsMigration,
+    /// The database has files, but this folder is not the one that they are in.
+    NeedsFilesFolder {
+        folder: PathBuf,
+    },
     /// The saved schema differs from the declared one, as described.
     MigrationRefused(String),
     PartitionNotFound,
@@ -31,6 +35,12 @@ pub enum EngineError {
     EngineFile {
         path: PathBuf,
         cause: io::Error,
+    },
+    /// A file of an input folder, or a file to check, could not be read.
+    InputFile {
+        path: PathBuf,
+        /// `None` if it is not a file inside its folder, or changed while it was read.
+        cause: Option<io::Error>,
     },
     Cancelled,
     Database(DatabaseError),
@@ -60,6 +70,11 @@ impl fmt::Display for EngineError {
             Self::Value(err) => fmt::Display::fmt(err, f),
             Self::OutOfOrder(problem) => f.write_str(problem),
             Self::NeedsMigration => f.write_str("database needs migration"),
+            Self::NeedsFilesFolder { folder } => write!(
+                f,
+                "the files of the database are not in '{}'",
+                folder.display()
+            ),
             Self::MigrationRefused(difference) => write!(f, "migration refused: {difference}"),
             Self::PartitionNotFound => f.write_str("partition not found"),
             Self::PartitionExists => f.write_str("partition already exists"),
@@ -71,6 +86,15 @@ impl fmt::Display for EngineError {
             }
             Self::EngineFile { path, cause } => {
                 write!(f, "cannot use '{}': {cause}", path.display())
+            }
+            Self::InputFile { path, cause } => {
+                write!(f, "cannot read '{}'", path.display())?;
+                match cause {
+                    Some(cause) => write!(f, ": {cause}"),
+                    None => f.write_str(
+                        ": it is not a file inside its folder, or it changed while it was read",
+                    ),
+                }
             }
             Self::Cancelled => f.write_str("operation was cancelled"),
             Self::Database(err) => fmt::Display::fmt(err, f),
@@ -88,10 +112,15 @@ impl Error for EngineError {
             Self::Declaration(err) => Some(err),
             Self::Value(err) => Some(err),
             Self::Database(err) => Some(err),
-            Self::EngineFile { cause, .. } => Some(cause),
+            Self::EngineFile { cause, .. }
+            | Self::InputFile {
+                cause: Some(cause), ..
+            } => Some(cause),
             Self::RollBackFailed { cause, .. } => Some(cause),
             Self::OutOfOrder(_)
             | Self::NeedsMigration
+            | Self::NeedsFilesFolder { .. }
+            | Self::InputFile { cause: None, .. }
             | Self::MigrationRefused(_)
             | Self::PartitionNotFound
             | Self::PartitionExists

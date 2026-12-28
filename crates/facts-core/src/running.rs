@@ -10,6 +10,8 @@ use crate::chunk_plan::ChunkResults;
 use crate::database::{Database, NewAttempt, NewAttempts};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
+use crate::files::delete_attempts;
+use crate::opening::require_files_id;
 use crate::reading::Reader;
 use crate::rules::{Rule, RuleId};
 use crate::run_lock::{OpenRuns, take_run_lock};
@@ -54,20 +56,23 @@ impl<D: Database> Engine<D> {
         partition: PartitionId,
         at: Timestamp,
     ) -> Result<RunId, EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         let engine_folder = self.database.engine_folder();
         let open_runs = &self.open_runs;
-        let (run, lock) = in_transaction(&mut self.database, |database| {
+        let (run, lock, stopped) = in_transaction(&mut self.database, |database| {
             let open = database.find_open_run(partition)?;
             let lock = take_run_lock(engine_folder.as_deref(), partition, open, open_runs)?;
             if let Some(dead) = open {
                 end_open_attempts(database, dead, &AttemptEnding::Interrupted, None)?;
                 database.end_run(dead, RunEnding::Interrupted, None)?;
             }
+            let stopped = database.stopped_attempts(partition)?;
             let run = RunId(database.take_ids(1)?);
             database.insert_run(run, partition, at)?;
-            Ok((run, lock))
+            Ok((run, lock, stopped))
         })?;
+        // Nobody looks at what they left behind, unlike the files of jobs that failed.
+        delete_attempts(self.require_ready()?, &stopped);
         self.open_runs.insert(run, lock);
         Ok(run)
     }
@@ -75,7 +80,7 @@ impl<D: Database> Engine<D> {
     /// Ends a run that reached the end of its work, even if jobs failed. Its last chunk must have been
     /// finished.
     pub fn finish_run(&mut self, run: RunId, at: Timestamp) -> Result<(), EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         let open_runs = &self.open_runs;
         in_transaction(&mut self.database, |database| {
             require_no_open_chunk(database, open_runs, run)?;
@@ -88,7 +93,7 @@ impl<D: Database> Engine<D> {
     /// Ends a run early, and cancels the jobs of a chunk that is still open. If this cannot be saved,
     /// the run is given up anyway, and the next one saves it as interrupted.
     pub fn cancel_run(&mut self, run: RunId, at: Timestamp) -> Result<(), EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         let open_runs = &self.open_runs;
         let cancelled = in_transaction(&mut self.database, |database| {
             require_open_run(database, open_runs, run)?;
@@ -106,7 +111,7 @@ impl<D: Database> Engine<D> {
         rule: RuleId,
         cancelled: &AtomicBool,
     ) -> Result<Frontier, EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         let schema = &self.schema;
         let open_runs = &self.open_runs;
         in_read_transaction(&mut self.database, |database| {
@@ -155,7 +160,7 @@ impl<D: Database> Engine<D> {
         at: Timestamp,
         cancelled: &AtomicBool,
     ) -> Result<Option<Chunk>, EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         if max_jobs == 0 {
             return Err(ValueError::new("max_jobs must be greater than zero").into());
         }
@@ -213,7 +218,7 @@ impl<D: Database> Engine<D> {
         cancelled: bool,
         at: Timestamp,
     ) -> Result<ChunkCounts, EngineError> {
-        self.require_migrated()?;
+        self.require_ready()?;
         chunk.require_open()?;
         if !is_same_schema(chunk.schema(), &self.schema) {
             return Err(ValueError::new("chunk schema does not match engine schema").into());
@@ -222,6 +227,9 @@ impl<D: Database> Engine<D> {
         let open_runs = &self.open_runs;
         let counts = in_transaction(&mut self.database, |database| {
             require_open_run(database, open_runs, chunk.run)?;
+            if let Some(files) = chunk.files.values().next() {
+                require_files_id(database, files.files_folder())?;
+            }
             let changed = changed_jobs(database, chunk, rule)?;
             let mut results = ChunkResults::new(chunk.ended_jobs(cancelled), &changed)?;
             for output in &rule.outputs {

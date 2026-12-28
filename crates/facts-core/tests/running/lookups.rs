@@ -738,7 +738,7 @@ fn only_what_a_lookup_finds_needs_a_migration() -> TestResult {
     let test = Fixture::with_lookups(&[(PickOrder::Max, AT)])?;
     let mut blocked = schema(&[(PickOrder::Max, AT)])?;
     blocked.block_if_missing(PACK, SUPERVISOR_INPUT)?;
-    assert!(!open(blocked, &test.file)?.needs_migration());
+    assert!(open(blocked, &test.file)?.need().is_none());
     let mut more = schema(&[(PickOrder::Max, AT)])?;
     more.add_condition(
         PACK,
@@ -747,7 +747,7 @@ fn only_what_a_lookup_finds_needs_a_migration() -> TestResult {
     )?;
     for other in [schema(&[])?, schema(&[(PickOrder::Min, AT)])?, more] {
         let mut engine = open(other, &test.file)?;
-        assert!(engine.needs_migration());
+        assert_eq!(engine.need(), Some(facts_core::Need::Migration));
         assert!(message(engine.migrate()).contains("'pack' was saved with other inputs"));
     }
     Ok(())

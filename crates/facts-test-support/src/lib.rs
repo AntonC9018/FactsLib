@@ -96,5 +96,6 @@ pub fn file_meta(size: i64, modified_at: i64, content: &[u8]) -> FileMeta {
         size,
         modified_at: Timestamp(modified_at),
         hash: Hash::of_bytes(content),
+        hash_again: false,
     }
 }

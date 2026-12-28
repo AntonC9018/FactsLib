@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Cardinality, ChangeCounts, ChangeSet, Comparison, Database,
-    DatabaseError, Engine, EngineError, FactBatch, FactId, Filter, Fingerprint, FolderId, Hash,
-    Hasher, Keep, KindId, ManualEntryPage, Match, MatchBlocks, MatchCondition, NewAttempts,
-    NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
-    PropertyType, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage,
-    StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
+    DatabaseError, Engine, EngineError, FactBatch, FactId, FileMeta, FileOrigin, FilePlace,
+    FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, JobId, Keep, KindId,
+    ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest,
+    NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind,
+    RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob,
+    StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -125,6 +126,18 @@ impl Database for TestDb {
             });
         }
         Ok(())
+    }
+
+    fn files_state(&mut self) -> Result<FilesState, DatabaseError> {
+        self.database.files_state()
+    }
+
+    fn renew_files_id(&mut self) -> Result<(), DatabaseError> {
+        self.database.renew_files_id()
+    }
+
+    fn set_files_in_use(&mut self) -> Result<(), DatabaseError> {
+        self.database.set_files_in_use()
     }
 
     fn find_partition(
@@ -340,6 +353,27 @@ impl Database for TestDb {
             .find_matches(partition, kind, conditions, searches)
     }
 
+    fn facts_with_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+    ) -> Result<FactBatch, DatabaseError> {
+        self.database.facts_with_file(partition, place)
+    }
+
+    fn update_file(
+        &mut self,
+        partition: PartitionId,
+        place: &FilePlace<'_>,
+        meta: &FileMeta,
+    ) -> Result<(), DatabaseError> {
+        self.database.update_file(partition, place, meta)
+    }
+
+    fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {
+        self.database.written_files()
+    }
+
     fn insert_run(
         &mut self,
         run: RunId,
@@ -366,6 +400,10 @@ impl Database for TestDb {
         self.database.find_open_run(partition)
     }
 
+    fn open_runs(&mut self) -> Result<Vec<(PartitionId, RunId)>, DatabaseError> {
+        self.database.open_runs()
+    }
+
     fn jobs(
         &mut self,
         partition: PartitionId,
@@ -381,6 +419,17 @@ impl Database for TestDb {
 
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError> {
         self.database.open_attempts(run)
+    }
+
+    fn stopped_attempts(
+        &mut self,
+        partition: PartitionId,
+    ) -> Result<Vec<AttemptId>, DatabaseError> {
+        self.database.stopped_attempts(partition)
+    }
+
+    fn jobs_of_attempts(&mut self, attempts: &[AttemptId]) -> Result<Vec<JobId>, DatabaseError> {
+        self.database.jobs_of_attempts(attempts)
     }
 
     fn end_attempts(
@@ -491,8 +540,7 @@ fn open_migrated_engine(
     fault: Fault,
 ) -> Result<(Engine<TestDb>, PartitionId, Trace), Box<dyn Error>> {
     let (db, trace) = TestDb::create(fault)?;
-    let mut engine = Engine::open(db, Arc::clone(schema))?;
-    engine.migrate()?;
+    let mut engine = Engine::open(db, Arc::clone(schema), None)?;
     let pid = engine.open_partition(&year_key(schema, 2026)?, PartitionMode::Create)?;
     Ok((engine, pid, trace))
 }
@@ -694,7 +742,7 @@ fn hash_and_fingerprint_rules() -> TestResult {
     let meta = file_meta(123, 456, b"file-bytes");
     assert_eq!(
         fp(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "a.pdf",
             meta,
         })?
@@ -730,7 +778,7 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
         "d1",
         "First",
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "d1.pdf",
             meta,
         }),
@@ -757,7 +805,7 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
     assert_eq!(
         batch.get(0, PropertyId(3)),
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "d1.pdf",
             meta,
         })
@@ -781,33 +829,24 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     let _ = keyless.add_kind("empty")?;
     let (db, _) = TestDb::create(Fault::None)?;
     assert!(matches!(
-        Engine::open(db, Arc::new(keyless)),
+        Engine::open(db, Arc::new(keyless), None),
         Err(EngineError::Declaration(_))
     ));
 
     let (schema, doc, _tag, _folder) = sample_schema()?;
     let (db, trace) = TestDb::create(Fault::CreateTables)?;
-    let mut engine = Engine::open(db, schema.clone())?;
-    assert!(engine.needs_migration());
-    let key = year_key(&schema, 2026)?;
     assert!(matches!(
-        engine.open_partition(&key, PartitionMode::OpenOrCreate),
-        Err(EngineError::NeedsMigration)
-    ));
-    assert!(matches!(
-        engine.migrate(),
+        Engine::open(db, schema.clone(), None),
         Err(EngineError::Database(DatabaseError::Failed { code: 1, .. }))
     ));
     assert_eq!(read_trace(&trace)?.roll_backs, 1);
-    assert!(engine.needs_migration());
 
     let file = Arc::new(TempDbFile::new("partitions"));
     let (db, _) = TestDb::open(&file, Fault::None)?;
-    let mut engine = Engine::open(db, schema.clone())?;
-    engine.migrate()?;
-    assert!(!engine.needs_migration());
-    engine.migrate()?;
+    let mut engine = Engine::open(db, schema.clone(), None)?;
+    assert!(engine.need().is_none());
 
+    let key = year_key(&schema, 2026)?;
     let empty_key = FactBatch::new(&schema);
     assert!(matches!(
         engine.open_partition(&empty_key, PartitionMode::Create),
@@ -851,8 +890,8 @@ fn engine_open_migrate_and_partitions() -> TestResult {
     )?;
     drop(engine);
     let (db, _) = TestDb::open(&file, Fault::None)?;
-    let mut engine_diff = Engine::open(db, Arc::new(modified))?;
-    assert!(engine_diff.needs_migration());
+    let mut engine_diff = Engine::open(db, Arc::new(modified), None)?;
+    assert_eq!(engine_diff.need(), Some(Need::Migration));
     assert!(matches!(
         engine_diff.migrate(),
         Err(EngineError::MigrationRefused(_))
@@ -877,7 +916,7 @@ fn changeset_validation_errors() -> TestResult {
         "d1",
         "T",
         Some(Value::File {
-            folder: Some("unknown"),
+            origin: FileOrigin::InputFolder("unknown"),
             path: "a.pdf",
             meta: file_meta(1, 1, b"x"),
         }),
@@ -992,7 +1031,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "d1",
         "Title 1",
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "d1.pdf",
             meta: file_meta(100, 1000, b"content-1"),
         }),
@@ -1003,7 +1042,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "d2",
         "Title 2",
         Some(Value::File {
-            folder: None,
+            origin: FileOrigin::InputFolder("scans"),
             path: "out.pdf",
             meta: file_meta(50, 2000, b"job-file"),
         }),
@@ -1030,7 +1069,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "d1",
         "Title 1",
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "d1.pdf",
             meta: file_meta(999, 9999, b"content-1"),
         }),
@@ -1057,7 +1096,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "d1",
         "Title 1",
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "d1.pdf",
             meta: file_meta(100, 1000, b"content-2"),
         }),
@@ -1356,7 +1395,7 @@ fn migrate_names_what_was_added_removed_or_moved() -> TestResult {
         &["year", "env"],
         &[("doc", &["path", "size"]), ("tag", &["name"])],
     )?;
-    Engine::open(db, saved)?.migrate()?;
+    Engine::open(db, saved, None)?;
 
     let doc: (&str, &[&str]) = ("doc", &["path", "size"]);
     let tag: (&str, &[&str]) = ("tag", &["name"]);
@@ -1394,8 +1433,8 @@ fn migrate_names_what_was_added_removed_or_moved() -> TestResult {
     ];
     for (declared, expected) in cases {
         let (db, _) = TestDb::open(&file, Fault::None)?;
-        let mut engine = Engine::open(db, declared)?;
-        assert!(engine.needs_migration(), "{expected}");
+        let mut engine = Engine::open(db, declared, None)?;
+        assert_eq!(engine.need(), Some(Need::Migration), "{expected}");
         match engine.migrate() {
             Err(EngineError::MigrationRefused(difference)) => assert_eq!(difference, expected),
             other => return Err(format!("expected '{expected}', got {other:?}").into()),
@@ -1411,12 +1450,12 @@ fn input_folders_can_be_declared_in_another_order() -> TestResult {
     let kinds: &[(&str, &[&str])] = &[("doc", &["id"])];
     let doc = KindId(0);
     let (db, _) = TestDb::open(&file, Fault::None)?;
-    Engine::open(db, schema_of(&["alpha", "beta"], &["year"], kinds)?)?.migrate()?;
+    Engine::open(db, schema_of(&["alpha", "beta"], &["year"], kinds)?, None)?;
 
     let declared = schema_of(&["beta", "alpha"], &["year"], kinds)?;
     let (db, _) = TestDb::open(&file, Fault::None)?;
-    let mut engine = Engine::open(db, Arc::clone(&declared))?;
-    assert!(!engine.needs_migration());
+    let mut engine = Engine::open(db, Arc::clone(&declared), None)?;
+    assert!(engine.need().is_none());
     let partition = engine.open_partition(&year_key(&declared, 2026)?, PartitionMode::Create)?;
     let mut batch = FactBatch::new(&declared);
     batch.add(RowKind::Kind(doc))?;
@@ -1446,7 +1485,7 @@ fn batch_rejects_negative_file_size() -> TestResult {
         .set(
             PropertyId(3),
             Value::File {
-                folder: Some("scans"),
+                origin: FileOrigin::InputFolder("scans"),
                 path: "bad.pdf",
                 meta: file_meta(-1, 0, b"x"),
             },
@@ -1583,7 +1622,7 @@ fn save_plan_optional_file_and_cancellation() -> TestResult {
         "d3",
         "Opt",
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "a.pdf",
             meta: file_meta(5, 100, b"hello"),
         }),
@@ -1599,7 +1638,7 @@ fn save_plan_optional_file_and_cancellation() -> TestResult {
         "d3",
         "Opt",
         Some(Value::File {
-            folder: Some("scans"),
+            origin: FileOrigin::InputFolder("scans"),
             path: "b.pdf",
             meta: file_meta(5, 100, b"hello"),
         }),
@@ -1628,13 +1667,12 @@ fn take_ids_overflow_returns_internal_and_rolls_back() -> TestResult {
     let cancelled = AtomicBool::new(false);
 
     let (db, _) = TestDb::open(&file, Fault::None)?;
-    let mut engine = Engine::open(db, Arc::clone(&schema))?;
-    engine.migrate()?;
+    let mut engine = Engine::open(db, Arc::clone(&schema), None)?;
     let pid = engine.open_partition(&year_key(&schema, 2026)?, PartitionMode::Create)?;
     drop(engine);
 
     let (db, trace) = TestDb::open(&file, Fault::TakeIdsOverflow)?;
-    let mut engine = Engine::open(db, Arc::clone(&schema))?;
+    let mut engine = Engine::open(db, Arc::clone(&schema), None)?;
     let mut batch = FactBatch::new(&schema);
     doc_row(&mut batch, doc, "d1", "Title", None)?;
     let mut cs = ChangeSet::new(&schema);
@@ -1662,8 +1700,7 @@ fn schema_difference_catches_property_type_keep_and_role_changes() -> TestResult
     let file = Arc::new(TempDbFile::new("schema_diff_prop"));
     {
         let (db, _) = TestDb::open(&file, Fault::None)?;
-        let mut engine = Engine::open(db, Arc::clone(&base))?;
-        engine.migrate()?;
+        Engine::open(db, Arc::clone(&base), None)?;
     }
 
     for (label, changed) in [
@@ -1681,8 +1718,8 @@ fn schema_difference_catches_property_type_keep_and_role_changes() -> TestResult
         ),
     ] {
         let (db, _) = TestDb::open(&file, Fault::None)?;
-        let mut engine = Engine::open(db, changed)?;
-        assert!(engine.needs_migration(), "{label}");
+        let mut engine = Engine::open(db, changed, None)?;
+        assert_eq!(engine.need(), Some(Need::Migration), "{label}");
         let err = engine.migrate().expect_err("migrate must refuse change");
         assert!(
             matches!(err, EngineError::MigrationRefused(_)),
@@ -1746,8 +1783,7 @@ fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResul
 
     let schema = Arc::new(schema);
     let (db, trace) = TestDb::create(Fault::None)?;
-    let mut engine = Engine::open(db, schema.clone())?;
-    engine.migrate()?;
+    let mut engine = Engine::open(db, schema.clone(), None)?;
     let mut key = FactBatch::new(&schema);
     key.add(RowKind::PartitionKey)?;
     let partition = engine.open_partition(&key, PartitionMode::OpenOrCreate)?;
