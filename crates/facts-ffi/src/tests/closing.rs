@@ -107,7 +107,7 @@ pub(super) fn wait_until(condition: impl Fn() -> bool) {
 }
 
 /// Works like a long call that checks often whether it must stop.
-pub(super) fn run_until_stopped(stopped: &AtomicBool) -> Result<(), Failure> {
+pub(super) fn run_until_stopped(stopped: &Arc<AtomicBool>) -> Result<(), Failure> {
     wait_until(|| stopped.load(Ordering::Acquire));
     Err(Failure::cancelled())
 }

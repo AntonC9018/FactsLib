@@ -39,19 +39,18 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     {
         using var changes = _partition.NewChangeSet();
         changes.Record(NewItem(0));
-        Task<ChangeCounts> save;
-        Task disposing;
         using (new WriteLock(DatabasePath))
         {
-            save = await SaveInEngine(changes);
-            disposing = Dispose(owner);
+            var save = await SaveInEngine(changes, Ct);
+
+            // The save stops waiting for the lock.
+            var disposing = Dispose(owner);
+            await AssertNotAwaited(
+                disposing,
+                $"`Save` was still running when the {name} was disposed. Did you forget to await it?");
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         }
 
-        await AssertNotAwaited(
-            disposing,
-            $"`Save` was still running when the {name} was disposed. Did you forget to await it?");
-
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
 
@@ -86,12 +85,11 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var changes = _partition.NewChangeSet();
         changes.Record(NewItem(0));
         using var writeLock = new WriteLock(DatabasePath);
-        var save = await SaveInEngine(changes);
-        var unlocking = UnlockOnceDisposed(writeLock, changes);
+        var save = await SaveInEngine(changes, Ct);
 
         AssertSaveNotAwaited(changes);
 
-        await unlocking;
+        writeLock.Dispose();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         // The change set was disposed anyway, and the engine still works.
         changes.Dispose();
@@ -125,15 +123,12 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var files = changes.GetFileSet(Ct)
             .AsTask();
         await Task.Delay(millisecondsDelay: 20, Ct);
-        var unlocking = UnlockOnceDisposed(writeLock, changes);
 
         var error = Assert.Throws<InvalidOperationException>(changes.Dispose);
 
         Assert.Contains(expectedSubstring: "`GetFileSet`", actualString: error.Message);
-        await unlocking;
-        // SQLite does not stop waiting for a lock. If it waited already, the call still succeeds.
-        var stopped = await Record.ExceptionAsync(() => files);
-        Assert.True(stopped is null or ObjectDisposedException);
+        writeLock.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => files);
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await changes.GetFileSet(Ct));
     }
 
@@ -249,13 +244,12 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         using var changes = _partition.NewChangeSet();
         changes.Record(NewItem(0));
         using var cancel = new CancellationTokenSource();
-        Task<ChangeCounts> save;
         using (new WriteLock(DatabasePath))
         {
-            save = changes.Save(cancel.Token);
+            var save = await SaveInEngine(changes, cancel.Token);
             await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save);
         }
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save);
 
         await _partition.DisposeAsync();
         await _engine.DisposeAsync();
@@ -493,8 +487,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var changes = _partition.NewChangeSet();
         changes.Record(NewItem(0));
         using var writeLock = new WriteLock(DatabasePath);
-        var save = await SaveInEngine(changes);
-        var unlocking = UnlockOnceDisposed(writeLock, changes);
+        var save = await SaveInEngine(changes, Ct);
 
         AssertSaveNotAwaited(changes);
 
@@ -502,7 +495,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         await _partition.DisposeAsync();
         await _engine.DisposeAsync();
 
-        await unlocking;
+        writeLock.Dispose();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -513,8 +506,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var changes = _partition.NewChangeSet();
         changes.Record(NewItem(0));
         using var writeLock = new WriteLock(DatabasePath);
-        var save = await SaveInEngine(changes);
-        var unlocking = UnlockOnceDisposed(writeLock, changes);
+        var save = await SaveInEngine(changes, Ct);
 
         var first = Task.Run(() => Record.Exception(changes.Dispose), Ct);
         var second = Task.Run(() => Record.Exception(changes.Dispose), Ct);
@@ -525,7 +517,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var errors = await Task.WhenAll(first, second);
         var error = Assert.Single(errors, static error => error is not null);
         Assert.IsType<InvalidOperationException>(error);
-        await unlocking;
+        writeLock.Dispose();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => save);
         Assert.Equal(expected: 0, actual: await CountSavedItems());
     }
@@ -581,27 +573,11 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     }
 
     /// <summary>Starts a save while the database is locked. After the delay it waits for the lock in the engine.</summary>
-    private static async Task<Task<ChangeCounts>> SaveInEngine(ChangeSet changes)
+    private static async Task<Task<ChangeCounts>> SaveInEngine(ChangeSet changes, CancellationToken ct)
     {
-        var save = changes.Save(Ct);
+        var save = changes.Save(ct);
         await Task.Delay(millisecondsDelay: 20, Ct);
         return save;
-    }
-
-    /// <summary>Disposing the change set waits for its save, so another thread has to unlock the database.</summary>
-    private static Task UnlockOnceDisposed(WriteLock writeLock, ChangeSet changes)
-    {
-        return Task.Run(
-            () =>
-            {
-                // Until it is disposed, it refuses this because of the running save.
-                while (Record.Exception(() => changes.Record(NewItem(1))) is not ObjectDisposedException)
-                {
-                    Thread.Sleep(1);
-                }
-                writeLock.Dispose();
-            },
-            Ct);
     }
 
     private Task Dispose(Owner owner)

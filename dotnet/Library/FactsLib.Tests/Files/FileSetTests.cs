@@ -56,16 +56,15 @@ public sealed class FileSetTests
         await using var database = await FileDatabase.Create();
         using var changes = database.Year.NewChangeSet();
         using var cancel = new CancellationTokenSource();
-        Task<FileSet> stopped;
         using (new WriteLock(database.DatabasePath))
         {
-            stopped = changes.GetFileSet(cancel.Token)
+            var stopped = changes.GetFileSet(cancel.Token)
                 .AsTask();
+            await Task.Delay(millisecondsDelay: 20, Ct);
             await cancel.CancelAsync();
+            // It does not need the lock to stop.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
         }
-        // SQLite does not stop waiting for a lock. If it waited already, the call still succeeds.
-        var error = await Record.ExceptionAsync(() => stopped);
-        Assert.True(error is null or OperationCanceledException);
 
         var files = await changes.GetFileSet(Ct);
 

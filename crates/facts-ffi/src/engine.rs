@@ -13,9 +13,9 @@ use crate::batch::FactsBatch;
 use crate::error::{FactsError, FactsErrorCode, FactsText, FactsTexts, Failure};
 use crate::guard;
 use crate::handles::{
-    CANCELS, CLOSED_ENGINE, CLOSED_PARTITION, CancelHandle, ENGINES, EngineHandle, EngineState,
-    FactsCancel, FactsEngine, FactsPartition, Folders, Gate, PARTITIONS, PartitionHandle, QUERIES,
-    get_engine, lock, lock_recover,
+    CANCELS, CLOSED_ENGINE, CLOSED_PARTITION, CancelHandle, CurrentCall, ENGINES, EngineHandle,
+    EngineState, FactsCancel, FactsEngine, FactsPartition, Folders, Gate, PARTITIONS,
+    PartitionHandle, QUERIES, get_engine, lock, lock_recover,
 };
 use crate::runs::close_runs;
 use crate::schema::FactsSchema;
@@ -183,7 +183,12 @@ pub extern "C" fn facts_open(
             Err(err) => return Err(err.into()),
         }
 
-        let db = SqliteDatabase::open(&database_options)?;
+        let mut db = SqliteDatabase::open(&database_options)?;
+        let current_call = Arc::<CurrentCall>::default();
+        db.stop_waiting_if({
+            let current_call = Arc::clone(&current_call);
+            move || current_call.is_stopped()
+        })?;
         let mut core_engine = Engine::open(db, Arc::new(schema.inner.clone()), files_folder)?;
         if options.shuffle_seed != 0 {
             core_engine.shuffle_sets(options.shuffle_seed);
@@ -199,6 +204,7 @@ pub extern "C" fn facts_open(
                 queries: Vec::new(),
                 runs: Vec::new(),
             }),
+            current_call,
             missing_folder: OnceLock::new(),
         });
         let id = lock(&ENGINES)?.insert(handle)?;
@@ -215,8 +221,7 @@ pub extern "C" fn facts_open(
 ///
 /// Calls that are still running on other threads are a mistake of the host. They are stopped and fail
 /// with `FACTS_ERROR_INVALID_HANDLE`, a stopped save is rolled back, and this waits for all of them. A
-/// call that waits for a lock on the database stops only when it gets the lock or
-/// `busy_timeout_ms` has passed.
+/// call that waits for a lock on the database stops waiting.
 ///
 /// A call can also be too far to be stopped, such as a save that is already committing. It then
 /// succeeds. So only what the call itself returned tells whether it was done.

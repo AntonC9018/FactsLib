@@ -8,6 +8,7 @@ mod encoding;
 mod error;
 mod files;
 mod filter;
+mod lock_wait;
 mod runs;
 mod schema_sql;
 
@@ -39,6 +40,7 @@ use crate::encoding::{
 };
 use crate::error::{damaged, internal, map_sqlite_error, refused};
 use crate::filter::compile_filter;
+use crate::lock_wait::LockWait;
 use crate::schema_sql::{
     ColumnSpec, NEXT_ID, NEXT_SAVE, compared_column, compared_columns, file_properties,
     kind_facts_table, kind_versions_table, names, read_id, take_numbers, version_columns,
@@ -76,6 +78,7 @@ const IN_MEMORY: &str = ":memory:";
 #[derive(Debug)]
 pub struct SqliteDatabase {
     conn: Connection,
+    busy_timeout: Duration,
     engine_folder: Option<PathBuf>,
     /// The saved schema, once it was read or created.
     schema: Option<Arc<Schema>>,
@@ -123,10 +126,26 @@ impl SqliteDatabase {
 
         Ok(Self {
             conn,
+            busy_timeout,
             engine_folder: engine_folder_of(options)?,
             schema: None,
             schema_before_transaction: None,
         })
+    }
+
+    /// Lets a wait for a lock end before the busy timeout has passed. `is_stopped` is asked before each
+    /// new try to get the lock, at least every 25 milliseconds. Once it returns true, the wait ends with
+    /// [`DatabaseError::Busy`].
+    pub fn stop_waiting_if(
+        &mut self,
+        is_stopped: impl Fn() -> bool + Send + 'static,
+    ) -> Result<(), DatabaseError> {
+        let mut wait = LockWait::new(self.busy_timeout);
+        self.conn
+            .busy_handler(Some(move |tries| {
+                !is_stopped() && wait.sleep_before_retry(tries)
+            }))
+            .map_err(map_sqlite_error)
     }
 
     fn require_schema(&self) -> Result<&Arc<Schema>, DatabaseError> {

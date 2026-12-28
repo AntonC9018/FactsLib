@@ -2004,8 +2004,7 @@ FactsErrorCode facts_open(const FactsOpenOptions *options,
  *
  * Calls that are still running on other threads are a mistake of the host. They are stopped and fail
  * with `FACTS_ERROR_INVALID_HANDLE`, a stopped save is rolled back, and this waits for all of them. A
- * call that waits for a lock on the database stops only when it gets the lock or
- * `busy_timeout_ms` has passed.
+ * call that waits for a lock on the database stops waiting.
  *
  * A call can also be too far to be stopped, such as a save that is already committing. It then
  * succeeds. So only what the call itself returned tells whether it was done.
