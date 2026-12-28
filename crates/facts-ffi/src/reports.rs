@@ -234,7 +234,7 @@ pub(crate) fn check_files(
         let changed = engine
             .lock_state(stopped)?
             .engine_mut()?
-            .changed_files(id, check, checked)?;
+            .changed_files(id, check, checked, stopped)?;
         if changed.is_last || !changed.files.is_empty() {
             return Ok(Page {
                 row_sets: changed.job_keys,

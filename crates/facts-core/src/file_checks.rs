@@ -172,12 +172,14 @@ impl<D: Database> Engine<D> {
     }
 
     /// Returns those of `checked` that changed, and lets `check` go on after them. Saves the new times of
-    /// those that did not, unless the database is busy: then the next check hashes them again.
+    /// those that did not, unless the database is busy: then the next check hashes them again. A
+    /// cancelled call leaves `check` as it was.
     pub fn changed_files(
         &mut self,
         partition: PartitionId,
         check: &mut FileCheck,
         checked: CheckedFiles,
+        cancelled: &AtomicBool,
     ) -> Result<ChangedFiles, EngineError> {
         self.require_ready()?;
         let times: Vec<_> = checked
@@ -203,6 +205,8 @@ impl<D: Database> Engine<D> {
                 return Err(error);
             }
         }
+        // Cancelling also ends the wait for a busy database.
+        check_cancelled(cancelled)?;
 
         let mut ids = Vec::new();
         let is_last = checked.next.kind >= schema.kinds().len();

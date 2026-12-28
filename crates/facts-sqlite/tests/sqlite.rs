@@ -233,15 +233,16 @@ fn a_wait_for_a_lock_ends_once_it_is_stopped_or_the_timeout_has_passed() -> Test
     assert!(matches!(impatient.begin(), Err(DatabaseError::Busy)));
     assert!(started.elapsed() >= timeout);
 
-    let started = Instant::now();
     thread::scope(|scope| {
         let waiting = scope.spawn(|| patient.begin());
         thread::sleep(Duration::from_millis(50));
         assert!(!waiting.is_finished());
+        let stopped_at = Instant::now();
         stopped.store(true, Ordering::Release);
         assert!(matches!(waiting.join(), Ok(Err(DatabaseError::Busy))));
+        // It takes about 25 ms. The rest is for a slow computer.
+        assert!(stopped_at.elapsed() < Duration::from_secs(2));
     });
-    assert!(started.elapsed() < Duration::from_secs(30));
 
     // The next wait still gets the lock once it is free.
     stopped.store(false, Ordering::Release);

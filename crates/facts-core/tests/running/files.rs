@@ -179,10 +179,10 @@ impl Files {
                     .engine
                     .recorded_files(self.test.partition, &check, 1, &NEVER)?;
             let checked: CheckedFiles = recorded.check(folders, always_hash, &NEVER)?;
-            let page = self
-                .test
-                .engine
-                .changed_files(self.test.partition, &mut check, checked)?;
+            let page =
+                self.test
+                    .engine
+                    .changed_files(self.test.partition, &mut check, checked, &NEVER)?;
             changed.extend(page.files);
             if page.is_last {
                 return Ok(changed);
@@ -590,7 +590,7 @@ fn a_check_leaves_out_files_that_were_recorded_anew_meanwhile() -> TestResult {
     let page = files
         .test
         .engine
-        .changed_files(partition, &mut check, checked)?;
+        .changed_files(partition, &mut check, checked, &NEVER)?;
     let paths: Vec<_> = page.files.iter().map(|it| it.file.path.as_str()).collect();
     assert_eq!(paths, ["t"]);
     Ok(())
@@ -862,6 +862,29 @@ fn a_check_finds_missing_and_changed_files() -> TestResult {
     let first = unreadable.first().ok_or("no problem")?;
     assert_eq!(first.problem, FileProblem::CannotRead);
     assert_eq!(first.full_path, PathBuf::new());
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_check_can_go_on() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("a", "a")?;
+    fs::remove_file(files.scans.join("a"))?;
+    let folders = files.folders()?;
+    let partition = files.test.partition;
+    let engine = &mut files.test.engine;
+    let mut check = FileCheck::default();
+
+    let recorded = engine.recorded_files(partition, &check, 10, &NEVER)?;
+    let checked = recorded.check(&folders, false, &NEVER)?;
+    let cancelled = AtomicBool::new(true);
+    let stopped = engine.changed_files(partition, &mut check, checked, &cancelled);
+    assert!(matches!(stopped, Err(EngineError::Cancelled)));
+
+    let recorded = engine.recorded_files(partition, &check, 10, &NEVER)?;
+    let checked = recorded.check(&folders, false, &NEVER)?;
+    let page = engine.changed_files(partition, &mut check, checked, &NEVER)?;
+    assert_eq!(page.files.len(), 1);
     Ok(())
 }
 
