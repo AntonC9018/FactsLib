@@ -8,7 +8,7 @@ use crate::database::{
     MadeBy, StoredContent, StoredFact, StoredValue, StoredVersion, VersionContent,
 };
 use crate::error::EngineError;
-use crate::schema::{FactId, Kind, KindId, PropertyId, SaveNumber, VersionId, properties_with_ids};
+use crate::schema::{FactId, Kind, KindId, SaveNumber, VersionId, properties_with_ids};
 use crate::validation::{fact_kind_of, rows_in, value_of};
 use crate::value::{FileMeta, FileOrigin, Fingerprint, Value};
 
