@@ -63,9 +63,9 @@ writers in different partitions never conflict.
 _Avoid_: scope, tenant, shard
 
 **File content**:
-A property value describing a file: its path relative to an input folder or to its attempt's own
-folder, its size, its modification time and a hash of its content. The hash is recomputed only when
-size or modification time change; projections see only the hash.
+A property value describing a file: its path in an input folder, or the name that a job or change
+set wrote it with, its size, its modification time and a hash of its content. The hash is recomputed
+only when size or modification time change; projections see only the hash.
 _Avoid_: file type, fingerprint, stamp
 
 **Input folder**:
@@ -73,9 +73,16 @@ A folder of files the host records as input facts, such as the year's scans. Dec
 name; its location is given per partition and can change without changing any fact.
 _Avoid_: root, base path
 
+**Files folder**:
+Where the engine keeps the files that jobs and change sets wrote, by default next to the database.
+It has the same random id as its database. Users do not browse it; publishing makes a folder for
+them.
+_Avoid_: storage folder, output folder
+
 **Change set**:
 Changes from the host that are saved together in one transaction: input facts, retractions, rescans,
-manual entries and rerun requests. It is only in memory until saved. Results of jobs are not part of
+manual entries and rerun requests. It is only in memory until saved, apart from files that it wrote
+for manual entries, which are deleted if no saved entry has them. Results of jobs are not part of
 one; they are saved with their chunk.
 _Avoid_: batch, unit of work, transaction
 

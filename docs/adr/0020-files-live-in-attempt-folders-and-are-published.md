@@ -2,13 +2,13 @@
 status: accepted
 ---
 
-# Each attempt writes files to its own folder; publishing copies them out
+# Each attempt and change set writes files to its own folder; publishing copies them out
 
 A job never writes to the folder the user browses. Each attempt gets its own folder inside the
-engine folder, and its facts record paths relative to it. When the host asks, the engine publishes:
-it makes a folder of the host's choice match the files of the current facts. So a recorded fact
-always points to a complete file, whatever a later attempt does, and the published folder holds
-only readable names and current files.
+engine folder, and so does each change set that writes files for manual entries. When the host asks,
+the engine publishes: it makes a folder of the host's choice match the files of the current facts.
+So a recorded fact always points to a complete file, whatever a later attempt does, and the
+published folder holds only readable names and current files.
 
 ## Considered Options
 
@@ -22,6 +22,11 @@ only readable names and current files.
   but the engine could no longer work from recorded names alone. Templates are #29.
 - **A stored list of published files**: a second record to keep right across crashes. The versions
   already hold every name and hash.
+- **Copy the file of a manual entry in `Save`**: the host had to put it somewhere first, and `Save`
+  held the database while it copied. Writing it before `Save` works like a job.
+- **Write through a function that the host passes**: closes and hashes the file by itself, but nests
+  the host's code. A writer with `Complete` is one step more, and forgetting it deletes the file.
+- **A folder for each file** (`0/Popescu Ion.pdf`): the same, with twice as many entries on disk.
 - **Keep one file when a rerun produces an identical one**: saves space until cleanup, but needs
   extra rows linking each attempt to versions it did not write.
 
@@ -29,13 +34,28 @@ only readable names and current files.
 
 - Renaming files means raising the rule's implementation version, which reruns its jobs. Every
   rerun keeps another copy until cleanup, even when the content is identical.
-- The engine folder holds the internal files and the run locks. Built-in SQLite keeps it next to
-  the database and names it after the database, so two processes always share the same locks. With
-  custom storage the host gives its location, always the same one for the same data.
-- A job that outputs another fact's file copies it, so every fact owns its file.
-- A manual entry's file is copied into a folder of its own, so it depends neither on the published
-  folder nor on an attempt's. Recording it and `DeleteUnusedFiles` take one lock in the engine
-  folder, so they never overlap.
+- The locks are always in a folder next to the database, named after it, so two processes always
+  share them. With custom storage the host gives its location, always the same one for the same
+  data. The files are there too unless the host chooses another folder. The database does not
+  remember that choice, since a path stops being right when either is moved.
+- The database and the folder of the files have the same random id, so that a wrong folder is
+  noticed before facts of one database get the files of another. A database whose files are missing
+  does not open until the host says where they are or gives them up (ADR 0032). The folder is
+  created before the first file. A database in memory has a temporary one.
+- A file on disk is named `<index>_<name>`, so a change set can write several with the same name.
+  The database has the index apart from the name, and comparing facts ignores it. In the rare case
+  that a file and a folder get the same name this way, creating the second one is an error.
+- An output or manual entry can have only a file that its own attempt or change set wrote. Several
+  of them can have the same one, so a cleanup deletes a file only when no kept fact has it. The file
+  of another fact is copied. The file system shares the content if it can.
+- A new attempt or change set always writes new files, so a repeated output or entry is a new
+  version even if the content is the same. Jobs below compare only the hash.
+- A change set with files holds a lock of its own until it is disposed, which then deletes the files
+  that no saved entry has. `DeleteUnusedFiles` skips the folders of locked change sets. So neither
+  waits for the other, however long the host works on a file, and a crash leaves nothing that a
+  cleanup misses.
+- `DeleteUnusedFiles` fails while a run is open, and goes on if a file cannot be deleted. The next
+  run of a partition deletes the folders of its cancelled and interrupted attempts.
 - Files are forced to disk before the flush that records them, and never overwritten.
 - A new file cannot have a name that Windows cannot hold, on any system: no `< > : " | ? *` or
   control characters, no name or folder that ends in a dot or a space, and no reserved name such as

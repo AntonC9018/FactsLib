@@ -3,13 +3,18 @@
 The engine saves the declarations and compares them with the code's when it opens:
 
 ```csharp
-await using var engine = await facts.Open(new DatabaseOptions { Path = "theses.db" }, ct);
-if (engine.NeedsMigration)
-    await engine.Migrate(ct);
+var options = new DatabaseOptions { Path = "theses.db" };
+await using var engine = await facts.Open(options, new OpenHandlers
+{
+    OnMigrationNeeded = (migration, ct) => migration.Migrate(ct),
+    OnFilesFolderMissing = (files, ct) => throw new DirectoryNotFoundException(files.Folder),
+}, ct);
 ```
 
-Until `Migrate` is called, every other call fails. It runs in one transaction and refuses to start
-while any partition has an open run.
+If they differ, `Open` calls `OnMigrationNeeded`, which could also make a backup first or ask the
+user. If it does not call `Migrate`, `Open` fails. `Migrate` runs in one transaction and refuses to
+start while any partition has an open run. A new database gets its tables without a question. The
+other handler is about [the files](09-files.md#where-the-files-are).
 
 ## Two versions
 

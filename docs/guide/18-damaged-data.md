@@ -51,6 +51,7 @@ A report lists all unreadable facts.
   `Migrate` does not drop it.
 - If the database file itself is damaged, calls fail with an error that says so, and `FullCheck`
   lists the damaged tables. Restore a backup or start a new database.
+- If the folder of the files is missing, [`Open` asks the host](09-files.md#where-the-files-are).
 
 An edit that changes both the value and its fingerprint cannot be detected. An edited input works
 like any change. An edited derived fact works like a correction nobody recorded, until its job runs

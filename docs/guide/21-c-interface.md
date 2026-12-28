@@ -104,8 +104,12 @@ await using var engine = await facts.Open(new DatabaseOptions
     Path = "theses.db",
     Mode = DatabaseMode.OpenExisting,          // by default, a missing file is created
     BusyTimeout = TimeSpan.FromSeconds(5),     // how long to wait for locks, 30 seconds by default
-}, ct);
+}, handlers, ct);
 ```
+
+`handlers` says what to do when [the declarations changed](17-changing-declarations.md) or [the
+files are missing](09-files.md#where-the-files-are). In C there are no callbacks: ask
+`facts_get_need` after opening, settle it, and ask again until nothing is needed.
 
 `Vfs` names the SQLite VFS that reads and writes the file. An unknown name is an error.
 
