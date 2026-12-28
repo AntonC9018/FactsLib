@@ -68,6 +68,54 @@ public sealed class FactFileWriterTests
     }
 
     [Fact]
+    public async Task CompleteFailsIfAWriteWasNotAwaited()
+    {
+        await using var database = await FileDatabase.Create();
+        using var changes = database.Year.NewChangeSet();
+        await using var writer = changes.CreateFile("1.png");
+        // It takes long enough that it is still running below.
+        var write = writer.Stream.WriteAsync(new byte[200_000_000], Ct);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.Complete(Ct));
+
+        await write;
+        var file = await writer.Complete(Ct);
+        Assert.Equal(expected: 200_000_000, actual: file.Size);
+    }
+
+    [Fact]
+    public async Task DisposingClosesTheWritersThatAreStillOpen()
+    {
+        await using var database = await FileDatabase.Create();
+        var changes = database.Year.NewChangeSet();
+        var writer = changes.CreateFile("1.png");
+        await writer.Stream.WriteAsync(new byte[10], Ct);
+
+        changes.Dispose();
+
+        Assert.Empty(database.ListWrittenFiles());
+        await writer.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task DisposingReportsAFileThatWasStillBeingCompleted()
+    {
+        await using var database = await FileDatabase.Create();
+        var changes = database.Year.NewChangeSet();
+        var writer = changes.CreateFile("1.png");
+        await writer.Stream.WriteAsync(new byte[50_000_000], Ct);
+        var completing = writer.Complete(Ct);
+
+        var error = Assert.Throws<InvalidOperationException>(changes.Dispose);
+
+        Assert.Contains(expectedSubstring: "Complete", actualString: error.Message);
+        // It either ended before the change set was disposed, or found it disposed.
+        await Record.ExceptionAsync(() => completing);
+        Assert.Empty(database.ListWrittenFiles());
+        await writer.DisposeAsync();
+    }
+
+    [Fact]
     public async Task DisposingDeletesTheFilesThatNoSavedEntryHas()
     {
         await using var database = await FileDatabase.Create();

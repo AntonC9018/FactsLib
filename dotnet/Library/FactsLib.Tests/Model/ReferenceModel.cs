@@ -542,7 +542,7 @@ internal sealed class ModelChangeSet
                 continue;
             }
             var facts = stagedFacts[kind.Name];
-            var seenFiles = new List<SeenFile>();
+            var seenFiles = new List<FactFile>();
 
             foreach (var entry in plan.Entries)
             {
@@ -635,7 +635,7 @@ internal sealed class ModelChangeSet
 
             foreach (var seen in seenFiles)
             {
-                UpdateTime(facts.Values, seen);
+                UpdateTime(stagedFacts.Values.SelectMany(static it => it.Values), seen);
             }
         }
 
@@ -644,11 +644,9 @@ internal sealed class ModelChangeSet
         return Counts.Of(added: added, changed: changed, retracted: retracted, unchanged: unchanged);
     }
 
-    /// <summary>A recorded file that has the same content as before, but another time.</summary>
-    private sealed record SeenFile(string PropertyName, FactFile File);
-
+    /// <summary>Adds the recorded files that have the same content as before, but another time.</summary>
     private static void AddFilesWithOtherTimes(
-        List<SeenFile> seenFiles,
+        List<FactFile> seenFiles,
         IReadOnlyDictionary<string, object?> before,
         IReadOnlyDictionary<string, object?> now)
     {
@@ -660,13 +658,13 @@ internal sealed class ModelChangeSet
             }
             if (file.ModifiedAt != fileBefore.ModifiedAt)
             {
-                seenFiles.Add(new SeenFile(name, file));
+                seenFiles.Add(file);
             }
         }
     }
 
     /// <summary>Gives the time to every current fact that has the file, since it is the same file on disk.</summary>
-    private static void UpdateTime(IEnumerable<ModelFact> facts, SeenFile seen)
+    private static void UpdateTime(IEnumerable<ModelFact> facts, FactFile seen)
     {
         foreach (var fact in facts)
         {
@@ -674,14 +672,14 @@ internal sealed class ModelChangeSet
             {
                 continue;
             }
-            if (!ModelValues.CanonicalEqual(left: values[seen.PropertyName], right: seen.File))
+            var updated = new Dictionary<string, object?>(values, StringComparer.Ordinal);
+            foreach (var (name, value) in values)
             {
-                continue;
+                if (value is FactFile && ModelValues.CanonicalEqual(left: value, right: seen))
+                {
+                    updated[name] = seen;
+                }
             }
-            var updated = new Dictionary<string, object?>(values, StringComparer.Ordinal)
-            {
-                [seen.PropertyName] = seen.File,
-            };
             fact.Versions[^1] = fact.Versions[^1] with
             {
                 Values = updated,

@@ -47,9 +47,13 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     /// The name, which can have folders, such as <c>pages/1.png</c>. It must be allowed on every system. A job can use
     /// a name only once, ignoring case.
     /// </param>
-    /// <remarks>The file is deleted later if the result is not saved, or does not have it.</remarks>
+    /// <remarks>
+    /// The file is deleted later if the result is not saved, or does not have it. This uses the database, so it can
+    /// block for a short time.
+    /// </remarks>
     /// <exception cref="ArgumentException">A system does not allow the name, or this job has used it.</exception>
     /// <exception cref="InvalidOperationException">The job has a result or a failure already.</exception>
+    /// <exception cref="DatabaseException">The database is busy for too long, or cannot be used.</exception>
     /// <exception cref="EngineFileException">The file could not be created.</exception>
     public FactFileWriter CreateFile(string name) => _state.CreateFile(name);
 
@@ -59,7 +63,7 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     /// </summary>
     /// <param name="file">The file to copy, usually of a fact that the job reads.</param>
     /// <param name="name">The name of the copy, as for <see cref="CreateFile" />.</param>
-    /// <param name="ct">Stops copying.</param>
+    /// <param name="ct">Stops copying. Only on Linux can this stop in the middle of a file.</param>
     /// <inheritdoc cref="CreateFile" path="/remarks" />
     /// <inheritdoc cref="CreateFile" path="/exception[@cref='T:System.ArgumentException']" />
     /// <inheritdoc cref="CreateFile" path="/exception[@cref='T:System.InvalidOperationException']" />

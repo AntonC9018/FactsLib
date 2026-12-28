@@ -51,7 +51,8 @@ throws `InvalidTextException` for them, so a scan can catch it to skip or report
 
 `CreateFile` starts a new file. Write to its `Stream`, then call `Complete`: it closes the stream,
 forces the file to disk and returns the `FactFile` for the output. A writer that is disposed without
-`Complete`, for example because of an exception, deletes its file.
+`Complete`, for example because of an exception, deletes its file. `Complete` fails if a write to the
+stream was not awaited, since those bytes could be lost.
 
 ```csharp
 public static async Task Split(Chunk<SplitInputs, Page[]> chunk, CancellationToken ct)
@@ -147,7 +148,8 @@ The facts stay, and [checking](#checking-the-files) reports their files as missi
 replace the folder of another database: for that, move the old folder away or set `FilesFolder`.
 
 - When you copy a database, copy its folder too. Two databases must not share one.
-- A database in memory has a temporary folder, which is deleted when the engine closes.
+- A database in memory has a temporary folder, which is deleted when the engine closes. If the
+  process crashes, the folder stays in the temporary folder of the system.
 - The locks are always next to the database.
 
 ## Checking the files

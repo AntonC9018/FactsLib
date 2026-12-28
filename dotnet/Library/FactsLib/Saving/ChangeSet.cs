@@ -42,7 +42,9 @@ public sealed class ChangeSet : IDisposable
     private RunningCall? _awaitedCall;
     /// <summary>Stops the save or copy while it is in the engine.</summary>
     private NativeCancelScope? _stopInEngine;
-    private bool _disposed;
+    private volatile bool _disposed;
+    /// <summary>Disposed with this, since each keeps the folder of the files.</summary>
+    private readonly List<FactFileWriter> _writers = [];
 
     internal ChangeSet(nint handle, nint batch, Partition partition)
     {
@@ -354,15 +356,24 @@ public sealed class ChangeSet : IDisposable
     /// The name, which can have folders, such as <c>pages/1.png</c>. It must be allowed on every system. Several files
     /// can have the same.
     /// </param>
-    /// <remarks>The file is deleted when this is disposed, unless a saved entry has it.</remarks>
+    /// <remarks>
+    /// The file is deleted when this is disposed, unless a saved entry has it. This uses the database, so it can block
+    /// for a short time.
+    /// </remarks>
     /// <exception cref="ArgumentException">A system does not allow the name.</exception>
+    /// <exception cref="DatabaseException">The database is busy for too long, or cannot be used.</exception>
     /// <exception cref="EngineFileException">The file could not be created.</exception>
     public FactFileWriter CreateFile(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         using var running = Begin(nameof(CreateFile));
-        var writer = FileCalls.CreateFile(name, Create);
-        return new FactFileWriter(writer, _partition.Calls, _schema, ThrowIfDisposed);
+        var handle = FileCalls.CreateFile(name, Create);
+        var writer = new FactFileWriter(handle, _partition.Calls, _schema, ThrowIfDisposed);
+        lock (_gate)
+        {
+            _writers.Add(writer);
+        }
+        return writer;
 
         FactsErrorCode Create(NativeText nameText, out FileWriterHandle created, out NativeError error) =>
             NativeMethods.ChangeSetCreateFile(_handle, nameText, out created, out error);
@@ -374,7 +385,7 @@ public sealed class ChangeSet : IDisposable
     /// </summary>
     /// <param name="file">The file to copy.</param>
     /// <param name="name">The name of the copy, as for <see cref="CreateFile" />.</param>
-    /// <param name="ct">Stops copying.</param>
+    /// <param name="ct">Stops copying. Only on Linux can this stop in the middle of a file.</param>
     /// <inheritdoc cref="CreateFile" path="/remarks" />
     /// <exception cref="ArgumentException">A system does not allow the name.</exception>
     /// <exception cref="InputFileException">The partition was opened without a path for the input folder.</exception>
@@ -433,7 +444,7 @@ public sealed class ChangeSet : IDisposable
         lock (_gate)
         {
             // Disposing the change set does not wait for a call that did not get here yet.
-            ThrowIfDisposedLocked();
+            ThrowIfDisposed();
             _stopInEngine = cancel;
         }
         try
@@ -462,15 +473,16 @@ public sealed class ChangeSet : IDisposable
 
     /// <summary>
     /// Frees the changes, and deletes the files that were made for them and that no saved entry has. It blocks only if a
-    /// save or copy was not awaited, until that has stopped.
+    /// save, a copy or <see cref="FactFileWriter.Complete" /> was not awaited, until that has stopped.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// A save or copy was not awaited, or another method was still running. The change set is disposed anyway. The save
+    /// One of these was not awaited, or another method was still running. The change set is disposed anyway. The save
     /// changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
     public void Dispose()
     {
         string? running;
+        var isCompletingFile = false;
         lock (_gate)
         {
             var isFirst = !_disposed;
@@ -491,6 +503,7 @@ public sealed class ChangeSet : IDisposable
             // let it free the handles when it ends.
             if (running is null || IsAwaited(running))
             {
+                isCompletingFile = CloseWriters();
                 FreeHandles();
             }
         }
@@ -498,6 +511,10 @@ public sealed class ChangeSet : IDisposable
         if (running is not null && IsAwaited(running))
         {
             throw RunningCalls.NotAwaited([running], owner: "change set");
+        }
+        if (isCompletingFile)
+        {
+            throw RunningCalls.NotAwaited([nameof(FactFileWriter.Complete)], owner: "change set");
         }
         if (running is not null)
         {
@@ -584,15 +601,8 @@ public sealed class ChangeSet : IDisposable
         }
     }
 
+    /// <summary>Takes no lock, since a writer calls this while disposing waits for it.</summary>
     private void ThrowIfDisposed()
-    {
-        lock (_gate)
-        {
-            ThrowIfDisposedLocked();
-        }
-    }
-
-    private void ThrowIfDisposedLocked()
     {
         if (_disposed)
         {
@@ -608,7 +618,7 @@ public sealed class ChangeSet : IDisposable
     {
         lock (_gate)
         {
-            ThrowIfDisposedLocked();
+            ThrowIfDisposed();
             if (_running is not null)
             {
                 var message = $"Cannot call {name} while {_running} is in progress on this change set.";
@@ -627,9 +637,22 @@ public sealed class ChangeSet : IDisposable
             _running = null;
             if (_disposed)
             {
+                CloseWriters();
                 FreeHandles();
             }
         }
+    }
+
+    /// <summary>Waits until no writer uses its file. Returns whether one was completing it.</summary>
+    private bool CloseWriters()
+    {
+        var isCompletingFile = false;
+        foreach (var writer in _writers)
+        {
+            isCompletingFile |= writer.Close();
+        }
+        _writers.Clear();
+        return isCompletingFile;
     }
 
     private void FreeHandles()

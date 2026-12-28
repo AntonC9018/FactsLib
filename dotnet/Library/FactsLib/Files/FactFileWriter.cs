@@ -15,6 +15,8 @@ public sealed class FactFileWriter : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly WriterStream _stream;
     private FactFile? _completed;
+    /// <summary>How many calls of <see cref="Complete" /> did not end yet.</summary>
+    private int _completing;
     private bool _disposed;
 
     /// <param name="handle">The file in the engine, which this frees.</param>
@@ -40,12 +42,26 @@ public sealed class FactFileWriter : IAsyncDisposable
     /// Closes <see cref="Stream" />, forces the file to disk, and returns it for the facts of the same job or change
     /// set. Calling this again returns the same.
     /// </summary>
+    /// <exception cref="InvalidOperationException">A write to <see cref="Stream" /> was not awaited.</exception>
     /// <exception cref="EngineFileException">The file could not be written, and was deleted.</exception>
     public async Task<FactFile> Complete(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return await _calls.Run(nameof(Complete), CompleteSync, ct)
-            .ConfigureAwait(false);
+        if (_stream.IsWriting)
+        {
+            // It could be lost otherwise, since writes on other threads can come after this.
+            throw new InvalidOperationException("A write to the stream of the file was not awaited.");
+        }
+        Interlocked.Increment(ref _completing);
+        try
+        {
+            return await _calls.Run(nameof(Complete), CompleteSync, ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _completing);
+        }
     }
 
     private FactFile CompleteSync()
@@ -85,22 +101,37 @@ public sealed class FactFileWriter : IAsyncDisposable
     /// <summary>Deletes the file, unless it is complete.</summary>
     public async ValueTask DisposeAsync()
     {
-        await Task.Run(
-                () =>
-                {
-                    // Waits for a write that was not awaited.
-                    lock (_gate)
-                    {
-                        _disposed = true;
-                        _handle.Dispose();
-                    }
-                })
+        await Task.Run(Close)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Works like <see cref="DisposeAsync" />, and returns whether the file was being completed.</summary>
+    internal bool Close()
+    {
+        var completing = Volatile.Read(ref _completing);
+        // Waits for a write that was not awaited.
+        lock (_gate)
+        {
+            _disposed = true;
+            _handle.Dispose();
+        }
+        return completing > 0;
     }
 
     private sealed class WriterStream(FactFileWriter writer) : Stream
     {
         private volatile bool _closed;
+        private int _asyncWrites;
+
+        /// <summary>Whether an asynchronous write did not end yet.</summary>
+        internal bool IsWriting
+        {
+            get
+            {
+                var writes = Volatile.Read(ref _asyncWrites);
+                return writes > 0;
+            }
+        }
 
         public override bool CanRead => false;
 
@@ -134,17 +165,28 @@ public sealed class FactFileWriter : IAsyncDisposable
 
         public override void WriteByte(byte value) => writer.Write(new ReadOnlySpan<byte>(in value));
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        public override async ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default)
         {
-            var write = Task.Run(() => writer.Write(buffer.Span), cancellationToken);
-            return new ValueTask(write);
+            Interlocked.Increment(ref _asyncWrites);
+            try
+            {
+                await Task.Run(() => writer.Write(buffer.Span), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _asyncWrites);
+            }
         }
 
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             ValidateBufferArguments(buffer, offset: offset, count: count);
             var bytes = new ReadOnlyMemory<byte>(buffer, start: offset, length: count);
-            return Task.Run(() => writer.Write(bytes.Span), cancellationToken);
+            return WriteAsync(bytes, cancellationToken)
+                .AsTask();
         }
 
         /// <summary>Does nothing, since only <see cref="Complete" /> makes the content count.</summary>
