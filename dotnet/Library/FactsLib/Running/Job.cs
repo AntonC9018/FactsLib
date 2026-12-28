@@ -49,7 +49,8 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     /// </param>
     /// <remarks>
     /// The file is deleted later if the result is not saved, or does not have it. Like
-    /// <see cref="File.Create(string)" />, this only waits for the disk.
+    /// <see cref="File.Create(string)" />, this only waits for the disk. If the chunk is just being finished, it waits
+    /// for that, and then fails.
     /// </remarks>
     /// <exception cref="ArgumentException">A system does not allow the name, or this job has used it.</exception>
     /// <exception cref="InvalidOperationException">

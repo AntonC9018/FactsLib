@@ -242,6 +242,7 @@ fn a_change_set_must_be_prepared_for_files() {
     let cancelled =
         outcome(|error| facts_change_set_prepare_files(Some(as_mut(changes)), cancel, error));
     assert_eq!(cancelled.0, FactsErrorCode::FactsErrorCancelled);
+    assert_eq!(outcome(|error| facts_cancel_close(cancel, error)), OK);
     out_of_order(&create(), "not prepared");
 
     assert_eq!(prepare_files(changes), OK);
@@ -270,6 +271,8 @@ fn a_job_of_a_rule_without_files_cannot_create_one() {
         facts_job_create_file(chunk, attempt, txt("a.png"), writer, error)
     });
     out_of_order(&created, "no kind with a file");
+    // Nothing needed the folder for files yet.
+    assert!(!host.dir.join("facts.db.facts/facts-files-id").exists());
     free_data(data);
     host.delete();
 }

@@ -46,6 +46,12 @@ impl Frontier {
     pub fn counts(&self) -> JobCounts {
         self.counts
     }
+
+    /// Whether there are no more jobs to claim.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
 }
 
 impl<D: Database> Engine<D> {

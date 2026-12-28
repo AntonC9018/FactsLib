@@ -87,8 +87,7 @@ one; they are saved with their chunk.
 _Avoid_: batch, unit of work, transaction
 
 **File set**:
-The files that one change set writes, in a folder of their own. The folder is locked until the
-change set is disposed. The change set creates its file set when first asked for it.
+The files that one change set writes, in a folder of their own.
 _Avoid_: file batch, file store
 
 **Retraction**:

@@ -700,6 +700,45 @@ fn a_run_deletes_nothing_in_the_folder_of_another_database() -> TestResult {
 }
 
 #[test]
+fn nothing_is_written_once_the_folder_was_replaced() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let run = files.test.start()?;
+    let mut chunk = files.test.require_claim(run, DRAW)?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    let folder = files.test.engine.prepare_files_folder()?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    let by_hand = files.test.engine.change_set_files(&mut changes)?;
+
+    let root = files.root()?;
+    let theirs = root.join(format!("attempts/{}/0_1.png", attempt.0));
+    fs::create_dir_all(theirs.parent().ok_or("no parent")?)?;
+    fs::write(&theirs, "")?;
+    let id_file = root.join("facts-files-id");
+    let id = fs::read_to_string(&id_file)?;
+    let refuse = |chunk: &mut Chunk| {
+        let of_job = chunk.job_files(&folder, attempt);
+        assert!(matches!(of_job, Err(EngineError::NeedsFilesFolder { .. })));
+        let of_change_set = by_hand.create("a.png");
+        assert!(matches!(
+            of_change_set,
+            Err(EngineError::NeedsFilesFolder { .. })
+        ));
+        assert!(theirs.exists());
+    };
+    fs::write(&id_file, "another")?;
+    refuse(&mut chunk);
+    fs::remove_file(&id_file)?;
+    refuse(&mut chunk);
+
+    // It works again once the folder is back.
+    fs::write(&id_file, id)?;
+    write(&chunk.job_files(&folder, attempt)?, "a.png", "a")?;
+    write(&by_hand, "a.png", "a")?;
+    Ok(())
+}
+
+#[test]
 fn a_new_time_is_saved_for_every_fact_with_the_file() -> TestResult {
     let mut files = Files::new()?;
     files.record_scan("s", "one")?;

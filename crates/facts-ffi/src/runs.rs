@@ -305,7 +305,9 @@ pub extern "C" fn facts_frontier_open(
             let frontier = engine.frontier(handle.run_id, rule.into(), stopped)?;
             let counts = frontier.counts();
             // Now, so that creating a file does not wait for the database.
-            let files_folder = if outputs_files(engine.schema(), frontier.rule()) {
+            let can_write_files =
+                !frontier.is_empty() && outputs_files(engine.schema(), frontier.rule());
+            let files_folder = if can_write_files {
                 Some(engine.prepare_files_folder()?)
             } else {
                 None

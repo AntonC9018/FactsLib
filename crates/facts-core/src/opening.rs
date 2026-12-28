@@ -229,7 +229,7 @@ impl<D: Database> Engine<D> {
                 FoundFolder::Ours => {}
                 FoundFolder::WithoutId if !state.in_use => folder.create()?,
                 FoundFolder::WithoutId | FoundFolder::OfAnother => {
-                    return Err(needs_folder(&folder));
+                    return Err(folder.missing());
                 }
             }
             Ok(database.set_files_in_use()?)
@@ -241,7 +241,7 @@ impl<D: Database> Engine<D> {
     pub(crate) fn require_ready(&self) -> Result<&Arc<FilesFolder>, EngineError> {
         match &self.readiness {
             Readiness::NeedsMigration => Err(EngineError::NeedsMigration),
-            Readiness::NeedsFilesFolder(folder) => Err(needs_folder(folder)),
+            Readiness::NeedsFilesFolder(folder) => Err(folder.missing()),
             Readiness::Ready(folder) => Ok(folder),
         }
     }
@@ -282,12 +282,6 @@ pub(crate) fn require_files_id<D: Database>(
     if database.files_state()?.id == folder.id() {
         Ok(())
     } else {
-        Err(needs_folder(folder))
-    }
-}
-
-fn needs_folder(folder: &FilesFolder) -> EngineError {
-    EngineError::NeedsFilesFolder {
-        folder: folder.root().to_owned(),
+        Err(folder.missing())
     }
 }

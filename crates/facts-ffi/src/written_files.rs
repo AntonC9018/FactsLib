@@ -82,6 +82,7 @@ fn source_path(source: &FactsFileValue) -> Result<&Path, Failure> {
 /// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_OUT_OF_ORDER `facts_change_set_prepare_files` was not called before.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE The file could not be created. `detail` holds the path.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -121,6 +122,7 @@ pub extern "C" fn facts_change_set_create_file(
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_OUT_OF_ORDER `facts_change_set_prepare_files` was not called before.
 /// @retval FACTS_ERROR_INPUT_FILE The input folder of `source` is not configured.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE A file could not be read or written, or `source` is not as it was
 /// recorded. `detail` holds the path.
 /// @retval FACTS_ERROR_CANCELLED The call was cancelled.
@@ -164,6 +166,7 @@ pub extern "C" fn facts_change_set_copy_file(
 /// @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure, or its rule outputs no
 /// kind with a file.
 /// @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE The file could not be created. `detail` holds the path.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -209,6 +212,7 @@ pub extern "C" fn facts_job_create_file(
 /// @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, `cancel` is invalid, or a parent was
 /// closed.
 /// @retval FACTS_ERROR_INPUT_FILE The input folder of `source` is not configured.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
 /// @retval FACTS_ERROR_ENGINE_FILE A file could not be read or written, or `source` is not as it was
 /// recorded. `detail` holds the path.
 /// @retval FACTS_ERROR_CANCELLED The call was cancelled.
