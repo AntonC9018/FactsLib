@@ -3,8 +3,9 @@
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use facts_core::{
     ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch, FileOrigin,
@@ -205,6 +206,55 @@ fn open_options(path: &str, mode: OpenMode) -> OpenOptions<'_> {
 
 fn open_database(path: &str, mode: OpenMode) -> Result<SqliteDatabase, DatabaseError> {
     SqliteDatabase::open(&open_options(path, mode))
+}
+
+#[test]
+fn a_wait_for_a_lock_ends_once_it_is_stopped_or_the_timeout_has_passed() -> TestResult {
+    init_sqlite()?;
+    let temp = TempDbFile::new("lock_wait");
+    let path = temp.path_str()?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let open = |busy_timeout| -> Result<SqliteDatabase, DatabaseError> {
+        let mut db = SqliteDatabase::open(&OpenOptions {
+            busy_timeout,
+            ..open_options(path, OpenMode::OpenOrCreate)
+        })?;
+        let stopped = Arc::clone(&stopped);
+        db.stop_waiting_if(move || stopped.load(Ordering::Acquire))?;
+        Ok(db)
+    };
+    let timeout = Duration::from_millis(100);
+    let mut impatient = open(timeout)?;
+    let mut patient = open(Duration::from_secs(60))?;
+    let other = Connection::open(path)?;
+    other.execute_batch("BEGIN IMMEDIATE")?;
+
+    let started = Instant::now();
+    assert!(matches!(impatient.begin(), Err(DatabaseError::Busy)));
+    assert!(started.elapsed() >= timeout);
+
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| patient.begin());
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiting.is_finished());
+        let stopped_at = Instant::now();
+        stopped.store(true, Ordering::Release);
+        assert!(matches!(waiting.join(), Ok(Err(DatabaseError::Busy))));
+        // It takes about 25 ms. The rest is for a slow computer.
+        assert!(stopped_at.elapsed() < Duration::from_secs(2));
+    });
+
+    // The next wait still gets the lock once it is free.
+    stopped.store(false, Ordering::Release);
+    thread::scope(|scope| -> TestResult {
+        let waiting = scope.spawn(|| patient.begin());
+        thread::sleep(Duration::from_millis(50));
+        other.execute_batch("ROLLBACK")?;
+        assert!(matches!(waiting.join(), Ok(Ok(()))));
+        Ok(())
+    })?;
+    patient.roll_back()?;
+    Ok(())
 }
 
 #[test]

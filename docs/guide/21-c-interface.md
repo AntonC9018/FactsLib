@@ -140,9 +140,9 @@ result or a change set stops the calls on it that still run, and then throws an
 - It is disposed anyway. A stopped save changes nothing, but one that was already committing
   succeeds. The task of the save tells which it was.
 - A call that you cancelled also runs until it has stopped, so await it too.
+- Cancelling or disposing also stops a call that waits for another program's lock on the database.
+  But opening a database, `Migrate` and `StartRun` look at their token only before they start.
 - If another exception is already leaving the `await using` block, this one replaces it.
-- A call that waits for another program's lock on the database stops only once it gets the lock, or
-  `BusyTimeout` has passed. Disposing waits for that.
 
 ## Generated code
 

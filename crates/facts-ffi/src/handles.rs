@@ -1,6 +1,7 @@
 //! Generational handles and internal handle tables.
 
 use std::collections::BTreeSet;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -184,14 +185,14 @@ pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Call {
     name: &'static str,
     /// Set when the host cancels the call, or closes something that it uses.
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Call {
     pub(crate) fn new(name: &'static str) -> Arc<Self> {
         Arc::new(Self {
             name,
-            stopped: AtomicBool::new(false),
+            stopped: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -347,7 +348,7 @@ fn run_call<T>(
     gates: &[&Gate],
     closed_message: &'static str,
     cancel: FactsCancel,
-    body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     // Enter gates before `call_engine` so a poisoned-then-closed engine reports `INVALID_HANDLE`.
     let _passes =
@@ -356,6 +357,14 @@ fn run_call<T>(
         let cancel = get_cancel(cancel)?;
         let _cancel_pass = cancel.as_ref().and_then(|cancel| cancel.attach(call));
         body(&call.stopped).map_err(|failure| {
+            // A stopped call does not go on waiting for a lock, which looks as if the time was up.
+            let gave_up_waiting = failure.code == FactsErrorCode::FactsErrorDatabaseBusy
+                && call.stopped.load(Ordering::Acquire);
+            let failure = if gave_up_waiting {
+                Failure::cancelled()
+            } else {
+                failure
+            };
             let cancelled = cancel
                 .as_ref()
                 .is_some_and(|cancel| cancel.gate.is_closed());
@@ -398,6 +407,53 @@ impl EngineState {
     }
 }
 
+/// The call that uses the state of an engine now, so that it can stop waiting for a lock on the
+/// database.
+#[derive(Debug, Default)]
+pub(crate) struct CurrentCall {
+    stopped: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl CurrentCall {
+    pub(crate) fn is_stopped(&self) -> bool {
+        lock_recover(&self.stopped)
+            .as_ref()
+            .is_some_and(|stopped| stopped.load(Ordering::Acquire))
+    }
+
+    fn set(&self, stopped: Option<Arc<AtomicBool>>) {
+        *lock_recover(&self.stopped) = stopped;
+    }
+}
+
+/// The locked state of an engine, for one call.
+#[derive(Debug)]
+pub(crate) struct LockedState<'a> {
+    state: MutexGuard<'a, EngineState>,
+    current_call: &'a CurrentCall,
+}
+
+impl Deref for LockedState<'_> {
+    type Target = EngineState;
+
+    fn deref(&self) -> &EngineState {
+        &self.state
+    }
+}
+
+impl DerefMut for LockedState<'_> {
+    fn deref_mut(&mut self) -> &mut EngineState {
+        &mut self.state
+    }
+}
+
+impl Drop for LockedState<'_> {
+    fn drop(&mut self) {
+        // The state is still locked, so this cannot be the next call already.
+        self.current_call.set(None);
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct EngineHandle {
     /// Never changes, so reading it does not wait for the calls that use the state.
@@ -405,6 +461,8 @@ pub(crate) struct EngineHandle {
     pub(crate) poisoned: AtomicBool,
     pub(crate) gate: Gate,
     pub(crate) state: Mutex<EngineState>,
+    /// Only set while `state` is locked.
+    pub(crate) current_call: Arc<CurrentCall>,
     /// Where the files should have been, once the host asked. It does not change until they are found.
     pub(crate) missing_folder: OnceLock<String>,
 }
@@ -423,7 +481,7 @@ impl EngineHandle {
     pub(crate) fn run<T>(
         &self,
         name: &'static str,
-        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.run_cancellable(name, NO_CANCEL, body)
     }
@@ -432,7 +490,7 @@ impl EngineHandle {
         &self,
         name: &'static str,
         cancel: FactsCancel,
-        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         run_call(
             &Call::new(name),
@@ -445,15 +503,16 @@ impl EngineHandle {
     }
 
     /// Waits for the other calls that use the state, unless this call is stopped meanwhile.
-    pub(crate) fn lock_state(
-        &self,
-        stopped: &AtomicBool,
-    ) -> Result<MutexGuard<'_, EngineState>, Failure> {
+    pub(crate) fn lock_state(&self, stopped: &Arc<AtomicBool>) -> Result<LockedState<'_>, Failure> {
         let state = lock(&self.state)?;
         if stopped.load(Ordering::Acquire) {
             return Err(Failure::cancelled());
         }
-        Ok(state)
+        self.current_call.set(Some(Arc::clone(stopped)));
+        Ok(LockedState {
+            state,
+            current_call: &self.current_call,
+        })
     }
 }
 
@@ -475,7 +534,7 @@ impl PartitionHandle {
         &self,
         name: &'static str,
         cancel: FactsCancel,
-        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         run_call(
             &Call::new(name),
@@ -546,7 +605,7 @@ impl QueryHandle {
         &self,
         name: &'static str,
         cancel: FactsCancel,
-        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let engine = &self.partition.engine;
         run_call(
@@ -587,7 +646,7 @@ impl RunHandle {
         &self,
         name: &'static str,
         cancel: FactsCancel,
-        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let engine = &self.partition.engine;
         run_call(
@@ -617,7 +676,7 @@ impl FrontierHandle {
         &self,
         name: &'static str,
         cancel: FactsCancel,
-        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let partition = &self.run.partition;
         run_call(
@@ -651,7 +710,7 @@ impl ChunkHandle {
     pub(crate) fn run<T>(
         &self,
         name: &'static str,
-        body: impl FnOnce(&mut Option<Chunk>, &AtomicBool) -> Result<T, Failure>,
+        body: impl FnOnce(&mut Option<Chunk>, &Arc<AtomicBool>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.run.run(name, NO_CANCEL, |stopped| {
             let mut state = lock(&self.state)?;
@@ -838,6 +897,7 @@ mod tests {
                 queries: Vec::new(),
                 runs: Vec::new(),
             }),
+            current_call: Arc::default(),
             missing_folder: OnceLock::new(),
         });
         let partition = PartitionHandle {

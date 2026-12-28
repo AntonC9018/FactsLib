@@ -49,8 +49,9 @@ flag.
   C# by the garbage collector. So a read during a close on another thread returns the right value or
   fails.
 - Calls look whether they must stop between steps. A migration is one step, so closing waits until
-  it has finished. A call that waits for another program's lock on the database stops only once it
-  gets the lock, or the busy timeout has passed.
+  it has finished. A call that waits for another program's lock on the database looks before each
+  new try, so it stops soon. That includes a migration that has not got the lock yet: it changes
+  nothing.
 - Closing a run also cancels it, unless it was finished. If the database is too busy for that, the
   run is closed anyway, and closing returns that error. The next run then saves it as interrupted.
 

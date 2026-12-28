@@ -707,7 +707,7 @@ fn next_page(
     query: &QueryHandle,
     state: &mut QueryState,
     max_rows: u32,
-    stopped: &AtomicBool,
+    stopped: &Arc<AtomicBool>,
 ) -> Result<Page, Failure> {
     let partition = &query.partition;
     match &query.reads {

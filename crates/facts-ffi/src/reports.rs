@@ -1,6 +1,7 @@
 //! Reading manual entries and collisions.
 
 use std::mem::MaybeUninit;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use facts_core::{
@@ -219,7 +220,7 @@ pub(crate) fn check_files(
     check: &mut FileCheck,
     always_hash: bool,
     max_rows: u32,
-    stopped: &AtomicBool,
+    stopped: &Arc<AtomicBool>,
 ) -> Result<Page, Failure> {
     let engine: &EngineHandle = &partition.engine;
     let id = partition.partition_id;
@@ -233,7 +234,7 @@ pub(crate) fn check_files(
         let changed = engine
             .lock_state(stopped)?
             .engine_mut()?
-            .changed_files(id, check, checked)?;
+            .changed_files(id, check, checked, stopped)?;
         if changed.is_last || !changed.files.is_empty() {
             return Ok(Page {
                 row_sets: changed.job_keys,
