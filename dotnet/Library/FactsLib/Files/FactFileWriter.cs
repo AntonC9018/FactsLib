@@ -40,13 +40,17 @@ public sealed class FactFileWriter : IAsyncDisposable
 
     /// <summary>
     /// Closes <see cref="Stream" />, forces the file to disk, and returns it for the facts of the same job or change
-    /// set. Calling this again returns the same.
+    /// set. Calling this again returns the same right away.
     /// </summary>
     /// <exception cref="InvalidOperationException">A write to <see cref="Stream" /> was not awaited.</exception>
     /// <exception cref="EngineFileException">The file could not be written, and was deleted.</exception>
-    public async Task<FactFile> Complete(CancellationToken ct)
+    public async ValueTask<FactFile> Complete(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _completed) is { } completed)
+        {
+            return completed;
+        }
         if (_stream.IsWriting)
         {
             // It could be lost otherwise, since writes on other threads can come after this.

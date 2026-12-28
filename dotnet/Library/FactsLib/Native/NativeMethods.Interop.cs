@@ -661,6 +661,12 @@ internal static unsafe partial class NativeMethods
         uint job,
         out AttemptId attempt);
 
+    [LibraryImport(Library, EntryPoint = "facts_change_set_prepare_files")]
+    internal static partial FactsErrorCode ChangeSetPrepareFiles(
+        nint changes,
+        NativeCancel cancel,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_change_set_create_file")]
     internal static partial FactsErrorCode ChangeSetCreateFile(
         nint changes,

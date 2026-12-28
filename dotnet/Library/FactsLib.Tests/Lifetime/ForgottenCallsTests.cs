@@ -118,6 +118,26 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AChangeSetStopsPreparingItsFiles()
+    {
+        var changes = _partition.NewChangeSet();
+        using var writeLock = new WriteLock(DatabasePath);
+        var files = changes.GetFileSet(Ct)
+            .AsTask();
+        await Task.Delay(millisecondsDelay: 20, Ct);
+        var unlocking = UnlockOnceDisposed(writeLock, changes);
+
+        var error = Assert.Throws<InvalidOperationException>(changes.Dispose);
+
+        Assert.Contains(expectedSubstring: "`GetFileSet`", actualString: error.Message);
+        await unlocking;
+        // SQLite does not stop waiting for a lock. If it waited already, the call still succeeds.
+        var stopped = await Record.ExceptionAsync(() => files);
+        Assert.True(stopped is null or ObjectDisposedException);
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await changes.GetFileSet(Ct));
+    }
+
+    [Fact]
     public void AChangeSetDisposedByTheFactsItRecordsThrows()
     {
         var changes = _partition.NewChangeSet();

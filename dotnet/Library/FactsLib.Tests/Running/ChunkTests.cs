@@ -80,6 +80,16 @@ public sealed class ChunkTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AJobWithoutAFileInItsOutputCannotCreateOne()
+    {
+        await using var chunk = await Claim();
+
+        Assert.Throws<InvalidOperationException>(() => chunk.Jobs[0].CreateFile("1.png"));
+
+        await chunk.Finish(Ct);
+    }
+
+    [Fact]
     public async Task ARefusedResultLeavesTheJobOpen()
     {
         await using var chunk = await Claim();

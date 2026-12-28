@@ -36,8 +36,12 @@ first, so one that fails changes nothing. The exception is [refusing an old
 SQLite](19-storage.md#one-copy-of-sqlite), which stays for the rest of the process.
 
 C functions block their caller. C# will run those that use a database on a background thread, since
-SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call loads the engine. So does
-`CreateFile`, which asks the database for the folder of the file.
+SQLite has no async calls. `FactsSqlite.GetVersion()` blocks too: its first call loads the engine.
+So does `CreateFile`, which only waits for the disk.
+
+So the functions that create files do not use a database either. What they need from it is prepared
+before: `facts_change_set_prepare_files` gives a change set the folder of its files, and
+`facts_frontier_open` checks the files folder if the rule outputs a kind with a file.
 
 ## Handles and objects
 

@@ -38,11 +38,13 @@ public sealed class ChangeSet : IDisposable
     private readonly SchemaModel _schema;
     /// <summary>The method that the host called, until it ends. There can be only one at a time.</summary>
     private string? _running;
-    /// <summary>The last save or copy, as the partition and the engine count it.</summary>
+    /// <summary>The last call that must be awaited, as the partition and the engine count it.</summary>
     private RunningCall? _awaitedCall;
-    /// <summary>Stops the save or copy while it is in the engine.</summary>
+    /// <summary>Stops the call that must be awaited while it is in the engine.</summary>
     private NativeCancelScope? _stopInEngine;
     private volatile bool _disposed;
+    /// <summary>Null until the engine has a folder for the files.</summary>
+    private FileSet? _files;
     /// <summary>Disposed with this, since each keeps the folder of the files.</summary>
     private readonly List<FactFileWriter> _writers = [];
 
@@ -210,7 +212,7 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Enters a derived fact by hand.</summary>
     /// <remarks>
     /// It counts instead of what jobs output for that fact, until <see cref="WithdrawManualEntry" />. Entering the fact
-    /// again replaces the entry. Its files must come from <see cref="CreateFile" /> or <see cref="CopyFile" />.
+    /// again replaces the entry. Its files must come from <see cref="GetFileSet" />.
     /// </remarks>
     public void AddManualEntry<TFact>(TFact fact, string? note = null) where TFact : notnull
     {
@@ -351,19 +353,31 @@ public sealed class ChangeSet : IDisposable
             RerunRequests: checked((int) counts.RerunRequests));
     }
 
-    /// <summary>Creates a file that manual entries of this change set can have.</summary>
-    /// <param name="name">
-    /// The name, which can have folders, such as <c>pages/1.png</c>. It must be allowed on every system. Several files
-    /// can have the same.
-    /// </param>
-    /// <remarks>
-    /// The file is deleted when this is disposed, unless a saved entry has it. This uses the database, so it can block
-    /// for a short time.
-    /// </remarks>
-    /// <exception cref="ArgumentException">A system does not allow the name.</exception>
+    /// <summary>
+    /// Returns the files of this change set, for manual entries. The first call uses the database, to give them a folder
+    /// of their own. Later ones return the same object right away.
+    /// </summary>
+    /// <remarks>If the first call fails or is cancelled, this can be called again.</remarks>
     /// <exception cref="DatabaseException">The database is busy for too long, or cannot be used.</exception>
-    /// <exception cref="EngineFileException">The file could not be created.</exception>
-    public FactFileWriter CreateFile(string name)
+    /// <exception cref="EngineFileException">The folder could not be created.</exception>
+    public async ValueTask<FileSet> GetFileSet(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        return _files ?? await RunInEngine(nameof(GetFileSet), PrepareFiles, ct)
+            .ConfigureAwait(false);
+    }
+
+    private FileSet PrepareFiles(NativeCancel cancel, CancellationToken ct)
+    {
+        var code = NativeMethods.ChangeSetPrepareFiles(_handle, cancel, out var error);
+        ThrowIfStopped(code, in error, ct);
+        _files = new FileSet(this);
+        return _files;
+    }
+
+    /// <summary>Works as <see cref="FileSet.CreateFile" />.</summary>
+    internal FactFileWriter CreateFile(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         using var running = Begin(nameof(CreateFile));
@@ -379,20 +393,8 @@ public sealed class ChangeSet : IDisposable
             NativeMethods.ChangeSetCreateFile(_handle, nameText, out created, out error);
     }
 
-    /// <summary>
-    /// Copies the file of a fact, so that manual entries of this change set can have it. Where the file system can, the
-    /// copy shares its content with the original.
-    /// </summary>
-    /// <param name="file">The file to copy.</param>
-    /// <param name="name">The name of the copy, as for <see cref="CreateFile" />.</param>
-    /// <param name="ct">Stops copying. Only on Linux can this stop in the middle of a file.</param>
-    /// <inheritdoc cref="CreateFile" path="/remarks" />
-    /// <exception cref="ArgumentException">A system does not allow the name.</exception>
-    /// <exception cref="InputFileException">The partition was opened without a path for the input folder.</exception>
-    /// <exception cref="EngineFileException">
-    /// The file could not be copied, or does not have the content that was recorded.
-    /// </exception>
-    public Task<FactFile> CopyFile(FactFile file, string name, CancellationToken ct)
+    /// <summary>Works as <see cref="FileSet.CopyFile" />.</summary>
+    internal Task<FactFile> CopyFile(FactFile file, string name, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentException.ThrowIfNullOrEmpty(name);
@@ -472,8 +474,9 @@ public sealed class ChangeSet : IDisposable
     }
 
     /// <summary>
-    /// Frees the changes, and deletes the files that were made for them and that no saved entry has. It blocks only if a
-    /// save, a copy or <see cref="FactFileWriter.Complete" /> was not awaited, until that has stopped.
+    /// Frees the changes, and deletes the files that were made for them and that no saved entry has. It blocks only if
+    /// <see cref="Save" />, <see cref="GetFileSet" />, <see cref="FileSet.CopyFile" /> or
+    /// <see cref="FactFileWriter.Complete" /> was not awaited, until that has stopped.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// One of these was not awaited, or another method was still running. The change set is disposed anyway. The save
@@ -524,7 +527,7 @@ public sealed class ChangeSet : IDisposable
     }
 
     /// <summary>Whether a method works in the engine on another thread, where disposing can stop it.</summary>
-    private static bool IsAwaited(string method) => method is nameof(Save) or nameof(CopyFile);
+    private static bool IsAwaited(string method) => method is nameof(Save) or nameof(GetFileSet) or nameof(CopyFile);
 
     private delegate void BatchWriter<TItems>(FactBatch batch, TItems items)
         where TItems : allows ref struct;

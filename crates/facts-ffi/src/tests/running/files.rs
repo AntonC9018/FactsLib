@@ -1,7 +1,7 @@
 //! Files of jobs and change sets.
 
 use super::*;
-use crate::changes::facts_change_set_add_manual_entries;
+use crate::changes::{facts_change_set_add_manual_entries, facts_change_set_prepare_files};
 use crate::data::{facts_row_set_count, facts_row_set_kind};
 use crate::engine::{facts_create_files_folder, facts_delete_unused_files, facts_use_files_folder};
 use crate::query::{
@@ -66,7 +66,14 @@ impl Host {
         Self::create_with(name, schema_with_files())
     }
 
+    /// A change set that can have files.
     fn change_set(&self) -> *mut FactsChangeSet {
+        let changes = self.unprepared_change_set();
+        assert_eq!(prepare_files(changes), OK);
+        changes
+    }
+
+    fn unprepared_change_set(&self) -> *mut FactsChangeSet {
         read(|changes, error| facts_change_set_create(self.partition, changes, error))
     }
 
@@ -111,6 +118,10 @@ impl Host {
         free_change_set(changes);
         path
     }
+}
+
+fn prepare_files(changes: *mut FactsChangeSet) -> (FactsErrorCode, String) {
+    outcome(|error| facts_change_set_prepare_files(Some(as_mut(changes)), NO_CANCEL, error))
 }
 
 fn create_file(changes: *mut FactsChangeSet, name: &str) -> *mut FactsFileWriter {
@@ -210,6 +221,56 @@ fn files_of_a_change_set_stay_only_if_an_entry_has_them() {
     free_data(scans);
     save(changes);
     free_change_set(changes);
+    host.delete();
+}
+
+#[test]
+fn a_change_set_must_be_prepared_for_files() {
+    let host = Host::with_files("prepare-files");
+    let changes = host.unprepared_change_set();
+    let create = || {
+        outcome(|error| {
+            let writer = Some(&mut MaybeUninit::uninit());
+            facts_change_set_create_file(Some(as_mut(changes)), txt("a.png"), writer, error)
+        })
+    };
+    out_of_order(&create(), "not prepared");
+
+    // A cancelled call changes nothing.
+    let cancel = read(|cancel, error| facts_cancel_create(cancel, error));
+    assert_eq!(outcome(|error| facts_cancel(cancel, error)), OK);
+    let cancelled =
+        outcome(|error| facts_change_set_prepare_files(Some(as_mut(changes)), cancel, error));
+    assert_eq!(cancelled.0, FactsErrorCode::FactsErrorCancelled);
+    out_of_order(&create(), "not prepared");
+
+    assert_eq!(prepare_files(changes), OK);
+    let first = create_file(changes, "a.png");
+    assert_eq!(prepare_files(changes), OK);
+    let second = create_file(changes, "a.png");
+    let first_path = full_path(&fill(first, "first"));
+    let second_path = full_path(&fill(second, "second"));
+    // Preparing it again did not give it another folder.
+    assert_eq!(first_path.parent(), second_path.parent());
+    free_writer(first);
+    free_writer(second);
+    free_change_set(changes);
+    assert!(!first_path.exists());
+    host.delete();
+}
+
+#[test]
+fn a_job_of_a_rule_without_files_cannot_create_one() {
+    let host = Host::with_files("no-job-files");
+    let (run, _) = host.start_run();
+    let (chunk, data) = claim_all(run, CLASSIFY);
+    let attempt = attempt_of(data, 0);
+    let created = outcome(|error| {
+        let writer = Some(&mut MaybeUninit::uninit());
+        facts_job_create_file(chunk, attempt, txt("a.png"), writer, error)
+    });
+    out_of_order(&created, "no kind with a file");
+    free_data(data);
     host.delete();
 }
 

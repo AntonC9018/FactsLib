@@ -48,6 +48,24 @@ public sealed class JobFileTests
     }
 
     [Fact]
+    public async Task AJobWritesFilesWhileTheDatabaseIsLocked()
+    {
+        await using var database = await CreateDatabase();
+        await database.RunDraw(async job =>
+        {
+            FactFile image;
+            using (new WriteLock(database.DatabasePath))
+            {
+                image = await FileDatabase.Write(job.CreateFile("1.png"), "ion");
+            }
+            var page = new Page(FileDatabase.PageOf(job), image);
+            job.Complete(page);
+        });
+
+        Assert.NotNull(await database.ReadPage(First));
+    }
+
+    [Fact]
     public async Task AJobCannotUseANameTwice()
     {
         await using var database = await CreateDatabase();
@@ -136,7 +154,8 @@ public sealed class JobFileTests
     {
         await using var database = await CreateDatabase();
         using var changes = database.Year.NewChangeSet();
-        var image = await FileDatabase.Write(changes.CreateFile("1.png"), "typed");
+        var files = await changes.GetFileSet(Ct);
+        var image = await FileDatabase.Write(files.CreateFile("1.png"), "typed");
 
         await database.Engine.DeleteUnusedFiles(Ct);
 
