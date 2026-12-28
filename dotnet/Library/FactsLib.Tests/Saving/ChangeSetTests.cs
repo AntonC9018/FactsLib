@@ -31,10 +31,7 @@ public sealed class ChangeSetTests
         FactKind<Page> pages = pagesBuilder;
         facts.Kind<Classification>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        Assert.True(engine.NeedsMigration);
-        await engine.Migrate(ct);
-        Assert.False(engine.NeedsMigration);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var options = new PartitionOptions
         {
@@ -196,8 +193,7 @@ public sealed class ChangeSetTests
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var opts = new PartitionOptions
         {

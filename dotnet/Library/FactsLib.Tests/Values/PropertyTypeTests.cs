@@ -38,8 +38,7 @@ public sealed class PropertyTypeTests
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<AllTypesFact>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var options = new PartitionOptions
         {

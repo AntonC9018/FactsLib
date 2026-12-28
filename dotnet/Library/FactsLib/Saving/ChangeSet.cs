@@ -38,10 +38,10 @@ public sealed class ChangeSet : IDisposable
     private readonly SchemaModel _schema;
     /// <summary>The method that the host called, until it ends. There can be only one at a time.</summary>
     private string? _running;
-    /// <summary>The last save, as the partition and the engine count it.</summary>
-    private RunningCall? _saveCall;
-    /// <summary>Stops the save while it is in the engine.</summary>
-    private NativeCancelScope? _saveInEngine;
+    /// <summary>The last save or copy, as the partition and the engine count it.</summary>
+    private RunningCall? _awaitedCall;
+    /// <summary>Stops the save or copy while it is in the engine.</summary>
+    private NativeCancelScope? _stopInEngine;
     private bool _disposed;
 
     internal ChangeSet(nint handle, nint batch, Partition partition)
@@ -208,7 +208,7 @@ public sealed class ChangeSet : IDisposable
     /// <summary>Enters a derived fact by hand.</summary>
     /// <remarks>
     /// It counts instead of what jobs output for that fact, until <see cref="WithdrawManualEntry" />. Entering the fact
-    /// again replaces the entry. It cannot have a file yet.
+    /// again replaces the entry. Its files must come from <see cref="CreateFile" /> or <see cref="CopyFile" />.
     /// </remarks>
     public void AddManualEntry<TFact>(TFact fact, string? note = null) where TFact : notnull
     {
@@ -328,60 +328,144 @@ public sealed class ChangeSet : IDisposable
     }
 
     /// <summary>Saves all pending changes in one transaction.</summary>
-    public async Task<ChangeCounts> Save(CancellationToken ct)
+    public Task<ChangeCounts> Save(CancellationToken ct) => RunInEngine(nameof(Save), SaveInEngine, ct);
+
+    private ChangeCounts SaveInEngine(NativeCancel cancel, CancellationToken ct)
     {
-        // Ends after the operation. Otherwise disposing the partition and then this could report the save twice.
-        using var call = _partition.Calls.Enter(nameof(Save));
-        using var operation = Begin(nameof(Save), call);
+        var code = NativeMethods.ChangeSetSave(_handle, cancel, out var counts, out var error);
+        if (code == FactsErrorCode.JobNotFound)
+        {
+            var rule = _schema.GetRule(error.Data.JobNotFound.Rule);
+            throw new JobNotFoundException(rule.Rule);
+        }
+        ThrowIfStopped(code, in error, ct);
+        return new ChangeCounts(
+            Added: checked((int) counts.Added),
+            Changed: checked((int) counts.Changed),
+            Retracted: checked((int) counts.Retracted),
+            Unchanged: checked((int) counts.Unchanged),
+            ManualEntries: checked((int) counts.ManualEntries),
+            WithdrawnEntries: checked((int) counts.WithdrawnEntries),
+            RerunRequests: checked((int) counts.RerunRequests));
+    }
+
+    /// <summary>Creates a file that manual entries of this change set can have.</summary>
+    /// <param name="name">
+    /// The name, which can have folders, such as <c>pages/1.png</c>. It must be allowed on every system. Several files
+    /// can have the same.
+    /// </param>
+    /// <remarks>The file is deleted when this is disposed, unless a saved entry has it.</remarks>
+    /// <exception cref="ArgumentException">A system does not allow the name.</exception>
+    /// <exception cref="EngineFileException">The file could not be created.</exception>
+    public FactFileWriter CreateFile(string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        using var running = Begin(nameof(CreateFile));
+        var writer = FileCalls.CreateFile(name, Create);
+        return new FactFileWriter(writer, _partition.Calls, _schema, ThrowIfDisposed);
+
+        FactsErrorCode Create(NativeText nameText, out FileWriterHandle created, out NativeError error) =>
+            NativeMethods.ChangeSetCreateFile(_handle, nameText, out created, out error);
+    }
+
+    /// <summary>
+    /// Copies the file of a fact, so that manual entries of this change set can have it. Where the file system can, the
+    /// copy shares its content with the original.
+    /// </summary>
+    /// <param name="file">The file to copy.</param>
+    /// <param name="name">The name of the copy, as for <see cref="CreateFile" />.</param>
+    /// <param name="ct">Stops copying.</param>
+    /// <inheritdoc cref="CreateFile" path="/remarks" />
+    /// <exception cref="ArgumentException">A system does not allow the name.</exception>
+    /// <exception cref="InputFileException">The partition was opened without a path for the input folder.</exception>
+    /// <exception cref="EngineFileException">
+    /// The file could not be copied, or does not have the content that was recorded.
+    /// </exception>
+    public Task<FactFile> CopyFile(FactFile file, string name, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        return RunInEngine(nameof(CopyFile), CopyInEngine, ct);
+
+        FactFile CopyInEngine(NativeCancel cancel, CancellationToken token)
+        {
+            var code = FileCalls.CopyFile(file, name, Copy, out var writer, out var error);
+            using (writer)
+            {
+                ThrowIfStopped(code, in error, token);
+                return writer.Complete(_schema);
+            }
+
+            FactsErrorCode Copy(
+                in NativeFileValue source,
+                NativeText nameText,
+                out FileWriterHandle copied,
+                out NativeError copyError)
+            {
+                return NativeMethods.ChangeSetCopyFile(
+                    _handle,
+                    in source,
+                    nameText,
+                    cancel,
+                    out copied,
+                    out copyError);
+            }
+        }
+    }
+
+    /// <summary>Works in the engine on another thread. Disposing the change set stops it.</summary>
+    private async Task<T> RunInEngine<T>(
+        string name,
+        Func<NativeCancel, CancellationToken, T> work,
+        CancellationToken ct)
+    {
+        // Ends after the operation. Otherwise disposing the partition and then this could report the call twice.
+        using var call = _partition.Calls.Enter(name);
+        using var operation = Begin(name, call);
         ct.ThrowIfCancellationRequested();
-        return await Task.Run(() => SaveInEngine(ct), ct)
+        return await Task.Run(() => WorkInEngine(work, ct), ct)
             .ConfigureAwait(false);
     }
 
-    private ChangeCounts SaveInEngine(CancellationToken ct)
+    private T WorkInEngine<T>(Func<NativeCancel, CancellationToken, T> work, CancellationToken ct)
     {
         using var cancel = NativeCancelScope.CreateAlways(ct);
         lock (_gate)
         {
-            // Disposing the change set does not wait for a save that did not get here yet.
+            // Disposing the change set does not wait for a call that did not get here yet.
             ThrowIfDisposedLocked();
-            _saveInEngine = cancel;
+            _stopInEngine = cancel;
         }
         try
         {
-            var code = NativeMethods.ChangeSetSave(_handle, cancel.Handle, out var counts, out var error);
-            if (code == FactsErrorCode.Cancelled && !ct.IsCancellationRequested)
-            {
-                throw NewDisposedException();
-            }
-            if (code == FactsErrorCode.JobNotFound)
-            {
-                var rule = _schema.GetRule(error.Data.JobNotFound.Rule);
-                throw new JobNotFoundException(rule.Rule);
-            }
-            NativeCall.ThrowIfError(code, in error, ct);
-            return new ChangeCounts(
-                Added: checked((int) counts.Added),
-                Changed: checked((int) counts.Changed),
-                Retracted: checked((int) counts.Retracted),
-                Unchanged: checked((int) counts.Unchanged),
-                ManualEntries: checked((int) counts.ManualEntries),
-                WithdrawnEntries: checked((int) counts.WithdrawnEntries),
-                RerunRequests: checked((int) counts.RerunRequests));
+            return work(cancel.Handle, ct);
         }
         finally
         {
             lock (_gate)
             {
-                _saveInEngine = null;
+                _stopInEngine = null;
                 Monitor.PulseAll(_gate);
             }
         }
     }
 
-    /// <summary>Frees the changes. It blocks only if a save was not awaited, until that save has stopped.</summary>
+    /// <summary>Throws if a call failed. If neither the host nor its token stopped it, disposing did.</summary>
+    private static void ThrowIfStopped(FactsErrorCode code, in NativeError error, CancellationToken ct)
+    {
+        if (code == FactsErrorCode.Cancelled && !ct.IsCancellationRequested)
+        {
+            throw NewDisposedException();
+        }
+        NativeCall.ThrowIfError(code, in error, ct);
+    }
+
+    /// <summary>
+    /// Frees the changes, and deletes the files that were made for them and that no saved entry has. It blocks only if a
+    /// save or copy was not awaited, until that has stopped.
+    /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// A save was not awaited, or another method was still running. The change set is disposed anyway. The save
+    /// A save or copy was not awaited, or another method was still running. The change set is disposed anyway. The save
     /// changed nothing, unless it was already committing. Its task tells which.
     /// </exception>
     public void Dispose()
@@ -392,26 +476,26 @@ public sealed class ChangeSet : IDisposable
             var isFirst = !_disposed;
             _disposed = true;
             running = _running;
-            _saveInEngine?.Cancel();
-            while (_saveInEngine is not null)
+            _stopInEngine?.Cancel();
+            while (_stopInEngine is not null)
             {
                 Monitor.Wait(_gate);
             }
-            // The save has stopped or will never start, so the partition and the engine need not report it too.
-            _saveCall?.Dispose();
+            // The call has stopped or will never start, so the partition and the engine need not report it too.
+            _awaitedCall?.Dispose();
             if (!isFirst)
             {
                 return;
             }
             // A recording method can run the host's code, even code that called this. So do not wait for it, and
             // let it free the handles when it ends.
-            if (running is null or nameof(Save))
+            if (running is null || IsAwaited(running))
             {
                 FreeHandles();
             }
         }
         GC.SuppressFinalize(this);
-        if (running == nameof(Save))
+        if (running is not null && IsAwaited(running))
         {
             throw RunningCalls.NotAwaited([running], owner: "change set");
         }
@@ -421,6 +505,9 @@ public sealed class ChangeSet : IDisposable
             throw new InvalidOperationException(message);
         }
     }
+
+    /// <summary>Whether a method works in the engine on another thread, where disposing can stop it.</summary>
+    private static bool IsAwaited(string method) => method is nameof(Save) or nameof(CopyFile);
 
     private delegate void BatchWriter<TItems>(FactBatch batch, TItems items)
         where TItems : allows ref struct;
@@ -497,6 +584,14 @@ public sealed class ChangeSet : IDisposable
         }
     }
 
+    private void ThrowIfDisposed()
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposedLocked();
+        }
+    }
+
     private void ThrowIfDisposedLocked()
     {
         if (_disposed)
@@ -509,7 +604,7 @@ public sealed class ChangeSet : IDisposable
     private static ObjectDisposedException NewDisposedException() =>
         new(objectName: null, "The change set was disposed.");
 
-    private RunningOperation Begin(string name, RunningCall? saveCall = null)
+    private RunningOperation Begin(string name, RunningCall? awaitedCall = null)
     {
         lock (_gate)
         {
@@ -520,7 +615,7 @@ public sealed class ChangeSet : IDisposable
                 throw new InvalidOperationException(message);
             }
             _running = name;
-            _saveCall = saveCall ?? _saveCall;
+            _awaitedCall = awaitedCall ?? _awaitedCall;
         }
         return new RunningOperation(this);
     }
@@ -548,11 +643,8 @@ public sealed class ChangeSet : IDisposable
 
     private unsafe void Commit(NativeChange change, string? note)
     {
-        lock (_gate)
-        {
-            // The host's code that made the facts can have disposed the change set.
-            ThrowIfDisposedLocked();
-        }
+        // The host's code that made the facts can have disposed the change set.
+        ThrowIfDisposed();
         using var utf8 = new Utf8Text(note ?? string.Empty, stackalloc byte[Utf8Text.ScratchSize]);
         fixed (byte* ptr = utf8.Bytes)
         {

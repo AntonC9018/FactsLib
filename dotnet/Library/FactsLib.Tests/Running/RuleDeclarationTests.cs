@@ -176,7 +176,7 @@ public sealed class RuleDeclarationTests
 
         string path = temp.PathOf("facts.db");
         var connectionString = $"Data Source={path}";
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => facts.Open(connectionString, Ct));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => facts.Open(connectionString, TestHandlers.Migrate, Ct));
         Assert.Equal(
             expected: "Input 'Pdf' of rule 'split' has no source. Declare it with Anchor, Lookup or LookupSet.",
             actual: error.Message);
@@ -196,7 +196,7 @@ public sealed class RuleDeclarationTests
 
         string path = temp.PathOf("facts.db");
         var connectionString = $"Data Source={path}";
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => facts.Open(connectionString, Ct));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => facts.Open(connectionString, TestHandlers.Migrate, Ct));
         Assert.Contains("a fact kind depends on itself", error.Message, StringComparison.Ordinal);
     }
 

@@ -553,8 +553,7 @@ public sealed class DifferentialTests
             kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
             kind.AddOptionalProperty<Fingerprint<byte[]>>("OptBytesFp");
 
-            await using var engine = await builder.Open($"Data Source={lambdaDb}", ct);
-            await engine.Migrate(ct);
+            await using var engine = await builder.Open($"Data Source={lambdaDb}", TestHandlers.Migrate, ct);
             var opts = new PartitionOptions
             {
                 Mode = PartitionMode.OpenOrCreate,
@@ -1462,10 +1461,10 @@ public sealed class DifferentialTests
             var hashE2 = Hash.Of(e2);
             return
             [
-                new FactFile(AssetsFolder, "a1.bin", a1.Length, baseTime, hashA1),
-                new FactFile(AssetsFolder, "sub/a2.bin", a2.Length, baseTime.AddMinutes(1), hashA2),
-                new FactFile(ExtrasFolder, "e1.bin", e1.Length, baseTime.AddMinutes(2), hashE1),
-                new FactFile(ExtrasFolder, "e2.bin", e2.Length, baseTime.AddMinutes(3), hashE2),
+                SampleFile.New(AssetsFolder, "a1.bin", a1.Length, baseTime, hashA1),
+                SampleFile.New(AssetsFolder, "sub/a2.bin", a2.Length, baseTime.AddMinutes(1), hashA2),
+                SampleFile.New(ExtrasFolder, "e1.bin", e1.Length, baseTime.AddMinutes(2), hashE1),
+                SampleFile.New(ExtrasFolder, "e2.bin", e2.Length, baseTime.AddMinutes(3), hashE2),
             ];
         }
 
@@ -1695,11 +1694,7 @@ public sealed class DifferentialTests
             NoteAttachment = notes.AddOptionalProperty<FactFile>("Attachment");
             NoteTag = notes.AddOptionalProperty<string>("Tag");
 
-            _engine = await builder.Open($"Data Source={_dbPath}", ct);
-            if (_engine.NeedsMigration)
-            {
-                await _engine.Migrate(ct);
-            }
+            _engine = await builder.Open($"Data Source={_dbPath}", TestHandlers.Migrate, ct);
         }
 
         private FactsFact BuildAllTypesFact(Dictionary<string, object?> row)
@@ -1761,7 +1756,7 @@ public sealed class DifferentialTests
         private FactFile RemapFile(FactFile file)
         {
             var folder = file.Folder!.Name == "assets" ? AssetsFolder : ExtrasFolder;
-            return new FactFile(folder, file.Path, file.Size, file.ModifiedAt, file.Hash);
+            return SampleFile.New(folder, file.Path, file.Size, file.ModifiedAt, file.Hash);
         }
 
         private Dictionary<string, object?> ReadAllTypesRow(Accessor row)

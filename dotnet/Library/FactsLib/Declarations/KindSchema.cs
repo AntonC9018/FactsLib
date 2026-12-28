@@ -11,6 +11,7 @@ internal sealed class KindSchema
     private readonly List<PropertySchema> _keyProperties = [];
     private int[] _keyPropertyIndices = [];
     private ByHandFactCodec? _byHandCodec;
+    private Func<RowLocation, object>? _reader;
 
     internal KindSchema(
         SchemaModel ownerSchema,
@@ -150,6 +151,16 @@ internal sealed class KindSchema
         var message = $"Partition key has no writer for '{typeof(TKey).FullName}'.";
         throw new InvalidOperationException(message);
     }
+
+    /// <summary>Tells how to read a fact without knowing its class when compiling.</summary>
+    internal void SetReader<TFact>() where TFact : notnull
+    {
+        _reader = static row => row.ToFact<TFact>()
+            .GetValue();
+    }
+
+    /// <summary>Copies a fact as an object of its class, or returns an <see cref="Accessor" /> if it has none.</summary>
+    internal object ReadObject(RowLocation row) => _reader is { } read ? read(row) : row.ToFact();
 
     internal object ReadByHand(RowLocation row)
     {

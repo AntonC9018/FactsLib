@@ -60,9 +60,8 @@ public sealed class StoredValueTests
         var beforeId = beforeBuilder.AddProperty<int>("Id", PropertyFlags.Key);
         var stored = beforeBuilder.AddProperty<TStored>("Value");
         FactKind beforeKind = beforeBuilder;
-        await using (var engine = await before.Open(connection, Ct))
+        await using (var engine = await before.Open(connection, TestHandlers.Migrate, Ct))
         {
-            await engine.Migrate(Ct);
             await using var part = await engine.OpenPartition(beforeYears, new Year(2026), openOpts, Ct);
             using var cs = part.NewChangeSet();
             var fact = beforeKind.NewFact();
@@ -77,8 +76,7 @@ public sealed class StoredValueTests
         var afterKind = after.AddKind("Typed");
         afterKind.AddProperty<int>("Id", PropertyFlags.Key);
         var read = afterKind.AddProperty<TRead>("Value");
-        await using var reopened = await after.Open(connection, Ct);
-        await reopened.Migrate(Ct);
+        await using var reopened = await after.Open(connection, TestHandlers.Migrate, Ct);
         await using var reopenedPart = await reopened.OpenPartition(afterYears, new Year(2026), openOpts, Ct);
         var values = new List<TRead>();
         await using var rows = reopenedPart.QueryAllCurrent(afterKind, Ct);

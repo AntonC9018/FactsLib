@@ -60,9 +60,8 @@ public sealed class ByHandDeclarationTests
         PartitionKey<Year> genYears = generated.PartitionKey<Year>();
         generated.Kind<Page>();
 
-        await using (FactsEngine genEngine = await generated.Open($"Data Source={dbPath}", ct))
+        await using (FactsEngine genEngine = await generated.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct))
         {
-            await genEngine.Migrate(ct);
             var opts = new PartitionOptions
             {
                 Mode = PartitionMode.OpenOrCreate,
@@ -88,9 +87,8 @@ public sealed class ByHandDeclarationTests
         Assert.Equal("Key.Number", keyNumber.Name);
         Assert.Equal("Image", image.Name);
 
-        await using (FactsEngine manEngine = await manual.Open($"Data Source={dbPath}", ct))
+        await using (FactsEngine manEngine = await manual.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct))
         {
-            Assert.False(manEngine.NeedsMigration);
             var opts = new PartitionOptions
             {
                 Mode = PartitionMode.Open,
@@ -116,7 +114,7 @@ public sealed class ByHandDeclarationTests
         // Intentionally omit Image.
         string incompleteDb = temp.PathOf("incomplete.db");
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            incomplete.Open($"Data Source={incompleteDb}", ct));
+            incomplete.Open($"Data Source={incompleteDb}", TestHandlers.Migrate, ct));
     }
 
     [Fact]
@@ -136,8 +134,7 @@ public sealed class ByHandDeclarationTests
         PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
         FactKind<Page> pages = pagesBuilder;
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var opts = new PartitionOptions
         {
@@ -199,8 +196,7 @@ public sealed class ByHandDeclarationTests
         FactKindBuilder other = facts.AddKind("Other");
         PropertyId<string> otherKey = other.AddProperty<string>("Id", PropertyFlags.Key);
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         PartitionKeyValueBuilder keyBuilder = batches.NewKey()
             .Set(batchYear, 2026)
@@ -283,9 +279,8 @@ public sealed class ByHandDeclarationTests
         kind.AddProperty<string>("Value");
         kind.AddProperty<int>("InternalScore");
 
-        await using (FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct))
+        await using (FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct))
         {
-            await engine.Migrate(ct);
             var opts = new PartitionOptions
             {
                 Mode = PartitionMode.OpenOrCreate,
@@ -324,7 +319,7 @@ public sealed class ByHandDeclarationTests
         badTypeKind.AddProperty<int>("InternalScore");
         string badTypeDb = temp.PathOf("bad-type.db");
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            badType.Open($"Data Source={badTypeDb}", ct));
+            badType.Open($"Data Source={badTypeDb}", TestHandlers.Migrate, ct));
 
         // Declared optionality mismatch throws ArgumentException at Open.
         var badOpt = new FactsBuilder();
@@ -334,7 +329,7 @@ public sealed class ByHandDeclarationTests
         badOptKind.AddProperty<int>("InternalScore");
         string badOptDb = temp.PathOf("bad-opt.db");
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            badOpt.Open($"Data Source={badOptDb}", ct));
+            badOpt.Open($"Data Source={badOptDb}", TestHandlers.Migrate, ct));
     }
 
     [Fact]
@@ -348,7 +343,7 @@ public sealed class ByHandDeclarationTests
         mk.AddProperty<int>("Id", PropertyFlags.Key);
         var doublePath = temp.PathOf("double.db");
         var doubleDb = $"Data Source={doublePath}";
-        await Assert.ThrowsAsync<ArgumentException>(() => badDouble.Open(doubleDb, Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => badDouble.Open(doubleDb, TestHandlers.Migrate, Ct));
 
         // byte[] declared for a Guid CLR member shares (Bytes, Value) storage but must fail on Open.
         var badGuid = new FactsBuilder();
@@ -357,7 +352,7 @@ public sealed class ByHandDeclarationTests
         gk.AddProperty<byte[]>("Tag");
         var guidPath = temp.PathOf("guid.db");
         var guidDb = $"Data Source={guidPath}";
-        await Assert.ThrowsAsync<ArgumentException>(() => badGuid.Open(guidDb, Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => badGuid.Open(guidDb, TestHandlers.Migrate, Ct));
     }
 
     [Fact]
@@ -373,8 +368,7 @@ public sealed class ByHandDeclarationTests
         byHandKind.AddProperty<string>("Label");
         var byHandPath = temp.PathOf("override-byhand.db");
         var byHandConn = $"Data Source={byHandPath}";
-        await using var engine = await byHand.Open(byHandConn, Ct);
-        await engine.Migrate(Ct);
+        await using var engine = await byHand.Open(byHandConn, TestHandlers.Migrate, Ct);
         var openOpts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,
@@ -420,7 +414,7 @@ public sealed class ByHandDeclarationTests
         enumKind.AddProperty<BigFlags>("Flags");
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            builder.Open($"Data Source={dbPath};Mode=ReadOnly", ct));
+            builder.Open($"Data Source={dbPath};Mode=ReadOnly", TestHandlers.Migrate, ct));
 
         // Builder is still mutable after failed Open.
         FactKindBuilder<CaseDistinctFact> caseKind = builder.AddKind<CaseDistinctFact>("CaseDistinct");
@@ -428,8 +422,7 @@ public sealed class ByHandDeclarationTests
         caseKind.AddProperty<string>("id");
         Assert.Equal(expected: 2, actual: CompositeLayout.GetLeafCount(typeof(CaseDistinctFact)));
 
-        await using FactsEngine engine = await builder.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await builder.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
         var opts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

@@ -15,17 +15,14 @@ public sealed class MigrationTests
         temp.WriteFile(directory: scanDir, name: "exists.pdf", "content"u8);
         string dbPath = temp.PathOf("errors.db");
 
-        // 1. New DB needs migration -> Migrate -> false -> reopen with same schema is false.
+        // 1. A new database and one with the same declarations need nothing.
         var v1 = new FactsBuilder();
         v1.InputFolder("theses");
         v1.PartitionKey<Year>();
         v1.Kind<Pdf>();
 
-        await using (FactsEngine e = await v1.Open($"Data Source={dbPath}", ct))
+        await using (FactsEngine e = await v1.Open($"Data Source={dbPath}", TestHandlers.None, ct))
         {
-            Assert.True(e.NeedsMigration);
-            await e.Migrate(ct);
-            Assert.False(e.NeedsMigration);
         }
 
         var v1Again = new FactsBuilder();
@@ -33,9 +30,8 @@ public sealed class MigrationTests
         PartitionKey<Year> yearsAgain = v1Again.PartitionKey<Year>();
         v1Again.Kind<Pdf>();
 
-        await using (FactsEngine e = await v1Again.Open($"Data Source={dbPath}", ct))
+        await using (FactsEngine e = await v1Again.Open($"Data Source={dbPath}", TestHandlers.None, ct))
         {
-            Assert.False(e.NeedsMigration);
             var opts = new PartitionOptions
             {
                 Mode = PartitionMode.OpenOrCreate,
@@ -65,7 +61,7 @@ public sealed class MigrationTests
             await cs.Save(ct);
         }
 
-        // 2. Reopen with incompatible schema -> NeedsMigration true -> Migrate throws MigrationRefusedException.
+        // 2. Opening with an incompatible schema calls the handler, and passes on what Migrate throws.
         var v2 = new FactsBuilder();
         v2.InputFolder("theses");
         v2.PartitionKey<Year>();
@@ -73,11 +69,8 @@ public sealed class MigrationTests
         changed.AddProperty<string>("Path", PropertyFlags.Key);
         changed.AddProperty<int>("Size");
 
-        await using (FactsEngine e = await v2.Open($"Data Source={dbPath}", ct))
-        {
-            Assert.True(e.NeedsMigration);
-            await Assert.ThrowsAsync<MigrationRefusedException>(() => e.Migrate(ct));
-        }
+        await Assert.ThrowsAsync<MigrationRefusedException>(() =>
+            v2.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct));
 
         // 3. Tamper with stored version integrity column -> reading throws DamagedDataException.
         using (var conn = new SqliteConnection($"Data Source={dbPath}"))
@@ -99,7 +92,7 @@ public sealed class MigrationTests
         PartitionKey<Year> yearsTampered = v1Tampered.PartitionKey<Year>();
         v1Tampered.Kind<Pdf>();
 
-        await using (FactsEngine e = await v1Tampered.Open($"Data Source={dbPath}", ct))
+        await using (FactsEngine e = await v1Tampered.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct))
         {
             var opts = new PartitionOptions
             {

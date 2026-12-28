@@ -7,14 +7,12 @@ namespace FactsLib;
 public sealed class FactsEngine : IAsyncDisposable
 {
     private readonly EngineHandle _handle;
-    private bool _needsMigration;
 
-    internal FactsEngine(EngineHandle handle, SchemaModel schema, bool needsMigration, RuleSchema[] ruleOrder)
+    internal FactsEngine(EngineHandle handle, SchemaModel schema, RuleSchema[] ruleOrder)
     {
         _handle = handle;
         Calls = new RunningCalls(owner: "engine", handle);
         Schema = schema;
-        _needsMigration = needsMigration;
         RuleOrder = ruleOrder;
     }
 
@@ -31,28 +29,121 @@ public sealed class FactsEngine : IAsyncDisposable
         return _handle;
     }
 
-    /// <summary>Whether the database schema must be migrated before use.</summary>
-    public bool NeedsMigration
+    /// <summary>Asks the handlers for what the database needs before it can be used.</summary>
+    /// <exception cref="InvalidOperationException">A handler returned, but the database still needs the same.</exception>
+    internal async Task Settle(OpenHandlers handlers, CancellationToken ct)
     {
-        get
+        var handled = FactsNeed.Nothing;
+        while (true)
         {
-            Calls.ThrowIfClosed();
-            return Volatile.Read(ref _needsMigration);
+            var (need, folder) = await Calls.Run("Open", GetNeed, ct)
+                .ConfigureAwait(false);
+            if (need == FactsNeed.Nothing)
+            {
+                return;
+            }
+            if (need == handled)
+            {
+                throw NotSettled(need);
+            }
+            await Handle(need, folder, handlers, ct)
+                .ConfigureAwait(false);
+            handled = need;
         }
     }
 
-    /// <summary>Migrates the database to match the schema this engine was opened with.</summary>
-    public async Task Migrate(CancellationToken ct)
+    private Task Handle(FactsNeed need, string folder, OpenHandlers handlers, CancellationToken ct)
     {
-        var handle = RequireHandle();
-        ct.ThrowIfCancellationRequested();
+        return need switch
+        {
+            FactsNeed.Migration => handlers.OnMigrationNeeded(new MigrationNeed(this), ct),
+            FactsNeed.FilesFolder => handlers.OnFilesFolderMissing(new FilesFolderNeed(this, folder), ct),
+            _ => throw new EngineBugException("The engine named an unknown need."),
+        };
+    }
 
+    private static InvalidOperationException NotSettled(FactsNeed need)
+    {
+        if (need == FactsNeed.Migration)
+        {
+            return new InvalidOperationException(
+                """
+                OnMigrationNeeded did not call Migrate, so the database still needs a migration.
+                """);
+        }
+        return new InvalidOperationException(
+            """
+            OnFilesFolderMissing called neither UseFolder nor CreateFolder, so the files folder is still missing.
+            """);
+    }
+
+    private UnsettledNeed GetNeed()
+    {
+        var code = NativeMethods.GetNeed(_handle, out var need, out var folder, out var error);
+        NativeCall.ThrowIfError(code, in error);
+        return new UnsettledNeed(need, folder.ToString());
+    }
+
+    /// <param name="Need">What the database needs before anything else can be done with it.</param>
+    /// <param name="Folder">The files folder that the engine looked for.</param>
+    private readonly record struct UnsettledNeed(FactsNeed Need, string Folder);
+
+    /// <summary>Does the work of <see cref="MigrationNeed.Migrate" />.</summary>
+    internal async Task Migrate(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         await Calls.Run(
                 nameof(Migrate),
+                () => NativeCall.ThrowIfError(NativeMethods.Migrate(_handle, out var error), in error),
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Does the work of <see cref="FilesFolderNeed.UseFolder" />.</summary>
+    internal async Task UseFilesFolder(string path, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ct.ThrowIfCancellationRequested();
+        await Calls.Run(nameof(FilesFolderNeed.UseFolder), () => UseFilesFolderSync(path), ct)
+            .ConfigureAwait(false);
+    }
+
+    private unsafe void UseFilesFolderSync(string path)
+    {
+        var bytes = NativeCall.ToUtf8Bytes(path);
+        fixed (byte* ptr = bytes)
+        {
+            var text = NativeText.FromBytes(ptr, bytes.Length);
+            NativeCall.ThrowIfError(NativeMethods.UseFilesFolder(_handle, text, out var error), in error);
+        }
+    }
+
+    /// <summary>Does the work of <see cref="FilesFolderNeed.CreateFolder" />.</summary>
+    internal async Task CreateFilesFolder(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await Calls.Run(
+                nameof(FilesFolderNeed.CreateFolder),
+                () => NativeCall.ThrowIfError(NativeMethods.CreateFilesFolder(_handle, out var error), in error),
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deletes the files that jobs and change sets wrote and that no saved fact has. It skips the files of open change
+    /// sets, and files that the system does not let it delete. Input files are never deleted.
+    /// </summary>
+    /// <exception cref="RunAlreadyOpenException">A partition has an open run. The exception names it.</exception>
+    public async Task DeleteUnusedFiles(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await Calls.Run(
+                nameof(DeleteUnusedFiles),
                 () =>
                 {
-                    NativeCall.ThrowIfError(NativeMethods.Migrate(handle, out var error), in error);
-                    Volatile.Write(location: ref _needsMigration, value: false);
+                    using var cancel = NativeCancelScope.Create(ct);
+                    var code = NativeMethods.DeleteUnusedFiles(_handle, cancel.Handle, out var error);
+                    NativeCall.ThrowIfError(code, in error, ct);
                 },
                 ct)
             .ConfigureAwait(false);
@@ -190,7 +281,7 @@ public sealed class FactsEngine : IAsyncDisposable
                         out var partitionHandle,
                         out error);
                     NativeCall.ThrowIfError(code, in error);
-                    return new Partition(partitionHandle, this);
+                    return new Partition(partitionHandle, this, folderPaths);
                 }
             }
             finally

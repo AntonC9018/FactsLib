@@ -16,7 +16,6 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _engine = await OpenEngine();
-        await _engine.Migrate(Ct);
 
         var options = new PartitionOptions
         {
@@ -128,7 +127,6 @@ public sealed class DisposedEngineTests : IAsyncLifetime
     {
         var page = await ReadPageAndForgetIt();
         await Garbage.WaitUntilCollected(page, Ct);
-        Assert.False(_engine.NeedsMigration);
     }
 
     [Fact]
@@ -188,7 +186,7 @@ public sealed class DisposedEngineTests : IAsyncLifetime
         _scans = facts.InputFolder("scans");
         facts.Kind<BulkItem>();
         var path = _temp.PathOf("disposed.db");
-        return facts.Open($"Data Source={path}", Ct);
+        return facts.Open($"Data Source={path}", TestHandlers.Migrate, Ct);
     }
 
     private static void CollectGarbageUntilDisposed(FactsEngine engine)

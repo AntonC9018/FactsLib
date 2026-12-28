@@ -293,13 +293,8 @@ internal sealed class FileCodec() : PropertyCodec<FactFile, NativeFileData>(Fact
     private protected override bool TryReadRaw(in PropertyCell cell, out NativeFileData raw) =>
         cell.TryGetFile(out raw);
 
-    private protected override FactFile FromRaw(in NativeFileData raw, SchemaModel schema)
-    {
-        var folder = raw.GetInputFolder(schema);
-        var path = raw.Path.ToString();
-        var modifiedAt = FromUnixTicks(raw.File.ModifiedAt.Ticks);
-        return new FactFile(folder, path, raw.File.Size, modifiedAt, raw.ContentHash);
-    }
+    private protected override FactFile FromRaw(in NativeFileData raw, SchemaModel schema) =>
+        FactFile.FromNative(in raw, schema);
 
     private protected override bool RawEquals(in NativeFileData left, in NativeFileData right) =>
         left.HasSameContent(in right);

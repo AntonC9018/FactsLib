@@ -26,18 +26,15 @@ public sealed class DatabaseOptionsTests : IDisposable
         Assert.Equal(expected: 0ul, actual: options.ShuffleSeed);
 
         await using (var engine = await NewFacts()
-                         .Open(options, Ct))
+                         .Open(options, TestHandlers.Migrate, Ct))
         {
-            Assert.True(engine.NeedsMigration);
-            await engine.Migrate(Ct);
         }
         var existing = options with
         {
             Mode = DatabaseMode.OpenExisting,
         };
         await using var reopened = await NewFacts()
-            .Open(existing, Ct);
-        Assert.False(reopened.NeedsMigration);
+            .Open(existing, TestHandlers.Migrate, Ct);
     }
 
     [Fact]
@@ -130,8 +127,7 @@ public sealed class DatabaseOptionsTests : IDisposable
             BusyTimeout = TimeSpan.FromTicks(ticks),
         };
         await using var engine = await NewFacts()
-            .Open(options, Ct);
-        await engine.Migrate(Ct);
+            .Open(options, TestHandlers.Migrate, Ct);
     }
 
     [Fact]
@@ -143,8 +139,7 @@ public sealed class DatabaseOptionsTests : IDisposable
             Vfs = string.Empty,
         };
         await using var engine = await NewFacts()
-            .Open(options, Ct);
-        await engine.Migrate(Ct);
+            .Open(options, TestHandlers.Migrate, Ct);
         Assert.True(File.Exists(DatabasePath));
     }
 
@@ -162,15 +157,11 @@ public sealed class DatabaseOptionsTests : IDisposable
             {
                 Path = sharedOptionsName,
                 Vfs = "memdb",
-            }, Ct);
-        Assert.True(fromOptions.NeedsMigration);
-        await fromOptions.Migrate(Ct);
+            }, TestHandlers.Migrate, Ct);
         Assert.Equal(expected: 1L, actual: CountFactsMetaInHostMemdb(sharedOptionsName));
 
         await using var fromString = await NewFacts()
-            .Open($"Data Source={sharedStringName};Vfs=memdb", Ct);
-        Assert.True(fromString.NeedsMigration);
-        await fromString.Migrate(Ct);
+            .Open($"Data Source={sharedStringName};Vfs=memdb", TestHandlers.Migrate, Ct);
         Assert.Equal(expected: 1L, actual: CountFactsMetaInHostMemdb(sharedStringName));
 
         await using var noFileFromOptions = await NewFacts()
@@ -178,11 +169,9 @@ public sealed class DatabaseOptionsTests : IDisposable
             {
                 Path = optionsPath,
                 Vfs = "memdb",
-            }, Ct);
-        await noFileFromOptions.Migrate(Ct);
+            }, TestHandlers.Migrate, Ct);
         await using var noFileFromString = await NewFacts()
-            .Open($"Data Source={stringPath};Vfs=memdb", Ct);
-        await noFileFromString.Migrate(Ct);
+            .Open($"Data Source={stringPath};Vfs=memdb", TestHandlers.Migrate, Ct);
 
         Assert.False(File.Exists(optionsPath));
         Assert.False(File.Exists(stringPath));
@@ -202,7 +191,7 @@ public sealed class DatabaseOptionsTests : IDisposable
 
         var facts = NewFacts();
         var fromString = await Assert.ThrowsAsync<DatabaseException>(() =>
-            facts.Open($"Data Source={DatabasePath};Vfs=missing-vfs", Ct));
+            facts.Open($"Data Source={DatabasePath};Vfs=missing-vfs", TestHandlers.Migrate, Ct));
         Assert.NotEqual(expected: 0, actual: fromString.SqliteErrorCode);
         Assert.Contains(expectedSubstring: "missing-vfs", actualString: fromString.Message);
         Assert.False(File.Exists(DatabasePath));
@@ -220,7 +209,7 @@ public sealed class DatabaseOptionsTests : IDisposable
     private async Task<TException> AssertRefused<TException>(DatabaseOptions options) where TException : Exception
     {
         var facts = NewFacts();
-        var error = await Assert.ThrowsAsync<TException>(() => facts.Open(options, Ct));
+        var error = await Assert.ThrowsAsync<TException>(() => facts.Open(options, TestHandlers.Migrate, Ct));
         Assert.False(File.Exists(DatabasePath));
         return error;
     }

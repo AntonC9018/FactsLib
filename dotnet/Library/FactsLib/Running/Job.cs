@@ -42,6 +42,34 @@ public sealed class Job<TInputs, TOutput> where TInputs : notnull
     public FactCollection<TFact> GetInputSet<TFact>(InputSetId<TInputs, TFact> input) where TFact : notnull =>
         _state.GetInputSet<TFact>(InputSchema.Require(input));
 
+    /// <summary>Creates a file that the result of this job can have. Many threads can create files at once.</summary>
+    /// <param name="name">
+    /// The name, which can have folders, such as <c>pages/1.png</c>. It must be allowed on every system. A job can use
+    /// a name only once, ignoring case.
+    /// </param>
+    /// <remarks>The file is deleted later if the result is not saved, or does not have it.</remarks>
+    /// <exception cref="ArgumentException">A system does not allow the name, or this job has used it.</exception>
+    /// <exception cref="InvalidOperationException">The job has a result or a failure already.</exception>
+    /// <exception cref="EngineFileException">The file could not be created.</exception>
+    public FactFileWriter CreateFile(string name) => _state.CreateFile(name);
+
+    /// <summary>
+    /// Copies the file of a fact, so that the result of this job can have it. Where the file system can, the copy shares
+    /// its content with the original.
+    /// </summary>
+    /// <param name="file">The file to copy, usually of a fact that the job reads.</param>
+    /// <param name="name">The name of the copy, as for <see cref="CreateFile" />.</param>
+    /// <param name="ct">Stops copying.</param>
+    /// <inheritdoc cref="CreateFile" path="/remarks" />
+    /// <inheritdoc cref="CreateFile" path="/exception[@cref='T:System.ArgumentException']" />
+    /// <inheritdoc cref="CreateFile" path="/exception[@cref='T:System.InvalidOperationException']" />
+    /// <exception cref="InputFileException">The partition was opened without a path for the input folder.</exception>
+    /// <exception cref="EngineFileException">
+    /// The file could not be copied, or does not have the content that was recorded.
+    /// </exception>
+    public Task<FactFile> CopyFile(FactFile file, string name, CancellationToken ct) =>
+        _state.CopyFile(file, name, ct);
+
     /// <summary>Reports the whole result of the job.</summary>
     [OverloadResolutionPriority(1)]
     public void Complete(TOutput output)
@@ -100,6 +128,13 @@ public sealed class Job
         var rows = _state.GetInputRows(InputSchema.Require(input));
         return new FactCollection(rows);
     }
+
+    /// <inheritdoc cref="Job{TInputs, TOutput}.CreateFile" />
+    public FactFileWriter CreateFile(string name) => _state.CreateFile(name);
+
+    /// <inheritdoc cref="Job{TInputs, TOutput}.CopyFile" />
+    public Task<FactFile> CopyFile(FactFile file, string name, CancellationToken ct) =>
+        _state.CopyFile(file, name, ct);
 
     /// <summary>Reports the whole result of the job: facts of the kinds that the rule outputs.</summary>
     public void Complete(params ReadOnlySpan<Fact> facts) => _state.CompleteWithFacts(facts);
@@ -187,6 +222,11 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
         return GetInputRow(input)
             .ToFact<TFact>();
     }
+
+    internal FactFileWriter CreateFile(string name) => chunk.CreateFile(Attempt.Id, name);
+
+    internal Task<FactFile> CopyFile(FactFile file, string name, CancellationToken ct) =>
+        chunk.CopyFile(Attempt.Id, file, name, ct);
 
     internal void Complete<TResult>(TResult result, ChunkState.ResultWriter<TResult> write)
         where TResult : allows ref struct =>

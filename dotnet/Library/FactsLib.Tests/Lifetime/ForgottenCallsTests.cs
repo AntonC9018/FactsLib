@@ -17,7 +17,6 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _engine = await OpenEngine();
-        await _engine.Migrate(Ct);
         _partition = await OpenPartition(_engine);
     }
 
@@ -157,7 +156,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
                 _partition.InputFile(_scans, "b.pdf", Ct),
                 rows.MoveNextAsync()
                     .AsTask(),
-                _engine.Migrate(Ct),
+                _engine.DeleteUnusedFiles(Ct),
                 OpenPartition(_engine),
             ];
             disposing = Dispose(Owner.Engine);
@@ -165,8 +164,8 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
 
         await AssertNotAwaited(
             disposing,
-            "`InputFile`, `Migrate`, `OpenPartition`, `QueryAllCurrent`, `Save` were still running when the engine "
-            + "was disposed. Did you forget to await them?");
+            "`DeleteUnusedFiles`, `InputFile`, `OpenPartition`, `QueryAllCurrent`, `Save` were still running when the "
+            + "engine was disposed. Did you forget to await them?");
         foreach (var call in calls)
         {
             await Assert.ThrowsAsync<ObjectDisposedException>(() => call);
@@ -342,8 +341,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         var years = facts.PartitionKey<HookedYear>();
         facts.Kind<BulkItem>();
         var path = _temp.PathOf("hooked.db");
-        var engine = await facts.Open($"Data Source={path}", Ct);
-        await engine.Migrate(Ct);
+        var engine = await facts.Open($"Data Source={path}", TestHandlers.Migrate, Ct);
         var disposed = false;
         HookedYear.OnRead = () =>
         {
@@ -622,7 +620,7 @@ public sealed class ForgottenCallsTests : IAsyncLifetime
         _years = facts.PartitionKey<Year>();
         _scans = facts.InputFolder("scans");
         facts.Kind<BulkItem>();
-        return facts.Open($"Data Source={DatabasePath}", Ct);
+        return facts.Open($"Data Source={DatabasePath}", TestHandlers.Migrate, Ct);
     }
 
     private Task<Partition> OpenPartition(FactsEngine engine)

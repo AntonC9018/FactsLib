@@ -46,8 +46,7 @@ public sealed class HashingTests
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
         string hashDb = temp.PathOf("hash.db");
-        await using FactsEngine engine = await facts.Open($"Data Source={hashDb}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={hashDb}", TestHandlers.Migrate, ct);
         var openOpts = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,

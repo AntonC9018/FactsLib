@@ -19,8 +19,7 @@ public sealed class InputFolderTests
         PartitionKey<Year> years = facts.PartitionKey<Year>();
         facts.Kind<Pdf>();
 
-        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", ct);
-        await engine.Migrate(ct);
+        await using FactsEngine engine = await facts.Open($"Data Source={dbPath}", TestHandlers.Migrate, ct);
 
         var foreignOpts = new PartitionOptions
         {

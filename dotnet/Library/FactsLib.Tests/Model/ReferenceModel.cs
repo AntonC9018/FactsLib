@@ -542,6 +542,7 @@ internal sealed class ModelChangeSet
                 continue;
             }
             var facts = stagedFacts[kind.Name];
+            var seenFiles = new List<SeenFile>();
 
             foreach (var entry in plan.Entries)
             {
@@ -573,6 +574,7 @@ internal sealed class ModelChangeSet
                     else if (ModelValues.FactRowsEqual(kind, currentValues, entry.Values!))
                     {
                         unchanged++;
+                        AddFilesWithOtherTimes(seenFiles, currentValues, entry.Values!);
                     }
                     else
                     {
@@ -630,11 +632,61 @@ internal sealed class ModelChangeSet
                     }
                 }
             }
+
+            foreach (var seen in seenFiles)
+            {
+                UpdateTime(facts.Values, seen);
+            }
         }
 
         _partition.CommitFacts(stagedFacts, nextId);
         Saved = true;
         return Counts.Of(added: added, changed: changed, retracted: retracted, unchanged: unchanged);
+    }
+
+    /// <summary>A recorded file that has the same content as before, but another time.</summary>
+    private sealed record SeenFile(string PropertyName, FactFile File);
+
+    private static void AddFilesWithOtherTimes(
+        List<SeenFile> seenFiles,
+        IReadOnlyDictionary<string, object?> before,
+        IReadOnlyDictionary<string, object?> now)
+    {
+        foreach (var (name, value) in now)
+        {
+            if (value is not FactFile file || before[name] is not FactFile fileBefore)
+            {
+                continue;
+            }
+            if (file.ModifiedAt != fileBefore.ModifiedAt)
+            {
+                seenFiles.Add(new SeenFile(name, file));
+            }
+        }
+    }
+
+    /// <summary>Gives the time to every current fact that has the file, since it is the same file on disk.</summary>
+    private static void UpdateTime(IEnumerable<ModelFact> facts, SeenFile seen)
+    {
+        foreach (var fact in facts)
+        {
+            if (fact.CurrentValues is not { } values)
+            {
+                continue;
+            }
+            if (!ModelValues.CanonicalEqual(left: values[seen.PropertyName], right: seen.File))
+            {
+                continue;
+            }
+            var updated = new Dictionary<string, object?>(values, StringComparer.Ordinal)
+            {
+                [seen.PropertyName] = seen.File,
+            };
+            fact.Versions[^1] = fact.Versions[^1] with
+            {
+                Values = updated,
+            };
+        }
     }
 
     private void EnsureNotSaved()

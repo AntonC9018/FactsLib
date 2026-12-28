@@ -2,9 +2,12 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
+/// <summary>Opens a query in the engine.</summary>
+internal delegate FactsErrorCode OpenQuery(PartitionHandle partition, out nint query, out NativeError error);
+
 /// <summary>A function of the engine that opens a query on the facts of a kind.</summary>
 #pragma warning disable CR1000 // The engine decides the parameters.
-internal delegate FactsErrorCode OpenQuery(
+internal delegate FactsErrorCode OpenFactQuery(
     PartitionHandle partition,
     NativeKindId kind,
     nint filter,
@@ -12,35 +15,37 @@ internal delegate FactsErrorCode OpenQuery(
     out NativeError error);
 #pragma warning restore CR1000
 
+/// <summary>A page of the results of a query, which are made when they are read.</summary>
+/// <param name="Count">How many results there are.</param>
+/// <param name="Read">Makes the result at an index.</param>
+internal sealed record ResultPage<T>(uint Count, Func<uint, T> Read);
+
 /// <summary>The pages of a query, read when they are needed and kept until this is disposed.</summary>
-internal sealed class QueryPages : IAsyncDisposable
+internal sealed class QueryPages<T> : IAsyncDisposable
 {
     private const uint PageSize = 256;
 
     private readonly string _name;
     private readonly Partition _partition;
     private readonly OpenQuery _open;
-    private readonly KindSchema _kind;
-    private readonly FilterNode? _filter;
+    private readonly Func<NativeData, ResultPage<T>> _readPage;
     private readonly QueryHandle _handle = new();
     private readonly RunningCalls _calls;
     /// <summary>Guards the pages, so that several enumerations do not read the same one.</summary>
     private readonly SemaphoreSlim _gate = new(initialCount: 1);
-    private List<QueryPage> _pages = [];
+    private List<ResultPage<T>> _pages = [];
     private bool _hasAll;
 
     /// <param name="name">The method that the host called.</param>
     /// <param name="partition">What the query reads. It must stay open to enumerate, but not to read results.</param>
     /// <param name="open">Opens the query in the engine.</param>
-    /// <param name="kind">The kind of the facts.</param>
-    /// <param name="filter">What the engine checks, or null for all facts of the kind.</param>
-    internal QueryPages(string name, Partition partition, OpenQuery open, KindSchema kind, FilterNode? filter)
+    /// <param name="readPage">Makes a page from its data.</param>
+    internal QueryPages(string name, Partition partition, OpenQuery open, Func<NativeData, ResultPage<T>> readPage)
     {
         _name = name;
         _partition = partition;
         _open = open;
-        _kind = kind;
-        _filter = filter;
+        _readPage = readPage;
         // Not below the partition, since results stay readable without it. So a call counts for both.
         _calls = new RunningCalls(owner: "query result", _handle, partition.Engine.Calls);
     }
@@ -54,7 +59,7 @@ internal sealed class QueryPages : IAsyncDisposable
     /// <summary>Returns the page at <paramref name="index" />, or null after the last one.</summary>
     /// <param name="index">At most one after the last page that this returned.</param>
     /// <param name="ct">Stops reading the page. Another call can then read it.</param>
-    internal async Task<QueryPage?> Get(int index, CancellationToken ct)
+    internal async Task<ResultPage<T>?> Get(int index, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         _partition.Calls.ThrowIfClosed();
@@ -106,7 +111,7 @@ internal sealed class QueryPages : IAsyncDisposable
     }
 
     /// <summary>Reads the next page, or returns null and closes the query if there is none.</summary>
-    private QueryPage? Read(CancellationToken ct)
+    private ResultPage<T>? Read(CancellationToken ct)
     {
         _calls.ThrowIfClosed();
         if (_handle.IsInvalid)
@@ -127,33 +132,13 @@ internal sealed class QueryPages : IAsyncDisposable
             _handle.Dispose();
             return null;
         }
-        return new QueryPage(new NativeData(data, _calls), _kind);
+        return _readPage(new NativeData(data, _calls));
     }
 
     private void Open()
     {
-        nint filter = 0;
-        if (_filter is not null)
-        {
-            filter = FilterCompiler.Compile(_partition.Engine.RequireHandle(), _kind, _filter);
-        }
-        try
-        {
-            var code = _open(
-                _partition.RequireHandle(),
-                kind: _kind.NativeId,
-                filter: filter,
-                query: out var query,
-                out var error);
-            NativeCall.ThrowIfError(code, in error);
-            _handle.Open(query);
-        }
-        finally
-        {
-            if (filter != 0)
-            {
-                NativeMethods.FilterFree(filter);
-            }
-        }
+        var code = _open(_partition.RequireHandle(), out var query, out var error);
+        NativeCall.ThrowIfError(code, in error);
+        _handle.Open(query);
     }
 }

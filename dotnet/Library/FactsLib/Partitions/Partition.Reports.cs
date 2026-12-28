@@ -75,8 +75,11 @@ public sealed partial class Partition
         Func<ManualEntry<TFact>, bool>? residual,
         CancellationToken ct) where TFact : notnull
     {
-        return new QueryResult<ManualEntry<TFact>>(
-            new QueryPages(nameof(QueryManualEntries), this, NativeMethods.QueryManualEntries, kind, filter),
+        return NewResult(
+            nameof(QueryManualEntries),
+            NativeMethods.QueryManualEntries,
+            kind,
+            filter,
             readRow: static (page, index) => new ManualEntry<TFact>(new ManualEntryRow(page, index, isOutdated: false)),
             residual,
             ct);
@@ -84,10 +87,13 @@ public sealed partial class Partition
 
     private QueryResult<ManualEntry> NewManualEntries(KindSchema kind, FilterNode? filter, CancellationToken ct)
     {
-        return new QueryResult<ManualEntry>(
-            new QueryPages(nameof(QueryManualEntries), this, NativeMethods.QueryManualEntries, kind, filter),
+        return NewResult(
+            nameof(QueryManualEntries),
+            NativeMethods.QueryManualEntries,
+            kind,
+            filter,
             readRow: static (page, index) => new ManualEntry(new ManualEntryRow(page, index, isOutdated: false)),
-            filter: null,
+            residual: null,
             ct);
     }
 
@@ -171,13 +177,11 @@ public sealed partial class Partition
         Func<OutdatedManualEntry<TFact>, bool>? residual,
         CancellationToken ct) where TFact : notnull
     {
-        return new QueryResult<OutdatedManualEntry<TFact>>(
-            new QueryPages(
-                nameof(QueryOutdatedManualEntries),
-                this,
-                NativeMethods.QueryOutdatedManualEntries,
-                kind,
-                filter),
+        return NewResult(
+            nameof(QueryOutdatedManualEntries),
+            NativeMethods.QueryOutdatedManualEntries,
+            kind,
+            filter,
             readRow: static (page, index) => new OutdatedManualEntry<TFact>(new OutdatedManualEntryRow(page, index)),
             residual,
             ct);
@@ -188,15 +192,13 @@ public sealed partial class Partition
         FilterNode? filter,
         CancellationToken ct)
     {
-        return new QueryResult<OutdatedManualEntry>(
-            new QueryPages(
-                nameof(QueryOutdatedManualEntries),
-                this,
-                NativeMethods.QueryOutdatedManualEntries,
-                kind,
-                filter),
+        return NewResult(
+            nameof(QueryOutdatedManualEntries),
+            NativeMethods.QueryOutdatedManualEntries,
+            kind,
+            filter,
             readRow: static (page, index) => new OutdatedManualEntry(new OutdatedManualEntryRow(page, index)),
-            filter: null,
+            residual: null,
             ct);
     }
 
@@ -267,8 +269,11 @@ public sealed partial class Partition
         CancellationToken ct) where TFact : notnull
     {
         RequireOnlyKey(kind, filter);
-        return new QueryResult<Collision<TFact>>(
-            new QueryPages(nameof(QueryCollisions), this, NativeMethods.QueryCollisions, kind, filter),
+        return NewResult(
+            nameof(QueryCollisions),
+            NativeMethods.QueryCollisions,
+            kind,
+            filter,
             readRow: static (page, index) => new Collision<TFact>(new CollisionRow(page, index)),
             residual,
             ct);
@@ -277,10 +282,13 @@ public sealed partial class Partition
     private QueryResult<Collision> NewCollisions(KindSchema kind, FilterNode? filter, CancellationToken ct)
     {
         RequireOnlyKey(kind, filter);
-        return new QueryResult<Collision>(
-            new QueryPages(nameof(QueryCollisions), this, NativeMethods.QueryCollisions, kind, filter),
+        return NewResult(
+            nameof(QueryCollisions),
+            NativeMethods.QueryCollisions,
+            kind,
+            filter,
             readRow: static (page, index) => new Collision(new CollisionRow(page, index)),
-            filter: null,
+            residual: null,
             ct);
     }
 

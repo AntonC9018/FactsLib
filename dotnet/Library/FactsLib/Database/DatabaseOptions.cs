@@ -38,6 +38,13 @@ public readonly struct DatabaseOptions
     /// <summary>The name of the SQLite VFS, or <c>null</c> or empty for SQLite's default.</summary>
     public string? Vfs { get; init; }
 
+    /// <summary>
+    /// The folder for the files that jobs and change sets write, or <c>null</c> for the folder next to the database,
+    /// which has the name of the database with <c>.facts</c> added. It is not saved, so set it every time. A database
+    /// in memory cannot have one: its files are in a temporary folder.
+    /// </summary>
+    public string? FilesFolder { get; init; }
+
     /// <summary>Must be <c>null</c> or empty: databases with a password are not supported yet.</summary>
     public string? Password { get; init; }
 

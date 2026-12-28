@@ -41,11 +41,12 @@ public sealed class FactsGeneratorTests
                 PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
                 FactKind<Page> pages = pagesBuilder;
 
-                await using FactsEngine engine = await facts.Open("Data Source=facts.db", ct);
-                if (engine.NeedsMigration)
+                var handlers = new OpenHandlers
                 {
-                    await engine.Migrate(ct);
-                }
+                    OnMigrationNeeded = (migration, token) => migration.Migrate(token),
+                    OnFilesFolderMissing = (files, token) => files.CreateFolder(token),
+                };
+                await using FactsEngine engine = await facts.Open("Data Source=facts.db", handlers, ct);
 
                 var options = new PartitionOptions
                 {
@@ -149,7 +150,12 @@ public sealed class FactsGeneratorTests
                 PropertyId<DateOnly> due = pageBuilder.AddProperty<DateOnly>("Due");
                 FactKind page = pageBuilder;
 
-                await using FactsEngine engine = await facts.Open("Data Source=facts.db", ct);
+                var handlers = new OpenHandlers
+                {
+                    OnMigrationNeeded = (migration, token) => migration.Migrate(token),
+                    OnFilesFolderMissing = (files, token) => files.CreateFolder(token),
+                };
+                await using FactsEngine engine = await facts.Open("Data Source=facts.db", handlers, ct);
                 PartitionKeyValueBuilder cs2026 = batches.NewKey()
                     .Set(batchYear, 2026)
                     .Set(faculty, "CS");

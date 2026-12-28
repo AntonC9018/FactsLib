@@ -12,8 +12,7 @@ namespace FactsLib;
 /// </remarks>
 public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
 {
-    private readonly QueryPages _pages;
-    private readonly Func<QueryPage, uint, T> _readRow;
+    private readonly QueryPages<T> _pages;
     private readonly Func<T, bool>? _filter;
     private readonly CancellationToken _ct;
 
@@ -24,17 +23,11 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
     private readonly ConcurrentDictionary<int, FilterAnswer[]> _answers = new();
 
     /// <param name="pages">The pages of the query, which this disposes.</param>
-    /// <param name="readRow">Makes the result from its row.</param>
     /// <param name="filter">What the engine could not check. Null accepts every row.</param>
     /// <param name="ct">Stops reading.</param>
-    internal QueryResult(
-        QueryPages pages,
-        Func<QueryPage, uint, T> readRow,
-        Func<T, bool>? filter,
-        CancellationToken ct)
+    internal QueryResult(QueryPages<T> pages, Func<T, bool>? filter, CancellationToken ct)
     {
         _pages = pages;
-        _readRow = readRow;
         _filter = filter;
         _ct = ct;
     }
@@ -64,13 +57,13 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
                 yield break;
             }
 
-            var rowCount = page.GetRowCount();
+            var rowCount = page.Count;
             var answers = _filter is null ? null : _answers.GetOrAdd(index, _ => new FilterAnswer[rowCount]);
             for (uint row = 0; row < rowCount; row++)
             {
                 ct.ThrowIfCancellationRequested();
                 _pages.ThrowIfClosed();
-                var result = _readRow(page, row);
+                var result = page.Read(row);
                 if (answers is null || IsAccepted(result, ref answers[row]))
                 {
                     yield return result;

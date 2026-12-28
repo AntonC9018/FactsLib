@@ -20,8 +20,7 @@ public sealed class QueryResultTests : IAsyncLifetime
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
         facts.Kind<BulkItem>();
-        _engine = await facts.Open($"Data Source={DatabasePath}", Ct);
-        await _engine.Migrate(Ct);
+        _engine = await facts.Open($"Data Source={DatabasePath}", TestHandlers.Migrate, Ct);
         var options = new PartitionOptions
         {
             Mode = PartitionMode.Create,

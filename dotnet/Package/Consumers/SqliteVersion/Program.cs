@@ -12,8 +12,12 @@ try
     var years = facts.PartitionKey<int>();
     facts.Kind<Greeting>();
 
-    await using var engine = await facts.Open($"Data Source={dbPath}", ct);
-    await engine.Migrate(ct);
+    var handlers = new OpenHandlers
+    {
+        OnMigrationNeeded = (migration, token) => migration.Migrate(token),
+        OnFilesFolderMissing = (files, token) => files.CreateFolder(token),
+    };
+    await using var engine = await facts.Open($"Data Source={dbPath}", handlers, ct);
     var options = new PartitionOptions
     {
         Mode = PartitionMode.OpenOrCreate,
@@ -53,6 +57,12 @@ finally
     if (File.Exists(dbPath))
     {
         File.Delete(dbPath);
+    }
+    // The engine keeps its locks next to the database.
+    var filesFolder = $"{dbPath}.facts";
+    if (Directory.Exists(filesFolder))
+    {
+        Directory.Delete(filesFolder, recursive: true);
     }
 }
 

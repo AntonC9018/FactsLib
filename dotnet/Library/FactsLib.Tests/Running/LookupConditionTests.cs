@@ -73,7 +73,7 @@ public sealed class LookupConditionTests
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(text);
         var hash = Hash.Of(bytes);
-        var file = new FactFile(folder: null, $"{text}.pdf", bytes.Length, DateTimeOffset.UnixEpoch, hash);
+        var file = SampleFile.New(SampleFile.Folder, $"{text}.pdf", bytes.Length, DateTimeOffset.UnixEpoch, hash);
         var key = new SampleKey(text, Number: id);
         var digest = Hash.Of(text);
         var print = Fingerprint.Of(text);
@@ -229,6 +229,7 @@ public sealed class LookupConditionTests
         FactsBuilder facts,
         Expression<Func<SampleInputs, Sample, bool>> condition)
     {
+        facts.InputFolder(SampleFile.Folder.Name);
         facts.Kind<Sample>();
         facts.Kind<SampleResult>();
         var rule = facts.Rule<SampleInputs>()
@@ -253,6 +254,7 @@ public sealed class LookupConditionTests
     private static void AssertPickRefused<T>(Expression<Func<Sample, T>> property, string reason)
     {
         var facts = new FactsBuilder();
+        facts.InputFolder(SampleFile.Folder.Name);
         facts.Kind<Sample>();
         facts.Kind<SampleResult>();
         var rule = facts.Rule<SampleInputs>()
@@ -375,6 +377,7 @@ public sealed class LookupConditionTests
             FactsBuilder facts,
             Func<ExtraProperty, Expression<Func<SampleInputs, Sample, bool>>> condition)
         {
+            facts.InputFolder(SampleFile.Folder.Name);
             var sample = facts.Kind<Sample>();
             Tag = sample.AddProperty<string>("Tag");
             Remark = sample.AddOptionalProperty<string>("Remark");

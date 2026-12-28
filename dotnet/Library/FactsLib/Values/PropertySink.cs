@@ -118,16 +118,14 @@ internal readonly unsafe struct PropertySink
         {
             fixed (byte* pathPtr = path.Bytes)
             {
-                var modifiedAt = PropertyCodec.ToUnixTicks(value.ModifiedAt);
-                var file = new NativeFile
-                {
-                    Size = value.Size,
-                    ModifiedAt = new NativeTimestamp(modifiedAt),
-                    Hash = value.Hash.ToNative(),
-                };
                 var folderText = NativeText.FromBytes(folderPtr, folder.Bytes.Length);
                 var pathText = NativeText.FromBytes(pathPtr, path.Bytes.Length);
-                var data = new NativeFileData(Folder: folderText, Path: pathText, File: file);
+                // The engine finds the path on disk itself.
+                var data = new NativeFileData(
+                    Folder: folderText,
+                    Path: pathText,
+                    FullPath: NativeText.Empty,
+                    File: value.ToNative());
                 SetFile(in data);
             }
         }
