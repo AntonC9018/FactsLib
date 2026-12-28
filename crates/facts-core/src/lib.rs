@@ -47,7 +47,8 @@ pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
 pub use files::{
-    CompletedFile, FileWriter, InputFile, InputFolders, WrittenFiles, check_relative_path,
+    CompletedFile, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles,
+    check_relative_path,
 };
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,

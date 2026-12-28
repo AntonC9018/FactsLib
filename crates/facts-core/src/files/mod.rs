@@ -8,7 +8,8 @@ mod names;
 mod writer;
 
 pub(crate) use cleanup::{Unused, delete_attempts, find_change_sets};
-pub(crate) use folder::{FilesFolder, FoundFolder};
+pub use folder::FilesFolder;
+pub(crate) use folder::FoundFolder;
 pub use input::{InputFile, InputFolders};
 pub use names::check_relative_path;
 pub(crate) use names::{WrittenPath, parse_written_path};

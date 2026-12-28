@@ -1,38 +1,46 @@
 //! Input file metadata/hashing and standalone BLAKE3 hashing functions.
 
-use std::fs::File;
-use std::io::{self, Read as _};
 use std::mem::MaybeUninit;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Hash, Hasher};
+use facts_core::{FileOrigin, Hash, Hasher, InputFile, check_relative_path};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    CLOSED_HASHER, FactsCancel, FactsHasher, FactsPartition, FolderLookup, Gate, HASHERS,
-    HasherHandle, get_hasher, get_partition, lock,
+    CLOSED_HASHER, FactsCancel, FactsHasher, FactsPartition, Gate, HASHERS, HasherHandle,
+    get_hasher, get_partition, lock,
 };
-use crate::types::{FactsFile, FactsHash, system_time_to_ticks, text_as_bytes, text_as_str};
+use crate::types::{FactsFile, FactsHash, text_as_bytes, text_as_str};
 
-const HASH_CHUNK_SIZE: usize = 65_536;
+/// How `facts_input_file` reads a file. All zero is the default.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsInputFileOptions {
+    /// Whether to hash the file even if a current fact has it with the same size and time.
+    pub always_hash: bool,
+}
 
 /// @brief Reads metadata and computes the hash of a file inside a configured input folder.
+///
+/// If a current fact of the partition has the file with the same size and time, this returns the hash of
+/// that fact and does not read the file.
 /// @param partition Open partition handle.
 /// @param folder Declared input folder name as UTF-8.
 /// @param path Relative file path inside `folder` as UTF-8.
-/// @param always_hash Must be true. False, to reuse the hash of an unchanged file, is not supported yet.
+/// @param options How to read the file, or NULL for the defaults.
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
-/// @param[out] file Receives the file size, modification time, and hash.
+/// @param[out] file Receives what `facts_batch_set_file` needs.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, `always_hash`, undeclared folder, or
-/// unsafe path.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+/// @retval FACTS_ERROR_INVALID_VALUE The folder is undeclared, or the path is unsafe.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
 /// @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
 /// @retval FACTS_ERROR_CANCELLED The operation was cancelled.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
@@ -40,18 +48,13 @@ pub extern "C" fn facts_input_file(
     partition: FactsPartition,
     folder: FactsText,
     path: FactsText,
-    always_hash: bool,
+    options: Option<&FactsInputFileOptions>,
     cancel: FactsCancel,
     file: Option<&mut MaybeUninit<FactsFile>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let file_out = file.ok_or_else(|| Failure::invalid_argument("`file` is NULL"))?;
-        if !always_hash {
-            return Err(Failure::invalid_argument(
-                "`always_hash` must be true: reusing the hash of a file is not supported yet",
-            ));
-        }
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let folder = unsafe {
             text_as_str(
@@ -61,106 +64,36 @@ pub extern "C" fn facts_input_file(
             )
         }?;
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
-        let rel_path =
+        let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
-        validate_relative_path(rel_path)?;
+        check_relative_path(path)?;
+        let always_hash = options.is_some_and(|options| options.always_hash);
 
         let partition = get_partition(partition)?;
         partition.run("facts_input_file", cancel, |stopped| {
-            let root = match partition.folder_roots.find(folder) {
-                FolderLookup::Undeclared => {
-                    return Err(Failure::invalid_argument("Input folder is not declared"));
-                }
-                FolderLookup::Unconfigured => {
-                    return Err(Failure::refused_input_file(folder));
-                }
-                FolderLookup::Configured(root) => root,
+            let root = partition
+                .folders
+                .input
+                .path_of(folder)?
+                .ok_or_else(|| Failure::refused_input_file(folder))?;
+            let opened = InputFile::open(root, path)?;
+            let known = if always_hash {
+                Vec::new()
+            } else {
+                partition
+                    .engine
+                    .lock_state(stopped)?
+                    .engine_mut()?
+                    .known_input_files(partition.partition_id, folder, path)?
             };
-
-            let full_path = Path::new(root).join(rel_path);
-            let full_path_str = full_path.to_string_lossy().into_owned();
-
-            let unreadable =
-                |cause: io::Error| Failure::unreadable_input_file(&full_path_str, &cause);
-
-            check_cancelled(stopped)?;
-            let canonical_root = std::fs::canonicalize(root).map_err(unreadable)?;
-            let canonical_full = std::fs::canonicalize(&full_path).map_err(unreadable)?;
-            if !canonical_full.starts_with(&canonical_root) {
-                return Err(Failure::refused_input_file(&full_path_str));
-            }
-            let pre_metadata = std::fs::metadata(&canonical_full).map_err(unreadable)?;
-            if !pre_metadata.is_file() {
-                return Err(Failure::refused_input_file(&full_path_str));
-            }
-
-            let mut handle = File::open(&canonical_full).map_err(unreadable)?;
-            let facts_file = hash_input_file(&mut handle, &full_path_str, stopped)?;
-            file_out.write(facts_file);
+            // Hashing does not need the engine, which others can use meanwhile.
+            let meta = match known.into_iter().find(|known| opened.matches(known)) {
+                Some(known) => known,
+                None => opened.hash(stopped)?,
+            };
+            file_out.write(FactsFile::new(FileOrigin::InputFolder(folder), meta));
             Ok(())
         })
-    })
-}
-
-fn read_file_stamp(file: &File, full_path: &str) -> Result<(i64, facts_core::Timestamp), Failure> {
-    let metadata = file
-        .metadata()
-        .map_err(|cause| Failure::unreadable_input_file(full_path, &cause))?;
-    if !metadata.is_file() {
-        return Err(Failure::refused_input_file(full_path));
-    }
-    let size = i64::try_from(metadata.len())
-        .ok()
-        .ok_or_else(|| Failure::refused_input_file(full_path))?;
-    let modified = metadata
-        .modified()
-        .map_err(|cause| Failure::unreadable_input_file(full_path, &cause))?;
-    let modified_at =
-        system_time_to_ticks(modified).map_err(|_err| Failure::refused_input_file(full_path))?;
-    Ok((size, modified_at))
-}
-
-fn hash_input_file(
-    handle: &mut File,
-    full_path: &str,
-    stopped: &AtomicBool,
-) -> Result<FactsFile, Failure> {
-    let (size, modified_at) = read_file_stamp(handle, full_path)?;
-
-    let mut hasher = Hasher::new();
-    let mut buf = vec![0u8; HASH_CHUNK_SIZE];
-    let mut total_read: i64 = 0;
-    loop {
-        check_cancelled(stopped)?;
-        let read = match handle.read(&mut buf) {
-            Ok(read) => read,
-            Err(cause) if cause.kind() == io::ErrorKind::Interrupted => continue,
-            Err(cause) => return Err(Failure::unreadable_input_file(full_path, &cause)),
-        };
-        if read == 0 {
-            break;
-        }
-        let read_i64 = i64::try_from(read)
-            .ok()
-            .ok_or_else(|| Failure::refused_input_file(full_path))?;
-        total_read = total_read
-            .checked_add(read_i64)
-            .ok_or_else(|| Failure::refused_input_file(full_path))?;
-        let chunk = buf
-            .get(..read)
-            .ok_or_else(|| Failure::internal("read length exceeded buffer".to_owned()))?;
-        hasher.update(chunk);
-    }
-
-    let (post_size, post_modified_at) = read_file_stamp(handle, full_path)?;
-    if post_size != size || total_read != size || post_modified_at != modified_at {
-        return Err(Failure::refused_input_file(full_path));
-    }
-
-    Ok(FactsFile {
-        size,
-        modified_at: modified_at.into(),
-        hash: hasher.finish().into(),
     })
 }
 
@@ -288,48 +221,4 @@ pub extern "C" fn facts_hasher_close(
         let _ = lock(&HASHERS)?.remove(hasher.id);
         stopped.refuse("Calls were still running when their hasher was closed")
     })
-}
-
-pub(crate) fn validate_relative_path(path: &str) -> Result<(), Failure> {
-    if path.is_empty() {
-        return Err(Failure::invalid_argument("`path` must not be empty"));
-    }
-    if path.contains('\0') {
-        return Err(Failure::invalid_argument(
-            "`path` must not contain NUL bytes",
-        ));
-    }
-    if path.contains('\\') {
-        return Err(Failure::invalid_argument(
-            "`path` must use '/' separators and not contain backslashes",
-        ));
-    }
-    if path.starts_with('/') || path.ends_with('/') {
-        return Err(Failure::invalid_argument(
-            "`path` must be a normalized relative path without leading or trailing '/'",
-        ));
-    }
-    if let [first, second, ..] = path.as_bytes()
-        && first.is_ascii_alphabetic()
-        && *second == b':'
-    {
-        return Err(Failure::invalid_argument(
-            "`path` must not start with a drive-letter prefix",
-        ));
-    }
-    for segment in path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(Failure::invalid_argument(
-                "`path` must be a normalized relative path without '.', '..', or empty segments",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn check_cancelled(stopped: &AtomicBool) -> Result<(), Failure> {
-    if stopped.load(Ordering::Acquire) {
-        return Err(Failure::cancelled());
-    }
-    Ok(())
 }

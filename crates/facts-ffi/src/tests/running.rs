@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 
+mod files;
 mod lookups;
 
 use super::closing::{
@@ -184,7 +185,7 @@ impl Host {
         let dir = temp_dir(name);
         let path = dir.join("facts.db").to_string_lossy().into_owned();
         let mode = FactsOpenMode::FactsOpenOrCreate;
-        let (engine, _) = open_engine(&path, mode, as_ref(schema));
+        let engine = open_engine(&path, mode, as_ref(schema));
         assert_eq!(outcome(|error| facts_migrate(engine, error)), OK);
         let host = Self {
             dir,
@@ -254,7 +255,7 @@ impl Host {
     /// Opens the database again after the engine was closed.
     fn reopen(&mut self) {
         let mode = FactsOpenMode::FactsOpenExisting;
-        (self.engine, _) = open_engine(&self.path, mode, as_ref(self.schema));
+        self.engine = open_engine(&self.path, mode, as_ref(self.schema));
         self.partition = open_only_partition(self.engine);
     }
 
@@ -327,11 +328,8 @@ fn read_code<T>(call: impl FnOnce(Option<&mut MaybeUninit<T>>) -> FactsErrorCode
 }
 
 fn attempt_of(data: *const FactsData, job: u32) -> FactsAttemptId {
-    let mut folder = poisoned_uninit();
     let data = Some(as_ref(data));
-    let attempt = read_code(|attempt| facts_job_attempt(data, job, attempt, Some(&mut folder)));
-    assert_eq!(assume_init(folder).length, 0);
-    attempt
+    read_code(|attempt| facts_job_attempt(data, job, attempt))
 }
 
 /// The name of the page that a job of `classify` reads.

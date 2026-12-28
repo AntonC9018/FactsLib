@@ -2,8 +2,9 @@
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use facts_core::{ChangeSet, FactBatch, ValueError};
+use facts_core::{ChangeSet, FactBatch, ValueError, WrittenFiles};
 
 use crate::batch::FactsBatch;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -57,6 +58,30 @@ pub extern "C" fn facts_change_set_create(
             Ok(())
         })
     })
+}
+
+impl FactsChangeSet {
+    /// Adds a file for the C function `name`.
+    pub(crate) fn add_file(
+        &mut self,
+        name: &'static str,
+        cancel: FactsCancel,
+        add: impl FnOnce(&Arc<WrittenFiles>, &AtomicBool) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let partition = Arc::clone(&self.partition);
+        partition.run(name, cancel, |stopped| {
+            if self.saved {
+                return Err(Failure::already_saved());
+            }
+            let files = partition
+                .engine
+                .lock_state(stopped)?
+                .engine_mut()?
+                .change_set_files(&mut self.inner)?;
+            // Others can use the engine meanwhile.
+            add(&files, stopped)
+        })
+    }
 }
 
 /// Does the work of a function that adds to a change set.
@@ -192,13 +217,14 @@ pub extern "C" fn facts_change_set_rescan(
 /// @brief Copies derived facts that the user entered into `changes`. Each counts instead of what jobs
 /// output for that fact, until it is withdrawn. Entering a fact again replaces the entry.
 /// @param changes Change set to update.
-/// @param facts Batch of facts of kinds that rules output. Files are not supported yet.
+/// @param facts Batch of facts of kinds that rules output. Their files must be created with
+/// `facts_change_set_create_file` or `facts_change_set_copy_file` for `changes`.
 /// @param note Optional note as UTF-8, or empty.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
 /// @retval FACTS_ERROR_INVALID_VALUE `facts` is invalid for the schema, has a fact of a kind that no
-/// rule outputs, or has a file.
+/// rule outputs, or has a file that was not created for `changes`.
 /// @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -289,6 +315,7 @@ pub extern "C" fn facts_change_set_request_rerun(
 /// @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition/engine was closed.
 /// @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
 /// @retval FACTS_ERROR_JOB_NOT_FOUND A job to run again does not exist. Sets `data.job_not_found`.
 /// @retval FACTS_ERROR_CANCELLED The save was cancelled.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
@@ -333,7 +360,8 @@ pub extern "C" fn facts_change_set_save(
     })
 }
 
-/// @brief Frees a change set created by `facts_change_set_create`. Passing NULL does nothing.
+/// @brief Frees a change set created by `facts_change_set_create`, and deletes the files that were
+/// created for it but that no saved entry has. Passing NULL does nothing.
 /// @param changes Change set to free, or NULL.
 ///
 /// # Safety

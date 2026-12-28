@@ -24,7 +24,7 @@ pub(crate) enum FoundFolder {
 
 /// The folder of one database. A temporary one is deleted when it is no longer used.
 #[derive(Debug)]
-pub(crate) struct FilesFolder {
+pub struct FilesFolder {
     root: PathBuf,
     /// Where change sets have their locks. `None` if nobody else can use the files.
     locks: Option<PathBuf>,
@@ -71,7 +71,8 @@ impl FilesFolder {
     }
 
     /// Returns where a written file is.
-    pub(crate) fn path_of(&self, writer: FileWriterId, index: u32, path: &str) -> PathBuf {
+    #[must_use]
+    pub fn path_of(&self, writer: FileWriterId, index: u32, path: &str) -> PathBuf {
         let mut full_path = self.folder_of(writer);
         full_path.extend(path_on_disk(path, index).split('/'));
         full_path

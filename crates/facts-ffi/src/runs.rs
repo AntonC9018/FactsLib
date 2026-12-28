@@ -1,10 +1,10 @@
 //! Runs, and the chunks of jobs that they claim.
 
 use std::mem::MaybeUninit;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Chunk, ChunkCounts, JobCounts};
+use facts_core::{Chunk, ChunkCounts, JobCounts, WrittenFiles};
 
 use crate::batch::FactsBatch;
 use crate::data::FactsData;
@@ -88,6 +88,7 @@ impl From<ChunkCounts> for FactsChunkCounts {
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, or it or its engine was closed.
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
 /// @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
 /// `data.run_already_open`.
 /// @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
@@ -367,7 +368,7 @@ pub extern "C" fn facts_frontier_claim(
             let data = Box::new(FactsData::from_chunk(
                 &chunk,
                 (frontier.rule(), rule),
-                partition.folder_roots.clone(),
+                partition.folders.clone(),
                 Arc::clone(&partition.engine),
             )?);
             let id = lock(&CHUNKS)?.insert(Arc::new(ChunkHandle {
@@ -427,8 +428,8 @@ pub extern "C" fn facts_frontier_close(
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
-/// @retval FACTS_ERROR_INVALID_VALUE The facts are not a result of the rule, or `attempt` is not in
-/// the chunk.
+/// @retval FACTS_ERROR_INVALID_VALUE The facts are not a result of the rule, have a file that was not
+/// created for the job, or `attempt` is not in the chunk.
 /// @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
 /// @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -534,6 +535,29 @@ pub extern "C" fn facts_chunk_finish(
             counts_out.write(counts.into());
             Ok(())
         })
+    })
+}
+
+/// Adds a file of a job for the C function `name`.
+pub(crate) fn add_job_file(
+    chunk: FactsChunk,
+    attempt: FactsAttemptId,
+    name: &'static str,
+    cancel: FactsCancel,
+    add: impl FnOnce(&Arc<WrittenFiles>, &AtomicBool) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let handle = get_chunk(chunk)?;
+    let run = &handle.run;
+    run.run(name, cancel, |stopped| {
+        let files = {
+            let mut state = lock(&handle.state)?;
+            let mut engine = run.partition.engine.lock_state(stopped)?;
+            engine
+                .engine_mut()?
+                .job_files(require_chunk(&mut state)?, attempt.into())?
+        };
+        // Other jobs can use the chunk and the engine meanwhile.
+        add(&files, stopped)
     })
 }
 

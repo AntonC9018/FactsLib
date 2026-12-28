@@ -132,6 +132,11 @@ impl<D: Database> Engine<D> {
         }
     }
 
+    /// Returns where the files of jobs and change sets are, for as long as this engine is open.
+    pub fn written_files_folder(&self) -> Result<Arc<FilesFolder>, EngineError> {
+        self.require_ready().cloned()
+    }
+
     /// Refuses if a different schema is saved. Does nothing if migration is not needed.
     pub fn migrate(&mut self) -> Result<(), EngineError> {
         if self.need() != Some(Need::Migration) {

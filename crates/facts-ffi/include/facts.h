@@ -90,6 +90,11 @@ enum FactsErrorCode
    */
   FACTS_ERROR_OUT_OF_ORDER = 0x00010008,
   /**
+   * The files of jobs and change sets are not in their folder, or it belongs to another database.
+   * `detail` holds its path. See `facts_get_need`.
+   */
+  FACTS_ERROR_NEEDS_FILES_FOLDER = 0x00010009,
+  /**
    * The process already uses another copy of SQLite.
    */
   FACTS_ERROR_SQLITE_ALREADY_CHOSEN = 0x00020001,
@@ -135,7 +140,7 @@ enum FactsErrorCode
    */
   FACTS_ERROR_INPUT_FILE = 0x00030005,
   /**
-   * A file in the engine's own folder, next to the database, could not be used. `detail` holds the
+   * A file that the engine writes or locks could not be used, or a file to copy. `detail` holds the
    * path. Sets `data.file`.
    */
   FACTS_ERROR_ENGINE_FILE = 0x00030006,
@@ -153,6 +158,35 @@ enum FactsErrorCode
 typedef enum FactsErrorCode FactsErrorCode;
 #else
 typedef uint32_t FactsErrorCode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Where a file came from.
+ */
+enum FactsFileSource
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * It is in an input folder.
+   */
+  FACTS_FILE_INPUT = 0,
+  /**
+   * A job wrote it.
+   */
+  FACTS_FILE_JOB = 1,
+  /**
+   * A change set wrote it.
+   */
+  FACTS_FILE_CHANGE_SET = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileSource FactsFileSource;
+#else
+typedef uint32_t FactsFileSource;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -223,6 +257,32 @@ typedef uint32_t FactsOpenMode;
 #endif // __cplusplus
 
 /**
+ * What the host must settle before it can use an engine.
+ */
+enum FactsNeed
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_NEED_NOTHING = 0,
+  /**
+   * The saved schema differs: `facts_migrate`.
+   */
+  FACTS_NEED_MIGRATION = 1,
+  /**
+   * The files are not in their folder: `facts_use_files_folder` or `facts_create_files_folder`.
+   */
+  FACTS_NEED_FILES_FOLDER = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsNeed FactsNeed;
+#else
+typedef uint32_t FactsNeed;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Controls whether opening a partition requires it to exist, be new, or either.
  */
 enum FactsPartitionMode
@@ -239,6 +299,32 @@ enum FactsPartitionMode
 typedef enum FactsPartitionMode FactsPartitionMode;
 #else
 typedef uint32_t FactsPartitionMode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What is wrong with a file.
+ */
+enum FactsFileProblem
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_FILE_MISSING = 1,
+  /**
+   * Its content is not what was recorded.
+   */
+  FACTS_FILE_CHANGED = 2,
+  /**
+   * It could not be read, or its input folder is not configured.
+   */
+  FACTS_FILE_CANNOT_READ = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileProblem FactsFileProblem;
+#else
+typedef uint32_t FactsFileProblem;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -409,6 +495,28 @@ typedef uint32_t FactsSqliteSource;
 #endif // __cplusplus
 
 /**
+ * Flags of a file.
+ */
+enum FactsFileFlags
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The file changed so shortly before it was hashed that another change could have the same time. So
+   * its hash is not reused.
+   */
+  FACTS_FILE_HASH_AGAIN = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileFlags FactsFileFlags;
+#else
+typedef uint32_t FactsFileFlags;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Flags describing a declared property.
  */
 enum FactsPropertyFlags
@@ -446,10 +554,17 @@ typedef struct FactsChangeSet FactsChangeSet;
  * It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
  * getters find a value by its row and property. A page of current facts has only row set 0,
  * whose rows are the facts. In a page of a report, such as of collisions, row set 0 has a row for each
- * of its items, whose getter tells where the other facts are. The data of a claimed chunk has the facts that its jobs read:
+ * of its items, whose getter tells where the other facts are. A page of changed files has no facts but
+ * the keys of jobs, and one of facts by file has a row set for each kind. The data of a claimed chunk has the facts that its jobs read:
  * `facts_input_row` tells where they are.
  */
 typedef struct FactsData FactsData;
+
+/**
+ * A file of a job or change set, while it is written and afterwards. Owned by the caller and freed with
+ * `facts_file_writer_free`. Only one thread can use it at a time.
+ */
+typedef struct FactsFileWriter FactsFileWriter;
 
 /**
  * Postfix filter expression owned by the caller and freed with `facts_filter_free`.
@@ -625,12 +740,25 @@ typedef struct {
 } FactsHash;
 
 /**
- * Size, modification timestamp, and content hash of a file.
+ * What the engine knows about a file. Hosts only copy it between the functions that return and take it.
  */
 typedef struct {
   int64_t size;
   FactsTimestamp modified_at;
   FactsHash hash;
+  FactsFileSource source;
+  /**
+   * Number of the attempt or change set that wrote it. 0 for a file of an input folder.
+   */
+  int64_t written_by;
+  /**
+   * Which of the files of `written_by` it is, from 0.
+   */
+  uint32_t index;
+  /**
+   * Bitwise combination of `FactsFileFlags`.
+   */
+  uint32_t flags;
 } FactsFile;
 
 /**
@@ -755,15 +883,15 @@ typedef struct {
  */
 typedef struct {
   /**
-   * Name of the input folder, or empty for a file that a job wrote.
+   * Name of the input folder, or empty for a file that a job or change set wrote.
    */
   FactsText folder;
   /**
-   * Path within the folder.
+   * Path within the input folder, or the name that the file was created with.
    */
   FactsText path;
   /**
-   * Path on disk, or empty if the folder is not configured.
+   * Path on disk, or empty if the input folder is not configured.
    */
   FactsText full_path;
   FactsFile file;
@@ -785,6 +913,12 @@ typedef struct {
    * Name of the SQLite VFS as UTF-8. Empty for SQLite's default.
    */
   FactsText vfs;
+  /**
+   * The folder of the files of jobs and change sets as UTF-8. Empty for the engine's own folder, which
+   * is next to the database and has its name with `.facts` added. The locks are always in that
+   * one. Must be empty for a database in memory, whose files are in a temporary folder.
+   */
+  FactsText files_folder;
   /**
    * Whether to create a missing database file.
    */
@@ -812,6 +946,16 @@ typedef struct {
 } FactsTexts;
 
 /**
+ * How `facts_input_file` reads a file. All zero is the default.
+ */
+typedef struct {
+  /**
+   * Whether to hash the file even if a current fact has it with the same size and time.
+   */
+  bool always_hash;
+} FactsInputFileOptions;
+
+/**
  * Handle to a streaming hasher. `id == 0` is never valid.
  */
 typedef struct {
@@ -824,6 +968,16 @@ typedef struct {
 typedef struct {
   uint64_t id;
 } FactsQuery;
+
+/**
+ * How `facts_query_changed_files` compares files. All zero is the default.
+ */
+typedef struct {
+  /**
+   * Whether to hash files even if their size and time are as recorded.
+   */
+  bool always_hash;
+} FactsChangedFilesOptions;
 
 /**
  * A fact that the user entered.
@@ -904,6 +1058,33 @@ typedef struct {
   FactsRow key;
   FactsRow fact;
 } FactsCandidate;
+
+/**
+ * A file of a current fact that is not as it was recorded.
+ */
+typedef struct {
+  /**
+   * What was recorded.
+   */
+  FactsFileValue file;
+  FactsFileProblem problem;
+  /**
+   * Whether a job wrote the file.
+   */
+  bool has_job;
+  /**
+   * The rule of the job. 0 if there is none.
+   */
+  FactsRuleId rule;
+  /**
+   * Whether the rule has an anchor.
+   */
+  bool has_key;
+  /**
+   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if there is none.
+   */
+  FactsRow key;
+} FactsChangedFile;
 
 /**
  * A rule to declare.
@@ -1145,13 +1326,14 @@ FactsErrorCode facts_batch_set_fingerprint(FactsBatch *batch,
  * @brief Sets a file property on the last row of `batch`.
  * @param batch Batch to update.
  * @param property Property id on the current row's kind.
- * @param folder Declared input folder name, or empty for a file written by a job.
- * @param path File path relative to `folder`.
- * @param file File size, modification time, and hash.
+ * @param folder Input folder name, or empty for a file written by a job or change set.
+ * @param path File path relative to `folder`, or the name that the file was created with.
+ * @param file What the engine returned about the file.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, path, or UTF-8.
- * @retval FACTS_ERROR_INVALID_VALUE `folder` is not declared, or the size is negative.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, row, property, type, or UTF-8, or `folder` does
+ * not fit `file`.
+ * @retval FACTS_ERROR_INVALID_VALUE `folder` is not declared, `path` is unsafe, or the size is negative.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -1257,13 +1439,14 @@ FactsErrorCode facts_change_set_rescan(FactsChangeSet *changes,
  * @brief Copies derived facts that the user entered into `changes`. Each counts instead of what jobs
  * output for that fact, until it is withdrawn. Entering a fact again replaces the entry.
  * @param changes Change set to update.
- * @param facts Batch of facts of kinds that rules output. Files are not supported yet.
+ * @param facts Batch of facts of kinds that rules output. Their files must be created with
+ * `facts_change_set_create_file` or `facts_change_set_copy_file` for `changes`.
  * @param note Optional note as UTF-8, or empty.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
  * @retval FACTS_ERROR_INVALID_VALUE `facts` is invalid for the schema, has a fact of a kind that no
- * rule outputs, or has a file.
+ * rule outputs, or has a file that was not created for `changes`.
  * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
  * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -1331,6 +1514,7 @@ FactsErrorCode facts_change_set_request_rerun(FactsChangeSet *changes,
  * @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition/engine was closed.
  * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
  * @retval FACTS_ERROR_JOB_NOT_FOUND A job to run again does not exist. Sets `data.job_not_found`.
  * @retval FACTS_ERROR_CANCELLED The save was cancelled.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
@@ -1345,7 +1529,8 @@ FactsErrorCode facts_change_set_save(FactsChangeSet *changes,
                                      FactsError *error);
 
 /**
- * @brief Frees a change set created by `facts_change_set_create`. Passing NULL does nothing.
+ * @brief Frees a change set created by `facts_change_set_create`, and deletes the files that were
+ * created for it but that no saved entry has. Passing NULL does nothing.
  * @param changes Change set to free, or NULL.
  *
  * # Safety
@@ -1545,6 +1730,32 @@ FactsErrorCode facts_row_count(const FactsData *data,
                                uint32_t *count);
 
 /**
+ * @brief Returns the number of row sets of `data`.
+ * @param data Result data returned by a query or `facts_frontier_claim`.
+ * @param[out] count Receives the number of row sets.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_row_set_count(const FactsData *data, uint32_t *count);
+
+/**
+ * @brief Returns the kind of the facts of a row set of `data`.
+ * @param data Result data returned by a query or `facts_frontier_claim`.
+ * @param row_set Number of the row set, see `FactsData`.
+ * @param[out] kind Receives the kind id.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `row_set` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine that `data` came from was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_row_set_kind(const FactsData *data,
+                                  uint32_t row_set,
+                                  FactsKindId *kind);
+
+/**
  * @brief Counts the jobs of a claimed chunk. They are numbered from 0.
  * @param data Data returned by `facts_frontier_claim`.
  * @param[out] count Receives the number of jobs.
@@ -1560,8 +1771,6 @@ FACTS_MUST_USE FactsErrorCode facts_job_count(const FactsData *data, uint32_t *c
  * @param data Data returned by `facts_frontier_claim`.
  * @param job Job number.
  * @param[out] attempt Receives the id of the attempt.
- * @param[out] folder Receives the folder where the job can write files. Empty until the engine
- * supports such files.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
  * `job` is out of range.
@@ -1571,8 +1780,7 @@ FACTS_MUST_USE FactsErrorCode facts_job_count(const FactsData *data, uint32_t *c
 FACTS_MUST_USE
 FactsErrorCode facts_job_attempt(const FactsData *data,
                                  uint32_t job,
-                                 FactsAttemptId *attempt,
-                                 FactsText *folder);
+                                 FactsAttemptId *attempt);
 
 /**
  * @brief Counts the facts that a job reads for an input.
@@ -1738,15 +1946,17 @@ FactsErrorCode facts_get_file(const FactsData *data,
 void facts_data_free(FactsData *data);
 
 /**
- * @brief Opens or creates a FactsLib database and returns an engine handle.
+ * @brief Opens or creates a FactsLib database and returns an engine handle. Call `facts_get_need`
+ * next.
  * @param options The database and how to open it. Read during the call only.
  * @param schema Declared schema for this engine. Copied during the call.
  * @param[out] engine Receives the opened engine handle.
- * @param[out] needs_migrate Receives whether `facts_migrate` must be called before use.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` has an invalid value.
+ * @retval FACTS_ERROR_INVALID_VALUE `files_folder` is set for a database in memory.
  * @retval FACTS_ERROR_INVALID_DECLARATION The schema is invalid.
+ * @retval FACTS_ERROR_ENGINE_FILE The files folder could not be read. `detail` holds the path.
  * @retval FACTS_ERROR_SQLITE_TOO_OLD The host's SQLite was refused.
  * @retval FACTS_ERROR_DATABASE Opening SQLite failed. Sets `data.database`.
  * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
@@ -1757,7 +1967,6 @@ FACTS_MUST_USE
 FactsErrorCode facts_open(const FactsOpenOptions *options,
                           const FactsSchema *schema,
                           FactsEngine *engine,
-                          bool *needs_migrate,
                           FactsError *error);
 
 /**
@@ -1791,6 +2000,96 @@ FactsErrorCode facts_open(const FactsOpenOptions *options,
 FACTS_MUST_USE
 FactsErrorCode facts_close(FactsEngine engine,
                            FactsError *error);
+
+/**
+ * @brief Returns what the host must settle before it can use an engine. Ask again after settling it,
+ * because there can be more. Until nothing is left, other calls on the engine fail.
+ * @param engine Open engine handle.
+ * @param[out] need Receives what to settle first.
+ * @param[out] folder Receives where the files should have been for `FACTS_NEED_FILES_FOLDER`, and is
+ * empty otherwise. It stays valid until the engine is closed.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_need(FactsEngine engine,
+                              FactsNeed *need,
+                              FactsText *folder,
+                              FactsError *error);
+
+/**
+ * @brief Uses the files in `folder`, for an engine that needs its files folder. The path is not
+ * saved, so give it to `facts_open` the next time.
+ * @param engine Open engine handle.
+ * @param folder The folder as UTF-8. It must have the files of this database.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL, or `folder` is empty or not valid.
+ * @retval FACTS_ERROR_INVALID_VALUE `folder` has no files of a database, or those of another one.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The files folder is not missing.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_ENGINE_FILE The folder could not be read. `detail` holds the path.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_use_files_folder(FactsEngine engine,
+                                      FactsText folder,
+                                      FactsError *error);
+
+/**
+ * @brief Creates an empty files folder where the files should have been, for an engine that needs
+ * its files folder. The facts whose files are lost stay as they are. If the old folder turns up again, it no
+ * longer belongs to the database.
+ * @param engine Open engine handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+ * @retval FACTS_ERROR_INVALID_VALUE The folder has the files of another database.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The files folder is not missing.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_ENGINE_FILE The folder could not be created. `detail` holds the path.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_create_files_folder(FactsEngine engine,
+                                         FactsError *error);
+
+/**
+ * @brief Deletes the files of jobs and change sets that no current fact has, in all partitions. Leaves
+ * out those of change sets that are not freed yet. A file that cannot be deleted is left to the
+ * next cleanup.
+ * @param engine Open engine handle.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` or `cancel` is invalid or closed.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
+ * @retval FACTS_ERROR_RUN_ALREADY_OPEN A partition has an open run. Sets `data.run_already_open`.
+ * @retval FACTS_ERROR_ENGINE_FILE The files folder or a lock could not be read. `detail` holds the
+ * path.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled. Some files may be deleted already.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_delete_unused_files(FactsEngine engine,
+                                         FactsCancel cancel,
+                                         FactsError *error);
 
 /**
  * @brief Migrates the database to match the schema the engine was opened with.
@@ -1890,6 +2189,7 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
  * @retval FACTS_ERROR_INVALID_VALUE `key` is invalid.
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
  * @retval FACTS_ERROR_PARTITION_NOT_FOUND Partition does not exist for `FACTS_PARTITION_OPEN`.
  * @retval FACTS_ERROR_PARTITION_EXISTS Partition already exists for `FACTS_PARTITION_CREATE`.
  * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
@@ -1930,26 +2230,32 @@ FactsErrorCode facts_partition_close(FactsPartition partition,
 
 /**
  * @brief Reads metadata and computes the hash of a file inside a configured input folder.
+ *
+ * If a current fact of the partition has the file with the same size and time, this returns the hash of
+ * that fact and does not read the file.
  * @param partition Open partition handle.
  * @param folder Declared input folder name as UTF-8.
  * @param path Relative file path inside `folder` as UTF-8.
- * @param always_hash Must be true. False, to reuse the hash of an unchanged file, is not supported yet.
+ * @param options How to read the file, or NULL for the defaults.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
- * @param[out] file Receives the file size, modification time, and hash.
+ * @param[out] file Receives what `facts_batch_set_file` needs.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, `always_hash`, undeclared folder, or
- * unsafe path.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE The folder is undeclared, or the path is unsafe.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
  * @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
  * @retval FACTS_ERROR_CANCELLED The operation was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_input_file(FactsPartition partition,
                                 FactsText folder,
                                 FactsText path,
-                                bool always_hash,
+                                const FactsInputFileOptions *options,
                                 FactsCancel cancel,
                                 FactsFile *file,
                                 FactsError *error);
@@ -2182,7 +2488,6 @@ void facts_filter_free(FactsFilter *filter);
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
- * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -2206,7 +2511,6 @@ FactsErrorCode facts_query_current(FactsPartition partition,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
- * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -2229,7 +2533,6 @@ FactsErrorCode facts_query_manual_entries(FactsPartition partition,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
- * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -2253,7 +2556,6 @@ FactsErrorCode facts_query_outdated_manual_entries(FactsPartition partition,
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, kind, or malformed filter.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
- * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
@@ -2262,6 +2564,51 @@ FactsErrorCode facts_query_collisions(FactsPartition partition,
                                       const FactsFilter *filter,
                                       FactsQuery *query,
                                       FactsError *error);
+
+/**
+ * @brief Opens a query for the files of current facts that are missing or not as they were recorded.
+ * Read it with `facts_query_next`, whose `max_rows` then limits how many facts are checked at once, and
+ * `facts_get_changed_file`.
+ *
+ * It checks the files of input folders, jobs and manual entries, and reports one that several facts have
+ * once. A file with the recorded size and time counts as unchanged. If only the time of a file
+ * changed, its new time is saved.
+ * @param partition Open partition handle.
+ * @param options How to compare the files, or NULL for the defaults.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_changed_files(FactsPartition partition,
+                                         const FactsChangedFilesOptions *options,
+                                         FactsQuery *query,
+                                         FactsError *error);
+
+/**
+ * @brief Opens a query for the current facts that have the file at a path on disk. `facts_query_next`
+ * returns all of them in one page, with a row set for each kind that has any. See
+ * `facts_row_set_count` and `facts_row_set_kind`.
+ *
+ * The file can be in an input folder of the partition, or one that a job or change set wrote. It does
+ * not have to exist. There are no facts if the engine does not know the path.
+ * @param partition Open partition handle.
+ * @param full_path Path on disk as UTF-8.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, UTF-8, or an empty path.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_facts_by_file(FactsPartition partition,
+                                         FactsText full_path,
+                                         FactsQuery *query,
+                                         FactsError *error);
 
 /**
  * @brief Reads the next page of facts from `query`. Sets `*data` to NULL after the last page.
@@ -2366,6 +2713,33 @@ FactsErrorCode facts_get_candidate(const FactsData *data,
                                    uint32_t collision,
                                    uint32_t index,
                                    FactsCandidate *candidate);
+
+/**
+ * @brief Counts the changed files of a page.
+ * @param data Data of a query opened with `facts_query_changed_files`.
+ * @param[out] count Receives the number of files.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `data` is of another query.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_changed_file_count(const FactsData *data, uint32_t *count);
+
+/**
+ * @brief Reads a changed file. Its texts stay valid until `data` is freed.
+ * @param data Data of a query opened with `facts_query_changed_files`.
+ * @param index Which file, less than `facts_changed_file_count`.
+ * @param[out] file Receives the file.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
+ * out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_changed_file(const FactsData *data,
+                                      uint32_t index,
+                                      FactsChangedFile *file);
 
 /**
  * @brief Declares a rule on `schema`. It has one job for each fact of its anchor, or one job per
@@ -2571,6 +2945,7 @@ FactsErrorCode facts_rule_at(FactsEngine engine,
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid, or it or its engine was closed.
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
  * @retval FACTS_ERROR_RUN_ALREADY_OPEN The partition has an open run. Sets
  * `data.run_already_open`.
  * @retval FACTS_ERROR_ENGINE_FILE The lock file of the partition could not be used. `detail` holds its
@@ -2703,8 +3078,8 @@ FACTS_MUST_USE FactsErrorCode facts_frontier_close(FactsFrontier frontier, Facts
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
- * @retval FACTS_ERROR_INVALID_VALUE The facts are not a result of the rule, or `attempt` is not in
- * the chunk.
+ * @retval FACTS_ERROR_INVALID_VALUE The facts are not a result of the rule, have a file that was not
+ * created for the job, or `attempt` is not in the chunk.
  * @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
  * @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
@@ -2871,6 +3246,176 @@ FACTS_MUST_USE FactsErrorCode facts_use_bundled_sqlite(FactsError *error);
  * `api` must be null or the table that SQLite passes to an extension.
  */
 int sqlite3_facts_init(void *db, char **error_message, const void *api);
+
+/**
+ * @brief Creates a file for facts of a change set, which the caller then writes. Entries that are
+ * added afterwards can have it.
+ * @param changes Change set to update.
+ * @param name Name of the file as UTF-8. It can be inside folders, such as `pages/1.png`. It must be
+ * allowed on every system. Several files of a change set can have the same name.
+ * @param[out] writer Receives the writer. The caller frees it with `facts_file_writer_free`.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE The name is not allowed.
+ * @retval FACTS_ERROR_INVALID_HANDLE The partition or engine of `changes` was closed.
+ * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
+ * @retval FACTS_ERROR_ENGINE_FILE The file could not be created. `detail` holds the path.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_change_set_create_file(FactsChangeSet *changes,
+                                            FactsText name,
+                                            FactsFileWriter **writer,
+                                            FactsError *error);
+
+/**
+ * @brief Copies the file of a fact for facts of a change set. Entries that are added afterwards can have
+ * the copy.
+ * @param changes Change set to update.
+ * @param source The file, as `facts_get_file`, `facts_get_changed_file` or
+ * `facts_file_writer_complete` returned it.
+ * @param name Name of the copy as UTF-8, as for `facts_change_set_create_file`.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] writer Receives a writer that is already complete. The caller frees it with
+ * `facts_file_writer_free`.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE The name is not allowed.
+ * @retval FACTS_ERROR_INVALID_HANDLE `cancel` is invalid, or the partition or engine of `changes` was
+ * closed.
+ * @retval FACTS_ERROR_ALREADY_SAVED `changes` was already saved.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
+ * @retval FACTS_ERROR_INPUT_FILE The input folder of `source` is not configured.
+ * @retval FACTS_ERROR_ENGINE_FILE A file could not be read or written, or `source` is not as it was
+ * recorded. `detail` holds the path.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_change_set_copy_file(FactsChangeSet *changes,
+                                          const FactsFileValue *source,
+                                          FactsText name,
+                                          FactsCancel cancel,
+                                          FactsFileWriter **writer,
+                                          FactsError *error);
+
+/**
+ * @brief Creates a file for the result of a job, which the caller then writes. Many threads can create
+ * files at once.
+ * @param chunk Open chunk handle.
+ * @param attempt Attempt of the job, from `facts_job_attempt`.
+ * @param name Name of the file as UTF-8, as for `facts_change_set_create_file`. A job can use a name
+ * only once, ignoring case.
+ * @param[out] writer Receives the writer. The caller frees it with `facts_file_writer_free`.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE The name is not allowed or was used before, or `attempt` is not in
+ * the chunk.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
+ * @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, or a parent was closed.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
+ * @retval FACTS_ERROR_ENGINE_FILE The file could not be created. `detail` holds the path.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_job_create_file(FactsChunk chunk,
+                                     FactsAttemptId attempt,
+                                     FactsText name,
+                                     FactsFileWriter **writer,
+                                     FactsError *error);
+
+/**
+ * @brief Copies the file of a fact for the result of a job.
+ * @param chunk Open chunk handle.
+ * @param attempt Attempt of the job, from `facts_job_attempt`.
+ * @param source The file, as for `facts_change_set_copy_file`.
+ * @param name Name of the copy as UTF-8, as for `facts_job_create_file`.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] writer Receives a writer that is already complete. The caller frees it with
+ * `facts_file_writer_free`.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_VALUE The name is not allowed or was used before, or `attempt` is not in
+ * the chunk.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The job already has a result or a failure.
+ * @retval FACTS_ERROR_INVALID_HANDLE `chunk` is invalid or ended, `cancel` is invalid, or a parent was
+ * closed.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder has disappeared. `detail` holds its path.
+ * @retval FACTS_ERROR_INPUT_FILE The input folder of `source` is not configured.
+ * @retval FACTS_ERROR_ENGINE_FILE A file could not be read or written, or `source` is not as it was
+ * recorded. `detail` holds the path.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata is damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_job_copy_file(FactsChunk chunk,
+                                   FactsAttemptId attempt,
+                                   const FactsFileValue *source,
+                                   FactsText name,
+                                   FactsCancel cancel,
+                                   FactsFileWriter **writer,
+                                   FactsError *error);
+
+/**
+ * @brief Adds bytes at the end of a file. If this fails, the file cannot be completed any more.
+ * @param writer Writer of a file that is not complete.
+ * @param bytes The bytes to add.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_OUT_OF_ORDER The file is complete already, or cannot be written any more.
+ * @retval FACTS_ERROR_ENGINE_FILE The file could not be written. `detail` holds the path.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_file_writer_write(FactsFileWriter *writer,
+                                       FactsText bytes,
+                                       FactsError *error);
+
+/**
+ * @brief Forces a file to disk. Afterwards it can be in facts of the job or change set that created it.
+ * Calling this again returns the same.
+ * @param writer Writer of the file.
+ * @param[out] file Receives the file, for `facts_batch_set_file`. Its texts are valid until the
+ * writer is freed.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_OUT_OF_ORDER An earlier call failed.
+ * @retval FACTS_ERROR_ENGINE_FILE The file could not be written, and was deleted. `detail` holds the
+ * path.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_file_writer_complete(FactsFileWriter *writer,
+                                          FactsFileValue *file,
+                                          FactsError *error);
+
+/**
+ * @brief Frees a writer, and deletes its file if it is not complete. Passing NULL does nothing.
+ * @param writer Writer to free, or NULL.
+ *
+ * # Safety
+ * `writer` must be NULL or a live pointer that a function of this library returned as a writer.
+ */
+void facts_file_writer_free(FactsFileWriter *writer);
 
 #ifdef __cplusplus
 }  // extern "C"

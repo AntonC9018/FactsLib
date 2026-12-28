@@ -24,7 +24,7 @@ impl Database {
         let dir = temp_dir(name);
         let path = dir.join("facts.db").to_string_lossy().into_owned();
         let (schema, ids) = build_full_schema();
-        let (engine, _) = open_engine(&path, FactsOpenMode::FactsOpenOrCreate, as_ref(schema));
+        let engine = open_engine(&path, FactsOpenMode::FactsOpenOrCreate, as_ref(schema));
         let mut err = MaybeUninit::uninit();
         assert_eq!(
             facts_migrate(engine, Some(&mut err)),
@@ -52,7 +52,7 @@ impl Database {
 
     /// Whether a fact was saved, seen by an engine that opens the closed database again.
     fn has_facts(&self) -> bool {
-        let (engine, _) = open_engine(
+        let engine = open_engine(
             &self.path,
             FactsOpenMode::FactsOpenExisting,
             as_ref(self.schema),

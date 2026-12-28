@@ -1,11 +1,11 @@
 //! Shared C ABI constants, value types, enums, and text helpers.
 
 use std::mem::MaybeUninit;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use facts_core::{
-    AttemptId, FileMeta, Fingerprint, Hash, Keep, KindId, PropertyId, PropertyType, RuleId, RunId,
-    Timestamp, Value,
+    AttemptId, ChangeSetId, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Keep, KindId,
+    PropertyId, PropertyType, RuleId, RunId, Timestamp, Value,
 };
 
 use crate::error::{FactsText, Failure};
@@ -171,32 +171,135 @@ impl From<FactsAttemptId> for AttemptId {
     }
 }
 
-/// Size, modification timestamp, and content hash of a file.
-#[repr(C)]
+/// Where a file came from.
+#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FactsFile {
-    pub size: i64,
-    pub modified_at: FactsTimestamp,
-    pub hash: FactsHash,
+pub enum FactsFileSource {
+    /// It is in an input folder.
+    FactsFileInput = 0,
+    /// A job wrote it.
+    FactsFileJob = 1,
+    /// A change set wrote it.
+    FactsFileChangeSet = 2,
 }
 
-impl From<FileMeta> for FactsFile {
-    fn from(meta: FileMeta) -> Self {
-        Self {
-            size: meta.size,
-            modified_at: meta.modified_at.into(),
-            hash: meta.hash.into(),
+impl TryFrom<u32> for FactsFileSource {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsFileInput),
+            1 => Ok(Self::FactsFileJob),
+            2 => Ok(Self::FactsFileChangeSet),
+            _ => Err("Unknown `source` value"),
         }
     }
 }
 
-impl From<FactsFile> for FileMeta {
-    fn from(file: FactsFile) -> Self {
-        Self {
-            size: file.size,
-            modified_at: file.modified_at.into(),
-            hash: file.hash.into(),
+/// Flags of a file.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsFileFlags {
+    /// The file changed so shortly before it was hashed that another change could have the same time. So
+    /// its hash is not reused.
+    FactsFileHashAgain = 1,
+}
+
+impl FactsFileFlags {
+    pub(crate) const fn bits(self) -> u32 {
+        match self {
+            Self::FactsFileHashAgain => 1,
         }
+    }
+}
+
+/// What the engine knows about a file. Hosts only copy it between the functions that return and take it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsFile {
+    pub size: i64,
+    pub modified_at: FactsTimestamp,
+    pub hash: FactsHash,
+    pub source: MaybeUninit<FactsFileSource>,
+    /// Number of the attempt or change set that wrote it. 0 for a file of an input folder.
+    pub written_by: i64,
+    /// Which of the files of `written_by` it is, from 0.
+    pub index: u32,
+    /// Bitwise combination of `FactsFileFlags`.
+    pub flags: u32,
+}
+
+impl FactsFile {
+    pub(crate) fn new(origin: FileOrigin<'_>, meta: FileMeta) -> Self {
+        let (source, written_by, index) = match origin {
+            FileOrigin::InputFolder(_) => (FactsFileSource::FactsFileInput, 0, 0),
+            FileOrigin::Written {
+                by: FileWriterId::Attempt(attempt),
+                index,
+            } => (FactsFileSource::FactsFileJob, attempt.0, index),
+            FileOrigin::Written {
+                by: FileWriterId::ChangeSet(change_set),
+                index,
+            } => (FactsFileSource::FactsFileChangeSet, change_set.0, index),
+        };
+        Self {
+            size: meta.size,
+            modified_at: meta.modified_at.into(),
+            hash: meta.hash.into(),
+            source: MaybeUninit::new(source),
+            written_by,
+            index,
+            flags: if meta.hash_again {
+                FactsFileFlags::FactsFileHashAgain.bits()
+            } else {
+                0
+            },
+        }
+    }
+
+    pub(crate) fn meta(&self) -> Result<FileMeta, Failure> {
+        let hash_again = FactsFileFlags::FactsFileHashAgain.bits();
+        if self.flags & !hash_again != 0 {
+            return Err(Failure::invalid_argument("Unknown bits in `flags`"));
+        }
+        Ok(FileMeta {
+            size: self.size,
+            modified_at: self.modified_at.into(),
+            hash: self.hash.into(),
+            hash_again: self.flags & hash_again != 0,
+        })
+    }
+
+    /// Returns where the file is, with the name of its input `folder`, which is empty if it was written.
+    ///
+    /// # Safety
+    /// `source` must be initialized.
+    pub(crate) unsafe fn origin<'a>(&self, folder: &'a str) -> Result<FileOrigin<'a>, Failure> {
+        // SAFETY: forwarded from caller.
+        let source = unsafe { read_enum(&self.source) }?;
+        let by = match source {
+            FactsFileSource::FactsFileInput => {
+                if folder.is_empty() {
+                    return Err(Failure::invalid_argument(
+                        "`folder` is empty, but the file is from an input folder",
+                    ));
+                }
+                return Ok(FileOrigin::InputFolder(folder));
+            }
+            FactsFileSource::FactsFileJob => FileWriterId::Attempt(AttemptId(self.written_by)),
+            FactsFileSource::FactsFileChangeSet => {
+                FileWriterId::ChangeSet(ChangeSetId(self.written_by))
+            }
+        };
+        if !folder.is_empty() {
+            return Err(Failure::invalid_argument(
+                "`folder` is not empty, but the file is not from an input folder",
+            ));
+        }
+        Ok(FileOrigin::Written {
+            by,
+            index: self.index,
+        })
     }
 }
 
@@ -204,13 +307,32 @@ impl From<FactsFile> for FileMeta {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct FactsFileValue {
-    /// Name of the input folder, or empty for a file that a job wrote.
+    /// Name of the input folder, or empty for a file that a job or change set wrote.
     pub folder: FactsText,
-    /// Path within the folder.
+    /// Path within the input folder, or the name that the file was created with.
     pub path: FactsText,
-    /// Path on disk, or empty if the folder is not configured.
+    /// Path on disk, or empty if the input folder is not configured.
     pub full_path: FactsText,
     pub file: FactsFile,
+}
+
+impl FactsFileValue {
+    /// The texts are valid as long as those that are given.
+    pub(crate) fn new(
+        (origin, path, meta): (FileOrigin<'_>, &str, FileMeta),
+        full_path: &str,
+    ) -> Self {
+        let folder = match origin {
+            FileOrigin::InputFolder(name) => name,
+            FileOrigin::Written { .. } => "",
+        };
+        Self {
+            folder: bytes_to_facts_text(folder.as_bytes()),
+            path: bytes_to_facts_text(path.as_bytes()),
+            full_path: bytes_to_facts_text(full_path.as_bytes()),
+            file: FactsFile::new(origin, meta),
+        }
+    }
 }
 
 /// Counts of changes saved by a change set.
@@ -508,21 +630,6 @@ pub(crate) unsafe fn text_as_fingerprint(value: FactsText) -> Result<Fingerprint
 
 /// Returns the current time.
 pub(crate) fn now() -> Result<Timestamp, Failure> {
-    system_time_to_ticks(SystemTime::now())
-}
-
-/// Converts a `SystemTime` to 100 ns ticks since 1970-01-01T00:00:00Z.
-pub(crate) fn system_time_to_ticks(time: SystemTime) -> Result<Timestamp, Failure> {
-    let (distance, is_before) = match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => (after, false),
-        Err(err) => (err.duration(), true),
-    };
-    let distance = i64::try_from(distance.as_nanos() / 100)
-        .map_err(|err| Failure::internal(format!("timestamp ticks overflow: {err}")))?;
-    let ticks = if is_before {
-        distance.saturating_neg()
-    } else {
-        distance
-    };
-    Ok(Timestamp(ticks))
+    Timestamp::of(SystemTime::now())
+        .ok_or_else(|| Failure::internal("the current time is out of range".to_owned()))
 }

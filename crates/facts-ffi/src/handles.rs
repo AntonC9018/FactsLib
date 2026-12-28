@@ -1,11 +1,13 @@
 //! Generational handles and internal handle tables.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use facts_core::{
-    Chunk, Engine, FactId, Filter, Frontier, Hasher, KindId, PartitionId, RunId, Schema,
+    Chunk, Engine, FactId, FileCheck, FilesFolder, Filter, Frontier, Hasher, InputFolders, KindId,
+    PartitionId, RunId, Schema,
 };
 use facts_sqlite::SqliteDatabase;
 
@@ -403,6 +405,8 @@ pub(crate) struct EngineHandle {
     pub(crate) poisoned: AtomicBool,
     pub(crate) gate: Gate,
     pub(crate) state: Mutex<EngineState>,
+    /// Where the files should have been, once the host asked. It does not change until they are found.
+    pub(crate) missing_folder: OnceLock<String>,
 }
 
 impl EngineHandle {
@@ -421,12 +425,21 @@ impl EngineHandle {
         name: &'static str,
         body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        self.run_cancellable(name, NO_CANCEL, body)
+    }
+
+    pub(crate) fn run_cancellable<T>(
+        &self,
+        name: &'static str,
+        cancel: FactsCancel,
+        body: impl FnOnce(&AtomicBool) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         run_call(
             &Call::new(name),
             self,
             &[&self.gate],
             CLOSED_ENGINE,
-            NO_CANCEL,
+            cancel,
             body,
         )
     }
@@ -448,7 +461,7 @@ impl EngineHandle {
 pub(crate) struct PartitionHandle {
     pub(crate) engine: Arc<EngineHandle>,
     pub(crate) partition_id: PartitionId,
-    pub(crate) folder_roots: FolderRoots,
+    pub(crate) folders: Folders,
     pub(crate) gate: Gate,
 }
 
@@ -475,47 +488,49 @@ impl PartitionHandle {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum FolderLookup<'a> {
-    Undeclared,
-    Unconfigured,
-    Configured(&'a str),
-}
-
-/// The declared input folders and their paths on disk, if configured.
+/// Where the files of a partition are.
 #[derive(Debug, Clone)]
-pub(crate) struct FolderRoots(pub(crate) Vec<(String, Option<String>)>);
-
-impl FolderRoots {
-    pub(crate) fn find(&self, name: &str) -> FolderLookup<'_> {
-        match self.0.iter().find(|(folder, _)| folder == name) {
-            None => FolderLookup::Undeclared,
-            Some((_, None)) => FolderLookup::Unconfigured,
-            Some((_, Some(root))) => FolderLookup::Configured(root),
-        }
-    }
+pub(crate) struct Folders {
+    pub(crate) input: InputFolders,
+    pub(crate) written: Arc<FilesFolder>,
 }
 
-/// What a query reads.
+/// What a query about the facts of one kind reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Queried {
+pub(crate) enum FactQuery {
     Current,
     ManualEntries,
     OutdatedManualEntries,
     Collisions,
 }
 
+/// What a query reads.
 #[derive(Debug)]
+pub(crate) enum Queried {
+    Facts {
+        kind: KindId,
+        filter: Option<Filter>,
+        query: FactQuery,
+    },
+    ChangedFiles {
+        always_hash: bool,
+    },
+    /// The facts that have the file at this path.
+    FactsByFile(PathBuf),
+}
+
+/// How far a query is.
+#[derive(Debug, Default)]
 pub(crate) struct QueryState {
     pub(crate) next_after: Option<FactId>,
+    /// Only used for changed files.
+    pub(crate) check: FileCheck,
     pub(crate) done: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct QueryHandle {
     pub(crate) partition: Arc<PartitionHandle>,
-    pub(crate) kind: KindId,
-    pub(crate) filter: Option<Filter>,
     pub(crate) reads: Queried,
     pub(crate) gate: Gate,
     pub(crate) state: Mutex<QueryState>,
@@ -798,6 +813,17 @@ mod tests {
 
     #[test]
     fn child_gate_does_not_become_idle_while_call_is_still_in_parent_gate() {
+        let options = facts_sqlite::OpenOptions {
+            path: ":memory:",
+            password: "",
+            vfs: None,
+            mode: facts_sqlite::OpenMode::OpenOrCreate,
+            busy_timeout: Duration::ZERO,
+        };
+        assert!(facts_sqlite_init::use_bundled().is_ok());
+        let database = SqliteDatabase::open(&options).expect("opens");
+        let core_engine = Engine::open(database, Arc::default(), None).expect("opens");
+        let written = core_engine.written_files_folder().expect("is ready");
         let engine = Arc::new(EngineHandle {
             schema: Arc::new(Schema::default()),
             poisoned: AtomicBool::new(false),
@@ -808,11 +834,15 @@ mod tests {
                 queries: Vec::new(),
                 runs: Vec::new(),
             }),
+            missing_folder: OnceLock::new(),
         });
         let partition = PartitionHandle {
             engine: Arc::clone(&engine),
             partition_id: PartitionId(1),
-            folder_roots: FolderRoots(Vec::new()),
+            folders: Folders {
+                input: InputFolders::default(),
+                written,
+            },
             gate: Gate::new(),
         };
 
