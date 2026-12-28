@@ -382,6 +382,8 @@ pub extern "C" fn facts_use_files_folder(
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
 /// @retval FACTS_ERROR_OUT_OF_ORDER The files folder is not missing.
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER Someone else gave the database a new files folder just now.
+/// `detail` holds the path of this one.
 /// @retval FACTS_ERROR_ENGINE_FILE The folder could not be created. `detail` holds the path.
 /// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
 /// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.

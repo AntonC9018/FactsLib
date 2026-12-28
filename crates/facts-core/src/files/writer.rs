@@ -29,8 +29,7 @@ pub struct WrittenFiles {
     files_folder: Arc<FilesFolder>,
     by: FileWriterId,
     folder: PathBuf,
-    /// Keeps a cleanup out of the folder. `None` for a job, whose run has a lock, and if nobody else
-    /// can use the files.
+    /// Keeps a cleanup out of the folder. `None` for a job, whose run has a lock.
     lock: Option<ChangeSetLock>,
     state: Mutex<State>,
 }
@@ -87,20 +86,20 @@ impl WrittenFiles {
         files_folder: &Arc<FilesFolder>,
         change_set: ChangeSetId,
     ) -> Result<Arc<Self>, EngineError> {
-        let lock = files_folder
-            .locks()
-            .map(|locks| ChangeSetLock::take_new(locks, change_set))
-            .transpose()?;
+        let lock = ChangeSetLock::take_new(files_folder.locks(), change_set)?;
         Ok(Arc::new(Self::new(
             files_folder,
             FileWriterId::ChangeSet(change_set),
-            lock,
+            Some(lock),
         )))
     }
 
     fn new(files_folder: &Arc<FilesFolder>, by: FileWriterId, lock: Option<ChangeSetLock>) -> Self {
+        let folder = files_folder.folder_of(by);
+        // A database that was restored from a backup gives out ids again that already have files.
+        ignore_failure(fs::remove_dir_all(&folder));
         Self {
-            folder: files_folder.folder_of(by),
+            folder,
             files_folder: Arc::clone(files_folder),
             by,
             lock,

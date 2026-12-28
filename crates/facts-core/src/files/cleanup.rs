@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::engine::check_cancelled;
 use crate::error::EngineError;
-use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
+use crate::files::folder::{FilesFolder, FoundFolder, engine_file, ignore_failure};
 use crate::files::names::{ATTEMPTS, CHANGE_SETS, parse_number, split_name};
 use crate::run_lock::lock_file;
 use crate::runs::AttemptId;
@@ -81,12 +81,8 @@ pub(crate) fn find_change_sets(folder: &FilesFolder) -> Result<ClosedChangeSets,
         .into_iter()
         .map(|(id, _)| ChangeSetId(id))
         .collect();
-    // A change set has its lock before its folder, and until its folder is cleaned up.
-    let locks = match folder.locks() {
-        Some(locks) => entries(locks)?,
-        None => Vec::new(),
-    };
-    for entry in locks {
+    // An open change set has its lock before its folder, and until its folder is cleaned up.
+    for entry in entries(folder.locks())? {
         let Some(id) = entry
             .file_name()
             .to_str()
@@ -125,6 +121,10 @@ impl Unused {
         folder: &FilesFolder,
         cancelled: &AtomicBool,
     ) -> Result<(), EngineError> {
+        // A new change set may be waiting for one of them, so this does not wait for the files.
+        for lock in self.change_sets.locks {
+            lock.delete();
+        }
         let none = HashSet::new();
         let kept_of = |writer| self.kept.get(&writer).unwrap_or(&none);
         for (id, path) in numbered_folders(&folder.root().join(ATTEMPTS))? {
@@ -139,15 +139,15 @@ impl Unused {
             let writer = FileWriterId::ChangeSet(id);
             delete_unkept(&folder.folder_of(writer), kept_of(writer));
         }
-        for lock in self.change_sets.locks {
-            lock.delete();
-        }
         Ok(())
     }
 }
 
-/// Deletes the folders of these attempts.
+/// Deletes the folders of these attempts, unless the files belong to another database.
 pub(crate) fn delete_attempts(folder: &FilesFolder, attempts: &[AttemptId]) {
+    if attempts.is_empty() || !matches!(folder.find(), Ok(FoundFolder::Ours)) {
+        return;
+    }
     for attempt in attempts {
         ignore_failure(fs::remove_dir_all(
             folder.folder_of(FileWriterId::Attempt(*attempt)),

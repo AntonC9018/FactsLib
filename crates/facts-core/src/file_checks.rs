@@ -89,6 +89,7 @@ enum Found {
 #[derive(Debug)]
 pub struct ChangedFile {
     pub file: StoredFile,
+    /// Empty if its input folder is not configured.
     pub full_path: PathBuf,
     pub problem: FileProblem,
     /// The job that wrote it, or `None` if it is from an input folder or a manual entry.
@@ -183,14 +184,16 @@ impl<D: Database> Engine<D> {
             .files
             .iter()
             .filter_map(|file| match file.found {
-                Found::OtherTime(meta) => Some((file.recorded.place(), meta)),
+                Found::OtherTime(meta) => Some((&file.recorded.file, meta)),
                 Found::Unchanged | Found::Problem(_) => None,
             })
             .collect();
+        let schema = &self.schema;
         if !times.is_empty() {
             let updated = in_transaction(&mut self.database, |database| {
-                for (place, meta) in &times {
-                    database.update_file(partition, place, meta)?;
+                for (file, meta) in &times {
+                    let place = (file.origin(), file.path.as_str());
+                    update_time(database, schema, partition, place, meta)?;
                 }
                 Ok(())
             });
@@ -201,7 +204,6 @@ impl<D: Database> Engine<D> {
             }
         }
 
-        let schema = &self.schema;
         let ids: Vec<Hash> = checked.files.iter().map(|file| file.recorded.id).collect();
         let is_last = checked.next.kind >= schema.kinds().len();
         let next = checked.next;
@@ -368,7 +370,7 @@ impl RecordedFiles {
                                 .is_dir()
                                 .then(|| InputFile::open(root, &file.path)),
                         ),
-                        None => (PathBuf::from(&file.path), None),
+                        None => (PathBuf::new(), None),
                     },
                     FileOrigin::Written { by, index } => {
                         let full_path = self.files_folder.path_of(by, index, &file.path);
@@ -392,6 +394,32 @@ impl RecordedFiles {
             next: self.next,
         })
     }
+}
+
+/// Changes the time of a file, and whether to hash it again, in every current fact that has it with the
+/// same content.
+pub(crate) fn update_time<D: Database>(
+    database: &mut D,
+    schema: &Schema,
+    partition: PartitionId,
+    (origin, path): (FileOrigin<'_>, &str),
+    meta: &FileMeta,
+) -> Result<(), EngineError> {
+    let is_input = matches!(origin, FileOrigin::InputFolder(_));
+    for (kind, property) in file_properties(schema) {
+        // What a rule makes has only written files, and other facts have only input files.
+        if is_input == schema.maker_of(kind).is_some() {
+            continue;
+        }
+        let place = FilePlace {
+            kind,
+            property,
+            origin,
+            path,
+        };
+        database.update_file(partition, &place, meta)?;
+    }
+    Ok(())
 }
 
 /// Whether a current fact has the file with this content.

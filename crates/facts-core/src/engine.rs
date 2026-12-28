@@ -5,10 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::batch::{FactBatch, ValueError};
 use crate::changes::{Action, ChangeCounts, ChangeSet};
-use crate::database::{
-    Database, DatabaseError, FilePlace, Filter, NewRerunRequest, Page, PartitionMode,
-};
+use crate::database::{Database, DatabaseError, Filter, NewRerunRequest, Page, PartitionMode};
 use crate::error::EngineError;
+use crate::file_checks::update_time;
 use crate::manual_entries::plan_manual_entries;
 use crate::opening::{Folders, Readiness, require_files_id};
 use crate::run_lock::OpenRuns;
@@ -157,7 +156,7 @@ impl<D: Database> Engine<D> {
                     saved_files.extend(written_files_in(&write.content)?);
                 }
                 writer.write(kind_id, plan.writes)?;
-                update_files(writer.database(), partition, kind_id, &plan.known_files)?;
+                update_files(writer.database(), schema, partition, &plan.known_files)?;
                 if !plan.withdrawn.is_empty() {
                     writer.database().withdraw_manual_entries(
                         partition,
@@ -252,18 +251,18 @@ fn plan_kind<'a, D: Database>(
 /// Updates the times of files whose content is still the same.
 fn update_files<D: Database>(
     database: &mut D,
+    schema: &Schema,
     partition: PartitionId,
-    kind: KindId,
     files: &[KnownFile<'_>],
 ) -> Result<(), EngineError> {
     for file in files {
-        let place = FilePlace {
-            kind,
-            property: file.property,
-            origin: file.origin,
-            path: file.path,
-        };
-        database.update_file(partition, &place, &file.meta)?;
+        update_time(
+            database,
+            schema,
+            partition,
+            (file.origin, file.path),
+            &file.meta,
+        )?;
     }
     Ok(())
 }

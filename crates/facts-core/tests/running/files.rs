@@ -13,6 +13,8 @@ use super::*;
 
 const SCAN: KindId = KindId(0);
 const IMAGE: KindId = KindId(1);
+/// Also recorded by the host.
+const LETTER: KindId = KindId(2);
 const SCANS: &str = "scans";
 const DRAW: RuleId = RuleId(0);
 const FILE: PropertyId = PropertyId(1);
@@ -20,7 +22,7 @@ const FILE: PropertyId = PropertyId(1);
 /// `draw` makes images of each scan. The host records the scans.
 fn schema() -> Result<Schema, Box<dyn Error>> {
     let mut schema = Schema::default();
-    for name in ["scan", "image"] {
+    for name in ["scan", "image", "letter"] {
         let kind = schema.add_kind(name)?;
         schema.add_property(
             kind,
@@ -86,10 +88,18 @@ impl Files {
     }
 
     fn record_as_it_is(&mut self, name: &str) -> Result<facts_core::ChangeCounts, Box<dyn Error>> {
+        self.record_as(SCAN, name)
+    }
+
+    fn record_as(
+        &mut self,
+        kind: KindId,
+        name: &str,
+    ) -> Result<facts_core::ChangeCounts, Box<dyn Error>> {
         let root = self.scans.to_str().ok_or("not text")?;
         let meta = InputFile::open(root, name)?.hash(&NEVER)?;
         let mut facts = FactBatch::new(self.test.engine.schema());
-        facts.add(RowKind::Kind(SCAN))?;
+        facts.add(RowKind::Kind(kind))?;
         facts.set(NAME, Value::Text(name))?;
         let origin = FileOrigin::InputFolder(SCANS);
         facts.set(
@@ -433,6 +443,146 @@ fn a_cleanup_waits_for_runs_and_leaves_open_change_sets_alone() -> TestResult {
 }
 
 #[test]
+fn a_cleanup_waits_for_the_change_sets_and_runs_of_others() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let mut other = Engine::open(open_database(&files.test.file)?, Arc::new(schema()?), None)?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    let of_open = files.enter(&mut changes, "a")?;
+    other.find_unused_files()?.delete(&NEVER)?;
+    assert!(of_open.exists());
+
+    // A change set can be saved after the cleanup has looked.
+    let unused = other.find_unused_files()?;
+    files.save(&changes)?;
+    drop(changes);
+    unused.delete(&NEVER)?;
+    assert!(of_open.exists());
+
+    files.test.start()?;
+    assert!(matches!(
+        other.find_unused_files(),
+        Err(EngineError::RunAlreadyOpen { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_cleanup_keeps_the_files_of_outputs_that_are_held_back() -> TestResult {
+    let mut files = Files::new()?;
+    for scan in ["a", "b"] {
+        files.record_scan(scan, scan)?;
+    }
+    let run = files.test.start()?;
+    let mut chunk = files.test.require_claim(run, DRAW)?;
+    let mut paths = Vec::new();
+    for (scan, attempt) in named_attempts(&chunk)? {
+        let written = files.test.engine.job_files(&mut chunk, attempt)?;
+        let image = write(&written, "image", &scan)?;
+        chunk.complete(attempt, &files.images(&[("same", &image)])?)?;
+        paths.push(image.full_path.clone());
+    }
+    files.test.finish(&mut chunk)?;
+    files.test.end(run)?;
+
+    files.clean_up()?;
+    assert_eq!(paths.len(), 2);
+    assert!(paths.iter().all(|path| path.exists()));
+    Ok(())
+}
+
+#[test]
+fn ids_that_a_restored_database_gives_again_have_no_old_files() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    files.enter(&mut changes, "a")?;
+    // The folders that a newer copy of the database may have left behind.
+    for folder in ["attempts", "manual"] {
+        for id in 0..50 {
+            let folder = files.root()?.join(format!("{folder}/{id}"));
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("0_s"), "old")?;
+        }
+    }
+    let run = files.test.start()?;
+    for path in files.draw(run, "one")? {
+        assert_eq!(fs::read_to_string(path)?, "one");
+    }
+    files.test.end(run)?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    let path = files.enter(&mut changes, "s")?;
+    assert_eq!(fs::read_to_string(path)?, "s");
+    Ok(())
+}
+
+#[test]
+fn the_next_run_deletes_what_an_interrupted_one_wrote() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let run = files.test.start()?;
+    let mut chunk = files.test.require_claim(run, DRAW)?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    let written = files.test.engine.job_files(&mut chunk, attempt)?;
+    let file = write(&written, "1.png", "one")?;
+    files.test.engine = Engine::open(open_database(&files.test.file)?, Arc::new(schema()?), None)?;
+    files.test.start()?;
+    assert!(!file.full_path.exists());
+    Ok(())
+}
+
+#[test]
+fn a_run_deletes_nothing_in_the_folder_of_another_database() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let run = files.test.start()?;
+    let chunk = files.test.require_claim(run, DRAW)?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    files.test.engine.cancel_run(run, NOW)?;
+
+    // Another database has the same folder by mistake, and an attempt with the same number.
+    let theirs = files
+        .root()?
+        .join(format!("attempts/{}/0_1.png", attempt.0));
+    fs::create_dir_all(theirs.parent().ok_or("no parent")?)?;
+    fs::write(&theirs, "")?;
+    fs::write(files.root()?.join("facts-files-id"), "another")?;
+    files.test.start()?;
+    assert!(theirs.exists());
+    Ok(())
+}
+
+#[test]
+fn a_new_time_is_saved_for_every_fact_with_the_file() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    make_old(&files.scans.join("s"), 3)?;
+    files.record_as_it_is("s")?;
+    files.record_as(LETTER, "s")?;
+    let times = |files: &mut Files| -> Result<Vec<_>, Box<dyn Error>> {
+        let known = files.known("s")?;
+        Ok(known.iter().map(|meta| meta.modified_at).collect())
+    };
+    let [first, second] = *times(&mut files)? else {
+        return Err("expected two facts".into());
+    };
+    assert_eq!(first, second);
+
+    make_old(&files.scans.join("s"), 2)?;
+    assert!(files.check(false)?.is_empty());
+    let checked = times(&mut files)?;
+    assert_ne!(checked.first(), Some(&first));
+    assert_eq!(checked.first(), checked.last());
+
+    make_old(&files.scans.join("s"), 1)?;
+    files.record_as_it_is("s")?;
+    let saved = times(&mut files)?;
+    assert_ne!(saved.first(), checked.first());
+    assert_eq!(saved.first(), saved.last());
+    Ok(())
+}
+
+#[test]
 fn the_next_run_deletes_what_a_cancelled_one_wrote() -> TestResult {
     let mut files = Files::new()?;
     files.record_scan("s", "one")?;
@@ -525,6 +675,7 @@ fn a_check_finds_missing_and_changed_files() -> TestResult {
     let unreadable = files.check_in(&unknown, false)?;
     let first = unreadable.first().ok_or("no problem")?;
     assert_eq!(first.problem, FileProblem::CannotRead);
+    assert_eq!(first.full_path, PathBuf::new());
     Ok(())
 }
 
@@ -590,6 +741,16 @@ fn a_database_finds_only_its_own_files_folder() -> TestResult {
     assert_eq!(files.test.engine.need(), Some(Need::FilesFolder));
     let refused = message(files.test.engine.create_files_folder());
     assert!(refused.contains("another database"), "{refused}");
+
+    // Another process may create the folder first.
+    fs::remove_dir_all(files.root()?)?;
+    reopen(&mut files, None)?;
+    let mut other = Engine::open(open_database(&files.test.file)?, Arc::new(schema()?), None)?;
+    assert_eq!(other.need(), Some(Need::FilesFolder));
+    other.create_files_folder()?;
+    files.test.engine.create_files_folder()?;
+    assert_eq!(files.test.engine.need(), None);
+    files.enter(&mut ChangeSet::new(files.test.engine.schema()), "b")?;
     Ok(())
 }
 
@@ -633,6 +794,7 @@ fn a_database_in_memory_keeps_its_files_until_it_closes() -> TestResult {
     let mut changes = ChangeSet::new(engine.schema());
     let file = write(&engine.change_set_files(&mut changes)?, "a", "a")?;
     assert!(file.full_path.starts_with(&folder));
+    engine.find_unused_files()?.delete(&NEVER)?;
     assert!(file.full_path.exists());
     drop((changes, engine));
     assert!(!folder.exists());

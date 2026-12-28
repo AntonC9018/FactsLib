@@ -50,7 +50,8 @@ A report lists all unreadable facts.
 - An extra column, or one with a changed type, makes opening fail. The error names the column, and
   `Migrate` does not drop it.
 - If the database file itself is damaged, calls fail with an error that says so, and `FullCheck`
-  lists the damaged tables. Restore a backup or start a new database.
+  lists the damaged tables. Restore a backup of the database and the folder of its files, or start a
+  new database and move the old folder away.
 - If the folder of the files is missing, [`Open` asks the host](09-files.md#where-the-files-are).
 
 An edit that changes both the value and its fingerprint cannot be detected. An edited input works

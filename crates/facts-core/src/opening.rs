@@ -190,26 +190,27 @@ impl<D: Database> Engine<D> {
     /// those whose files are lost. If the old folder turns up again, it no longer belongs to the
     /// database.
     pub fn create_files_folder(&mut self) -> Result<(), EngineError> {
-        let missing = self.missing_folder()?;
-        if missing.find()? != FoundFolder::WithoutId {
-            return Err(ValueError::new(format!(
-                "cannot create a files folder at '{}', because it has the files of another database",
-                missing.root().display()
-            ))
-            .into());
-        }
-        let old = missing.id();
+        self.missing_folder()?;
+        // Another process may have settled it meanwhile.
+        self.find_files()?;
+        let Readiness::NeedsFilesFolder(missing) = &self.readiness else {
+            return Ok(());
+        };
+        let missing = Arc::clone(missing);
         in_transaction(&mut self.database, |database| {
-            // Another process may have settled it meanwhile.
-            if database.files_state()?.id == old {
-                database.renew_files_id()?;
+            require_files_id(database, &missing)?;
+            if missing.find()? != FoundFolder::WithoutId {
+                return Err(ValueError::new(format!(
+                    "cannot create a files folder at '{}', because it has the files of another \
+                     database: move it away, or use another folder",
+                    missing.root().display()
+                ))
+                .into());
             }
-            Ok(())
+            Ok(database.renew_files_id()?)
         })?;
         self.find_files()?;
-        if self.need().is_none() {
-            self.prepare_files_folder()?;
-        }
+        self.prepare_files_folder()?;
         Ok(())
     }
 

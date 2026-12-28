@@ -25,7 +25,7 @@ public sealed class FileProblem
     public JobReference? Job { get; }
 
     /// <inheritdoc />
-    public override string ToString() => $"{Problem}: {FullPath}";
+    public override string ToString() => $"{Problem}: {File.Path}";
 }
 
 /// <summary>What is wrong with a file.</summary>

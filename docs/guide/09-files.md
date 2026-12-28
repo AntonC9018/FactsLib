@@ -143,7 +143,8 @@ OnFilesFolderMissing = async (files, ct) =>
 ```
 
 `UseFolder` takes only the folder of this database. `CreateFolder` makes an empty one with a new id.
-The facts stay, and [checking](#checking-the-files) reports their files as missing.
+The facts stay, and [checking](#checking-the-files) reports their files as missing. It does not
+replace the folder of another database: for that, move the old folder away or set `FilesFolder`.
 
 - When you copy a database, copy its folder too. Two databases must not share one.
 - A database in memory has a temporary folder, which is deleted when the engine closes.
@@ -165,7 +166,7 @@ check changes at most the saved time of a file.
 For an input file, record it again or retract its fact. For a file made by a job, the host can
 [request a rerun](12-corrections.md), perhaps after asking the user. The engine does not do it by
 itself, because the job may be slow. A file from a manual entry can only be supplied again by the
-user. The check goes page by page, so the host can show progress or cancel.
+user. The check goes page by page, so other calls can run meanwhile, and it can be cancelled.
 
 The engine can also tell which facts have a file with `year.QueryFactsByFile(fullPath, ct)`. It
 returns objects of their classes, or an `Accessor` for a kind without a class. A file it never

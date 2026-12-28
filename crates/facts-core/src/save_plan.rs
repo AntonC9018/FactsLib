@@ -146,7 +146,6 @@ pub(crate) struct PlannedWrite<'a> {
 /// A file of a fact that does not change, with what is known about it now.
 #[derive(Debug)]
 pub(crate) struct KnownFile<'a> {
-    pub(crate) property: PropertyId,
     pub(crate) origin: FileOrigin<'a>,
     pub(crate) path: &'a str,
     pub(crate) meta: FileMeta,
@@ -437,12 +436,7 @@ fn files_with_other_time<'a>(
             && let Some(StoredValue::File(stored)) = stored
             && stored.meta != meta
         {
-            files.push(KnownFile {
-                property: id,
-                origin,
-                path,
-                meta,
-            });
+            files.push(KnownFile { origin, path, meta });
         }
     }
     Ok(files)

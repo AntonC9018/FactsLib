@@ -26,8 +26,9 @@ pub(crate) enum FoundFolder {
 #[derive(Debug)]
 pub struct FilesFolder {
     root: PathBuf,
-    /// Where change sets have their locks. `None` if nobody else can use the files.
-    locks: Option<PathBuf>,
+    /// Where change sets have their locks.
+    locks: PathBuf,
+    is_temporary: bool,
     id: FilesId,
 }
 
@@ -35,16 +36,19 @@ impl FilesFolder {
     pub(crate) fn new(root: PathBuf, locks: PathBuf, id: FilesId) -> Self {
         Self {
             root,
-            locks: Some(locks),
+            locks,
+            is_temporary: false,
             id,
         }
     }
 
     /// The folder of a database that is gone when its engine closes. The engine then deletes the folder.
     pub(crate) fn temporary(id: FilesId) -> Self {
+        let root = std::env::temp_dir().join(format!("facts-{id}"));
         Self {
-            root: std::env::temp_dir().join(format!("facts-{id}")),
-            locks: None,
+            locks: root.join("locks"),
+            root,
+            is_temporary: true,
             id,
         }
     }
@@ -53,8 +57,8 @@ impl FilesFolder {
         &self.root
     }
 
-    pub(crate) fn locks(&self) -> Option<&Path> {
-        self.locks.as_deref()
+    pub(crate) fn locks(&self) -> &Path {
+        &self.locks
     }
 
     pub(crate) fn id(&self) -> FilesId {
@@ -62,7 +66,7 @@ impl FilesFolder {
     }
 
     pub(crate) fn is_temporary(&self) -> bool {
-        self.locks.is_none()
+        self.is_temporary
     }
 
     pub(crate) fn delete_if_temporary(&self) {
@@ -104,7 +108,17 @@ impl FilesFolder {
 
     /// Creates the folder and its id. The id is complete once it has its name.
     pub(crate) fn create(&self) -> Result<(), EngineError> {
+        let mut new_folders = Vec::new();
+        for folder in self.root.ancestors() {
+            if folder.try_exists().map_err(engine_file(folder))? {
+                break;
+            }
+            new_folders.push(folder);
+        }
         fs::create_dir_all(&self.root).map_err(engine_file(&self.root))?;
+        for parent in new_folders.into_iter().filter_map(Path::parent) {
+            self.sync_folder(parent)?;
+        }
         let path = self.root.join(ID_FILE);
         let unfinished = self.root.join(format!("{ID_FILE}.new"));
         let write = || {

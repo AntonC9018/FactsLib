@@ -57,7 +57,7 @@ public sealed class FilesFolderNeed
 
     /// <summary>
     /// Creates <see cref="Folder" /> without any files. The facts keep the files that they had, which are then
-    /// missing.
+    /// missing. This fails if the folder has the files of another database.
     /// </summary>
     public Task CreateFolder(CancellationToken ct) => _engine.CreateFilesFolder(ct);
 }

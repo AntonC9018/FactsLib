@@ -60,8 +60,9 @@ published folder holds only readable names and current files.
 - A new file cannot have a name that Windows cannot hold, on any system: no `< > : " | ? *` or
   control characters, no name or folder that ends in a dot or a space, and no reserved name such as
   `CON` or `NUL.txt`. So files can be moved to another system and published there, and a job with
-  such a name fails where it is developed. Files in input folders can have any name their system
-  allows, since the engine only reads them.
+  such a name fails where it is developed. Files in input folders can have such names, since the
+  engine only reads them. Only a backslash and a drive such as `C:` at the start are refused there,
+  because on Windows the path could then leave its folder.
 - A job cannot make two files with the same name, ignoring case. Publishing ignores case too, so it
   could publish neither.
 - Publishing is not declared on a fact kind, and the engine does not remember the folder. Edits
