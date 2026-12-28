@@ -131,7 +131,9 @@ internal sealed class FileDatabase : IAsyncDisposable
         });
     }
 
-    internal static PageKey PageOf(Job<DrawInputs, Page> job) => new(job.Inputs.Pdf.Path.GetValue(), Number: 1);
+    internal static PageKey PageOf(Job<DrawInputs, Page> job) => PageOf(job.Inputs.Pdf.Path.GetValue());
+
+    internal static PageKey PageOf(string pdf) => new(pdf, Number: 1);
 
     internal static async Task<FactFile> Write(FactFileWriter writer, string text)
     {
