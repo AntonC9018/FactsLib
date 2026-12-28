@@ -426,10 +426,10 @@ fn a_cleanup_waits_for_runs_and_leaves_open_change_sets_alone() -> TestResult {
     let mut open_changes = ChangeSet::new(files.test.engine.schema());
     let of_open = files.enter(&mut open_changes, "open")?;
     // A crashed process leaves the folder of its change set, and maybe the lock.
-    let crashed = files.root()?.join("manual/777");
+    let crashed = files.root()?.join("manual/1");
     fs::create_dir_all(&crashed)?;
     fs::write(crashed.join("0_a"), "")?;
-    let old_lock = files.root()?.join("locks/manual-778");
+    let old_lock = files.root()?.join("locks/manual-2");
     fs::write(&old_lock, "")?;
 
     files.clean_up()?;
@@ -490,6 +490,27 @@ fn a_cleanup_leaves_runs_that_started_after_it_looked_alone() -> TestResult {
     let drawn = files.draw(run, "two")?;
     unused.delete(&NEVER)?;
     assert!(drawn.iter().all(|path| path.exists()));
+    Ok(())
+}
+
+#[test]
+fn a_cleanup_does_not_delete_what_a_new_change_set_wrote_in_an_old_folder() -> TestResult {
+    let mut files = Files::new()?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    files.enter(&mut changes, "a")?;
+    // A newer copy of the database may have left these behind, and their ids are given out again.
+    for id in 0..50 {
+        let folder = files.root()?.join(format!("manual/{id}"));
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("0_old"), "old")?;
+    }
+    let unused = files.test.engine.find_unused_files()?;
+    let mut changes = ChangeSet::new(files.test.engine.schema());
+    let path = files.enter(&mut changes, "new")?;
+    files.save(&changes)?;
+    drop(changes);
+    unused.delete(&NEVER)?;
+    assert!(path.exists());
     Ok(())
 }
 

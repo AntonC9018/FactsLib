@@ -74,12 +74,20 @@ pub(crate) struct ClosedChangeSets {
 }
 
 /// Finds the change sets that nobody has open. What one of them saved can be read afterwards.
-pub(crate) fn find_change_sets(folder: &FilesFolder) -> Result<ClosedChangeSets, EngineError> {
+///
+/// `first_new` is the next one that will be created. If the database was restored from a backup, there can
+/// already be folders from there on. They are left out, since a new change set could get one of them before
+/// it is deleted.
+pub(crate) fn find_change_sets(
+    folder: &FilesFolder,
+    first_new: ChangeSetId,
+) -> Result<ClosedChangeSets, EngineError> {
     let mut found = ClosedChangeSets::default();
     let mut open = HashSet::new();
     let mut folders: Vec<ChangeSetId> = numbered_folders(&folder.root().join(CHANGE_SETS))?
         .into_iter()
         .map(|(id, _)| ChangeSetId(id))
+        .filter(|id| *id < first_new)
         .collect();
     // An open change set has its lock before its folder, and until its folder is cleaned up.
     for entry in entries(folder.locks())? {
@@ -89,6 +97,7 @@ pub(crate) fn find_change_sets(folder: &FilesFolder) -> Result<ClosedChangeSets,
             .and_then(|name| name.strip_prefix(LOCK_PREFIX))
             .and_then(parse_number)
             .map(ChangeSetId)
+            .filter(|id| *id < first_new)
         else {
             continue;
         };
@@ -121,7 +130,6 @@ impl Unused {
         folder: &FilesFolder,
         cancelled: &AtomicBool,
     ) -> Result<(), EngineError> {
-        // A new change set may be waiting for one of them, so this does not wait for the files.
         for lock in self.change_sets.locks {
             lock.delete();
         }

@@ -170,9 +170,9 @@ fn engine_folder_of(options: &OpenOptions<'_>) -> Result<Option<PathBuf>, Databa
 /// gets the paths of files, and many programs cannot open that form.
 fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     let usual = path.to_str().and_then(|text| {
-        let rest = text.strip_prefix(r"\?\")?;
+        let rest = text.strip_prefix(r"\\?\")?;
         Some(match rest.strip_prefix(r"UNC\") {
-            Some(share) => format!(r"\{share}"),
+            Some(share) => format!(r"\\{share}"),
             None => rest.to_owned(),
         })
     });

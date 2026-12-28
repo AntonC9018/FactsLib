@@ -49,8 +49,12 @@ impl<D: Database> Engine<D> {
             return Ok(Arc::clone(files));
         }
         let folder = self.prepare_files_folder()?;
-        let id = in_transaction(&mut self.database, |database| Ok(database.take_ids(1)?))?;
-        let files = WrittenFiles::of_change_set(&folder, ChangeSetId(id))?;
+        // A cleanup looks for closed change sets while it holds the lock of the database, so it cannot see
+        // this one before it has its lock.
+        let files = in_transaction(&mut self.database, |database| {
+            let id = database.take_ids(1)?;
+            WrittenFiles::of_change_set(&folder, ChangeSetId(id))
+        })?;
         changes.files = Some(Arc::clone(&files));
         Ok(files)
     }
@@ -60,8 +64,6 @@ impl<D: Database> Engine<D> {
     pub fn find_unused_files(&mut self) -> Result<UnusedFiles, EngineError> {
         let folder = Arc::clone(self.require_ready()?);
         let has_files = folder.find()? == FoundFolder::Ours;
-        // One that is closed after this is left out, and what one saved before is read below.
-        let change_sets = find_change_sets(&folder)?;
         let engine_folder = self.database.engine_folder();
         let open_runs = &self.open_runs;
         // No run can start and no change set can be saved while this holds the lock for writing.
@@ -71,13 +73,15 @@ impl<D: Database> Engine<D> {
                 // This fails unless the process of the run died.
                 take_run_lock(engine_folder.as_deref(), partition, Some(run), open_runs)?;
             }
+            let first_new = database.take_ids(0)?;
+            let change_sets = find_change_sets(&folder, ChangeSetId(first_new))?;
             let mut kept: HashMap<FileWriterId, HashSet<u32>> = HashMap::new();
             for (writer, index) in database.written_files()? {
                 kept.entry(writer).or_default().insert(index);
             }
             Ok(Unused {
                 change_sets,
-                first_new: AttemptId(database.take_ids(0)?),
+                first_new: AttemptId(first_new),
                 kept,
             })
         })?;
