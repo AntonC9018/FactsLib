@@ -23,6 +23,9 @@ internal sealed class OutputFolderModel(FileModel files)
     /// <summary>The names and texts that a page ever had.</summary>
     internal HashSet<(string Name, string Text)> Recorded { get; } = [];
 
+    /// <summary>The pages that ever had a file with a name.</summary>
+    internal HashSet<(string Name, PageKey Page)> Owners { get; } = [];
+
     internal static string NameKeys(IEnumerable<PageKey> keys)
     {
         var names = keys
@@ -72,6 +75,7 @@ internal sealed class OutputFolderModel(FileModel files)
             var jobMayRun = pages.Any(static page => page.JobMayRun);
             reported.Add(new ModelPublishedFile(Path: name, known, jobMayRun, Pages: keys));
         }
+        KeepOlderCopies(reported, current, after);
 
         if (!options.DryRun)
         {
@@ -82,6 +86,37 @@ internal sealed class OutputFolderModel(FileModel files)
             }
         }
         return reported;
+    }
+
+    /// <summary>
+    /// The old file of a page whose new one failed stays, unless a file that was copied needs its name.
+    /// </summary>
+    private void KeepOlderCopies(
+        List<ModelPublishedFile> reported,
+        ILookup<string, ModelPage> current,
+        Dictionary<string, string> after)
+    {
+        var failed = reported
+            .Where(static file => file.Status == PublishStatus.Failed)
+            .SelectMany(file => current[file.Path])
+            .Select(static page => page.Key)
+            .ToHashSet();
+        var copied = reported
+            .Where(static file =>
+                file.Status is PublishStatus.Added or PublishStatus.Replaced or PublishStatus.Overwritten)
+            .Select(static file => file.Path)
+            .ToArray();
+        var kept = reported
+            .Where(static file => file.Status == PublishStatus.Deleted)
+            .Select(static file => file.Path)
+            .Where(name => failed.Any(page => Owners.Contains((name, page))))
+            .Where(name => !copied.Any(other => IsEitherIn(left: name, right: other)))
+            .ToHashSet();
+        foreach (var name in kept)
+        {
+            after[name] = OnDisk[name];
+        }
+        reported.RemoveAll(file => kept.Contains(file.Path));
     }
 
     /// <summary>Returns nothing if the file is not reported.</summary>

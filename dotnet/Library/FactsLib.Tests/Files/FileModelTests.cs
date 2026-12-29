@@ -155,6 +155,7 @@ public sealed class FileModelTests
             job.Complete(page);
             model.DrawnFor[name] = scan;
             model.Drawn[name] = new ModelImage(FullPath: image.FullPath, Name: imageName, Text: text);
+            folder.Owners.Add((imageName, page.Key));
             folder.Recorded.Add((imageName, text));
         });
         Assert.Equal(expected: pending, actual: drawn);
@@ -196,6 +197,7 @@ public sealed class FileModelTests
             var key = FileDatabase.PageOf(path);
             changes.AddManualEntry(new Page(key, image));
             model.Entered[key] = new ModelImage(FullPath: image.FullPath, Name: imageName, Text: text);
+            folder.Owners.Add((imageName, key));
         }
         await changes.Save(Ct);
         folder.Recorded.Add((imageName, text));
