@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
 use std::time::Duration;
@@ -12,10 +12,10 @@ use crate::batch::ValueError;
 use crate::engine::check_cancelled;
 use crate::error::EngineError;
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
-use crate::files::input::{FileHashing, InputFile, size_and_time};
+use crate::files::input::{FileHashing, InputFile, InputFolders, size_and_time};
 use crate::files::writer::copy_content;
 use crate::relative_path::{RelativePath, RelativePathBuf};
-use crate::schema::{OutputFolderId, Schema};
+use crate::schema::{OutputFolderId, PartitionId, Schema};
 use crate::value::{FileMeta, FileWriterId, Hash, Hasher, Timestamp};
 
 /// The declared output folders of a partition, with their paths on disk if the host gave them.
@@ -61,7 +61,7 @@ impl OutputFolders {
     }
 
     /// The folders whose paths are known.
-    pub fn known(&self) -> impl Iterator<Item = (&str, &Path)> {
+    pub(crate) fn known(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.0
             .iter()
             .filter_map(|(name, path)| Some((name.as_str(), path.as_deref()?)))
@@ -70,26 +70,32 @@ impl OutputFolders {
 
 /// Where a folder really is, to find out whether two of them overlap.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FolderPlace(PathBuf);
+pub(crate) struct FolderPlace(PathBuf);
 
 impl FolderPlace {
     /// Follows the links in `path`. The folder need not exist.
-    #[must_use]
-    pub fn of(path: &Path) -> Self {
+    pub(crate) fn of(path: &Path) -> Self {
         let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         for existing in absolute.ancestors() {
             if let (Ok(place), Ok(rest)) =
                 (fs::canonicalize(existing), absolute.strip_prefix(existing))
             {
-                return Self(place.join(rest));
+                return Self(rest.components().fold(place, |mut place, part| {
+                    // Nothing after `existing` is there, so it is no link.
+                    if part == Component::ParentDir {
+                        place.pop();
+                    } else {
+                        place.push(part);
+                    }
+                    place
+                }));
             }
         }
         Self(absolute)
     }
 
     /// Whether they are the same folder, or one is in the other.
-    #[must_use]
-    pub fn overlaps(&self, other: &Self) -> bool {
+    fn overlaps(&self, other: &Self) -> bool {
         let parts = |place: &Self| -> Vec<String> {
             place
                 .0
@@ -99,6 +105,112 @@ impl FolderPlace {
         };
         let (left, right) = (parts(self), parts(other));
         left.iter().zip(&right).all(|(left, right)| left == right)
+    }
+}
+
+/// The folders that a partition is opened with.
+#[derive(Debug, Clone, Copy)]
+pub struct PartitionFolders<'a> {
+    /// `None` if it is new.
+    pub partition: Option<PartitionId>,
+    pub input: &'a InputFolders,
+    pub output: &'a OutputFolders,
+}
+
+/// A folder of a partition that is in use.
+struct FolderInUse<'a> {
+    partition: Option<PartitionId>,
+    /// Such as `input folder 'scans'`.
+    what: String,
+    path: &'a Path,
+    place: FolderPlace,
+}
+
+impl PartitionFolders<'_> {
+    /// Fails if files that are published could end up among those that the engine reads or publishes for
+    /// another reason. So an output folder must be apart from every other folder, but the same partition
+    /// can be open twice. `open` are the partitions that are open already.
+    pub fn check(&self, open: &[Self], files_folder: &FilesFolder) -> Result<(), ValueError> {
+        if self.output.known().next().is_none()
+            && open
+                .iter()
+                .all(|other| other.output.known().next().is_none())
+        {
+            return Ok(());
+        }
+        let engine = FolderInUse {
+            partition: None,
+            what: "the folder of the engine's files".to_owned(),
+            path: files_folder.root(),
+            place: FolderPlace::of(files_folder.root()),
+        };
+        let new_inputs = self.inputs();
+        let new_outputs = self.outputs();
+        let open_inputs: Vec<_> = open.iter().flat_map(Self::inputs).collect();
+        let open_outputs: Vec<_> = open.iter().flat_map(Self::outputs).collect();
+        for (index, output) in new_outputs.iter().enumerate() {
+            let others = [&engine]
+                .into_iter()
+                .chain(&new_inputs)
+                .chain(new_outputs.iter().skip(index.saturating_add(1)))
+                .chain(&open_inputs)
+                .chain(open_outputs.iter().filter(|open| !open.is_same(output)));
+            for other in others {
+                output.require_apart(other)?;
+            }
+        }
+        for input in &new_inputs {
+            for output in &open_outputs {
+                output.require_apart(input)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn inputs(&self) -> Vec<FolderInUse<'_>> {
+        self.in_use("input folder", self.input.known())
+    }
+
+    fn outputs(&self) -> Vec<FolderInUse<'_>> {
+        self.in_use("output folder", self.output.known())
+    }
+
+    fn in_use<'a>(
+        &self,
+        what: &str,
+        folders: impl Iterator<Item = (&'a str, &'a Path)>,
+    ) -> Vec<FolderInUse<'a>> {
+        folders
+            .map(|(name, path)| FolderInUse {
+                partition: self.partition,
+                what: format!("{what} '{name}'"),
+                path,
+                place: FolderPlace::of(path),
+            })
+            .collect()
+    }
+}
+
+impl FolderInUse<'_> {
+    /// Whether it is this folder of the same partition, which is open twice.
+    fn is_same(&self, other: &Self) -> bool {
+        self.partition.is_some()
+            && self.partition == other.partition
+            && self.what == other.what
+            && self.place == other.place
+    }
+
+    fn require_apart(&self, other: &Self) -> Result<(), ValueError> {
+        if !self.place.overlaps(&other.place) {
+            return Ok(());
+        }
+        Err(ValueError::new(format!(
+            "{} at '{}' overlaps {} at '{}'",
+            self.what,
+            self.path.display(),
+            other.what,
+            other.path.display()
+        )))
     }
 }
 

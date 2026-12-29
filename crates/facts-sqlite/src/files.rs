@@ -1,8 +1,8 @@
 //! The state of the files folder, and the files that versions have.
 
 use facts_core::{
-    DatabaseError, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, KindId, PartitionId,
-    PropertyId, RelativePath, RelativePathBuf, Timestamp,
+    DatabaseError, FactId, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, KindId,
+    PartitionId, PropertyId, RelativePath, RelativePathBuf, Timestamp,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
@@ -67,6 +67,32 @@ pub(crate) fn place_params(origin: FileOrigin<'_>, path: RelativePath<'_>) -> Ve
     params
 }
 
+/// See [`facts_core::Database::current_file_paths`].
+pub(crate) fn current_paths(
+    conn: &Connection,
+    partition: PartitionId,
+    kind: KindId,
+    property: PropertyId,
+) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
+    let sql = format!(
+        "SELECT fact_id, p{id}_path FROM {}
+         WHERE partition_id = ?1 AND is_current = 1 AND retracted IS NOT 1
+             AND p{id}_path IS NOT NULL
+         ORDER BY fact_id ASC",
+        kind_versions_table(kind),
+        id = property.0,
+    );
+    query(conn, &sql, [partition.0], |mut columns| {
+        let fact = FactId(columns.integer("fact_id")?);
+        Ok((fact, read_path(columns.text("file")?)?))
+    })
+}
+
+fn read_path(path: &str) -> Result<RelativePathBuf, DatabaseError> {
+    let path = RelativePath::new(path).map_err(|error| damaged(format!("a file: {error}")))?;
+    Ok(path.to_buf())
+}
+
 /// See [`facts_core::Database::recorded_files`].
 pub(crate) fn recorded_files(
     conn: &Connection,
@@ -87,9 +113,7 @@ pub(crate) fn recorded_files(
         [partition.map(|partition| partition.0)],
         |mut columns| {
             let name = "file";
-            let path = columns.text(name)?;
-            let path = RelativePath::new(path)
-                .map_err(|error| damaged(format!("the path of a published file: {error}")))?;
+            let path = read_path(columns.text(name)?)?;
             let meta = FileMeta {
                 size: columns.integer(name)?,
                 modified_at: Timestamp(columns.integer(name)?),
@@ -98,7 +122,7 @@ pub(crate) fn recorded_files(
                     .ok_or_else(|| damaged(format!("the file '{path}' has no hash")))?,
                 hash_again: columns.integer(name)? != 0,
             };
-            Ok((path.to_buf(), meta))
+            Ok((path, meta))
         },
     )
 }

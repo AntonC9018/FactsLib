@@ -1,6 +1,6 @@
 //! Comparing the files of facts with those on disk, and finding the facts of a file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +12,8 @@ use crate::database::{Database, FilePlace, StoredFile};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
 use crate::files::{
-    FileHashing, FilesFolder, InputFile, InputFolders, WrittenPath, parse_written_path,
+    FileHashing, FilesFolder, InputFile, InputFolders, OutputFolders, WrittenPath,
+    parse_written_path,
 };
 use crate::relative_path::{RelativePath, RelativePathBuf};
 use crate::save_plan::key_of;
@@ -295,11 +296,13 @@ impl<D: Database> Engine<D> {
     }
 
     /// Returns the current facts of `partition` that have the file at `full_path`, by kind. It is empty
-    /// if the engine does not know the file.
+    /// if the engine does not know the file. A file of an output folder counts by its name only, so it
+    /// can be edited, and several facts have it if their names collide.
     pub fn facts_by_file(
         &mut self,
         partition: PartitionId,
         folders: &InputFolders,
+        outputs: &OutputFolders,
         full_path: &Path,
     ) -> Result<Vec<(KindId, FactBatch)>, EngineError> {
         let files_folder = Arc::clone(self.require_ready()?);
@@ -315,6 +318,8 @@ impl<D: Database> Engine<D> {
             }
         }
 
+        let published = published_as(&self.schema, outputs, full_path);
+
         let schema = &self.schema;
         in_read_transaction(&mut self.database, |database| {
             let mut found: Vec<(KindId, FactBatch)> = Vec::new();
@@ -322,6 +327,7 @@ impl<D: Database> Engine<D> {
             let mut keys = HashSet::new();
             for (kind, property) in file_properties(schema) {
                 let mut facts = FactBatch::new(schema);
+                let mut with_file = Vec::new();
                 for path in &paths {
                     let (origin, path) = path.parts();
                     let place = FilePlace {
@@ -330,11 +336,20 @@ impl<D: Database> Engine<D> {
                         origin,
                         path,
                     };
-                    let with_file = database.facts_with_file(partition, &place)?;
-                    for row in rows_of(&with_file) {
-                        if keys.insert((kind, key_of_row(row)?)) {
-                            facts.add_copy(row).map_err(EngineError::internal)?;
+                    with_file.push(database.facts_with_file(partition, &place)?);
+                }
+                if let Some(names) = published.get(&(kind, property)) {
+                    let mut ids = Vec::new();
+                    for (fact, path) in database.current_file_paths(partition, kind, property)? {
+                        if names.contains(&path.as_str().to_lowercase()) {
+                            ids.push(fact);
                         }
+                    }
+                    with_file.push(database.facts_by_id(partition, kind, &ids)?);
+                }
+                for row in with_file.iter().flat_map(rows_of) {
+                    if keys.insert((kind, key_of_row(row)?)) {
+                        facts.add_copy(row).map_err(EngineError::internal)?;
                     }
                 }
                 if !facts.is_empty() {
@@ -344,6 +359,27 @@ impl<D: Database> Engine<D> {
             Ok(found)
         })
     }
+}
+
+/// Returns the names in lower case that the file at `full_path` has in output folders, for each
+/// property that they get files from.
+fn published_as(
+    schema: &Schema,
+    outputs: &OutputFolders,
+    full_path: &Path,
+) -> HashMap<(KindId, PropertyId), HashSet<String>> {
+    let mut published: HashMap<_, HashSet<String>> = HashMap::new();
+    for (name, root) in outputs.known() {
+        let paths = relative_paths(root, full_path);
+        let folders = schema.output_folders().iter();
+        for folder in folders.filter(|folder| folder.name == name) {
+            for property in &folder.files {
+                let names = paths.iter().map(|path| path.as_str().to_lowercase());
+                published.entry(*property).or_default().extend(names);
+            }
+        }
+    }
+    published
 }
 
 impl RecordedFile {

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::thread;
 
 use facts_core::{
-    EditedFiles, FileHashing, OutputFolderId, PublishLock, PublishOptions, PublishResult,
+    EditedFiles, FileHashing, InputFolders, OutputFolderId, OutputFolders, PartitionFolders,
+    PublishLock, PublishOptions, PublishResult,
     PublishStatus::{
         self, Added, Deleted, Edited, Failed, NameCollision, Overwritten, Replaced, Unchanged,
     },
@@ -125,6 +126,17 @@ fn contents(folder: &Path) -> Result<Vec<(String, String)>, Box<dyn Error>> {
         .collect()
 }
 
+/// Returns the names of the facts of a file.
+fn facts_of(result: &PublishResult, file: usize) -> Result<Vec<String>, Box<dyn Error>> {
+    let position = |position: &facts_core::RowPosition| {
+        let (kind, facts) = result.facts.get(position.batch).ok_or("no batch")?;
+        assert_eq!(*kind, IMAGE);
+        text(facts, position.row, NAME)
+    };
+    let file = result.files.get(file).ok_or("no file")?;
+    file.facts.iter().map(position).collect()
+}
+
 fn status(path: &str, status: PublishStatus) -> (String, PublishStatus) {
     (path.to_owned(), status)
 }
@@ -192,9 +204,8 @@ fn edited_files_belong_to_the_user() -> TestResult {
         [status("a.png", Edited), status("x/b.png", Edited)]
     );
     let result = test.result(PublishOptions::default())?;
-    assert_eq!(result.files[0].facts, 0..1);
-    assert_eq!(text(&result.facts, 0, NAME)?, "a");
-    assert_eq!(result.files[1].facts, 0..0);
+    assert_eq!(facts_of(&result, 0)?, ["a"]);
+    assert_eq!(facts_of(&result, 1)?, Vec::<String>::new());
 
     // A file without a fact is never overwritten or deleted.
     assert_eq!(
@@ -264,8 +275,8 @@ fn a_name_that_several_facts_have_is_not_published() -> TestResult {
     );
     assert_eq!(test.contents()?, []);
     let result = test.result(PublishOptions::default())?;
-    assert_eq!(result.files[0].facts, 0..2);
-    assert_eq!(result.files[1].facts, 2..3);
+    assert_eq!(facts_of(&result, 0)?, ["a", "b"]);
+    assert_eq!(facts_of(&result, 1)?, ["c"]);
 
     test.write("a.png", "edited")?;
     assert_eq!(
@@ -357,7 +368,7 @@ fn what_the_user_put_in_the_way_stays() -> TestResult {
         );
         assert!(error.cause.is_none());
     }
-    assert_eq!(result.facts.len(), 3);
+    assert_eq!(facts_of(&result, 1)?, ["b"]);
     assert_eq!(
         test.contents()?,
         [
@@ -577,6 +588,30 @@ fn a_second_publish_waits_for_the_first() -> TestResult {
 }
 
 #[test]
+fn the_facts_of_a_published_file_are_found_by_its_name() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[
+        ("a", "x/Ă.png", "one"),
+        ("b", "b.png", "two"),
+        ("c", "b.png", "two"),
+    ])?;
+    test.publish()?;
+    test.write("x/Ă.png", "edited")?;
+    let folders = OutputFolders::new(test.files.test.engine.schema(), &[test.folder.to_str()])?;
+    let mut facts_of = |path: &str| {
+        test.files
+            .facts_by_file_in(&folders, &test.folder.join(path))
+    };
+    let image = |name: &str| (IMAGE, name.to_owned());
+    assert_eq!(facts_of("x/Ă.png")?, [image("a")]);
+    assert_eq!(facts_of("x/ă.png")?, [image("a")]);
+    assert_eq!(facts_of("b.png")?, [image("b"), image("c")]);
+    assert_eq!(facts_of("c.png")?, []);
+    assert_eq!(facts_of("../b.png")?, []);
+    Ok(())
+}
+
+#[test]
 fn only_files_that_rules_output_can_be_published() -> TestResult {
     let mut schema = files::schema()?;
     let folder = schema.add_output_folder("scans")?;
@@ -598,5 +633,71 @@ fn output_folders_are_not_saved() -> TestResult {
     schema.add_output_folder("more")?;
     let engine = open(schema, &file)?;
     assert!(engine.need().is_none());
+    Ok(())
+}
+
+#[test]
+fn an_output_folder_is_apart_from_other_folders() -> TestResult {
+    let test = Publishing::new()?;
+    let schema = Arc::clone(test.files.test.engine.schema());
+    let files_folder = test.files.test.engine.written_files_folder()?;
+    let root = test.files.root()?.with_extension("elsewhere");
+    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+    let input = |name: &str| InputFolders::new(&schema, &[Some(&path(name))]);
+    let output = |name: &str| OutputFolders::new(&schema, &[Some(&path(name))]);
+    let check = |new: (&str, &str),
+                 open: (&str, &str),
+                 partition: i64|
+     -> Result<Result<(), String>, Box<dyn Error>> {
+        let new = PartitionFolders {
+            partition: Some(PartitionId(1)),
+            input: &input(new.0)?,
+            output: &output(new.1)?,
+        };
+        let open = PartitionFolders {
+            partition: Some(PartitionId(partition)),
+            input: &input(open.0)?,
+            output: &output(open.1)?,
+        };
+        Ok(new
+            .check(&[open], &files_folder)
+            .map_err(|error| error.to_string()))
+    };
+    assert_eq!(check(("in", "out"), ("in", "out 2"), 2)?, Ok(()));
+    let overlaps = |result: Result<(), String>, folders: &str| {
+        let error = result
+            .err()
+            .unwrap_or_default()
+            .replace(&*root.to_string_lossy(), "");
+        assert_eq!(error, folders);
+    };
+    overlaps(
+        check(("in", "in/out"), ("in", "out 2"), 2)?,
+        &format!(
+            "output folder 'images' at '{0}in{0}out' overlaps input folder 'scans' at '{0}in'",
+            std::path::MAIN_SEPARATOR
+        ),
+    );
+    for (new, open) in [
+        (("in", "out"), ("in", "out")),
+        (("in", "out/2027"), ("in", "out")),
+        (("in", "other/../out"), ("in", "out")),
+        (("in", "out"), ("in", "out/2027")),
+        (("in", "out"), ("out", "out 2")),
+        (("out", "out 2"), ("in", "out")),
+    ] {
+        assert!(check(new, open, 2)?.is_err(), "{new:?} {open:?}");
+    }
+    // The same partition is open twice.
+    assert_eq!(check(("in", "out"), ("in", "out"), 1)?, Ok(()));
+    assert!(check(("in", "out/x"), ("in", "out"), 1)?.is_err());
+
+    let inside = test.files.root()?.join("published");
+    let new = PartitionFolders {
+        partition: None,
+        input: &InputFolders::new(&schema, &[None])?,
+        output: &OutputFolders::new(&schema, &[inside.to_str()])?,
+    };
+    assert!(message(new.check(&[], &files_folder)).contains("the folder of the engine's files"));
     Ok(())
 }

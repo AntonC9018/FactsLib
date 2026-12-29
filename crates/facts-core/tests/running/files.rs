@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use facts_core::{
     ChangedFile, CheckedFiles, CompletedFile, FileCheck,
     FileHashing::{self, Always, IfSizeOrTimeChanged},
-    FileProblem, InputFile, InputFolders, Need, RelativePath, WrittenFiles,
+    FileProblem, InputFile, InputFolders, Need, OutputFolders, RelativePath, WrittenFiles,
 };
 
 use super::*;
@@ -212,11 +212,20 @@ impl Files {
     }
 
     fn facts_by(&mut self, path: &Path) -> Result<Vec<(KindId, String)>, Box<dyn Error>> {
+        self.facts_by_file_in(&OutputFolders::default(), path)
+    }
+
+    /// Returns the kind and the name of each fact that has the file.
+    pub(super) fn facts_by_file_in(
+        &mut self,
+        outputs: &OutputFolders,
+        path: &Path,
+    ) -> Result<Vec<(KindId, String)>, Box<dyn Error>> {
         let folders = self.folders()?;
         let found = self
             .test
             .engine
-            .facts_by_file(self.test.partition, &folders, path)?;
+            .facts_by_file(self.test.partition, &folders, outputs, path)?;
         let mut names = Vec::new();
         for (kind, facts) in found {
             for row in 0..facts.len() {

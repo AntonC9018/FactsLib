@@ -26,9 +26,9 @@ pub struct Collision {
     pub has_manual_entry: bool,
 }
 
-/// Where the key of a job's anchor fact is in [`CollisionPage::job_keys`].
+/// Where a fact is in a list of batches, such as [`CollisionPage::job_keys`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JobKey {
+pub struct RowPosition {
     pub batch: usize,
     pub row: usize,
 }
@@ -38,7 +38,7 @@ pub struct JobKey {
 pub struct Candidate {
     pub rule: RuleId,
     /// `None` if the rule has no anchor.
-    pub job_key: Option<JobKey>,
+    pub job_key: Option<RowPosition>,
 }
 
 /// One page of collisions.
@@ -166,7 +166,7 @@ pub(crate) fn read_jobs<D: Database>(
                     row = facts.len();
                     facts.push(FactId(job.anchor.0));
                 }
-                JobKey { batch, row }
+                RowPosition { batch, row }
             });
             Ok(Candidate {
                 rule: job.rule,

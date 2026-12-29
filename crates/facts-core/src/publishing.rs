@@ -3,12 +3,12 @@
 //! Only the reads need the engine. So nobody waits for it while files are compared and copied.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::batch::{BatchRow, FactBatch, ValueError};
+use crate::batch::{FactBatch, ValueError};
+use crate::collisions::RowPosition;
 use crate::database::Database;
 use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
@@ -76,8 +76,8 @@ pub struct PublishedFile {
     pub path: RelativePathBuf,
     pub status: PublishStatus,
     pub freshness: Freshness,
-    /// The rows of [`PublishResult::facts`] with its facts. It has several only if their names collide.
-    pub facts: Range<usize>,
+    /// Where its facts are in [`PublishResult::facts`]. It has several only if their names collide.
+    pub facts: Vec<RowPosition>,
     /// Why it was not published or deleted.
     pub error: Option<PublishError>,
 }
@@ -86,14 +86,15 @@ pub struct PublishedFile {
 pub struct PublishResult {
     /// In the order of their paths, ignoring case.
     pub files: Vec<PublishedFile>,
-    pub facts: FactBatch,
+    /// The current facts of each kind that has files in the folder.
+    pub facts: Vec<(KindId, FactBatch)>,
 }
 
 /// The files that an output folder should have, and all that it ever had.
 #[derive(Debug)]
 pub struct FilesToPublish {
     names: Vec<Name>,
-    facts: FactBatch,
+    facts: Vec<(KindId, FactBatch)>,
     files_folder: Arc<FilesFolder>,
 }
 
@@ -113,7 +114,7 @@ struct Name {
 #[derive(Debug)]
 struct CurrentFile {
     path: RelativePathBuf,
-    facts: Range<usize>,
+    facts: Vec<RowPosition>,
     freshness: Freshness,
     /// `None` if names collide.
     source: Option<Source>,
@@ -204,12 +205,13 @@ impl<D: Database> Engine<D> {
             .map(|folder| folder.files.as_slice())
             .ok_or_else(|| ValueError::new(format!("unknown output folder id: {}", folder.0)))?;
         in_read_transaction(&mut self.database, |database| {
-            let (names, facts) = read_names(database, schema, partition, properties, cancelled)?;
-            Ok(FilesToPublish {
-                names,
-                facts,
+            let mut files = FilesToPublish {
+                names: Vec::new(),
+                facts: Vec::new(),
                 files_folder,
-            })
+            };
+            files.read(database, schema, partition, properties, cancelled)?;
+            Ok(files)
         })
     }
 
@@ -256,10 +258,7 @@ impl<D: Database> Engine<D> {
 
 /// A file of a current fact.
 struct FactFile {
-    kind: KindId,
-    fact: FactId,
-    /// The row in the batch of the kind.
-    row: usize,
+    fact: RowPosition,
     path: RelativePathBuf,
     source: Source,
     freshness: Freshness,
@@ -270,99 +269,6 @@ struct NameParts {
     current: Vec<FactFile>,
     spellings: BTreeSet<RelativePathBuf>,
     recorded: Vec<FileMeta>,
-}
-
-fn read_names<D: Database>(
-    database: &mut D,
-    schema: &Arc<Schema>,
-    partition: PartitionId,
-    properties: &[(KindId, PropertyId)],
-    cancelled: &AtomicBool,
-) -> Result<(Vec<Name>, FactBatch), EngineError> {
-    let mut kinds: Vec<KindId> = Vec::new();
-    for &(kind, _) in properties {
-        if !kinds.contains(&kind) {
-            kinds.push(kind);
-        }
-    }
-    let rules = schema.rules_for(kinds.clone())?;
-    let unsettled = unsettled_jobs(database, schema, partition, &rules, cancelled)?;
-
-    let mut names: BTreeMap<String, NameParts> = BTreeMap::new();
-    let mut batches = HashMap::new();
-    for kind in kinds {
-        check_cancelled(cancelled)?;
-        let current = database
-            .find_matches(partition, kind, &[], &[Vec::new()])?
-            .pop()
-            .ok_or_else(|| EngineError::internal("a search has no result"))?;
-        let ids: Vec<FactId> = current.iter().map(|found| found.fact).collect();
-        let facts = database.facts_by_id(partition, kind, &ids)?;
-        check_count(&ids, facts.len())?;
-        let outdated = if current.iter().any(|found| found.made_by.is_none()) {
-            outdated_facts(database, schema, partition, kind, cancelled)?
-        } else {
-            HashSet::new()
-        };
-        for (row, found) in rows_of(&facts).zip(&current) {
-            for &(_, property) in properties.iter().filter(|(of, _)| *of == kind) {
-                let value = value_of(row, property).map_err(EngineError::internal)?;
-                if value == Value::Missing {
-                    continue;
-                }
-                let Value::File {
-                    origin: FileOrigin::Written { by, index },
-                    path,
-                    meta,
-                } = value
-                else {
-                    return Err(EngineError::internal("a rule output no written file"));
-                };
-                let name = names.entry(path.as_str().to_lowercase()).or_default();
-                name.current.push(FactFile {
-                    kind,
-                    fact: found.fact,
-                    row: row.row,
-                    path: path.to_buf(),
-                    source: Source { by, index, meta },
-                    freshness: Freshness {
-                        job_may_run: found.made_by.is_some_and(|job| unsettled.contains(job)),
-                        is_outdated_manual_entry: found.made_by.is_none()
-                            && outdated.contains(&found.fact),
-                    },
-                });
-            }
-        }
-        batches.insert(kind, facts);
-    }
-    for &(kind, property) in properties {
-        for (path, meta) in database.recorded_files(Some(partition), kind, property)? {
-            let name = names.entry(path.as_str().to_lowercase()).or_default();
-            name.spellings.insert(path);
-            name.recorded.push(meta);
-        }
-    }
-
-    let clashing = names_in_each_other(&names);
-    let mut facts = FactBatch::new(schema);
-    let names = names
-        .into_iter()
-        .map(|(key, parts)| {
-            let current = current_file(&parts.current, &batches, &mut facts)?.map(|mut current| {
-                if clashing.contains(&key) {
-                    current.source = None;
-                }
-                current
-            });
-            Ok(Name {
-                key,
-                current,
-                spellings: parts.spellings,
-                recorded: parts.recorded,
-            })
-        })
-        .collect::<Result<_, EngineError>>()?;
-    Ok((names, facts))
 }
 
 /// Finds the names of current files that would have to be a file and a folder at once.
@@ -388,46 +294,125 @@ fn parents_of(path: &str) -> impl Iterator<Item = &str> {
         .take_while(|folder| !folder.is_empty())
 }
 
-/// Puts together what facts have under one name, and copies them into `facts`.
-fn current_file(
-    files: &[FactFile],
-    batches: &HashMap<KindId, FactBatch>,
-    facts: &mut FactBatch,
-) -> Result<Option<CurrentFile>, EngineError> {
-    let Some(first) = files.first() else {
-        return Ok(None);
-    };
-    let start = facts.len();
+/// Puts together what facts have under one name.
+fn current_file(files: &[FactFile]) -> Option<CurrentFile> {
+    let first = files.first()?;
     let mut freshness = Freshness::default();
-    let mut added = HashSet::new();
+    let mut facts: Vec<RowPosition> = Vec::new();
     for file in files {
         freshness.job_may_run |= file.freshness.job_may_run;
         freshness.is_outdated_manual_entry |= file.freshness.is_outdated_manual_entry;
         // Two properties of a fact can have files with the same name.
-        if added.insert((file.kind, file.fact)) {
-            let row = batches
-                .get(&file.kind)
-                .map(|batch| BatchRow {
-                    batch,
-                    row: file.row,
-                })
-                .ok_or_else(|| EngineError::internal("the facts of a kind were not read"))?;
-            facts.add_copy(row).map_err(EngineError::internal)?;
+        if facts.last() != Some(&file.fact) {
+            facts.push(file.fact);
         }
     }
-    let is_one_file = added.len() == 1
+    let is_one_file = facts.len() == 1
         && files
             .iter()
             .all(|file| (&file.path, file.source) == (&first.path, first.source));
-    Ok(Some(CurrentFile {
+    Some(CurrentFile {
         path: first.path.clone(),
-        facts: start..facts.len(),
+        facts,
         freshness,
         source: is_one_file.then_some(first.source),
-    }))
+    })
 }
 
 impl FilesToPublish {
+    fn read<D: Database>(
+        &mut self,
+        database: &mut D,
+        schema: &Arc<Schema>,
+        partition: PartitionId,
+        properties: &[(KindId, PropertyId)],
+        cancelled: &AtomicBool,
+    ) -> Result<(), EngineError> {
+        let mut kinds: Vec<KindId> = Vec::new();
+        for &(kind, _) in properties {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        let rules = schema.rules_for(kinds.clone())?;
+        let unsettled = unsettled_jobs(database, schema, partition, &rules, cancelled)?;
+
+        let mut names: BTreeMap<String, NameParts> = BTreeMap::new();
+        for kind in kinds {
+            check_cancelled(cancelled)?;
+            let current = database
+                .find_matches(partition, kind, &[], &[Vec::new()])?
+                .pop()
+                .ok_or_else(|| EngineError::internal("a search has no result"))?;
+            let ids: Vec<FactId> = current.iter().map(|found| found.fact).collect();
+            let facts = database.facts_by_id(partition, kind, &ids)?;
+            check_count(&ids, facts.len())?;
+            let outdated = if current.iter().any(|found| found.made_by.is_none()) {
+                outdated_facts(database, schema, partition, kind, cancelled)?
+            } else {
+                HashSet::new()
+            };
+            for (row, found) in rows_of(&facts).zip(&current) {
+                for &(_, property) in properties.iter().filter(|(of, _)| *of == kind) {
+                    let value = value_of(row, property).map_err(EngineError::internal)?;
+                    if value == Value::Missing {
+                        continue;
+                    }
+                    let Value::File {
+                        origin: FileOrigin::Written { by, index },
+                        path,
+                        meta,
+                    } = value
+                    else {
+                        return Err(EngineError::internal("a rule output no written file"));
+                    };
+                    let name = names.entry(path.as_str().to_lowercase()).or_default();
+                    name.current.push(FactFile {
+                        fact: RowPosition {
+                            batch: self.facts.len(),
+                            row: row.row,
+                        },
+                        path: path.to_buf(),
+                        source: Source { by, index, meta },
+                        freshness: Freshness {
+                            job_may_run: found.made_by.is_some_and(|job| unsettled.contains(job)),
+                            is_outdated_manual_entry: found.made_by.is_none()
+                                && outdated.contains(&found.fact),
+                        },
+                    });
+                }
+            }
+            self.facts.push((kind, facts));
+        }
+        for &(kind, property) in properties {
+            for (path, meta) in database.recorded_files(Some(partition), kind, property)? {
+                let name = names.entry(path.as_str().to_lowercase()).or_default();
+                name.spellings.insert(path);
+                name.recorded.push(meta);
+            }
+        }
+
+        let clashing = names_in_each_other(&names);
+        self.names = names
+            .into_iter()
+            .map(|(key, parts)| {
+                let mut current = current_file(&parts.current);
+                if clashing.contains(&key)
+                    && let Some(current) = &mut current
+                {
+                    current.source = None;
+                }
+                Name {
+                    key,
+                    current,
+                    spellings: parts.spellings,
+                    recorded: parts.recorded,
+                }
+            })
+            .collect();
+        Ok(())
+    }
+
     /// Compares the files with those in the folder at `root`. Changes nothing.
     pub fn compare(
         self,
@@ -738,7 +723,7 @@ impl Planned {
                 path,
                 status,
                 freshness: Freshness::default(),
-                facts: 0..0,
+                facts: Vec::new(),
                 error: None,
             },
             step: Step::Nothing,
@@ -749,7 +734,7 @@ impl Planned {
     fn of_current(current: &CurrentFile, status: PublishStatus) -> Self {
         let mut planned = Self::without_facts(current.path.clone(), status);
         planned.file.freshness = current.freshness;
-        planned.file.facts = current.facts.clone();
+        planned.file.facts.clone_from(&current.facts);
         planned
     }
 

@@ -476,6 +476,16 @@ pub trait Database {
         partition: PartitionId,
         place: &FilePlace<'_>,
     ) -> Result<FactBatch, DatabaseError>;
+
+    /// Returns the path of the file that each current fact of `kind` has in `property`, if it has one,
+    /// in the order of the ids of the facts.
+    fn current_file_paths(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError>;
+
     /// Changes the time of the file at `place`, and whether to hash it again, in every current version
     /// that has it with the same size and hash.
     fn update_file(

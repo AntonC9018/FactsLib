@@ -36,7 +36,7 @@ mod written_files;
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
-pub use collisions::{Candidate, Collision, CollisionPage, JobKey};
+pub use collisions::{Candidate, Collision, CollisionPage, RowPosition};
 pub use database::{
     Database, DatabaseError, FilePlace, FilesId, FilesState, Filter, MadeBy, ManualEntryPage,
     NewAttempt, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionMode, Search,
@@ -49,8 +49,8 @@ pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
 pub use files::{
-    CompletedFile, FileHashing, FileWriter, FilesFolder, FolderPlace, InputFile, InputFolders,
-    OutputFolders, PublishError, PublishLock, WrittenFiles,
+    CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, OutputFolders,
+    PartitionFolders, PublishError, PublishLock, WrittenFiles,
 };
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,

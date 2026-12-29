@@ -14,9 +14,9 @@ pub use folder::FilesFolder;
 pub(crate) use folder::FoundFolder;
 pub use input::{FileHashing, InputFile, InputFolders};
 pub(crate) use names::{WrittenPath, parse_written_path};
-pub use output::{FolderPlace, OutputFolders, PublishError, PublishLock};
 pub(crate) use output::{
     Look, Obstacle, OutputDisk, Seen, SourceFile, Stop, as_on_disk, parent_of, per_file,
 };
+pub use output::{OutputFolders, PartitionFolders, PublishError, PublishLock};
 pub(crate) use writer::check_written_files;
 pub use writer::{CompletedFile, FileWriter, WrittenFiles};

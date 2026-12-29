@@ -976,6 +976,15 @@ impl Database for SqliteDatabase {
         files::update_file(&self.conn, partition, place, meta)
     }
 
+    fn current_file_paths(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
+        files::current_paths(&self.conn, partition, kind, property)
+    }
+
     fn recorded_files(
         &mut self,
         partition: Option<PartitionId>,

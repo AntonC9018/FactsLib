@@ -371,6 +371,15 @@ impl Database for TestDb {
         self.database.update_file(partition, place, meta)
     }
 
+    fn current_file_paths(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
+        self.database.current_file_paths(partition, kind, property)
+    }
+
     fn recorded_files(
         &mut self,
         partition: Option<PartitionId>,

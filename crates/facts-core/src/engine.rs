@@ -89,6 +89,13 @@ impl<D: Database> Engine<D> {
         })
     }
 
+    /// Returns the partition with this key, if there is one.
+    pub fn find_partition(&mut self, key: &FactBatch) -> Result<Option<PartitionId>, EngineError> {
+        self.require_ready()?;
+        let key = partition_key_of(&self.schema, key)?;
+        Ok(self.database.find_partition(&key)?)
+    }
+
     /// Reads one page of current facts for `kind` in `partition`.
     pub fn current_page(
         &mut self,
