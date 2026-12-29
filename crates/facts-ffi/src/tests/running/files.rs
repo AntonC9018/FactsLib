@@ -16,12 +16,12 @@ use crate::written_files::{
     facts_job_copy_file, facts_job_create_file,
 };
 
-const SCAN: FactsKindId = FactsKindId { number: 3 };
-const FILE: FactsPropertyId = FactsPropertyId { number: 1 };
+pub(super) const SCAN: FactsKindId = FactsKindId { number: 3 };
+pub(super) const FILE: FactsPropertyId = FactsPropertyId { number: 1 };
 const SCANS: FactsRuleId = FactsRuleId { number: 2 };
 
 /// `scan` outputs a file for each page.
-fn schema_with_files() -> *mut FactsSchema {
+pub(super) fn schema_with_files() -> *mut FactsSchema {
     let pointer = build_schema();
     let schema = as_mut(pointer);
     let kind = read(|kind, error| facts_schema_add_kind(Some(schema), txt("scan"), kind, error));
@@ -107,7 +107,7 @@ impl Host {
     }
 
     /// Enters a scan of a page by hand and returns where its file is.
-    fn save_entry(&self, name: &str, content: &str) -> PathBuf {
+    pub(super) fn save_entry(&self, name: &str, content: &str) -> PathBuf {
         let changes = self.change_set();
         let writer = create_file(changes, "scan.png");
         let file = fill(writer, content);

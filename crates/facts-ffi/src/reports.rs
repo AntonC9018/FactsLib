@@ -410,13 +410,13 @@ fn own_candidates<'a>(
         .ok_or_else(|| Failure::internal("a collision has no candidates".to_owned()))
 }
 
-fn row_of(row_set: u32, row: usize) -> Result<FactsRow, Failure> {
+pub(crate) fn row_of(row_set: u32, row: usize) -> Result<FactsRow, Failure> {
     let row = u32::try_from(row)
         .map_err(|err| Failure::internal(format!("a row number exceeds u32: {err}")))?;
     Ok(FactsRow { row_set, row })
 }
 
-fn item_at<T>(items: &[T], index: u32) -> Result<&T, Failure> {
+pub(crate) fn item_at<T>(items: &[T], index: u32) -> Result<&T, Failure> {
     usize::try_from(index)
         .ok()
         .and_then(|index| items.get(index))

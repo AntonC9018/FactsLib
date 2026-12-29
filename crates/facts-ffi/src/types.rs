@@ -3,6 +3,7 @@
 use std::mem::MaybeUninit;
 use std::time::SystemTime;
 
+use facts_core::OutputFolderId;
 use facts_core::{
     AttemptId, ChangeSetId, FileHashing, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash,
     Keep, KindId, PropertyId, PropertyType, RelativePath, RuleId, RunId, Timestamp, Value,
@@ -57,6 +58,25 @@ impl From<PropertyId> for FactsPropertyId {
 impl From<FactsPropertyId> for PropertyId {
     fn from(property: FactsPropertyId) -> Self {
         Self(property.number)
+    }
+}
+
+/// Names an output folder of a schema. They are numbered from 0 in the order they were added.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsOutputFolderId {
+    pub number: u32,
+}
+
+impl From<OutputFolderId> for FactsOutputFolderId {
+    fn from(folder: OutputFolderId) -> Self {
+        Self { number: folder.0 }
+    }
+}
+
+impl From<FactsOutputFolderId> for OutputFolderId {
+    fn from(folder: FactsOutputFolderId) -> Self {
+        Self(folder.number)
     }
 }
 
@@ -543,6 +563,16 @@ where
         Some(value) => Ok(unsafe { read_enum(value) }?.into()),
         None => Ok(R::default()),
     }
+}
+
+/// Reads a flag of a C caller, which can have any number that is not 0 for true.
+///
+/// # Safety
+/// `value` must be initialized, but with any number.
+pub(crate) unsafe fn read_flag(value: MaybeUninit<bool>) -> bool {
+    // SAFETY: a `bool` is one byte, and any byte is a valid number.
+    let number: u8 = unsafe { std::mem::transmute::<MaybeUninit<bool>, u8>(value) };
+    number != 0
 }
 
 /// Converts a borrowed `FactsText` to a byte slice.

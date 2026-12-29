@@ -413,12 +413,22 @@ pub(crate) fn get_position<T>(
 ) -> FactsErrorCode {
     guard::call_code(|| {
         let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let value = value.ok_or_else(|| Failure::invalid_argument(null_message))?;
-        data.require_open()?;
-        guard::call_engine(&data.engine, || {
-            value.write(read(data)?);
-            Ok(())
-        })
+        read_data(data, value, null_message, read)
+    })
+}
+
+/// Writes what `read` returns to `value`, unless the engine of `data` was closed.
+pub(crate) fn read_data<T>(
+    data: &FactsData,
+    value: Option<&mut MaybeUninit<T>>,
+    null_message: &'static str,
+    read: impl FnOnce(&FactsData) -> Result<T, Failure>,
+) -> Result<(), Failure> {
+    let value = value.ok_or_else(|| Failure::invalid_argument(null_message))?;
+    data.require_open()?;
+    guard::call_engine(&data.engine, || {
+        value.write(read(data)?);
+        Ok(())
     })
 }
 

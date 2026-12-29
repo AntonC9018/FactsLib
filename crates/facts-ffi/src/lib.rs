@@ -19,6 +19,7 @@ mod error;
 mod files;
 mod guard;
 mod handles;
+mod publishing;
 mod query;
 mod reports;
 mod rules;
@@ -75,6 +76,12 @@ pub use handles::{
     FactsCancel, FactsChunk, FactsEngine, FactsFrontier, FactsHasher, FactsPartition, FactsQuery,
     FactsRun,
 };
+pub use publishing::{
+    FactsEditedFiles, FactsFreshness, FactsPublishError, FactsPublishOptions, FactsPublishResult,
+    FactsPublishStatus, FactsPublishedFile, facts_get_published_fact, facts_get_published_file,
+    facts_publish, facts_publish_result_facts, facts_publish_result_free,
+    facts_published_file_count,
+};
 pub use query::{
     FactsChangedFilesOptions, FactsFilter, facts_filter_and, facts_filter_create,
     facts_filter_fingerprint, facts_filter_free, facts_filter_hash, facts_filter_integer,
@@ -102,7 +109,8 @@ pub use runs::{
 };
 pub use schema::{
     FactsPropertyDeclaration, FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind,
-    facts_schema_add_property, facts_schema_create, facts_schema_free,
+    facts_schema_add_output_folder, facts_schema_add_property, facts_schema_add_published_file,
+    facts_schema_create, facts_schema_free,
 };
 pub use sqlite::{
     FACTS_SQLITE_VERSION_MAJOR_SHIFT, FACTS_SQLITE_VERSION_MINOR_SHIFT,
@@ -112,8 +120,8 @@ pub use sqlite::{
 pub use types::{
     FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER, FactsAttemptId, FactsChanges, FactsFile,
     FactsFileFlags, FactsFileSource, FactsFileValue, FactsHash, FactsInputId, FactsKeep,
-    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
-    FactsPropertyIds, FactsRuleId, FactsRunId, FactsTimestamp, FactsType,
+    FactsKindId, FactsOpenMode, FactsOutputFolderId, FactsPartitionMode, FactsPropertyFlags,
+    FactsPropertyId, FactsPropertyIds, FactsRuleId, FactsRunId, FactsTimestamp, FactsType,
 };
 pub use written_files::{
     FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,

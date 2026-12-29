@@ -406,6 +406,7 @@ fn open_partition(
             Some(as_ref(key_ptr)),
             MaybeUninit::new(mode),
             texts(folders),
+            NO_FOLDERS,
             Some(&mut partition),
             Some(&mut err),
         )
@@ -1606,6 +1607,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             Some(as_ref(key_ptr)),
             unknown_enum(),
             NO_FOLDERS,
+            NO_FOLDERS,
             Some(&mut p_out),
             Some(&mut err),
         )
@@ -2666,6 +2668,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
             Some(as_ref(key_ptr)),
             MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
             texts(&bad_folders),
+            NO_FOLDERS,
             Some(&mut part_out),
             Some(&mut err),
         )

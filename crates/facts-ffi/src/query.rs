@@ -544,8 +544,10 @@ pub extern "C" fn facts_query_changed_files(
 /// returns all of them in one page, with a row set for each kind that has any. See
 /// `facts_row_set_count` and `facts_row_set_kind`.
 ///
-/// The file can be in an input folder of the partition, or one that a job or change set wrote. It does
-/// not have to exist. There are no facts if the engine does not know the path.
+/// The file can be in an input folder of the partition, or one that a job or change set wrote. It can also
+/// be in an output folder: then it counts by its name, so it can be edited, and several facts have it if
+/// their names collide. It does not have to exist. There are no facts if the engine does not know the
+/// path.
 /// @param partition Open partition handle.
 /// @param full_path Path on disk as UTF-8.
 /// @param[out] query Receives the opened query handle.
@@ -734,6 +736,7 @@ fn next_page(
             let facts = engine.engine_mut()?.facts_by_file(
                 partition.partition_id,
                 &partition.folders.input,
+                &partition.folders.output,
                 path,
             )?;
             Ok(Page {

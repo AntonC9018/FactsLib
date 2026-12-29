@@ -10,6 +10,7 @@ use facts_core::{
     Chunk, Engine, FactId, FileCheck, FileHashing, FilesFolder, Filter, Frontier, Hasher,
     InputFolders, KindId, PartitionId, RunId, Schema,
 };
+use facts_core::{OutputFolders, PartitionFolders};
 use facts_sqlite::SqliteDatabase;
 
 use crate::error::{FactsErrorCode, Failure};
@@ -551,7 +552,19 @@ impl PartitionHandle {
 #[derive(Debug, Clone)]
 pub(crate) struct Folders {
     pub(crate) input: InputFolders,
+    pub(crate) output: OutputFolders,
     pub(crate) written: Arc<FilesFolder>,
+}
+
+impl Folders {
+    /// `partition` is `None` if it is new.
+    pub(crate) fn of_partition(&self, partition: Option<PartitionId>) -> PartitionFolders<'_> {
+        PartitionFolders {
+            partition,
+            input: &self.input,
+            output: &self.output,
+        }
+    }
 }
 
 /// What a query about the facts of one kind reads.
@@ -905,6 +918,7 @@ mod tests {
             partition_id: PartitionId(1),
             folders: Folders {
                 input: InputFolders::default(),
+                output: OutputFolders::default(),
                 written,
             },
             gate: Gate::new(),
