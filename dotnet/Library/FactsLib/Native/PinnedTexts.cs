@@ -11,10 +11,12 @@ internal sealed unsafe class PinnedTexts : IDisposable
     /// <param name="texts">The texts. Null becomes an empty one.</param>
     internal PinnedTexts(string?[] texts)
     {
+        // Pinned only after all are converted, because nothing disposes this if a text is not valid.
+        var allBytes = Array.ConvertAll(texts, NativeCall.ToUtf8Bytes);
         _texts = new NativeText[texts.Length];
         for (var i = 0; i < texts.Length; i++)
         {
-            var bytes = NativeCall.ToUtf8Bytes(texts[i]);
+            var bytes = allBytes[i];
             _texts[i] = NativeText.FromBytes((byte*) Pin(bytes), bytes.Length);
         }
     }
