@@ -79,8 +79,8 @@ belongs to the user:
   file that no current fact has always stays, and is reported as `Edited` without facts.
 - For an edited file, the host decides: record it as a [manual entry](12-corrections.md), or publish
   again with `Overwrite`. An edited file never becomes a manual entry by itself.
-- `year.QueryFactsByFile(fullPath, ct)` finds the facts of a file in an output folder by its name, so
-  it also works for an edited one.
+- `year.QueryFactsByFile(fullPath, ct)` finds the facts of a file in an output folder by its name,
+  so it also works for an edited one.
 - Folders that become empty are deleted if files were published to them. The output folder itself
   stays.
 
@@ -104,8 +104,10 @@ older copy then stays:
 
 ```csharp
 if (file.Error.TryGetValue(out var error))
-    Console.WriteLine($"{file.Path}: {error.Message}");   // error.OsErrorCode says more, if it is known
+    Console.WriteLine($"{file.Path}: {error.Message}");
 ```
+
+The error also has the `OsErrorCode`, if the operating system reported one.
 
 `Publish` itself throws only if it can do nothing: the output folder cannot be created or read, or
 the whole folder with the engine's files is gone.
@@ -129,7 +131,8 @@ foreach (var fact in file.Facts)
 }
 ```
 
-A file is published even if something that its facts depend on changed since. `file.Freshness` tells:
+A file is published even if something that its facts depend on changed since. `file.Freshness`
+tells:
 
 | Property | True if |
 | --- | --- |
