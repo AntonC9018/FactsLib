@@ -27,7 +27,7 @@ views directly (#30).
   labels a value with the property's position and leaves out missing ones, so adding a property at
   the end changes no hash. If a property's position changes, `Migrate` hashes the kind's
   versions again. It checks the old hash first and leaves a wrong one wrong, since a new one would
-  hide the damage. Names are not in the hash, so only the saved declarations depend on them.
+  hide the damage. Names are not in the hash, so only the saved declarations and the views have them.
 - `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
   host code that changes many declarations needs no manual bumps. The host's implementation
   version covers only the rule's code.

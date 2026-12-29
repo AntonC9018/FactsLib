@@ -66,6 +66,12 @@ counted AS (...)        -- each page, with the one version that comes first
 SELECT ...
 ```
 
+The hints `MATERIALIZED` and `NOT MATERIALIZED` in front of the steps only make them faster. The view
+of a kind that no rule makes has no steps.
+
+The tool you read the database with needs SQLite 3.35 or newer. An older one cannot open the database
+at all, since SQLite reads all views first.
+
 A view follows the anchors above its kind. `Migrate` refuses declarations for which that takes more
 than 15 steps, such as a chain of 16 rules in which each reads what the one before it made. Rules
 that make the same kind from the same kind of anchor count once. If a kind can be made from several

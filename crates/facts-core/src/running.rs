@@ -126,7 +126,8 @@ impl<D: Database> Engine<D> {
 
             check_cancelled(cancelled)?;
             let jobs = compared_jobs(database, schema, partition, (rule, declared), None)?;
-            // What is above a job matters only if the job can run otherwise.
+            // What is above a job matters only if the job can run otherwise. Damage there is reported by
+            // the frontiers of the rules that read it.
             let unsettled = if jobs.iter().any(|job| job.can_run(run, declared)) {
                 let read = declared.inputs.iter().map(|input| input.kind).collect();
                 let above = schema.rules_for(read)?;

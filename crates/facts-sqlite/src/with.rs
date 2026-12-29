@@ -7,7 +7,8 @@ use std::fmt;
 pub(crate) enum Reads {
     /// Some, which it finds by index.
     Some,
-    /// All of partition `?1`.
+    /// All of partition `?1`. An anchor in another partition, which only damage can cause, counts as
+    /// missing.
     Partition,
 }
 

@@ -77,7 +77,7 @@ pub(crate) fn current_paths(
     kind: KindId,
     property: PropertyId,
 ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
-    let source = JoinedFacts::new(schema, kind, Joined::Counted, Reads::Partition)?;
+    let source = JoinedFacts::new(schema, kind, Joined::Counted, Reads::Some)?;
     let sql = format!(
         "{}SELECT f.fact_id, v.p{id}_path
 {}

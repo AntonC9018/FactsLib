@@ -984,7 +984,7 @@ fn kind_current_view_sql(schema: &Schema, kind_id: KindId) -> Result<String, Dat
 WHERE v.retracted = 0",
         kind_current_view(kind_id),
         source.with,
-        source.facts_first()
+        source.facts_with_version()
     ))
 }
 

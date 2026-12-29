@@ -86,11 +86,7 @@ impl JoinedFacts {
                     with: With::default(),
                     facts,
                     versions,
-                    // Without the plus, SQLite reads all manual entries of the kind to find that of
-                    // one fact.
-                    condition: "v.fact_id = f.fact_id AND v.is_current = 1 \
-                                AND +v.made_by_rule IS NULL"
-                        .to_owned(),
+                    condition: format!("v.fact_id = f.fact_id AND {IS_BY_HAND}"),
                 });
             }
         };
@@ -108,19 +104,30 @@ impl JoinedFacts {
             with,
             facts: "counted".to_owned(),
             versions,
-            condition: "v.version_id = f.version_id".to_owned(),
+            // The ids of the versions are enough, but with an index that a host added to the versions,
+            // SQLite would then look for each version among all facts.
+            condition: "v.fact_id = f.fact_id AND v.version_id = f.version_id".to_owned(),
         })
+    }
+
+    /// Selects from the facts that have such a version.
+    pub(crate) fn facts_with_version(&self) -> String {
+        self.join_versions("JOIN")
     }
 
     /// Selects from the facts, also from those without such a version.
     pub(crate) fn facts_first(&self) -> String {
+        self.join_versions("LEFT JOIN")
+    }
+
+    fn join_versions(&self, join: &str) -> String {
         let Self {
             facts,
             versions,
             condition,
             ..
         } = self;
-        format!("FROM {facts} f\nLEFT JOIN {versions} v ON {condition}")
+        format!("FROM {facts} f\n{join} {versions} v ON {condition}")
     }
 
     /// Selects from the versions, for a query that finds them by an index of theirs.
@@ -131,9 +138,13 @@ impl JoinedFacts {
             condition,
             ..
         } = self;
-        format!("FROM {versions} v\nCROSS JOIN {facts} f ON f.fact_id = v.fact_id AND {condition}")
+        format!("FROM {versions} v\nCROSS JOIN {facts} f ON {condition}")
     }
 }
+
+/// A condition that a current version `v` of a known fact meets if the host recorded or the user entered
+/// it. Without the plus, SQLite reads all manual entries of the kind to find that of one fact.
+pub(crate) const IS_BY_HAND: &str = "v.is_current = 1 AND +v.made_by_rule IS NULL";
 
 /// Returns a condition that a fact `f` meets if it is current. `v` must be [`Joined::Counted`]. A fact
 /// without any version meets it too, so that reading it reports damage.
@@ -363,9 +374,17 @@ mod tests {
     /// Declares kinds of which each is made from those that are `distances` before it, by two rules
     /// each.
     fn chain(length: u32, distances: &[u32]) -> Result<Schema, Box<dyn Error>> {
+        named_chain(
+            &(0..length).map(|it| format!("k{it}")).collect::<Vec<_>>(),
+            distances,
+        )
+    }
+
+    /// The same for kinds with `names`, which are also in the names of the rules.
+    fn named_chain(names: &[String], distances: &[u32]) -> Result<Schema, Box<dyn Error>> {
         let mut schema = Schema::default();
-        for number in 0..length {
-            let kind = schema.add_kind(&format!("k{number}"))?;
+        for (number, kind_name) in (0_u32..).zip(names) {
+            let kind = schema.add_kind(kind_name)?;
             let key = facts_test_support::prop(
                 "key",
                 PropertyType::Integer,
@@ -378,7 +397,7 @@ mod tests {
                     continue;
                 };
                 for name in ["a", "b"] {
-                    let rule = schema.add_rule(&format!("{name}{number}-{distance}"), 1)?;
+                    let rule = schema.add_rule(&format!("{name}{kind_name}-{distance}"), 1)?;
                     schema.add_output(rule, kind, Cardinality::One)?;
                     schema.add_anchor(rule, "Above", KindId(anchor))?;
                 }
@@ -387,11 +406,9 @@ mod tests {
         Ok(schema)
     }
 
-    #[test]
-    fn the_longest_allowed_chain_works() -> Result<(), Box<dyn Error>> {
+    /// Runs the queries of all kinds and rules on an empty database.
+    fn read_everything(schema: &Schema) -> Result<(), Box<dyn Error>> {
         facts_test_support::init_sqlite()?;
-        let length = u32::try_from(MAX_PARTS)?.saturating_add(1);
-        let schema = chain(length, &[1])?;
         let mut database = SqliteDatabase::open(&OpenOptions {
             path: ":memory:",
             password: "",
@@ -399,7 +416,7 @@ mod tests {
             mode: OpenMode::OpenOrCreate,
             busy_timeout: Duration::ZERO,
         })?;
-        database.create_tables(&schema)?;
+        database.create_tables(schema)?;
         // This reads the columns of every view.
         assert!(database.read_schema()?.is_some());
         let partition = PartitionId(1);
@@ -414,6 +431,53 @@ mod tests {
         for (rule, _) in schema.rules_with_ids() {
             assert_eq!(database.jobs(partition, rule, None)?.len(), 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn names_can_have_any_characters() -> Result<(), Box<dyn Error>> {
+        let names = [
+            "counted",
+            "a b",
+            "a_b",
+            "A_B",
+            "*/ DROP TABLE facts_runs; --",
+            "it's \"quoted\"",
+            "two\nlines",
+            "\u{1F600} \u{159}",
+        ];
+        read_everything(&named_chain(&names.map(str::to_owned), &[1])?)
+    }
+
+    #[test]
+    fn reading_a_partition_works_out_each_step_once() -> Result<(), Box<dyn Error>> {
+        facts_test_support::init_sqlite()?;
+        let schema = chain(4, &[1, 2])?;
+        let conn = Connection::open_in_memory()?;
+        create_tables(&conn, &schema)?;
+        let last = KindId(3);
+        let source = JoinedFacts::new(&schema, last, Joined::Counted, Reads::Partition)?;
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {}SELECT v.version_id\n{}",
+            source.with,
+            source.facts_first()
+        );
+        let plan: Vec<String> = conn
+            .prepare(&sql)?
+            .query_map([1], |row| row.get("detail"))?
+            .collect::<Result<_, _>>()?;
+        for (kind, _) in schema.kinds_with_ids() {
+            let step = format!("MATERIALIZE {}", live_versions(&schema, kind)?);
+            let count = plan.iter().filter(|line| **line == step).count();
+            assert_eq!(count, 1, "{step} in {plan:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_longest_allowed_chain_works() -> Result<(), Box<dyn Error>> {
+        let length = u32::try_from(MAX_PARTS)?.saturating_add(1);
+        read_everything(&chain(length, &[1])?)?;
 
         let too_long = chain(length.saturating_add(1), &[1])?;
         assert!(create_tables(&Connection::open_in_memory()?, &too_long).is_err());

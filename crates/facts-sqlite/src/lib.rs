@@ -35,8 +35,8 @@ use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
 use crate::counting::{
-    IS_CANDIDATE, Joined, JoinedFacts, add_live_versions, check_maker, is_current, is_derived,
-    live_versions, select_ranked,
+    IS_BY_HAND, IS_CANDIDATE, Joined, JoinedFacts, add_live_versions, check_maker, is_current,
+    is_derived, live_versions, select_ranked,
 };
 use crate::encoding::{
     Field, VersionMeta, compared_param, fields_of_row, hash_version, key_of_fields, key_params,
@@ -753,7 +753,7 @@ impl Database for SqliteDatabase {
         let sql = format!(
             "{with}SELECT f.fact_id, EXISTS (
     SELECT 1 FROM {versions_table} v
-    WHERE v.fact_id = f.fact_id AND v.is_current = 1 AND +v.made_by_rule IS NULL
+    WHERE v.fact_id = f.fact_id AND {IS_BY_HAND}
 )
 FROM {facts_table} f
 WHERE f.partition_id = ?1
