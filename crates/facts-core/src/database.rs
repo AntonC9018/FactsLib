@@ -82,6 +82,14 @@ pub struct FilesState {
     pub in_use: bool,
 }
 
+/// A written file that a version of a fact had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedFile {
+    pub fact: FactId,
+    pub path: RelativePathBuf,
+    pub meta: FileMeta,
+}
+
 /// Where a file is recorded.
 #[derive(Debug, Clone, Copy)]
 pub struct FilePlace<'a> {
@@ -494,14 +502,14 @@ pub trait Database {
         place: &FilePlace<'_>,
         meta: &FileMeta,
     ) -> Result<(), DatabaseError>;
-    /// Returns the path and content of every written file that a version of `kind` ever had in
-    /// `property`, each only once. They are from every partition if `partition` is `None`.
+    /// Returns every written file that a version of `kind` ever had in `property`, each only once for
+    /// the same fact. They are from every partition if `partition` is `None`.
     fn recorded_files(
         &mut self,
         partition: Option<PartitionId>,
         kind: KindId,
         property: PropertyId,
-    ) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError>;
+    ) -> Result<Vec<RecordedFile>, DatabaseError>;
     /// Returns every file that was written and that a current version of any partition has, by what
     /// wrote it and its index. A file can be in the result more than once.
     fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError>;

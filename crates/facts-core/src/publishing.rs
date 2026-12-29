@@ -108,12 +108,25 @@ struct Name {
     spellings: BTreeSet<RelativePathBuf>,
     /// Every content that a fact ever had under this name.
     recorded: Vec<FileMeta>,
+    /// Whose files ever had this name.
+    owners: HashSet<FileOwner>,
+}
+
+/// The property of a fact that has a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct FileOwner {
+    fact: FactId,
+    kind: KindId,
+    property: PropertyId,
 }
 
 /// A file that current facts have.
 #[derive(Debug)]
 struct CurrentFile {
     path: RelativePathBuf,
+    /// Every path that the facts have. They differ only in case, and only if names collide.
+    paths: HashSet<RelativePathBuf>,
+    owners: Vec<FileOwner>,
     facts: Vec<RowPosition>,
     freshness: Freshness,
     /// `None` if names collide.
@@ -258,9 +271,9 @@ impl<D: Database> Engine<D> {
                 if schema.maker_of(kind).is_none() {
                     continue;
                 }
-                for (path, meta) in database.recorded_files(None, kind, property)? {
-                    if let Some(recorded) = elsewhere.get_mut(&without_case(path.as_str())) {
-                        recorded.push(meta);
+                for file in database.recorded_files(None, kind, property)? {
+                    if let Some(recorded) = elsewhere.get_mut(&without_case(file.path.as_str())) {
+                        recorded.push(file.meta);
                     }
                 }
             }
@@ -272,6 +285,7 @@ impl<D: Database> Engine<D> {
 /// A file of a current fact.
 struct FactFile {
     fact: RowPosition,
+    owner: FileOwner,
     path: RelativePathBuf,
     source: Source,
     freshness: Freshness,
@@ -282,6 +296,7 @@ struct NameParts {
     current: Vec<FactFile>,
     spellings: BTreeSet<RelativePathBuf>,
     recorded: Vec<FileMeta>,
+    owners: HashSet<FileOwner>,
 }
 
 /// Finds the names of current files that would have to be a file and a folder at once.
@@ -320,6 +335,8 @@ fn current_file(files: &[FactFile]) -> Option<CurrentFile> {
             .all(|file| (&file.path, file.source) == (&first.path, first.source));
     Some(CurrentFile {
         path: first.path.clone(),
+        paths: files.iter().map(|file| file.path.clone()).collect(),
+        owners: files.iter().map(|file| file.owner).collect(),
         facts,
         freshness,
         source: is_one_file.then_some(first.source),
@@ -379,6 +396,11 @@ impl FilesToPublish {
                             batch: self.facts.len(),
                             row: row.row,
                         },
+                        owner: FileOwner {
+                            fact: found.fact,
+                            kind,
+                            property,
+                        },
                         path: path.to_buf(),
                         source: Source { by, index, meta },
                         freshness: Freshness {
@@ -392,10 +414,15 @@ impl FilesToPublish {
             self.facts.push((kind, facts));
         }
         for &(kind, property) in properties {
-            for (path, meta) in database.recorded_files(Some(partition), kind, property)? {
-                let name = names.entry(without_case(path.as_str())).or_default();
-                name.spellings.insert(path);
-                name.recorded.push(meta);
+            for file in database.recorded_files(Some(partition), kind, property)? {
+                let name = names.entry(without_case(file.path.as_str())).or_default();
+                name.spellings.insert(file.path);
+                name.recorded.push(file.meta);
+                name.owners.insert(FileOwner {
+                    fact: file.fact,
+                    kind,
+                    property,
+                });
             }
         }
 
@@ -414,6 +441,7 @@ impl FilesToPublish {
                     current,
                     spellings: parts.spellings,
                     recorded: parts.recorded,
+                    owners: parts.owners,
                 }
             })
             .collect();
@@ -517,6 +545,7 @@ impl ComparedFiles {
         let our_folders = self.our_folders();
         let mut planned = self.plan(&our_folders)?;
         self.check_sources(&mut planned, cancelled)?;
+        self.keep_older_copies(&mut planned)?;
         if !self.options.dry_run {
             self.apply(&mut planned, &our_folders, cancelled)?;
         }
@@ -653,6 +682,45 @@ impl ComparedFiles {
         Ok(())
     }
 
+    /// Leaves out the files to delete whose fact failed to get its new one, so that the older copy stays.
+    /// Those that others need out of their way still go.
+    fn keep_older_copies(&self, planned: &mut Vec<Planned>) -> Result<(), EngineError> {
+        let mut failed: HashSet<FileOwner> = HashSet::new();
+        for planned in &*planned {
+            if planned.file.status == PublishStatus::Failed && !planned.file.facts.is_empty() {
+                let current = self.name(&planned.file.path)?.current.as_ref();
+                failed.extend(current.iter().flat_map(|current| &current.owners));
+            }
+        }
+        if failed.is_empty() {
+            return Ok(());
+        }
+        let written = WrittenPaths::of(planned);
+        let mut kept = HashSet::new();
+        for planned in &*planned {
+            let path = &planned.file.path;
+            if planned.is_deletion()
+                && !written.need_gone(path)
+                && !self.name(path)?.owners.is_disjoint(&failed)
+            {
+                kept.insert(path.clone());
+            }
+        }
+        planned.retain(|planned| !kept.contains(&planned.file.path));
+        Ok(())
+    }
+
+    fn name(&self, path: &RelativePathBuf) -> Result<&Name, EngineError> {
+        let key = without_case(path.as_str());
+        // They are in the order of their keys.
+        self.files
+            .names
+            .binary_search_by(|name| name.key.cmp(&key))
+            .ok()
+            .and_then(|index| self.files.names.get(index))
+            .ok_or_else(|| EngineError::internal("a planned file has an unknown name"))
+    }
+
     fn apply(
         &mut self,
         planned: &mut Vec<Planned>,
@@ -671,24 +739,21 @@ impl ComparedFiles {
             self.disk.delete_unfinished(folder);
         }
 
+        let written = WrittenPaths::of(planned);
         for planned in planned.iter_mut() {
-            if !matches!(planned.step, Step::Write { .. }) {
+            let is_early = !planned.is_deletion() || written.need_gone(&planned.file.path);
+            if is_early && !matches!(planned.step, Step::Write { .. }) {
                 check_cancelled(cancelled)?;
                 planned.delete_files(&self.disk);
             }
         }
         // A file can now have the name of a folder. The others may get files again. They keep what the
         // user set for them, such as who may read them.
-        let files: HashSet<String> = planned
-            .iter()
-            .filter(|planned| matches!(planned.step, Step::Write { .. }))
-            .map(|planned| as_on_disk(planned.file.path.as_str()))
-            .collect();
-        self.disk
-            .delete_empty_folders(our_folders.iter().filter(|folder| {
-                let folder = as_on_disk(folder);
-                files.contains(&folder) || parents_of(&folder).any(|parent| files.contains(parent))
-            }));
+        self.disk.delete_empty_folders(
+            our_folders
+                .iter()
+                .filter(|folder| written.have_file_at_or_above(&as_on_disk(folder))),
+        );
         let mut left_behind = Vec::new();
         for (index, planned) in planned.iter_mut().enumerate() {
             check_cancelled(cancelled)?;
@@ -704,12 +769,49 @@ impl ComparedFiles {
                 );
             }
         }
-        self.disk.delete_empty_folders(our_folders);
         // The last one first, so that the other positions stay right.
         for (index, file) in left_behind.into_iter().rev() {
             planned.insert(index.saturating_add(1), file);
         }
+        self.keep_older_copies(planned)?;
+        for planned in planned.iter_mut().filter(|planned| planned.is_deletion()) {
+            check_cancelled(cancelled)?;
+            planned.delete_files(&self.disk);
+        }
+        self.disk.delete_empty_folders(our_folders);
         Ok(())
+    }
+}
+
+/// The paths of files to write, as [`as_on_disk`] returns them.
+struct WrittenPaths {
+    files: HashSet<String>,
+    folders: HashSet<String>,
+}
+
+impl WrittenPaths {
+    fn of(planned: &[Planned]) -> Self {
+        let files: HashSet<String> = planned
+            .iter()
+            .filter(|planned| matches!(planned.step, Step::Write { .. }))
+            .map(|planned| as_on_disk(planned.file.path.as_str()))
+            .collect();
+        let folders = files
+            .iter()
+            .flat_map(|file| parents_of(file))
+            .map(ToOwned::to_owned)
+            .collect();
+        Self { files, folders }
+    }
+
+    fn have_file_at_or_above(&self, path: &str) -> bool {
+        self.files.contains(path) || parents_of(path).any(|parent| self.files.contains(parent))
+    }
+
+    /// Whether the file at `path` must be gone before the others are written.
+    fn need_gone(&self, path: &RelativePathBuf) -> bool {
+        let path = as_on_disk(path.as_str());
+        self.folders.contains(&path) || self.have_file_at_or_above(&path)
     }
 }
 
@@ -764,6 +866,11 @@ impl Planned {
         self.file.error = Some(error);
         self.step = Step::Nothing;
         self.delete.clear();
+    }
+
+    /// Whether it is a file that no current fact has and that is still to be deleted.
+    fn is_deletion(&self) -> bool {
+        self.file.status == PublishStatus::Deleted && !self.delete.is_empty()
     }
 
     fn has_changes(&self) -> bool {
@@ -841,8 +948,9 @@ fn plan_old_file(file: FoundFile) -> Option<Planned> {
 fn plan_collision(current: &CurrentFile, found: impl Iterator<Item = FoundFile>) -> Vec<Planned> {
     let mut collision = Planned::of_current(current, PublishStatus::NameCollision);
     let mut others = Vec::new();
-    for file in found {
-        let has_name = file.path == current.path;
+    for (index, file) in found.enumerate() {
+        // The first one is at the path of the current file, however the disk spells it.
+        let has_name = index == 0 || current.paths.contains(&file.path);
         match file.found {
             Found::Ours(seen, _) => collision.delete.push((file.path, seen)),
             Found::Failed(error) if has_name => collision.file.error = Some(error),

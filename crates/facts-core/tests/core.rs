@@ -10,8 +10,8 @@ use facts_core::{
     FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, JobId, Keep, KindId,
     ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest,
     NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
-    RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
-    StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
+    RecordedFile, RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId, SaveNumber,
+    Schema, StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
     VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
@@ -385,7 +385,7 @@ impl Database for TestDb {
         partition: Option<PartitionId>,
         kind: KindId,
         property: PropertyId,
-    ) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError> {
+    ) -> Result<Vec<RecordedFile>, DatabaseError> {
         self.database.recorded_files(partition, kind, property)
     }
 

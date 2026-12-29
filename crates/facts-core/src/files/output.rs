@@ -398,7 +398,8 @@ impl Obstacle {
         let shown = |path: &str| folder.path_of(path).display().to_string();
         PublishError::new(match self {
             Self::Folder => format!(
-                "'{}' is a folder with other files in it, so it cannot be replaced by a file",
+                "'{}' is a folder that publishing did not make, or it has other files in it, so a file \
+                 cannot replace it",
                 shown(path.as_str())
             ),
             Self::ParentIsFile(parent) => {
@@ -437,6 +438,8 @@ pub(crate) struct OutputDisk {
     folders: HashMap<String, FolderState>,
     /// How the disk spells the paths of folders in it, for those that [`Self::path_on_disk`] looked at.
     spellings: HashMap<String, String>,
+    /// The names in the folders that [`Self::path_on_disk`] listed, by the same names in lower case.
+    listings: HashMap<String, HashMap<String, Vec<String>>>,
     /// The name of a copy that is not complete yet. No other database uses it.
     unfinished: String,
 }
@@ -454,6 +457,7 @@ impl OutputDisk {
             root: root.to_owned(),
             folders: HashMap::from([(String::new(), state)]),
             spellings: HashMap::from([(String::new(), String::new())]),
+            listings: HashMap::new(),
             unfinished: format!(".facts-{}.tmp", files_folder.id()),
         })
     }
@@ -505,7 +509,7 @@ impl OutputDisk {
     }
 
     /// Finds out how the disk spells `path`, where a file exists. Only the case can differ, on systems
-    /// that ignore it.
+    /// that ignore it. Each folder is listed only once, so use this only before anything changes.
     pub(crate) fn path_on_disk(&mut self, path: RelativePath<'_>) -> Result<String, PublishError> {
         let folder = self.folder_on_disk(parent_of(path.as_str()))?;
         self.entry_on_disk(&folder, name_of(path.as_str()))
@@ -521,30 +525,31 @@ impl OutputDisk {
         Ok(found)
     }
 
-    fn entry_on_disk(&self, folder: &str, name: &str) -> Result<String, PublishError> {
+    fn entry_on_disk(&mut self, folder: &str, name: &str) -> Result<String, PublishError> {
         let full_path = self.path_of(&in_folder(folder, name));
-        let failed = |cause| PublishError::of_file(&full_path, cause);
-        let mut found = None;
-        for entry in fs::read_dir(self.path_of(folder)).map_err(failed)? {
-            let entry = entry.map_err(failed)?.file_name();
-            let Some(entry) = entry.to_str() else {
-                continue;
-            };
-            if entry == name {
-                return Ok(in_folder(folder, name));
-            }
-            if without_case(entry) == without_case(name) {
-                found = Some(in_folder(folder, entry));
-            }
+        if !self.listings.contains_key(folder) {
+            let listing = list_by_name(&self.path_of(folder))
+                .map_err(|cause| PublishError::of_file(&full_path, cause))?;
+            self.listings.insert(folder.to_owned(), listing);
         }
+        let spellings = self
+            .listings
+            .get(folder)
+            .and_then(|listing| listing.get(&without_case(name)))
+            .map_or(&[][..], Vec::as_slice);
         // Nothing can be listed if the system has yet another idea of the same name. Taking it for two
         // files could then delete the one to keep.
-        found.ok_or_else(|| {
-            PublishError::new(format!(
-                "the name of '{}' on disk cannot be found",
-                full_path.display()
-            ))
-        })
+        spellings
+            .iter()
+            .find(|spelling| *spelling == name)
+            .or(spellings.first())
+            .map(|spelling| in_folder(folder, spelling))
+            .ok_or_else(|| {
+                PublishError::new(format!(
+                    "the name of '{}' on disk cannot be found",
+                    full_path.display()
+                ))
+            })
     }
 
     /// Whether the folder at `path` will be empty once the files in `going` are deleted. Only folders in
@@ -723,6 +728,18 @@ impl OutputDisk {
         }
         result
     }
+}
+
+/// Returns the names in `folder` by the same names in lower case.
+fn list_by_name(folder: &Path) -> io::Result<HashMap<String, Vec<String>>> {
+    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+    for entry in fs::read_dir(folder)? {
+        // The facts have no file whose name is not valid text.
+        if let Ok(name) = entry?.file_name().into_string() {
+            names.entry(without_case(&name)).or_default().push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// Deletes a link to a folder, which a file cannot replace on Windows.

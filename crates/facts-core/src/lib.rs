@@ -39,9 +39,9 @@ pub use chunk::{Chunk, Job};
 pub use collisions::{Candidate, Collision, CollisionPage, RowPosition};
 pub use database::{
     Database, DatabaseError, FilePlace, FilesId, FilesState, Filter, MadeBy, ManualEntryPage,
-    NewAttempt, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionMode, Search,
-    StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredFile,
-    StoredFileOrigin, StoredManualEntry, StoredValue, StoredVersion, VersionContent,
+    NewAttempt, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionMode, RecordedFile,
+    Search, StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact,
+    StoredFile, StoredFileOrigin, StoredManualEntry, StoredValue, StoredVersion, VersionContent,
 };
 pub use engine::Engine;
 pub use error::EngineError;

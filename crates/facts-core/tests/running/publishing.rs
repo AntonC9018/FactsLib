@@ -12,7 +12,7 @@ use facts_core::{
     },
 };
 
-use super::files::{DRAW, FILE, Files, IMAGE, files_in, job_files, make_old, write};
+use super::files::{DRAW, FILE, Files, IMAGE, SCAN, files_in, job_files, make_old, write};
 use super::*;
 
 const IMAGES: OutputFolderId = OutputFolderId(0);
@@ -64,6 +64,27 @@ impl Publishing {
             .filter_map(|(name, path, _)| Some((*name, &**completed.get(path)?)))
             .collect();
         chunk.complete(attempt, &self.files.images(&images)?)?;
+        self.files.test.finish(&mut chunk)?;
+        self.files.test.end(run)
+    }
+
+    /// Runs a job for each of these scans, which outputs one image: the name of the scan, the name of
+    /// the fact and its path. The content is the name of the scan.
+    fn output_each(&mut self, images: &[(&str, &str, &str)]) -> TestResult {
+        for (scan, _, _) in images {
+            self.files.record_scan(scan, scan)?;
+        }
+        let run = self.files.test.start()?;
+        let mut chunk = self.files.test.require_claim(run, DRAW)?;
+        for (scan, attempt) in named_attempts(&chunk)? {
+            let (_, name, path) = images
+                .iter()
+                .find(|(of, _, _)| *of == scan)
+                .ok_or("a job for another scan")?;
+            let written = job_files(&mut self.files.test, &mut chunk, attempt)?;
+            let image = write(&written, path, &scan)?;
+            chunk.complete(attempt, &self.files.images(&[(name, &image)])?)?;
+        }
         self.files.test.finish(&mut chunk)?;
         self.files.test.end(run)
     }
@@ -492,6 +513,80 @@ fn the_file_with_an_old_name_stays_if_the_new_one_fails() -> TestResult {
 }
 
 #[test]
+fn an_older_copy_with_another_name_stays_if_the_new_one_fails() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[
+        ("a", "old.png", "one"),
+        ("b", "x", "two"),
+        ("c", "c.png", "three"),
+    ])?;
+    test.publish()?;
+    test.output(&[
+        ("a", "new.png", "new one"),
+        ("b", "y.png", "new two"),
+        // The file `x` must go for this one.
+        ("d", "x/d.png", "four"),
+    ])?;
+    let attempts = test.files.root()?.join("attempts");
+    for file in files_in(&attempts)? {
+        if file.ends_with("new.png") || file.ends_with("y.png") {
+            fs::remove_file(attempts.join(file))?;
+        }
+    }
+    assert_eq!(
+        test.publish()?,
+        [
+            status("c.png", Deleted),
+            status("new.png", Failed),
+            status("x", Deleted),
+            status("x/d.png", Added),
+            status("y.png", Failed)
+        ]
+    );
+    assert_eq!(
+        test.contents()?,
+        [content("old.png", "one"), content("x/d.png", "four")]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_older_copy_stays_if_the_new_one_cannot_be_written() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[("a", "a.png", "one"), ("b", "x/b.png", "two")])?;
+    test.publish()?;
+    // Nothing can be copied to `x` with a folder in place of the unfinished copy.
+    let id = fs::read_to_string(test.files.root()?.join("facts-files-id"))?;
+    fs::create_dir(test.folder.join(format!("x/.facts-{}.tmp", id.trim())))?;
+    test.output(&[("a", "x/a.png", "one"), ("b", "x/b.png", "two")])?;
+    assert_eq!(
+        statuses(&test.result(PublishOptions::default())?),
+        [status("x/a.png", Failed), status("x/b.png", Unchanged)]
+    );
+    assert_eq!(
+        test.contents()?,
+        [content("a.png", "one"), content("x/b.png", "two")]
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn names_that_collide_have_one_entry() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output_each(&[("one", "one", "A.png"), ("two", "two", "a.png")])?;
+    for edited in ["A.png", "a.png"] {
+        test.write(edited, "edited")?;
+        let [(_, NameCollision)] = &*test.publish()? else {
+            return Err("there is not exactly one name collision".into());
+        };
+        assert_eq!(test.contents()?, [content(edited, "edited")]);
+        fs::remove_file(test.folder.join(edited))?;
+    }
+    Ok(())
+}
+
+#[test]
 #[cfg(unix)]
 fn a_folder_that_gets_other_files_keeps_its_permissions() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
@@ -517,6 +612,7 @@ fn a_cancelled_publish_can_be_finished_later() -> TestResult {
         .collect();
     test.output(&images)?;
     let last = test.folder.join("199.png");
+    let mut was_cancelled = false;
     // It is cancelled in time in nearly every try.
     for _ in 0..50 {
         let files =
@@ -537,10 +633,12 @@ fn a_cancelled_publish_can_be_finished_later() -> TestResult {
             publishing.join()
         });
         if matches!(result, Ok(Err(EngineError::Cancelled))) && first.exists() {
+            was_cancelled = true;
             break;
         }
         fs::remove_dir_all(&test.folder)?;
     }
+    assert!(was_cancelled);
     assert!(!last.exists());
     let copied = test.contents()?;
     assert!(
@@ -749,13 +847,60 @@ fn the_facts_of_a_published_file_are_found_by_its_name() -> TestResult {
 }
 
 #[test]
+fn only_what_a_current_fact_has_is_found_by_its_name() -> TestResult {
+    let mut test = Publishing::new()?;
+    // One of the two is held back.
+    test.output_each(&[("one", "same", "one.png"), ("two", "same", "two.png")])?;
+    let published = test.publish()?;
+    let [(published, Added)] = &*published else {
+        return Err("not one file was added".into());
+    };
+    let held_back = if published == "one.png" {
+        "two.png"
+    } else {
+        "one.png"
+    };
+
+    let folders = OutputFolders::new(test.files.test.engine.schema(), &[test.folder.to_str()])?;
+    let folder = test.folder.clone();
+    let facts_of = |test: &mut Publishing, path: &str| {
+        test.files.facts_by_file_in(&folders, &folder.join(path))
+    };
+    let image = [(IMAGE, "same".to_owned())];
+    assert_eq!(facts_of(&mut test, published)?, image);
+    assert_eq!(facts_of(&mut test, held_back)?, []);
+
+    let mut changes = ChangeSet::new(test.files.test.engine.schema());
+    test.files.enter(&mut changes, "same")?;
+    test.files.save(&changes)?;
+    drop(changes);
+    assert_eq!(facts_of(&mut test, published)?, []);
+    assert_eq!(facts_of(&mut test, "same")?, image);
+    Ok(())
+}
+
+#[test]
+fn a_fact_without_its_scan_is_not_found_by_its_name() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[("a", "a.png", "one")])?;
+    test.publish()?;
+    let folders = OutputFolders::new(test.files.test.engine.schema(), &[test.folder.to_str()])?;
+    test.files.test.retract(SCAN, "scan")?;
+    let path = test.folder.join("a.png");
+    assert_eq!(test.files.facts_by_file_in(&folders, &path)?, []);
+    assert_eq!(test.publish()?, [status("a.png", Deleted)]);
+    assert_eq!(test.files.facts_by_file_in(&folders, &path)?, []);
+    Ok(())
+}
+
+#[test]
 fn only_files_that_rules_output_can_be_published() -> TestResult {
     let mut schema = files::schema()?;
     let folder = schema.add_output_folder("scans")?;
     assert!(message(schema.add_output_folder("scans")).contains("duplicate output folder"));
     assert!(message(schema.add_published_file(folder, IMAGE, NAME)).contains("is not a file"));
     assert!(message(schema.add_published_file(IMAGES, IMAGE, FILE)).contains("twice"));
-    schema.add_published_file(folder, files::SCAN, FILE)?;
+    schema.add_published_file(folder, SCAN, FILE)?;
     assert!(message(schema.validate()).contains("no rule outputs it"));
     Ok(())
 }

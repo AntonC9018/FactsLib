@@ -101,7 +101,8 @@ own folder to avoid this.
 
 A file can fail because another program has it open, because something of the user is where it
 belongs, such as a folder with that name, or because the engine's own copy is lost or changed. If
-there was an older copy, it stays:
+there was an older copy, it stays, even if the fact's file has another name now. It goes only if a
+file or folder that is published now needs its name:
 
 ```csharp
 if (file.Error.TryGetValue(out var error))

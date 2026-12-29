@@ -23,7 +23,7 @@ use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
     FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint, JobId, Kind,
     KindId, ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, Property,
-    PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    PropertyId, PropertyRole, RecordedFile, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
     StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredJob,
     StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp, Value, VersionContent,
     VersionId, properties_with_ids,
@@ -982,7 +982,8 @@ impl Database for SqliteDatabase {
         kind: KindId,
         property: PropertyId,
     ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
-        files::current_paths(&self.conn, partition, kind, property)
+        let schema = self.require_schema()?;
+        files::current_paths(&self.conn, schema, partition, kind, property)
     }
 
     fn recorded_files(
@@ -990,7 +991,7 @@ impl Database for SqliteDatabase {
         partition: Option<PartitionId>,
         kind: KindId,
         property: PropertyId,
-    ) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError> {
+    ) -> Result<Vec<RecordedFile>, DatabaseError> {
         files::recorded_files(&self.conn, partition, kind, property)
     }
 
