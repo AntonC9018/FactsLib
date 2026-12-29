@@ -303,6 +303,28 @@ typedef uint32_t FactsPartitionMode;
 #endif // __cplusplus
 
 /**
+ * When to hash a file that was recorded before.
+ */
+enum FactsFileHashing
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Only if its size or time is another. So an edit that kept both is not noticed.
+   */
+  FACTS_HASH_IF_SIZE_OR_TIME_CHANGED = 0,
+  FACTS_HASH_ALWAYS = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileHashing FactsFileHashing;
+#else
+typedef uint32_t FactsFileHashing;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * What is wrong with a file.
  */
 enum FactsFileProblem
@@ -667,14 +689,18 @@ typedef struct {
 } FactsJobNotFound;
 
 /**
+ * An error code of the operating system: `errno` on Linux, `GetLastError()` on Windows. 0 if the
+ * operating system reported none, such as for an input file that changed while it was read.
+ */
+typedef struct {
+  int32_t value;
+} FactsOsErrorCode;
+
+/**
  * Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
  */
 typedef struct {
-  /**
-   * The operating system's error code: `errno` on Linux, `GetLastError()` on Windows. 0 if the
-   * operating system reported none, such as for an input file that changed while it was read.
-   */
-  int32_t os_error_code;
+  FactsOsErrorCode os_error_code;
 } FactsFileError;
 
 /**
@@ -950,9 +976,10 @@ typedef struct {
  */
 typedef struct {
   /**
-   * Whether to hash the file even if a current fact has it with the same size and time.
+   * `FACTS_HASH_IF_SIZE_OR_TIME_CHANGED` returns the hash of a current fact that has the file
+   * with the same size and time.
    */
-  bool always_hash;
+  FactsFileHashing hashing;
 } FactsInputFileOptions;
 
 /**
@@ -973,10 +1000,7 @@ typedef struct {
  * How `facts_query_changed_files` compares files. All zero is the default.
  */
 typedef struct {
-  /**
-   * Whether to hash files even if their size and time are as recorded.
-   */
-  bool always_hash;
+  FactsFileHashing hashing;
 } FactsChangedFilesOptions;
 
 /**
@@ -2259,7 +2283,7 @@ FactsErrorCode facts_partition_close(FactsPartition partition,
  * @brief Reads metadata and computes the hash of a file inside a configured input folder.
  *
  * If a current fact of the partition has the file with the same size and time, this returns the hash of
- * that fact and does not read the file.
+ * that fact and does not read the file, unless `options` say otherwise.
  * @param partition Open partition handle.
  * @param folder Declared input folder name as UTF-8.
  * @param path Relative file path inside `folder` as UTF-8.
@@ -2268,7 +2292,7 @@ FactsErrorCode facts_partition_close(FactsPartition partition,
  * @param[out] file Receives what `facts_batch_set_file` needs.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8, or an option is unknown.
  * @retval FACTS_ERROR_INVALID_VALUE The folder is undeclared, or the path is unsafe.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
  * @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
@@ -2605,7 +2629,7 @@ FactsErrorCode facts_query_collisions(FactsPartition partition,
  * @param[out] query Receives the opened query handle.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or an option is unknown.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */

@@ -183,11 +183,11 @@ internal sealed class FileDatabase : IAsyncDisposable
         ];
     }
 
-    internal async Task<List<FileProblem>> FindProblems(bool alwaysHash = false)
+    internal async Task<List<FileProblem>> FindProblems(FileHashing hashing = FileHashing.IfSizeOrTimeChanged)
     {
         var options = new ChangedFilesOptions
         {
-            AlwaysHash = alwaysHash,
+            Hashing = hashing,
         };
         await using var problems = Year.QueryChangedFiles(options, Ct);
         return await problems.ToListAsync(Ct);

@@ -17,7 +17,7 @@ public sealed partial class Partition
         ArgumentNullException.ThrowIfNull(options);
         var nativeOptions = new NativeChangedFilesOptions
         {
-            AlwaysHash = new NativeBool(options.AlwaysHash),
+            Hashing = (FactsFileHashing) options.Hashing,
         };
         var pages = new QueryPages<FileProblem>(nameof(QueryChangedFiles), this, Open, Read);
         return new QueryResult<FileProblem>(pages, filter: null, ct);

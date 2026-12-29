@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use facts_core::{
-    ChangedFile, CheckedFiles, CompletedFile, FileCheck, FileProblem, InputFile, InputFolders,
-    Need, RelativePath, WrittenFiles,
+    ChangedFile, CheckedFiles, CompletedFile, FileCheck,
+    FileHashing::{self, Always, IfSizeOrTimeChanged},
+    FileProblem, InputFile, InputFolders, Need, RelativePath, WrittenFiles,
 };
 
 use super::*;
@@ -161,15 +162,15 @@ impl Files {
     }
 
     /// Checks all files, one fact at a time.
-    fn check(&mut self, always_hash: bool) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
+    fn check(&mut self, hashing: FileHashing) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
         let folders = self.folders()?;
-        self.check_in(&folders, always_hash)
+        self.check_in(&folders, hashing)
     }
 
     fn check_in(
         &mut self,
         folders: &InputFolders,
-        always_hash: bool,
+        hashing: FileHashing,
     ) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
         let mut check = FileCheck::default();
         let mut changed = Vec::new();
@@ -178,7 +179,7 @@ impl Files {
                 self.test
                     .engine
                     .recorded_files(self.test.partition, &check, 1, &NEVER)?;
-            let checked: CheckedFiles = recorded.check(folders, always_hash, &NEVER)?;
+            let checked: CheckedFiles = recorded.check(folders, hashing, &NEVER)?;
             let page =
                 self.test
                     .engine
@@ -295,7 +296,7 @@ fn a_manual_entry_keeps_the_file_that_its_change_set_wrote() -> TestResult {
         files_in(&files.root()?.join("locks"))?,
         Vec::<String>::new()
     );
-    assert!(files.check(true)?.is_empty());
+    assert!(files.check(Always)?.is_empty());
 
     assert_eq!(
         files.facts_by(&first.full_path)?,
@@ -408,7 +409,7 @@ fn a_rerun_with_the_same_content_has_its_own_file() -> TestResult {
     files.clean_up()?;
     assert!(first.iter().all(|path| !path.exists()));
     assert!(second.iter().all(|path| path.exists()));
-    assert!(files.check(true)?.is_empty());
+    assert!(files.check(Always)?.is_empty());
     Ok(())
 }
 
@@ -570,7 +571,7 @@ fn a_file_of_several_facts_is_reported_once() -> TestResult {
     files.record_scan("s", "one")?;
     files.record_as(LETTER, "s")?;
     fs::remove_file(files.scans.join("s"))?;
-    assert_eq!(files.check(false)?.len(), 1);
+    assert_eq!(files.check(IfSizeOrTimeChanged)?.len(), 1);
     Ok(())
 }
 
@@ -587,7 +588,7 @@ fn a_check_leaves_out_files_that_were_recorded_anew_meanwhile() -> TestResult {
         .recorded_files(partition, &check, 10, &NEVER)?;
     files.record_scan("s", "another")?;
     fs::write(files.scans.join("t"), "changed")?;
-    let checked = recorded.check(&files.folders()?, false, &NEVER)?;
+    let checked = recorded.check(&files.folders()?, IfSizeOrTimeChanged, &NEVER)?;
     let page = files
         .test
         .engine
@@ -605,11 +606,11 @@ fn a_check_goes_on_if_it_cannot_save_the_new_times() -> TestResult {
     make_old(&files.scans.join("s"), 3)?;
     let other = Connection::open(files.test.file.path_str()?)?;
     other.execute_batch("BEGIN IMMEDIATE")?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     assert_eq!(files.known("s")?, before);
 
     other.execute_batch("ROLLBACK")?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     assert_ne!(files.known("s")?, before);
     Ok(())
 }
@@ -756,7 +757,7 @@ fn a_new_time_is_saved_for_every_fact_with_the_file() -> TestResult {
     assert_eq!(first, second);
 
     make_old(&files.scans.join("s"), 2)?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     let checked = times(&mut files)?;
     assert_ne!(checked.first(), Some(&first));
     assert_eq!(checked.first(), checked.last());
@@ -820,7 +821,7 @@ fn an_input_file_that_only_got_another_time_does_not_change_its_fact() -> TestRe
 
     // A check saves the new time too.
     make_old(&path, 6)?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     assert!(!files.known("s")?.contains(&meta));
     assert_eq!(files.known("s")?.len(), 1);
     assert_eq!(files.known("other")?, []);
@@ -842,7 +843,7 @@ fn a_check_finds_missing_and_changed_files() -> TestResult {
     let entered = files.enter(&mut changes, "m")?;
     files.save(&changes)?;
     drop(changes);
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
 
     fs::remove_file(files.scans.join("a"))?;
     fs::write(files.scans.join("b"), "other")?;
@@ -865,13 +866,13 @@ fn a_check_finds_missing_and_changed_files() -> TestResult {
         (of_a.clone(), FileProblem::Missing, true),
         (entered, FileProblem::Changed, false),
     ];
-    assert_eq!(problems(&files.check(false)?), expected);
+    assert_eq!(problems(&files.check(IfSizeOrTimeChanged)?), expected);
     expected.insert(3, (of_b.clone(), FileProblem::Changed, true));
-    assert_eq!(problems(&files.check(true)?), expected);
+    assert_eq!(problems(&files.check(Always)?), expected);
 
     // Nobody can tell what is in a folder that is not configured.
     let unknown = InputFolders::new(files.test.engine.schema(), &[None])?;
-    let unreadable = files.check_in(&unknown, false)?;
+    let unreadable = files.check_in(&unknown, IfSizeOrTimeChanged)?;
     let first = unreadable.first().ok_or("no problem")?;
     assert_eq!(first.problem, FileProblem::CannotRead);
     assert_eq!(first.full_path, PathBuf::new());
@@ -889,13 +890,13 @@ fn a_cancelled_check_can_go_on() -> TestResult {
     let mut check = FileCheck::default();
 
     let recorded = engine.recorded_files(partition, &check, 10, &NEVER)?;
-    let checked = recorded.check(&folders, false, &NEVER)?;
+    let checked = recorded.check(&folders, IfSizeOrTimeChanged, &NEVER)?;
     let cancelled = AtomicBool::new(true);
     let stopped = engine.changed_files(partition, &mut check, checked, &cancelled);
     assert!(matches!(stopped, Err(EngineError::Cancelled)));
 
     let recorded = engine.recorded_files(partition, &check, 10, &NEVER)?;
-    let checked = recorded.check(&folders, false, &NEVER)?;
+    let checked = recorded.check(&folders, IfSizeOrTimeChanged, &NEVER)?;
     let page = engine.changed_files(partition, &mut check, checked, &NEVER)?;
     assert_eq!(page.files.len(), 1);
     Ok(())
@@ -949,13 +950,13 @@ fn a_database_finds_only_its_own_files_folder() -> TestResult {
     assert_eq!(engine.need(), Some(Need::FilesFolder));
     engine.use_files_folder(&moved)?;
     assert_eq!(engine.need(), None);
-    assert!(files.check(true)?.is_empty());
+    assert!(files.check(Always)?.is_empty());
 
     // A new folder is empty, and the old one is then that of nobody.
     reopen(&mut files, None)?;
     files.test.engine.create_files_folder()?;
     assert_eq!(files.test.engine.need(), None);
-    let [ref lost] = *files.check(true)? else {
+    let [ref lost] = *files.check(Always)? else {
         return Err("expected one lost file".into());
     };
     assert_eq!(lost.problem, FileProblem::Missing);

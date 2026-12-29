@@ -762,6 +762,12 @@ internal enum FactsFileFlags : uint
     HashAgain = 1,
 }
 
+internal enum FactsFileHashing : uint
+{
+    IfSizeOrTimeChanged = 0,
+    Always = 1,
+}
+
 internal enum FactsFileProblem : uint
 {
     Missing = 1,
@@ -990,13 +996,13 @@ internal struct NativeFileValue
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeInputFileOptions
 {
-    internal NativeBool AlwaysHash;
+    internal FactsFileHashing Hashing;
 }
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeChangedFilesOptions
 {
-    internal NativeBool AlwaysHash;
+    internal FactsFileHashing Hashing;
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -169,8 +169,8 @@ public sealed class RunTests
         await File.WriteAllTextAsync(folder, "in the way", Ct);
         var error = await Assert.ThrowsAsync<EngineFileException>(() => database.Partition.StartRun(Ct));
         Assert.Contains("rules.db.facts", error.Path, StringComparison.Ordinal);
-        var code = Assert.NotNull(error.OsErrorCode);
-        Assert.EndsWith(Marshal.GetPInvokeErrorMessage(code), error.Message, StringComparison.Ordinal);
+        var code = error.OsErrorCode.ValueOrThrow;
+        Assert.EndsWith(Marshal.GetPInvokeErrorMessage(code.Value), error.Message, StringComparison.Ordinal);
 
         File.Delete(folder);
         await using var run = await database.Partition.StartRun(Ct);

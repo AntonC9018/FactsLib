@@ -4,8 +4,8 @@ use std::mem::MaybeUninit;
 use std::time::SystemTime;
 
 use facts_core::{
-    AttemptId, ChangeSetId, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Keep, KindId,
-    PropertyId, PropertyType, RelativePath, RuleId, RunId, Timestamp, Value,
+    AttemptId, ChangeSetId, FileHashing, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash,
+    Keep, KindId, PropertyId, PropertyType, RelativePath, RuleId, RunId, Timestamp, Value,
 };
 
 use crate::error::{FactsText, Failure};
@@ -192,6 +192,36 @@ impl TryFrom<u32> for FactsFileSource {
             1 => Ok(Self::FactsFileJob),
             2 => Ok(Self::FactsFileChangeSet),
             _ => Err("Unknown `source` value"),
+        }
+    }
+}
+
+/// When to hash a file that was recorded before.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsFileHashing {
+    /// Only if its size or time is another. So an edit that kept both is not noticed.
+    FactsHashIfSizeOrTimeChanged = 0,
+    FactsHashAlways = 1,
+}
+
+impl TryFrom<u32> for FactsFileHashing {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsHashIfSizeOrTimeChanged),
+            1 => Ok(Self::FactsHashAlways),
+            _ => Err("Unknown `hashing` value"),
+        }
+    }
+}
+
+impl From<FactsFileHashing> for FileHashing {
+    fn from(hashing: FactsFileHashing) -> Self {
+        match hashing {
+            FactsFileHashing::FactsHashIfSizeOrTimeChanged => Self::IfSizeOrTimeChanged,
+            FactsFileHashing::FactsHashAlways => Self::Always,
         }
     }
 }
@@ -497,6 +527,22 @@ where
     // SAFETY: both have the same size, and the caller guarantees that `value` is initialized.
     let number: u32 = unsafe { std::mem::transmute_copy(value) };
     T::try_from(number).map_err(Failure::invalid_argument)
+}
+
+/// Reads an enum of options, which has its default if there are no options.
+///
+/// # Safety
+/// `value` must be initialized, but with any number.
+pub(crate) unsafe fn read_option<T, R>(value: Option<&MaybeUninit<T>>) -> Result<R, Failure>
+where
+    T: TryFrom<u32, Error = &'static str> + Into<R>,
+    R: Default,
+{
+    match value {
+        // SAFETY: forwarded from caller.
+        Some(value) => Ok(unsafe { read_enum(value) }?.into()),
+        None => Ok(R::default()),
+    }
 }
 
 /// Converts a borrowed `FactsText` to a byte slice.

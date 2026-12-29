@@ -4,17 +4,17 @@ namespace FactsLib;
 public sealed class InputFileOptions
 {
     /// <summary>
-    /// Whether to hash the file even if a current fact has it with the same size and time. By default, the hash of
-    /// that fact is used then.
+    /// When to hash the file if a current fact has it. By default, the hash of that fact is used as long as the size
+    /// and time are the same.
     /// </summary>
-    public bool AlwaysHash { get; init; }
+    public FileHashing Hashing { get; init; }
 }
 
 /// <summary>How <see cref="Partition.QueryChangedFiles" /> compares files.</summary>
 public sealed class ChangedFilesOptions
 {
     /// <summary>
-    /// Whether to hash every file. By default, a file with the recorded size and time counts as unchanged.
+    /// When to hash a file. By default, a file with the recorded size and time counts as unchanged.
     /// </summary>
-    public bool AlwaysHash { get; init; }
+    public FileHashing Hashing { get; init; }
 }

@@ -26,7 +26,7 @@ public sealed class FileQueryTests
         await using var database = await CreateDatabase();
 
         Assert.Empty(await database.FindProblems());
-        Assert.Empty(await database.FindProblems(alwaysHash: true));
+        Assert.Empty(await database.FindProblems(FileHashing.Always));
     }
 
     [Fact]
@@ -67,7 +67,7 @@ public sealed class FileQueryTests
         database.WriteScan(name: "ion.pdf", text: "ION");
 
         Assert.Empty(await database.FindProblems());
-        var problem = Assert.Single(await database.FindProblems(alwaysHash: true));
+        var problem = Assert.Single(await database.FindProblems(FileHashing.Always));
         Assert.Equal(expected: FileProblemKind.Changed, actual: problem.Problem);
     }
 
@@ -159,7 +159,7 @@ public sealed class FileQueryTests
         var reused = await database.Year.InputFile(database.Scans, "ion.pdf", Ct);
         var options = new InputFileOptions
         {
-            AlwaysHash = true,
+            Hashing = FileHashing.Always,
         };
         var hashed = await database.Year.InputFile(database.Scans, "ion.pdf", options, Ct);
 

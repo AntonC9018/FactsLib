@@ -15,6 +15,15 @@ use crate::value::{FileMeta, Hash, Hasher, Timestamp};
 
 const BUFFER_SIZE: usize = 65_536;
 
+/// When to hash a file that was recorded before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileHashing {
+    /// Only if its size or time is another. So an edit that kept both is not noticed.
+    #[default]
+    IfSizeOrTimeChanged,
+    Always,
+}
+
 /// How exact the coarsest clock of a file system is, in ticks: FAT counts every two seconds.
 const COARSEST_CLOCK: i64 = 20_000_000;
 

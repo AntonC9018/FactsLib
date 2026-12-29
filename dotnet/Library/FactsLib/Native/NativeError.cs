@@ -81,11 +81,11 @@ internal struct NativeError
             FactsErrorCode.InputFile => new InputFileException(
                 message: FormatFileMessage(),
                 path: GetDetail(),
-                osErrorCode: Data.File.GetOsErrorCode()),
+                osErrorCode: Data.File.OsErrorCode),
             FactsErrorCode.EngineFile => new EngineFileException(
                 message: FormatFileMessage(),
                 path: GetDetail(),
-                osErrorCode: Data.File.GetOsErrorCode()),
+                osErrorCode: Data.File.OsErrorCode),
             FactsErrorCode.Cancelled => new OperationCanceledException(message),
             FactsErrorCode.Internal => new EngineBugException(message),
             _ => new UnknownErrorCodeException(message, (uint) code),
@@ -115,11 +115,11 @@ internal struct NativeError
     private readonly string FormatFileMessage()
     {
         var message = FormatMessage();
-        if (Data.File.GetOsErrorCode() is not { } code)
+        if (!Data.File.OsErrorCode.TryGetValue(out var code))
         {
             return message;
         }
-        return $"{message}: {Marshal.GetPInvokeErrorMessage(code)}";
+        return $"{message}: {Marshal.GetPInvokeErrorMessage(code.Value)}";
     }
 }
 
@@ -158,10 +158,7 @@ internal struct NativeJobNotFound
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeFileError
 {
-    /// <summary>0 if the operating system reported none.</summary>
-    private int _osErrorCode;
-
-    internal readonly int? GetOsErrorCode() => _osErrorCode == 0 ? null : _osErrorCode;
+    internal OptionalOsErrorCode OsErrorCode;
 }
 
 [StructLayout(LayoutKind.Sequential)]

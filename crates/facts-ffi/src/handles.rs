@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use facts_core::{
-    Chunk, Engine, FactId, FileCheck, FilesFolder, Filter, Frontier, Hasher, InputFolders, KindId,
-    PartitionId, RunId, Schema,
+    Chunk, Engine, FactId, FileCheck, FileHashing, FilesFolder, Filter, Frontier, Hasher,
+    InputFolders, KindId, PartitionId, RunId, Schema,
 };
 use facts_sqlite::SqliteDatabase;
 
@@ -572,7 +572,7 @@ pub(crate) enum Queried {
         query: FactQuery,
     },
     ChangedFiles {
-        always_hash: bool,
+        hashing: FileHashing,
     },
     /// The facts that have the file at this path.
     FactsByFile(PathBuf),

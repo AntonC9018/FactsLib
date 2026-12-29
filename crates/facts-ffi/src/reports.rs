@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use facts_core::{
     Candidate, ChangedFile, Collision, CollisionPage, Engine, EngineError, FactBatch, FactId,
-    FileCheck, FileProblem, Filter, KindId, OutdatedManualEntry, PartitionId, StoredFile,
-    StoredManualEntry,
+    FileCheck, FileHashing, FileProblem, Filter, KindId, OutdatedManualEntry, PartitionId,
+    StoredFile, StoredManualEntry,
 };
 use facts_sqlite::SqliteDatabase;
 
@@ -218,7 +218,7 @@ pub(crate) fn read_page(
 pub(crate) fn check_files(
     partition: &PartitionHandle,
     check: &mut FileCheck,
-    always_hash: bool,
+    hashing: FileHashing,
     max_rows: u32,
     stopped: &Arc<AtomicBool>,
 ) -> Result<Page, Failure> {
@@ -230,7 +230,7 @@ pub(crate) fn check_files(
             .engine_mut()?
             .recorded_files(id, check, max_rows, stopped)?;
         // Others can use the engine meanwhile.
-        let checked = recorded.check(&partition.folders.input, always_hash, stopped)?;
+        let checked = recorded.check(&partition.folders.input, hashing, stopped)?;
         let changed = engine
             .lock_state(stopped)?
             .engine_mut()?

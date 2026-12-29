@@ -55,8 +55,8 @@ public sealed class FileModelTests
                     deletedCount += await CleanUp(database, model);
                     break;
                 default:
-                    var alwaysHash = random.Next(2) == 0;
-                    problemCount += await Check(database, model, alwaysHash);
+                    var hashing = (FileHashing) random.Next(2);
+                    problemCount += await Check(database, model, hashing);
                     break;
             }
             await AssertSame(database, model);
@@ -211,10 +211,10 @@ public sealed class FileModelTests
         return before.Length - after.Length;
     }
 
-    private static async Task<int> Check(FileDatabase database, FileModel model, bool alwaysHash)
+    private static async Task<int> Check(FileDatabase database, FileModel model, FileHashing hashing)
     {
-        var expected = model.Check(alwaysHash);
-        var problems = await database.FindProblems(alwaysHash);
+        var expected = model.Check(hashing);
+        var problems = await database.FindProblems(hashing);
         var actual = problems
             .Select(static problem => new ModelProblem(problem.FullPath, problem.Problem))
             .ToHashSet();

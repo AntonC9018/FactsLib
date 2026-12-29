@@ -11,7 +11,9 @@ use crate::collisions::{Candidate, read_jobs};
 use crate::database::{Database, FilePlace, StoredFile};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
-use crate::files::{FilesFolder, InputFile, InputFolders, WrittenPath, parse_written_path};
+use crate::files::{
+    FileHashing, FilesFolder, InputFile, InputFolders, WrittenPath, parse_written_path,
+};
 use crate::relative_path::{RelativePath, RelativePathBuf};
 use crate::save_plan::key_of;
 use crate::schema::{
@@ -356,12 +358,11 @@ impl RecordedFile {
 }
 
 impl RecordedFiles {
-    /// Compares the files with those on disk. Hashes only those whose size or time is another, unless
-    /// `always_hash`.
+    /// Compares the files with those on disk. Hashes only those that `hashing` says.
     pub fn check(
         self,
         folders: &InputFolders,
-        always_hash: bool,
+        hashing: FileHashing,
         cancelled: &AtomicBool,
     ) -> Result<CheckedFiles, EngineError> {
         let files = self
@@ -387,7 +388,7 @@ impl RecordedFiles {
                     }
                 };
                 let found = match opened {
-                    Some(opened) => compare(file, opened, always_hash, cancelled)?,
+                    Some(opened) => compare(file, opened, hashing, cancelled)?,
                     None => Found::Problem(FileProblem::CannotRead),
                 };
                 Ok(CheckedFile {
@@ -451,11 +452,11 @@ fn is_recorded<D: Database>(
 fn compare(
     recorded: &StoredFile,
     opened: Result<InputFile, EngineError>,
-    always_hash: bool,
+    hashing: FileHashing,
     cancelled: &AtomicBool,
 ) -> Result<Found, EngineError> {
     let hashed = opened.and_then(|file| {
-        if !always_hash && file.matches(&recorded.meta) {
+        if hashing == FileHashing::IfSizeOrTimeChanged && file.matches(&recorded.meta) {
             return Ok(None);
         }
         file.hash(cancelled).map(Some)

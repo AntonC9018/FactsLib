@@ -47,7 +47,9 @@ pub use error::EngineError;
 pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
-pub use files::{CompletedFile, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles};
+pub use files::{
+    CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles,
+};
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,
     SearchedValue, SetLookup,

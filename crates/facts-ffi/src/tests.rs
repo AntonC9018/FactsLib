@@ -47,8 +47,8 @@ use crate::schema::{
     facts_schema_add_property, facts_schema_create, facts_schema_free,
 };
 use crate::types::{
-    FACTS_PARTITION_KEY, FactsFile, FactsFileSource, FactsFileValue, FactsHash, FactsKeep,
-    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
+    FACTS_PARTITION_KEY, FactsFile, FactsFileHashing, FactsFileSource, FactsFileValue, FactsHash,
+    FactsKeep, FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
     FactsTimestamp, FactsType,
 };
 
@@ -793,7 +793,9 @@ fn reopen_with_different_schema_refuses_migration() {
     remove_dir_quietly(&dir);
 }
 
-const ALWAYS_HASH: FactsInputFileOptions = FactsInputFileOptions { always_hash: true };
+const ALWAYS_HASH: FactsInputFileOptions = FactsInputFileOptions {
+    hashing: MaybeUninit::new(FactsFileHashing::FactsHashAlways),
+};
 
 /// The operating system's code of a call that fails with `FactsErrorInputFile`.
 fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i32 {
@@ -809,7 +811,7 @@ fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i
     );
     assert_eq!(code, FactsErrorCode::FactsErrorInputFile);
     // SAFETY: this code sets `file`.
-    unsafe { assume_init(err).data.file }.os_error_code
+    unsafe { assume_init(err).data.file }.os_error_code.value
 }
 
 fn call_input_file_err(

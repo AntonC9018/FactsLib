@@ -10,7 +10,7 @@ mod writer;
 pub(crate) use cleanup::{Unused, delete_attempts, find_change_sets};
 pub use folder::FilesFolder;
 pub(crate) use folder::FoundFolder;
-pub use input::{InputFile, InputFolders};
+pub use input::{FileHashing, InputFile, InputFolders};
 pub(crate) use names::{WrittenPath, parse_written_path};
 pub(crate) use writer::check_written_files;
 pub use writer::{CompletedFile, FileWriter, WrittenFiles};

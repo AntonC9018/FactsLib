@@ -138,7 +138,7 @@ public sealed partial class Partition : IAsyncDisposable
                 var pathText = NativeText.FromBytes(pathPtr, pathBytes.Length);
                 var nativeOptions = new NativeInputFileOptions
                 {
-                    AlwaysHash = new NativeBool(options.AlwaysHash),
+                    Hashing = (FactsFileHashing) options.Hashing,
                 };
                 var code = NativeMethods.InputFile(
                     handle,
@@ -157,7 +157,7 @@ public sealed partial class Partition : IAsyncDisposable
                 catch (ValueDoesNotFitException ex)
                 {
                     var message = $"Input file modification time is out of range for DateTimeOffset: {ex.Message}";
-                    throw new InputFileException(message: message, path: path, osErrorCode: null);
+                    throw new InputFileException(message: message, path: path, osErrorCode: OptionalOsErrorCode.Null);
                 }
                 var hash = new Hash<byte[]>(in file.Hash);
                 // The engine returned the file, so it has a path for the folder.

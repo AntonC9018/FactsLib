@@ -102,7 +102,7 @@ internal sealed class FileModel(string scansPath)
     }
 
     /// <summary>Compares the files of the current facts, and remembers the times of those with the same text.</summary>
-    internal HashSet<ModelProblem> Check(bool alwaysHash)
+    internal HashSet<ModelProblem> Check(FileHashing hashing)
     {
         var problems = new HashSet<ModelProblem>();
         foreach (var (name, recorded) in Scans.ToArray())
@@ -113,7 +113,7 @@ internal sealed class FileModel(string scansPath)
                 Add(path: path, recorded: recorded.Text, found: null);
                 continue;
             }
-            if (!alwaysHash && recorded.LooksLike(onDisk))
+            if (hashing == FileHashing.IfSizeOrTimeChanged && recorded.LooksLike(onDisk))
             {
                 continue;
             }
