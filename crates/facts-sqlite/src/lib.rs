@@ -29,6 +29,7 @@ use facts_core::{
     StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp, Value, VersionContent,
     VersionId, properties_with_ids,
 };
+use rusqlite::config::DbConfig;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
@@ -121,6 +122,9 @@ impl SqliteDatabase {
         }
         .map_err(map_sqlite_error)?;
         conn.busy_timeout(busy_timeout).map_err(map_sqlite_error)?;
+        // Otherwise SQLite plans a query again for each value it is run with.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)
+            .map_err(map_sqlite_error)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(map_sqlite_error)?;
         if options.path != IN_MEMORY {
@@ -1525,6 +1529,8 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
 mod tests {
     use facts_core::{Cardinality, Condition, Keep, PropertyType, SearchedValue};
 
+    use rusqlite::StatementStatus;
+
     use super::*;
 
     #[test]
@@ -1664,6 +1670,41 @@ mod tests {
             // This would read all manual entries of the kind.
             assert!(!plan.contains("(made_by_rule=?)"), "{plan}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_statement_is_planned_once() -> Result<(), Box<dyn std::error::Error>> {
+        facts_test_support::init_sqlite()?;
+        let mut schema = Schema::default();
+        let kind_id = schema.add_kind("page")?;
+        for (name, role) in [("a", PropertyRole::Key), ("b", PropertyRole::Optional)] {
+            let property = facts_test_support::prop(name, PropertyType::Text, Keep::Value, role);
+            schema.add_property(kind_id, property)?;
+        }
+        let split = schema.add_rule("split", 1)?;
+        schema.add_output(split, kind_id, Cardinality::Many)?;
+        let mut database = SqliteDatabase::open(&OpenOptions {
+            path: ":memory:",
+            password: "",
+            vfs: None,
+            mode: OpenMode::OpenOrCreate,
+            busy_timeout: Duration::ZERO,
+        })?;
+        database.create_tables(&schema)?;
+        let kind = schema.kind(kind_id).ok_or("no kind")?;
+        let sql = select_matches(
+            &schema,
+            kind_id,
+            kind,
+            &[(PropertyId(1), Comparison::Equal)],
+        )?;
+        let mut statement = database.conn.prepare(&sql)?;
+        for value in [1, 2, 3] {
+            let found = read_rows(&mut statement, params![1, value], |_| Ok(()))?;
+            assert_eq!(found, []);
+        }
+        assert_eq!(statement.get_status(StatementStatus::RePrepare), 0);
         Ok(())
     }
 

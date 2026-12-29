@@ -59,6 +59,8 @@ views directly (#30).
 - A query that reads a whole partition works out each step once (`MATERIALIZED`), so its time grows
   with the number of facts, also when several rules make the same facts. One that reads a few facts
   works out the steps only for those, and so finds them by index.
+- SQLite plans a statement once (`SQLITE_DBCONFIG_ENABLE_QPSG`). By default it plans a lookup again
+  for each value it searches for, which took longer than the searches.
 - Custom storage chooses its own layout.
 
 Behaviour: [Storage](../guide/19-storage.md),
