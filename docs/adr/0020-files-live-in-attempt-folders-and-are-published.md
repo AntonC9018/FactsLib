@@ -6,7 +6,7 @@ status: accepted
 
 A job never writes to the folder the user browses. Each attempt gets its own folder inside the
 engine folder, and so does each change set that writes files for manual entries. When the host asks,
-the engine publishes: it makes a folder of the host's choice match the files of the current facts.
+the engine publishes: it makes an output folder match the files of the current facts.
 So a recorded fact always points to a complete file, whatever a later attempt does, and the
 published folder holds only readable names and current files.
 
@@ -22,6 +22,9 @@ published folder holds only readable names and current files.
   but the engine could no longer work from recorded names alone. Templates are #29.
 - **A stored list of published files**: a second record to keep right across crashes. The versions
   already hold every name and hash.
+- **Publish the files of one kind at a time, to a folder given with the call**: two kinds could
+  replace each other's files, and nothing would notice. So a folder is declared with everything that
+  goes into it.
 - **Copy the file of a manual entry in `Save`**: the host had to put it somewhere first, and `Save`
   held the database while it copied. Writing it before `Save` works like a job.
 - **Write through a function that the host passes**: closes and hashes the file by itself, but nests
@@ -68,8 +71,14 @@ published folder holds only readable names and current files.
   because on Windows the path could then leave its folder.
 - A job cannot make two files with the same name, ignoring case. Publishing ignores case too, so it
   could publish neither.
-- Publishing is not declared on a fact kind, and the engine does not remember the folder. Edits
-  are found only when publishing, since only then is the folder known.
+- An output folder is declared under a name, with the file properties of any fact kinds that go into
+  it. Its path is given when a partition is opened, like that of an input folder. The database
+  remembers neither, so edits are found only when publishing. Files that another partition or kind
+  published to the same path are recognised by their recorded names and hashes, and stay.
+- An output folder must not overlap with any folder that the open partitions use, or with that of
+  the engine's files. Nothing can check the partitions that are not open.
+- A lost file of the engine is noticed only when it must be copied. Checking all of them would read
+  the whole disk each time.
 - Rows stay after cleanup, so the trace and publishing still work. Pruning rows, which is not in
   v1, must keep what publishing needs to recognise its own files.
 - All file handling is in the Rust core, so bindings need none of their own. `Publish` blocks its

@@ -23,8 +23,8 @@ another, so a rescan of 2026 never touches 2025.
 
 - The engine saves the partition's key but does not interpret it.
 - By default, opening a partition that does not exist is an error, so a typo does not create one.
-- Each partition has its own input folders and at most one open run. Two partitions can be run at
-  the same time.
+- Each partition has its own input folders, [output folders](10-publishing.md) and at most one open
+  run. Two partitions can be run at the same time.
 - Fact kinds and rules are shared by all partitions.
 
 Every call works on one partition, except a migration, `FullCheck` and `DeleteUnusedFiles`, which

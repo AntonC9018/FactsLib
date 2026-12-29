@@ -27,7 +27,8 @@ await foreach (var attempt in attempts)
   there is no filter. A filter can have at most 900 conditions and negations, and a longer one
   throws an `ArgumentException`.
 - A query returns a `QueryResult<T>`, which you must dispose. The build warns if you never do. If a
-  method of yours returns one, its caller must dispose it.
+  method of yours returns one, its caller must dispose it. The same holds for the result of
+  [publishing](10-publishing.md#the-facts-of-a-file).
 - Its rows are read page by page while you enumerate it, and stay in memory and readable until you
   dispose it or the engine. After that, reading them throws. Copy what you want to keep longer with
   `GetValue()`.

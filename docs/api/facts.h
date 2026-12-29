@@ -87,14 +87,6 @@ void facts_options_free(FactsOptions *options);
 
 /* ---- Files ---- */
 
-typedef enum {
-    FACTS_PUBLISH_CHECK_ONLY = 1,
-    FACTS_PUBLISH_OVERWRITE_EDITED = 2
-} FactsPublishFlags;
-
-FactsErrorCode facts_publish(FactsPartition partition, FactsText folder, FactsKindId kind,
-                             FactsPropertyId property, uint32_t flags, FactsCancel cancel,
-                             FactsData **report, FactsError *error);
 FactsErrorCode facts_full_check(FactsEngine engine, FactsCancel cancel, FactsData **problems,
                                 FactsError *error);
 

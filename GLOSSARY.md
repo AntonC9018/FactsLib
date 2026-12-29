@@ -75,9 +75,15 @@ _Avoid_: root, base path
 
 **Files folder**:
 Where the engine keeps the files that jobs and change sets wrote, by default next to the database.
-It has the same random id as its database. Users do not browse it; publishing makes a folder for
-them.
-_Avoid_: storage folder, output folder
+It has the same random id as its database. Users do not browse it; publishing fills an output
+folder for them.
+_Avoid_: storage folder
+
+**Output folder**:
+A folder that the user browses, which publishing keeps the same as the files of the current facts.
+Declared once under a name, with the file properties that go into it; its location is given per
+partition and is not saved.
+_Avoid_: published folder, target folder
 
 **Change set**:
 Changes from the host that are saved together in one transaction: input facts, retractions, rescans,
@@ -314,9 +320,10 @@ claims nothing.
 _Avoid_: lock, reserve, dequeue
 
 **Publish**:
-Make a folder the user can browse match the files of the current facts: copy in those that are
-missing or replaced and remove those no longer current, such as the ZIP of a student who left. Files
-the user edited or added are left alone. Jobs never write to that folder themselves.
+Make an output folder match the files of the current facts: copy in those that are missing or
+replaced and delete those no longer current, such as the ZIP of a student who left. Files the user
+edited or added are left alone, unless the host asks to overwrite edited ones. Jobs never write to
+that folder themselves.
 _Avoid_: export, deploy, sync
 
 **Pending update**:

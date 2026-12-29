@@ -189,7 +189,8 @@ user. The check goes page by page, so other calls can run meanwhile, and it can 
 
 The engine can also tell which facts have a file with `year.QueryFactsByFile(fullPath, ct)`. It
 returns objects of their classes, or an `Accessor` for a kind without a class. A file it never
-recorded, such as one the user dropped in, stays unknown.
+recorded, such as one the user dropped in, stays unknown. For a file in an [output
+folder](10-publishing.md), it finds the facts that publish a file with that name.
 
 ## Cleaning up
 

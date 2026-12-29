@@ -37,7 +37,7 @@ A rule that was removed from the code orphans all its jobs in the same way.
 A job that read a retracted fact sees "nothing found" and is stale. A student's ZIP is therefore
 built again when one of the PDFs it used is gone.
 
-Files of facts that are no longer current are removed from the published folder by
+Files of facts that are no longer current are deleted from the output folder by
 [publishing](10-publishing.md).
 
 ## What is saved
