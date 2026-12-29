@@ -15,8 +15,9 @@ public sealed partial class Partition
     /// <exception cref="ArgumentException">
     /// The folder is not of this engine, or the partition was opened without a path for it.
     /// </exception>
-    /// <exception cref="EngineFileException">
-    /// The output folder could not be created or read, or the folder with the files of the engine is gone.
+    /// <exception cref="EngineFileException">The output folder could not be created or read.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The folder with the files of the engine is gone. Nothing was changed.
     /// </exception>
     public async Task<PublishResult> Publish(OutputFolder folder, PublishOptions options, CancellationToken ct)
     {

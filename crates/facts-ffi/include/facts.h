@@ -383,7 +383,7 @@ enum FactsPublishStatus
    */
   FACTS_PUBLISH_NAME_COLLISION = 6,
   /**
-   * See its error. An older copy is still there.
+   * See its error. If there was an older copy, it is still there.
    */
   FACTS_PUBLISH_FAILED = 7,
 };

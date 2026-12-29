@@ -522,6 +522,8 @@ pub(crate) struct PartitionHandle {
     pub(crate) engine: Arc<EngineHandle>,
     pub(crate) partition_id: PartitionId,
     pub(crate) folders: Folders,
+    /// Where `folders` really are, to find out whether a partition that is opened later overlaps them.
+    pub(crate) places: PartitionFolders,
     pub(crate) gate: Gate,
 }
 
@@ -554,17 +556,6 @@ pub(crate) struct Folders {
     pub(crate) input: InputFolders,
     pub(crate) output: OutputFolders,
     pub(crate) written: Arc<FilesFolder>,
-}
-
-impl Folders {
-    /// `partition` is `None` if it is new.
-    pub(crate) fn of_partition(&self, partition: Option<PartitionId>) -> PartitionFolders<'_> {
-        PartitionFolders {
-            partition,
-            input: &self.input,
-            output: &self.output,
-        }
-    }
 }
 
 /// What a query about the facts of one kind reads.
@@ -913,14 +904,16 @@ mod tests {
             current_call: Arc::default(),
             missing_folder: OnceLock::new(),
         });
+        let folders = Folders {
+            input: InputFolders::default(),
+            output: OutputFolders::default(),
+            written,
+        };
         let partition = PartitionHandle {
             engine: Arc::clone(&engine),
             partition_id: PartitionId(1),
-            folders: Folders {
-                input: InputFolders::default(),
-                output: OutputFolders::default(),
-                written,
-            },
+            places: PartitionFolders::find(&folders.input, &folders.output, &folders.written),
+            folders,
             gate: Gate::new(),
         };
 

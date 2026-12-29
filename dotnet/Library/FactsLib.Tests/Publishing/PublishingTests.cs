@@ -240,6 +240,19 @@ public sealed class PublishingTests
     }
 
     [Fact]
+    public async Task NothingChangesWithoutTheFilesOfTheEngine()
+    {
+        await using var database = await CreateDatabase();
+        await database.PublishAll();
+        await database.EnterPackage(student: "Ion", name: "ion.zip", text: "ion 2");
+        Directory.Move(sourceDirName: database.FilesPath, destDirName: database.PathOf("elsewhere"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => database.Publish());
+
+        Assert.Equal(expected: "ion 1", actual: database.ReadPublished("ion.zip"));
+    }
+
+    [Fact]
     public async Task ThePartitionNeedsAPath()
     {
         await using var database = await DocumentsDatabase.Create();

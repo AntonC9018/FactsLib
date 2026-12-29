@@ -91,7 +91,7 @@ pub enum FactsPublishStatus {
     FactsPublishEdited = 5,
     /// Several facts have files with this name, or it is a file of another partition or fact kind.
     FactsPublishNameCollision = 6,
-    /// See its error. An older copy is still there.
+    /// See its error. If there was an older copy, it is still there.
     FactsPublishFailed = 7,
 }
 

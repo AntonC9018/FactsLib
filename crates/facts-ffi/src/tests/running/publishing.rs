@@ -1,8 +1,14 @@
 //! Publishing files.
 
+use std::sync::atomic::AtomicBool;
+
+use facts_core::PublishLock;
+
 use super::files::{FILE, SCAN, schema_with_files};
 use super::*;
 use crate::data::facts_row_set_kind;
+use crate::engine::facts_partition_close;
+use crate::handles::{PARTITIONS, lock};
 use crate::publishing::{
     FactsEditedFiles, FactsPublishOptions, FactsPublishResult, FactsPublishStatus,
     FactsPublishedFile, facts_get_published_fact, facts_get_published_file, facts_publish,
@@ -152,6 +158,45 @@ fn files_are_published_to_a_folder() {
     free_result(result);
     free_schema(host.schema);
     remove_dir_quietly(&host.dir);
+}
+
+#[test]
+fn closing_the_partition_stops_a_publish() {
+    let host = Host::create_with("publish-closing", schema_with_output());
+    let _ = host.save_entry("a", "scan");
+    let output = host.dir.join("images");
+    let path = txt(output.to_str().expect("is UTF-8"));
+    let partition =
+        read(|partition, error| open_with_outputs(host.engine, &[path], partition, error));
+    let handle = lock(&PARTITIONS)
+        .expect("not poisoned")
+        .get(partition.id)
+        .expect("is open");
+    // Like another publish to the same folder.
+    let first = PublishLock::take(&handle.folders.written, &output, &AtomicBool::new(false))
+        .expect("nobody has it");
+
+    let (closed, published) = thread::scope(|scope| {
+        let publishing = scope.spawn(|| {
+            outcome(|error| {
+                let result = Some(&mut poisoned_uninit());
+                facts_publish(partition, IMAGES, None, NO_CANCEL, result, error)
+            })
+        });
+        wait_until(|| handle.gate.is_running("facts_publish"));
+        let closed = outcome(|error| facts_partition_close(partition, error));
+        (
+            closed,
+            publishing.join().expect("publishing does not panic"),
+        )
+    });
+
+    assert_eq!(closed, calls_running("facts_publish"));
+    assert_eq!(published.0, FactsErrorCode::FactsErrorInvalidHandle);
+    assert!(!output.exists());
+    drop(first);
+    drop(handle);
+    host.delete();
 }
 
 #[test]

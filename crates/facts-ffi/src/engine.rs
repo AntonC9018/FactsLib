@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use facts_core::PartitionFolders;
 use facts_core::{Engine, InputFolders, Need, PartitionMode};
 use facts_core::{OutputFolders, PartitionId};
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
@@ -675,24 +676,27 @@ pub unsafe extern "C" fn facts_partition_open(
 
         let handle = get_engine(engine)?;
         handle.run("facts_partition_open", |stopped| {
-            // Stays locked until the partition is in both lists.
-            let mut state = handle.lock_state(stopped)?;
-            let core_engine = state.engine_mut()?;
-            let schema = core_engine.schema();
+            let schema = &handle.schema;
+            let written = handle
+                .lock_state(stopped)?
+                .engine_mut()?
+                .written_files_folder()?;
             // SAFETY: C callers pass readable `FactsText` entries valid for the call.
             let input = unsafe { read_folders(schema.input_folders().len(), input_folders) }?;
             // SAFETY: C callers pass readable `FactsText` entries valid for the call.
             let output = unsafe { read_folders(schema.output_folders().len(), output_folders) }?;
-            let input = InputFolders::new(schema, &input)?;
-            let output = OutputFolders::new(schema, &output)?;
-            let existing = core_engine.find_partition(&key.inner)?;
-            let written = core_engine.written_files_folder()?;
             let folders = Folders {
-                input,
-                output,
+                input: InputFolders::new(schema, &input)?,
+                output: OutputFolders::new(schema, &output)?,
                 written,
             };
-            require_apart(&folders, existing, &state.partitions)?;
+            // Without the lock, because a folder on another computer can take long.
+            let places = PartitionFolders::find(&folders.input, &folders.output, &folders.written);
+
+            // Stays locked until the partition is in both lists.
+            let mut state = handle.lock_state(stopped)?;
+            let existing = state.engine_mut()?.find_partition(&key.inner)?;
+            require_apart(&places, existing, &state.partitions)?;
             let partition_id = state
                 .engine_mut()?
                 .open_partition(&key.inner, partition_mode)?;
@@ -701,6 +705,7 @@ pub unsafe extern "C" fn facts_partition_open(
                 engine: Arc::clone(&handle),
                 partition_id,
                 folders,
+                places,
                 gate: Gate::new(),
             }))?;
             state.partitions.push(id);
@@ -744,7 +749,7 @@ unsafe fn read_folders(declared: usize, paths: &[FactsText]) -> Result<Vec<Optio
 /// Fails if an output folder overlaps another folder. `partition` is `None` if it is new, and `open` are
 /// the open partitions.
 fn require_apart(
-    folders: &Folders,
+    places: &PartitionFolders,
     partition: Option<PartitionId>,
     open: &[u64],
 ) -> Result<(), Failure> {
@@ -754,11 +759,9 @@ fn require_apart(
     };
     let open: Vec<_> = handles
         .iter()
-        .map(|handle| handle.folders.of_partition(Some(handle.partition_id)))
+        .map(|handle| (handle.partition_id, &handle.places))
         .collect();
-    Ok(folders
-        .of_partition(partition)
-        .check(&open, &folders.written)?)
+    Ok(places.check(partition, &open)?)
 }
 
 /// @brief Closes a partition handle, its queries and its runs, and cancels an open run. Calls that

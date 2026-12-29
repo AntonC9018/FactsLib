@@ -53,6 +53,15 @@ impl RelativePathBuf {
     }
 }
 
+/// Returns the same for names that differ only in case.
+pub(crate) fn without_case(name: &str) -> String {
+    // The lower case of a whole text ends a Greek word with `ς`, but file systems take it for `σ`.
+    name.chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| if character == 'ς' { 'σ' } else { character })
+        .collect()
+}
+
 impl fmt::Display for RelativePath<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)

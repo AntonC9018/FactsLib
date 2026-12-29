@@ -15,7 +15,7 @@ use crate::files::{
     FileHashing, FilesFolder, InputFile, InputFolders, OutputFolders, WrittenPath,
     parse_written_path,
 };
-use crate::relative_path::{RelativePath, RelativePathBuf};
+use crate::relative_path::{RelativePath, RelativePathBuf, without_case};
 use crate::save_plan::key_of;
 use crate::schema::{
     FactId, Kind, KindId, PartitionId, PropertyId, PropertyType, Schema, properties_with_ids,
@@ -341,7 +341,7 @@ impl<D: Database> Engine<D> {
                 if let Some(names) = published.get(&(kind, property)) {
                     let mut ids = Vec::new();
                     for (fact, path) in database.current_file_paths(partition, kind, property)? {
-                        if names.contains(&path.as_str().to_lowercase()) {
+                        if names.contains(&without_case(path.as_str())) {
                             ids.push(fact);
                         }
                     }
@@ -374,7 +374,7 @@ fn published_as(
         let folders = schema.output_folders().iter();
         for folder in folders.filter(|folder| folder.name == name) {
             for property in &folder.files {
-                let names = paths.iter().map(|path| path.as_str().to_lowercase());
+                let names = paths.iter().map(|path| without_case(path.as_str()));
                 published.entry(*property).or_default().extend(names);
             }
         }

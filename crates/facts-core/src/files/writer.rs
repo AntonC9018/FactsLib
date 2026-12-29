@@ -13,7 +13,7 @@ use crate::files::cleanup::{ChangeSetLock, delete_unkept};
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
 use crate::files::input::{hash_all, size_and_time};
 use crate::files::names::check_new_name;
-use crate::relative_path::RelativePathBuf;
+use crate::relative_path::{RelativePathBuf, without_case};
 use crate::runs::AttemptId;
 use crate::schema::properties_with_ids;
 use crate::validation::{fact_kind_of, rows_of, value_of};
@@ -271,7 +271,7 @@ impl NewFile {
                 .checked_add(1)
                 .ok_or_else(|| ValueError::new("too many files were created"))?;
             if matches!(files.by, FileWriterId::Attempt(_))
-                && !state.used_names.insert(name.to_lowercase())
+                && !state.used_names.insert(without_case(name))
             {
                 return Err(ValueError::new(format!(
                     "the job has already created a file named '{name}' (ignoring case)"
@@ -355,7 +355,7 @@ impl Drop for NewFile {
         self.files
             .state()
             .used_names
-            .remove(&self.path.as_str().to_lowercase());
+            .remove(&without_case(self.path.as_str()));
     }
 }
 

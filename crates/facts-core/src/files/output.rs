@@ -14,7 +14,7 @@ use crate::error::EngineError;
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
 use crate::files::input::{FileHashing, InputFile, InputFolders, size_and_time};
 use crate::files::writer::copy_content;
-use crate::relative_path::RelativePath;
+use crate::relative_path::{RelativePath, without_case};
 use crate::schema::{OutputFolderId, PartitionId, Schema};
 use crate::value::{FileMeta, FileWriterId, Hash, Hasher, Timestamp};
 
@@ -108,96 +108,96 @@ impl FolderPlace {
     }
 }
 
-/// The folders that a partition is opened with.
-#[derive(Debug, Clone, Copy)]
-pub struct PartitionFolders<'a> {
-    /// `None` if it is new.
-    pub partition: Option<PartitionId>,
-    pub input: &'a InputFolders,
-    pub output: &'a OutputFolders,
+/// Where the folders really are that a partition is opened with.
+#[derive(Debug)]
+pub struct PartitionFolders {
+    engine: FolderInUse,
+    input: Vec<FolderInUse>,
+    output: Vec<FolderInUse>,
 }
 
-/// A folder of a partition that is in use.
-struct FolderInUse<'a> {
-    partition: Option<PartitionId>,
+/// A folder that is in use.
+#[derive(Debug)]
+struct FolderInUse {
     /// Such as `input folder 'scans'`.
     what: String,
-    path: &'a Path,
+    path: PathBuf,
     place: FolderPlace,
 }
 
-impl PartitionFolders<'_> {
+impl PartitionFolders {
+    /// Looks at the disk to follow links, which can take long if a folder is on another computer.
+    #[must_use]
+    pub fn find(input: &InputFolders, output: &OutputFolders, files_folder: &FilesFolder) -> Self {
+        let engine = "the folder of the engine's files".to_owned();
+        let mut found = Self {
+            engine: FolderInUse::find(engine, files_folder.root()),
+            input: Vec::new(),
+            output: Vec::new(),
+        };
+        // Nothing can overlap an output folder if none is declared.
+        if !output.0.is_empty() {
+            let find = |(kind, (name, path)): (&str, (&str, &Path))| {
+                FolderInUse::find(format!("{kind} '{name}'"), path)
+            };
+            found.input = input
+                .known()
+                .map(|folder| find(("input folder", folder)))
+                .collect();
+            found.output = output
+                .known()
+                .map(|folder| find(("output folder", folder)))
+                .collect();
+        }
+        found
+    }
+
     /// Fails if files that are published could end up among those that the engine reads or publishes for
     /// another reason. So an output folder must be apart from every other folder, but the same partition
-    /// can be open twice. `open` are the partitions that are open already.
-    pub fn check(&self, open: &[Self], files_folder: &FilesFolder) -> Result<(), ValueError> {
-        if self.output.known().next().is_none()
-            && open
-                .iter()
-                .all(|other| other.output.known().next().is_none())
-        {
-            return Ok(());
-        }
-        let engine = FolderInUse {
-            partition: None,
-            what: "the folder of the engine's files".to_owned(),
-            path: files_folder.root(),
-            place: FolderPlace::of(files_folder.root()),
-        };
-        let new_inputs = self.inputs();
-        let new_outputs = self.outputs();
-        let open_inputs: Vec<_> = open.iter().flat_map(Self::inputs).collect();
-        let open_outputs: Vec<_> = open.iter().flat_map(Self::outputs).collect();
-        for (index, output) in new_outputs.iter().enumerate() {
-            let others = [&engine]
+    /// can be open twice. `partition` is `None` if it is new, and `open` are those that are open already.
+    pub fn check(
+        &self,
+        partition: Option<PartitionId>,
+        open: &[(PartitionId, &Self)],
+    ) -> Result<(), ValueError> {
+        for (index, output) in self.output.iter().enumerate() {
+            let others = [&self.engine]
                 .into_iter()
-                .chain(&new_inputs)
-                .chain(new_outputs.iter().skip(index.saturating_add(1)))
-                .chain(&open_inputs)
-                .chain(open_outputs.iter().filter(|open| !open.is_same(output)));
+                .chain(&self.input)
+                .chain(self.output.iter().skip(index.saturating_add(1)));
             for other in others {
                 output.require_apart(other)?;
             }
         }
-        for input in &new_inputs {
-            for output in &open_outputs {
-                output.require_apart(input)?;
+        for &(id, open) in open {
+            for output in &self.output {
+                let is_same = |other: &&FolderInUse| {
+                    Some(id) == partition
+                        && output.what == other.what
+                        && output.place == other.place
+                };
+                let others = open.output.iter().filter(|other| !is_same(other));
+                for other in open.input.iter().chain(others) {
+                    output.require_apart(other)?;
+                }
+            }
+            for output in &open.output {
+                for input in &self.input {
+                    output.require_apart(input)?;
+                }
             }
         }
         Ok(())
     }
-
-    fn inputs(&self) -> Vec<FolderInUse<'_>> {
-        self.in_use("input folder", self.input.known())
-    }
-
-    fn outputs(&self) -> Vec<FolderInUse<'_>> {
-        self.in_use("output folder", self.output.known())
-    }
-
-    fn in_use<'a>(
-        &self,
-        what: &str,
-        folders: impl Iterator<Item = (&'a str, &'a Path)>,
-    ) -> Vec<FolderInUse<'a>> {
-        folders
-            .map(|(name, path)| FolderInUse {
-                partition: self.partition,
-                what: format!("{what} '{name}'"),
-                path,
-                place: FolderPlace::of(path),
-            })
-            .collect()
-    }
 }
 
-impl FolderInUse<'_> {
-    /// Whether it is this folder of the same partition, which is open twice.
-    fn is_same(&self, other: &Self) -> bool {
-        self.partition.is_some()
-            && self.partition == other.partition
-            && self.what == other.what
-            && self.place == other.place
+impl FolderInUse {
+    fn find(what: String, path: &Path) -> Self {
+        Self {
+            what,
+            path: path.to_owned(),
+            place: FolderPlace::of(path),
+        }
     }
 
     fn require_apart(&self, other: &Self) -> Result<(), ValueError> {
@@ -218,7 +218,7 @@ impl FolderInUse<'_> {
 /// what is usual on its system, but nothing says so in advance.
 pub(crate) fn as_on_disk(name: &str) -> String {
     if cfg!(any(windows, target_os = "macos")) {
-        name.to_lowercase()
+        without_case(name)
     } else {
         name.to_owned()
     }
@@ -533,7 +533,7 @@ impl OutputDisk {
             if entry == name {
                 return Ok(in_folder(folder, name));
             }
-            if entry.to_lowercase() == name.to_lowercase() {
+            if without_case(entry) == without_case(name) {
                 found = Some(in_folder(folder, entry));
             }
         }
@@ -620,7 +620,10 @@ impl OutputDisk {
     }
 
     /// Deletes those of `folders` that are empty. A folder must come after those in it.
-    pub(crate) fn delete_empty_folders(&mut self, folders: &[String]) {
+    pub(crate) fn delete_empty_folders<'a>(
+        &mut self,
+        folders: impl IntoIterator<Item = &'a String>,
+    ) {
         for folder in folders {
             self.delete_empty_folder(folder);
         }
@@ -678,7 +681,7 @@ impl OutputDisk {
 
     /// Copies `source` over what was `seen` at `path`. Nobody ever sees half a file.
     pub(crate) fn write(
-        &self,
+        &mut self,
         source: &SourceFile<'_>,
         seen: Seen,
         cancelled: &AtomicBool,
@@ -686,6 +689,9 @@ impl OutputDisk {
         let full_path = self.path_of(source.path.as_str());
         let folder = self.path_of(parent_of(source.path.as_str()));
         fs::create_dir_all(&folder).map_err(engine_file(&folder))?;
+        for created in parents_of(source.path.as_str()) {
+            self.folders.insert(created.to_owned(), FolderState::Folder);
+        }
         let unfinished = folder.join(&self.unfinished);
         // This one failed to be deleted before.
         ignore_failure(fs::remove_file(&unfinished));
@@ -796,6 +802,12 @@ fn is_time_of_copy(found: Timestamp, recorded: Timestamp) -> bool {
 /// Returns the folder that a file or folder is in. It is empty for the output folder itself.
 pub(crate) fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// Returns every folder that `path` is in, the innermost first, without the output folder itself.
+pub(crate) fn parents_of(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(parent_of(path)), |folder| Some(parent_of(folder)))
+        .take_while(|folder| !folder.is_empty())
 }
 
 /// Returns the last part of a path.

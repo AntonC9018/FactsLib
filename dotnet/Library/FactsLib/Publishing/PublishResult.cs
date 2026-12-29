@@ -30,7 +30,7 @@ public enum PublishStatus
     /// </summary>
     NameCollision = 6,
 
-    /// <summary>See <see cref="PublishedFile.Error" />. An older copy is still there.</summary>
+    /// <summary>See <see cref="PublishedFile.Error" />. If there was an older copy, it is still there.</summary>
     Failed = 7,
 }
 

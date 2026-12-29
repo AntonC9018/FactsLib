@@ -94,13 +94,14 @@ even with `Overwrite`. The same happens if the name of one file is the folder of
 `reviews` and `reviews/ion.pdf`.
 
 A file that another partition or another fact kind published to the same folder is a name collision
-too, and stays. Several folders for several partitions avoid this.
+too, and stays, unless a fact here had a file with the same name and content. Give each partition its
+own folder to avoid this.
 
 ### Failures
 
 A file can fail because another program has it open, because something of the user is where it
-belongs, such as a folder with that name, or because the engine's own copy is lost or changed. An
-older copy then stays:
+belongs, such as a folder with that name, or because the engine's own copy is lost or changed. If
+there was an older copy, it stays:
 
 ```csharp
 if (file.Error.TryGetValue(out var error))
@@ -108,6 +109,9 @@ if (file.Error.TryGetValue(out var error))
 ```
 
 The error also has the `OsErrorCode`, if the operating system reported one.
+
+`DeleteUnusedFiles` can delete older files that `Publish` still copies, if a newer version was saved
+in the meantime. They fail too, and publishing again copies the new ones.
 
 `Publish` itself throws only if it can do nothing: the output folder cannot be created or read, or
 the whole folder with the engine's files is gone.

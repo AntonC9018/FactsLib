@@ -466,6 +466,97 @@ fn a_folder_can_change_its_case() -> TestResult {
 }
 
 #[test]
+fn greek_names_can_differ_only_in_case() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[("a", "ΟΔΟΣ.png", "one")])?;
+    test.publish()?;
+    test.output(&[("a", "οδος.png", "one")])?;
+    assert_eq!(test.publish()?, [status("οδος.png", Replaced)]);
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_file_with_an_old_name_stays_if_the_new_one_fails() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[("a", "x/a.png", "one")])?;
+    test.publish()?;
+    test.write("X", "of the user")?;
+    test.output(&[("a", "X/a.png", "one")])?;
+    assert_eq!(test.publish()?, [status("X/a.png", Failed)]);
+    assert_eq!(
+        test.contents()?,
+        [content("X", "of the user"), content("x/a.png", "one")]
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_folder_that_gets_other_files_keeps_its_permissions() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut test = Publishing::new()?;
+    test.output(&[("a", "x/a.png", "one")])?;
+    test.publish()?;
+    let folder = test.folder.join("x");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    test.output(&[("a", "x/b.png", "one")])?;
+    test.publish()?;
+    assert_eq!(fs::metadata(&folder)?.permissions().mode() & 0o777, 0o700);
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_publish_can_be_finished_later() -> TestResult {
+    let mut test = Publishing::new()?;
+    let names: Vec<String> = (0..200).map(|index| format!("{index:03}.png")).collect();
+    let images: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), name.as_str(), "one"))
+        .collect();
+    test.output(&images)?;
+    let last = test.folder.join("199.png");
+    // It is cancelled in time in nearly every try.
+    for _ in 0..50 {
+        let files =
+            test.files
+                .test
+                .engine
+                .files_to_publish(test.files.test.partition, IMAGES, &NEVER)?;
+        let elsewhere = facts_core::RecordedElsewhere::default();
+        let compared = files.compare(&test.folder, PublishOptions::default(), &NEVER)?;
+        let cancelled = AtomicBool::new(false);
+        let first = test.folder.join("000.png");
+        let result = thread::scope(|scope| {
+            let publishing = scope.spawn(|| compared.publish(&elsewhere, &cancelled));
+            while !first.exists() && !publishing.is_finished() {
+                thread::yield_now();
+            }
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            publishing.join()
+        });
+        if matches!(result, Ok(Err(EngineError::Cancelled))) && first.exists() {
+            break;
+        }
+        fs::remove_dir_all(&test.folder)?;
+    }
+    assert!(!last.exists());
+    let copied = test.contents()?;
+    assert!(
+        copied
+            .iter()
+            .all(|(name, content)| names.contains(name) && content == "one")
+    );
+
+    let files = test.publish()?;
+    let added = files.iter().filter(|(_, status)| *status == Added).count();
+    assert_eq!(added + copied.len(), names.len());
+    assert_eq!(test.contents()?.len(), names.len());
+    Ok(())
+}
+
+#[test]
 fn a_lost_file_of_the_engine_fails_alone() -> TestResult {
     let mut test = Publishing::new()?;
     test.output(&[
@@ -695,18 +786,18 @@ fn an_output_folder_is_apart_from_other_folders() -> TestResult {
                  open: (&str, &str),
                  partition: i64|
      -> Result<Result<(), String>, Box<dyn Error>> {
-        let new = PartitionFolders {
-            partition: Some(PartitionId(1)),
-            input: &input(new.0)?,
-            output: &output(new.1)?,
+        let find = |(in_name, out_name)| -> Result<_, EngineError> {
+            Ok(PartitionFolders::find(
+                &input(in_name)?,
+                &output(out_name)?,
+                &files_folder,
+            ))
         };
-        let open = PartitionFolders {
-            partition: Some(PartitionId(partition)),
-            input: &input(open.0)?,
-            output: &output(open.1)?,
-        };
-        Ok(new
-            .check(&[open], &files_folder)
+        Ok(find(new)?
+            .check(
+                Some(PartitionId(1)),
+                &[(PartitionId(partition), &find(open)?)],
+            )
             .map_err(|error| error.to_string()))
     };
     assert_eq!(check(("in", "out"), ("in", "out 2"), 2)?, Ok(()));
@@ -739,11 +830,11 @@ fn an_output_folder_is_apart_from_other_folders() -> TestResult {
     assert!(check(("in", "out/x"), ("in", "out"), 1)?.is_err());
 
     let inside = test.files.root()?.join("published");
-    let new = PartitionFolders {
-        partition: None,
-        input: &InputFolders::new(&schema, &[None])?,
-        output: &OutputFolders::new(&schema, &[inside.to_str()])?,
-    };
-    assert!(message(new.check(&[], &files_folder)).contains("the folder of the engine's files"));
+    let new = PartitionFolders::find(
+        &InputFolders::new(&schema, &[None])?,
+        &OutputFolders::new(&schema, &[inside.to_str()])?,
+        &files_folder,
+    );
+    assert!(message(new.check(None, &[])).contains("the folder of the engine's files"));
     Ok(())
 }

@@ -15,10 +15,10 @@ use crate::error::EngineError;
 use crate::file_checks::file_properties;
 use crate::files::{
     FileHashing, FilesFolder, Look, Obstacle, OutputDisk, PublishError, Seen, SourceFile, Stop,
-    as_on_disk, in_folder, name_of, parent_of, per_file,
+    as_on_disk, in_folder, name_of, parent_of, parents_of, per_file,
 };
 use crate::manual_entries::outdated_facts;
-use crate::relative_path::RelativePathBuf;
+use crate::relative_path::{RelativePathBuf, without_case};
 use crate::running::unsettled_jobs;
 use crate::save_plan::check_count;
 use crate::schema::{FactId, KindId, OutputFolderId, PartitionId, PropertyId, Schema};
@@ -259,7 +259,7 @@ impl<D: Database> Engine<D> {
                     continue;
                 }
                 for (path, meta) in database.recorded_files(None, kind, property)? {
-                    if let Some(recorded) = elsewhere.get_mut(&path.as_str().to_lowercase()) {
+                    if let Some(recorded) = elsewhere.get_mut(&without_case(path.as_str())) {
                         recorded.push(meta);
                     }
                 }
@@ -299,12 +299,6 @@ fn names_in_each_other(names: &BTreeMap<String, NameParts>) -> HashSet<String> {
         }
     }
     clashing
-}
-
-/// Returns every folder that `path` is in, the innermost first, without the output folder itself.
-fn parents_of(path: &str) -> impl Iterator<Item = &str> {
-    std::iter::successors(Some(parent_of(path)), |folder| Some(parent_of(folder)))
-        .take_while(|folder| !folder.is_empty())
 }
 
 /// Puts together what facts have under one name.
@@ -379,7 +373,7 @@ impl FilesToPublish {
                     else {
                         return Err(EngineError::internal("a rule output no written file"));
                     };
-                    let name = names.entry(path.as_str().to_lowercase()).or_default();
+                    let name = names.entry(without_case(path.as_str())).or_default();
                     name.current.push(FactFile {
                         fact: RowPosition {
                             batch: self.facts.len(),
@@ -399,7 +393,7 @@ impl FilesToPublish {
         }
         for &(kind, property) in properties {
             for (path, meta) in database.recorded_files(Some(partition), kind, property)? {
-                let name = names.entry(path.as_str().to_lowercase()).or_default();
+                let name = names.entry(without_case(path.as_str())).or_default();
                 name.spellings.insert(path);
                 name.recorded.push(meta);
             }
@@ -498,12 +492,16 @@ impl Name {
         };
         let path = in_folder(parent_of(path.as_str()), name_of(&on_disk));
         let path = RelativePathBuf::new(path).map_err(EngineError::from)?;
-        let content =
-            disk.find_content(path.as_path(), seen, &self.recorded, hashing, cancelled)?;
+        let content = disk.find_content(path.as_path(), seen, &self.recorded, hashing, cancelled);
+        let found = match per_file(content)? {
+            Ok(Some(hash)) => Found::Ours(seen, hash),
+            Ok(None) => Found::Edited(seen),
+            Err(error) => Found::Failed(error),
+        };
         Ok(FoundFile {
             path,
             on_disk: Some(on_disk),
-            found: content.map_or(Found::Edited(seen), |hash| Found::Ours(seen, hash)),
+            found,
         })
     }
 }
@@ -679,12 +677,22 @@ impl ComparedFiles {
                 planned.delete_files(&self.disk);
             }
         }
-        // A file can now have the name of a folder.
-        self.disk.delete_empty_folders(our_folders);
+        // A file can now have the name of a folder. The others may get files again. They keep what the
+        // user set for them, such as who may read them.
+        let files: HashSet<String> = planned
+            .iter()
+            .filter(|planned| matches!(planned.step, Step::Write { .. }))
+            .map(|planned| as_on_disk(planned.file.path.as_str()))
+            .collect();
+        self.disk
+            .delete_empty_folders(our_folders.iter().filter(|folder| {
+                let folder = as_on_disk(folder);
+                files.contains(&folder) || parents_of(&folder).any(|parent| files.contains(parent))
+            }));
         let mut left_behind = Vec::new();
         for (index, planned) in planned.iter_mut().enumerate() {
             check_cancelled(cancelled)?;
-            let done = planned.take_step(&self.disk, &self.files.files_folder, cancelled);
+            let done = planned.take_step(&mut self.disk, &self.files.files_folder, cancelled);
             if let Err(error) = per_file(done)? {
                 planned.fail(error);
             } else if matches!(planned.step, Step::Write { .. }) {
@@ -787,7 +795,7 @@ impl Planned {
 
     fn take_step(
         &self,
-        disk: &OutputDisk,
+        disk: &mut OutputDisk,
         files_folder: &FilesFolder,
         cancelled: &AtomicBool,
     ) -> Result<(), Stop> {
@@ -834,10 +842,19 @@ fn plan_collision(current: &CurrentFile, found: impl Iterator<Item = FoundFile>)
     let mut collision = Planned::of_current(current, PublishStatus::NameCollision);
     let mut others = Vec::new();
     for file in found {
-        if let Found::Ours(seen, _) = file.found {
-            collision.delete.push((file.path, seen));
-        } else if file.path != current.path {
-            others.extend(plan_old_file(file));
+        let has_name = file.path == current.path;
+        match file.found {
+            Found::Ours(seen, _) => collision.delete.push((file.path, seen)),
+            Found::Failed(error) if has_name => collision.file.error = Some(error),
+            Found::Nothing
+            | Found::Edited(_)
+            | Found::OfAnother
+            | Found::Blocked(_)
+            | Found::Failed(_) => {
+                if !has_name {
+                    others.extend(plan_old_file(file));
+                }
+            }
         }
     }
     others.insert(0, collision);
@@ -891,14 +908,17 @@ fn plan_current_file(
     };
     let mut others = Vec::new();
     for file in old {
-        // It only gets another name.
-        if let (Found::Ours(seen, _), Step::Write { .. }) = (&file.found, &planned.step) {
-            planned.delete.push((file.path, *seen));
-            if planned.file.status == PublishStatus::Added {
-                planned.file.status = PublishStatus::Replaced;
+        match (&file.found, &planned.step) {
+            // It only gets another name.
+            (Found::Ours(seen, _), Step::Write { .. }) => {
+                planned.delete.push((file.path, *seen));
+                if planned.file.status == PublishStatus::Added {
+                    planned.file.status = PublishStatus::Replaced;
+                }
             }
-        } else {
-            others.extend(plan_old_file(file));
+            // The older copy stays until the new one can be there.
+            (Found::Ours(..), _) if planned.file.status == PublishStatus::Failed => {}
+            _ => others.extend(plan_old_file(file)),
         }
     }
     others.insert(0, planned);
