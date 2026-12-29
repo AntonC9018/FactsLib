@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A set that many jobs read is saved for each job
