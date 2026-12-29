@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use facts_core::RelativePathBuf;
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
     FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint, JobId, Kind,
@@ -973,6 +974,15 @@ impl Database for SqliteDatabase {
         meta: &FileMeta,
     ) -> Result<(), DatabaseError> {
         files::update_file(&self.conn, partition, place, meta)
+    }
+
+    fn recorded_files(
+        &mut self,
+        partition: Option<PartitionId>,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError> {
+        files::recorded_files(&self.conn, partition, kind, property)
     }
 
     fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {

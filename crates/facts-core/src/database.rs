@@ -484,6 +484,14 @@ pub trait Database {
         place: &FilePlace<'_>,
         meta: &FileMeta,
     ) -> Result<(), DatabaseError>;
+    /// Returns the path and content of every written file that a version of `kind` ever had in
+    /// `property`, each only once. They are from every partition if `partition` is `None`.
+    fn recorded_files(
+        &mut self,
+        partition: Option<PartitionId>,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError>;
     /// Returns every file that was written and that a current version of any partition has, by what
     /// wrote it and its index. A file can be in the result more than once.
     fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError>;

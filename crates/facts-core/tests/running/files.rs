@@ -12,16 +12,16 @@ use facts_core::{
 
 use super::*;
 
-const SCAN: KindId = KindId(0);
-const IMAGE: KindId = KindId(1);
+pub(super) const SCAN: KindId = KindId(0);
+pub(super) const IMAGE: KindId = KindId(1);
 /// Also recorded by the host.
 const LETTER: KindId = KindId(2);
-const SCANS: &str = "scans";
-const DRAW: RuleId = RuleId(0);
-const FILE: PropertyId = PropertyId(1);
+pub(super) const SCANS: &str = "scans";
+pub(super) const DRAW: RuleId = RuleId(0);
+pub(super) const FILE: PropertyId = PropertyId(1);
 
 /// `draw` makes images of each scan. The host records the scans.
-fn schema() -> Result<Schema, Box<dyn Error>> {
+pub(super) fn schema() -> Result<Schema, Box<dyn Error>> {
     let mut schema = Schema::default();
     for name in ["scan", "image", "letter"] {
         let kind = schema.add_kind(name)?;
@@ -49,17 +49,19 @@ fn schema() -> Result<Schema, Box<dyn Error>> {
     let draw = schema.add_rule("draw", 1)?;
     schema.add_output(draw, IMAGE, Cardinality::Many)?;
     schema.add_anchor(draw, "Scan", SCAN)?;
+    let images = schema.add_output_folder("images")?;
+    schema.add_published_file(images, IMAGE, FILE)?;
     Ok(schema)
 }
 
-struct Files {
-    test: Fixture,
+pub(super) struct Files {
+    pub(super) test: Fixture,
     /// The input folder. It is deleted with the rest of the test's files.
-    scans: PathBuf,
+    pub(super) scans: PathBuf,
 }
 
 impl Files {
-    fn new() -> Result<Self, Box<dyn Error>> {
+    pub(super) fn new() -> Result<Self, Box<dyn Error>> {
         let file = TempDbFile::new("files");
         let test = Fixture::on(file, schema()?)?;
         let scans = facts_folder(&test)?.join("scans of the test");
@@ -74,12 +76,12 @@ impl Files {
         )?)
     }
 
-    fn root(&self) -> Result<PathBuf, Box<dyn Error>> {
+    pub(super) fn root(&self) -> Result<PathBuf, Box<dyn Error>> {
         facts_folder(&self.test)
     }
 
     /// Writes a scan and records it.
-    fn record_scan(
+    pub(super) fn record_scan(
         &mut self,
         name: &str,
         content: &str,
@@ -119,7 +121,10 @@ impl Files {
             .save(self.test.partition, &changes, NOW, &NEVER)?)
     }
 
-    fn images(&self, images: &[(&str, &CompletedFile)]) -> Result<FactBatch, Box<dyn Error>> {
+    pub(super) fn images(
+        &self,
+        images: &[(&str, &CompletedFile)],
+    ) -> Result<FactBatch, Box<dyn Error>> {
         let mut facts = FactBatch::new(self.test.engine.schema());
         for (name, file) in images {
             facts.add(RowKind::Kind(IMAGE))?;
@@ -129,14 +134,21 @@ impl Files {
         Ok(facts)
     }
 
-    fn save(&mut self, changes: &ChangeSet) -> Result<facts_core::ChangeCounts, EngineError> {
+    pub(super) fn save(
+        &mut self,
+        changes: &ChangeSet,
+    ) -> Result<facts_core::ChangeCounts, EngineError> {
         self.test
             .engine
             .save(self.test.partition, changes, NOW, &NEVER)
     }
 
     /// Adds an image by hand whose file has its name as content.
-    fn enter(&mut self, changes: &mut ChangeSet, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    pub(super) fn enter(
+        &mut self,
+        changes: &mut ChangeSet,
+        name: &str,
+    ) -> Result<PathBuf, Box<dyn Error>> {
         let files = self.test.engine.change_set_files(changes)?;
         let file = write(&files, name, name)?;
         changes.add_manual_entries(&self.images(&[(name, &file)])?, "")?;
@@ -219,7 +231,7 @@ fn facts_folder(test: &Fixture) -> Result<PathBuf, Box<dyn Error>> {
     Ok(PathBuf::from(format!("{}.facts", test.file.path_str()?)))
 }
 
-fn job_files(
+pub(super) fn job_files(
     test: &mut Fixture,
     chunk: &mut Chunk,
     attempt: AttemptId,
@@ -228,7 +240,7 @@ fn job_files(
     chunk.job_files(&folder, attempt)
 }
 
-fn write(
+pub(super) fn write(
     files: &Arc<WrittenFiles>,
     name: &str,
     content: &str,
@@ -239,7 +251,7 @@ fn write(
 }
 
 /// Gives a file a time that is long ago, which differs for each `age`.
-fn make_old(path: &Path, age: u64) -> TestResult {
+pub(super) fn make_old(path: &Path, age: u64) -> TestResult {
     let hours = Duration::from_secs(age.checked_mul(3600).ok_or("too old")?);
     let time = SystemTime::now().checked_sub(hours).ok_or("too old")?;
     File::options().write(true).open(path)?.set_modified(time)?;
@@ -247,7 +259,7 @@ fn make_old(path: &Path, age: u64) -> TestResult {
 }
 
 /// The paths of the files in `folder`, relative to it.
-fn files_in(folder: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+pub(super) fn files_in(folder: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let mut files = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(next) = folders.pop() {

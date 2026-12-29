@@ -4,6 +4,7 @@ mod collisions;
 mod files;
 mod lookups;
 mod manual_entries;
+mod publishing;
 mod sets;
 
 use std::error::Error;

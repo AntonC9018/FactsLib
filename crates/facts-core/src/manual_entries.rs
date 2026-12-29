@@ -1,6 +1,7 @@
 //! Facts that the user entered by hand: saving them, and reading them back.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
@@ -10,7 +11,7 @@ use crate::error::EngineError;
 use crate::save_plan::{
     DesiredFacts, JobsOutput, KindPlan, check_count, is_same_fact, plan_entries,
 };
-use crate::schema::{FactId, Kind, KindId, PartitionId, VersionId};
+use crate::schema::{FactId, Kind, KindId, PartitionId, Schema, VersionId};
 use crate::validation::{unknown_kind, validate_filter};
 
 /// A manual entry whose jobs now output something else than when it was entered.
@@ -93,53 +94,101 @@ impl<D: Database> Engine<D> {
             });
         }
         in_read_transaction(&mut self.database, |database| {
-            let mut after = after;
-            loop {
-                check_cancelled(cancelled)?;
-                let all =
-                    database.manual_entries(partition, kind, filter, after, max_rows, cancelled)?;
-                check_count(&all.entries, all.facts.len())?;
-                after = all.next_after;
-                let outputs = compare_outputs(
-                    database,
-                    partition,
-                    (kind, kind_schema),
-                    all.entries
-                        .iter()
-                        .map(|entry| (entry.fact, entry.jobs_version)),
-                )?;
-                let mut page = OutdatedManualEntryPage {
-                    entries: Vec::new(),
-                    facts: FactBatch::new(schema),
-                    jobs_facts: outputs.facts,
-                    next_after: after,
-                };
-                for ((row, entry), output) in
-                    all.entries.into_iter().enumerate().zip(outputs.compared)
-                {
-                    let Some(changed) = output.changed else {
-                        continue;
-                    };
-                    let row = BatchRow {
-                        batch: &all.facts,
-                        row,
-                    };
-                    let entered = (!entry.is_retraction).then_some(row);
-                    let now = row_in(&page.jobs_facts, changed.now);
-                    if !is_same_fact(kind_schema, entered, now)? {
-                        page.facts.add_copy(row).map_err(EngineError::internal)?;
-                        page.entries.push(OutdatedManualEntry {
-                            entry,
-                            then: changed.then,
-                            now: changed.now,
-                        });
-                    }
-                }
-                if !page.entries.is_empty() || page.next_after.is_none() {
-                    return Ok(page);
-                }
-            }
+            outdated_page(
+                database,
+                schema,
+                partition,
+                (kind, kind_schema),
+                filter,
+                (after, max_rows),
+                cancelled,
+            )
         })
+    }
+}
+
+/// Finds the facts of `kind` whose manual entries are outdated.
+pub(crate) fn outdated_facts<D: Database>(
+    database: &mut D,
+    schema: &Arc<Schema>,
+    partition: PartitionId,
+    kind: KindId,
+    cancelled: &AtomicBool,
+) -> Result<HashSet<FactId>, EngineError> {
+    const MAX_ROWS: u32 = 1_000;
+
+    let kind_schema = schema.kind(kind).ok_or_else(|| unknown_kind(kind))?;
+    let mut facts = HashSet::new();
+    let mut after = None;
+    loop {
+        let page = outdated_page(
+            database,
+            schema,
+            partition,
+            (kind, kind_schema),
+            None,
+            (after, MAX_ROWS),
+            cancelled,
+        )?;
+        facts.extend(page.entries.iter().map(|outdated| outdated.entry.fact));
+        after = page.next_after;
+        if after.is_none() {
+            return Ok(facts);
+        }
+    }
+}
+
+/// See [`Engine::outdated_manual_entries`].
+fn outdated_page<D: Database>(
+    database: &mut D,
+    schema: &Arc<Schema>,
+    partition: PartitionId,
+    (kind, kind_schema): (KindId, &Kind),
+    filter: Option<&Filter>,
+    (mut after, max_rows): (Option<FactId>, u32),
+    cancelled: &AtomicBool,
+) -> Result<OutdatedManualEntryPage, EngineError> {
+    loop {
+        check_cancelled(cancelled)?;
+        let all = database.manual_entries(partition, kind, filter, after, max_rows, cancelled)?;
+        check_count(&all.entries, all.facts.len())?;
+        after = all.next_after;
+        let outputs = compare_outputs(
+            database,
+            partition,
+            (kind, kind_schema),
+            all.entries
+                .iter()
+                .map(|entry| (entry.fact, entry.jobs_version)),
+        )?;
+        let mut page = OutdatedManualEntryPage {
+            entries: Vec::new(),
+            facts: FactBatch::new(schema),
+            jobs_facts: outputs.facts,
+            next_after: after,
+        };
+        for ((row, entry), output) in all.entries.into_iter().enumerate().zip(outputs.compared) {
+            let Some(changed) = output.changed else {
+                continue;
+            };
+            let row = BatchRow {
+                batch: &all.facts,
+                row,
+            };
+            let entered = (!entry.is_retraction).then_some(row);
+            let now = row_in(&page.jobs_facts, changed.now);
+            if !is_same_fact(kind_schema, entered, now)? {
+                page.facts.add_copy(row).map_err(EngineError::internal)?;
+                page.entries.push(OutdatedManualEntry {
+                    entry,
+                    then: changed.then,
+                    now: changed.now,
+                });
+            }
+        }
+        if !page.entries.is_empty() || page.next_after.is_none() {
+            return Ok(page);
+        }
     }
 }
 

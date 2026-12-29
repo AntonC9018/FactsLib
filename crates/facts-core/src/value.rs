@@ -1,6 +1,7 @@
 //! Hashes, fingerprints, timestamps, file metadata, and borrowed values.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::relative_path::RelativePath;
 use crate::runs::AttemptId;
@@ -12,6 +13,12 @@ const FINGERPRINT_MAX_LEN_U8: u8 = 32;
 /// A BLAKE3-256 hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Hash(pub [u8; 32]);
+
+impl fmt::Display for Hash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
 
 impl Hash {
     /// Computes the BLAKE3-256 hash of `bytes`.
@@ -127,6 +134,19 @@ impl Timestamp {
         } else {
             distance
         }))
+    }
+
+    /// Returns `None` if the system cannot represent the time.
+    pub(crate) fn to_system_time(self) -> Option<SystemTime> {
+        const PER_SECOND: u64 = 10_000_000;
+        let distance = self.0.unsigned_abs();
+        let rest = Duration::from_nanos((distance % PER_SECOND).saturating_mul(100));
+        let distance = Duration::from_secs(distance / PER_SECOND).saturating_add(rest);
+        if self.0 < 0 {
+            UNIX_EPOCH.checked_sub(distance)
+        } else {
+            UNIX_EPOCH.checked_add(distance)
+        }
     }
 }
 

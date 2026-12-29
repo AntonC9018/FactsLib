@@ -412,6 +412,10 @@ impl Unsettled {
         }
     }
 
+    pub(crate) fn contains(&self, job: JobId) -> bool {
+        self.0.contains(&job)
+    }
+
     fn is_above(&self, job: &ComparedJob) -> bool {
         job.reading
             .facts()

@@ -1,8 +1,8 @@
 //! The state of the files folder, and the files that versions have.
 
 use facts_core::{
-    DatabaseError, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, PartitionId, PropertyId,
-    RelativePath,
+    DatabaseError, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, KindId, PartitionId,
+    PropertyId, RelativePath, RelativePathBuf, Timestamp,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
@@ -65,6 +65,42 @@ pub(crate) fn place_params(origin: FileOrigin<'_>, path: RelativePath<'_>) -> Ve
     let mut params = vec![SqlValue::Text(path.to_string())];
     params.extend(origin_params(origin));
     params
+}
+
+/// See [`facts_core::Database::recorded_files`].
+pub(crate) fn recorded_files(
+    conn: &Connection,
+    partition: Option<PartitionId>,
+    kind: KindId,
+    property: PropertyId,
+) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError> {
+    let sql = format!(
+        "SELECT DISTINCT p{id}_path, p{id}_size, p{id}_mtime, p{id}_hash, p{id}_hash_again FROM {}
+         WHERE p{id}_path IS NOT NULL AND p{id}_index IS NOT NULL
+             AND (?1 IS NULL OR partition_id = ?1)",
+        kind_versions_table(kind),
+        id = property.0,
+    );
+    query(
+        conn,
+        &sql,
+        [partition.map(|partition| partition.0)],
+        |mut columns| {
+            let name = "file";
+            let path = columns.text(name)?;
+            let path = RelativePath::new(path)
+                .map_err(|error| damaged(format!("the path of a published file: {error}")))?;
+            let meta = FileMeta {
+                size: columns.integer(name)?,
+                modified_at: Timestamp(columns.integer(name)?),
+                hash: columns
+                    .optional_hash(name)?
+                    .ok_or_else(|| damaged(format!("the file '{path}' has no hash")))?,
+                hash_again: columns.integer(name)? != 0,
+            };
+            Ok((path.to_buf(), meta))
+        },
+    )
 }
 
 pub(crate) fn update_file(

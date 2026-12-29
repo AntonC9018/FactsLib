@@ -565,16 +565,16 @@ impl Schema {
         Ok(order)
     }
 
-    /// Returns `rule` and all rules that it depends on, also through others, in the order of
-    /// [`Self::rules_in_order`].
-    pub(crate) fn rules_up_to(&self, last: RuleId) -> Result<Vec<RuleId>, DeclarationError> {
-        let mut needed_kinds = Vec::new();
+    /// Returns the rules that output one of `kinds` and all rules that they depend on, also through
+    /// others, in the order of [`Self::rules_in_order`].
+    pub(crate) fn rules_for(&self, kinds: Vec<KindId>) -> Result<Vec<RuleId>, DeclarationError> {
+        let mut needed_kinds = kinds;
         let mut rules = Vec::new();
         for id in self.rules_in_order()?.into_iter().rev() {
             let Some(rule) = self.rule(id) else {
                 continue;
             };
-            if id == last || needed_kinds.iter().any(|&kind| rule.output(kind).is_some()) {
+            if needed_kinds.iter().any(|&kind| rule.output(kind).is_some()) {
                 needed_kinds.extend(rule.inputs.iter().map(|input| input.kind));
                 rules.push(id);
             }
@@ -647,7 +647,7 @@ impl Schema {
         self.require_kind(earlier.kind)
     }
 
-    fn require_kind(&self, kind: KindId) -> Result<&Kind, DeclarationError> {
+    pub(crate) fn require_kind(&self, kind: KindId) -> Result<&Kind, DeclarationError> {
         self.kind(kind)
             .ok_or_else(|| DeclarationError::new(format!("unknown kind id: {}", kind.0)))
     }

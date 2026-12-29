@@ -10,8 +10,9 @@ use facts_core::{
     FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, JobId, Keep, KindId,
     ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest,
     NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
-    RelativePath, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage,
-    StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
+    RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
+    VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -368,6 +369,15 @@ impl Database for TestDb {
         meta: &FileMeta,
     ) -> Result<(), DatabaseError> {
         self.database.update_file(partition, place, meta)
+    }
+
+    fn recorded_files(
+        &mut self,
+        partition: Option<PartitionId>,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(RelativePathBuf, FileMeta)>, DatabaseError> {
+        self.database.recorded_files(partition, kind, property)
     }
 
     fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {

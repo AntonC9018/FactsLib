@@ -188,7 +188,11 @@ impl Drop for WrittenFiles {
 
 /// Copies the content of `source` to a new file at `target`, and returns it opened at its start.
 #[cfg(target_os = "linux")]
-fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<File, EngineError> {
+pub(super) fn copy_content(
+    source: &Path,
+    target: &Path,
+    cancelled: &AtomicBool,
+) -> Result<File, EngineError> {
     use std::io::{Read as _, Seek as _};
 
     /// How much to copy between two looks at `cancelled`.
@@ -217,7 +221,11 @@ fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<
 
 /// Copies `source` to a new file at `target`, and returns it opened at its start.
 #[cfg(not(target_os = "linux"))]
-fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<File, EngineError> {
+pub(super) fn copy_content(
+    source: &Path,
+    target: &Path,
+    cancelled: &AtomicBool,
+) -> Result<File, EngineError> {
     crate::engine::check_cancelled(cancelled)?;
     let failed = engine_file(target);
     // Otherwise the error below could be about either file.

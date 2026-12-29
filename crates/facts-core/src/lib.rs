@@ -17,6 +17,7 @@ mod manual_entries;
 mod matching;
 mod opening;
 mod projection;
+mod publishing;
 mod reading;
 mod relative_path;
 mod rules;
@@ -48,7 +49,8 @@ pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
 pub use files::{
-    CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles,
+    CompletedFile, FileHashing, FileWriter, FilesFolder, FolderPlace, InputFile, InputFolders,
+    OutputFolders, PublishError, PublishLock, WrittenFiles,
 };
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,
@@ -57,6 +59,10 @@ pub use lookup::{
 pub use manual_entries::{OutdatedManualEntry, OutdatedManualEntryPage};
 pub use opening::Need;
 pub use projection::{Projection, hash_projection};
+pub use publishing::{
+    ComparedFiles, EditedFiles, FilesToPublish, Freshness, PublishOptions, PublishResult,
+    PublishStatus, PublishedFile, RecordedElsewhere,
+};
 pub use relative_path::{RelativePath, RelativePathBuf};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
 pub use running::Frontier;
@@ -66,8 +72,9 @@ pub use runs::{
     StoredRun,
 };
 pub use schema::{
-    DeclarationError, FactId, FolderId, Keep, Kind, KindId, PartitionId, Property, PropertyId,
-    PropertyRole, PropertyType, SaveNumber, Schema, VersionId, properties_with_ids,
+    DeclarationError, FactId, FolderId, Keep, Kind, KindId, OutputFolder, OutputFolderId,
+    PartitionId, Property, PropertyId, PropertyRole, PropertyType, SaveNumber, Schema, VersionId,
+    properties_with_ids,
 };
 pub use value::{
     ChangeSetId, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Hasher, Timestamp, Value,

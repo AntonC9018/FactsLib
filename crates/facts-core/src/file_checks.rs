@@ -579,7 +579,7 @@ fn has_files(kind: &Kind) -> bool {
         .any(|property| property.property_type == PropertyType::File)
 }
 
-fn file_properties(schema: &Schema) -> impl Iterator<Item = (KindId, PropertyId)> {
+pub(crate) fn file_properties(schema: &Schema) -> impl Iterator<Item = (KindId, PropertyId)> {
     schema.kinds_with_ids().flat_map(|(kind_id, kind)| {
         properties_with_ids(&kind.properties)
             .filter(|(_, property)| property.property_type == PropertyType::File)

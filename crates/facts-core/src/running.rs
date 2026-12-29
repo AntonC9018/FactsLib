@@ -124,15 +124,9 @@ impl<D: Database> Engine<D> {
             let partition = require_no_open_chunk(database, open_runs, run)?;
             let declared = require_rule(schema, rule)?;
 
-            let mut unsettled = Unsettled::default();
-            for id in schema.rules_up_to(rule)? {
-                check_cancelled(cancelled)?;
-                if id != rule {
-                    let above = require_rule(schema, id)?;
-                    let jobs = compared_jobs(database, schema, partition, (id, above), None)?;
-                    unsettled.add(id, above, &jobs);
-                }
-            }
+            let read = declared.inputs.iter().map(|input| input.kind).collect();
+            let above = schema.rules_for(read)?;
+            let unsettled = unsettled_jobs(database, schema, partition, &above, cancelled)?;
 
             let mut counts = JobCounts::default();
             let mut waiting = Vec::new();
@@ -266,6 +260,24 @@ impl<D: Database> Engine<D> {
         chunk.end();
         Ok(counts)
     }
+}
+
+/// Finds the unsettled jobs of `rules`, which must have all rules that they depend on, each after those.
+pub(crate) fn unsettled_jobs<D: Database>(
+    database: &mut D,
+    schema: &Arc<Schema>,
+    partition: PartitionId,
+    rules: &[RuleId],
+    cancelled: &AtomicBool,
+) -> Result<Unsettled, EngineError> {
+    let mut unsettled = Unsettled::default();
+    for &id in rules {
+        check_cancelled(cancelled)?;
+        let rule = require_rule(schema, id)?;
+        let jobs = compared_jobs(database, schema, partition, (id, rule), None)?;
+        unsettled.add(id, rule, &jobs);
+    }
+    Ok(unsettled)
 }
 
 /// Reads jobs of a rule and compares them to their latest attempts.
