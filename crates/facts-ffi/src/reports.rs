@@ -369,7 +369,7 @@ impl FactsData {
             .as_ref()
             .map_or(Ok(None), |job| job_key_row(job, FILE_JOB_KEYS))?;
         Ok(FactsChangedFile {
-            file: FactsFileValue::new((file.origin(), &file.path, file.meta), full_path),
+            file: FactsFileValue::new((file.origin(), file.path.as_path(), file.meta), full_path),
             problem: (*problem).into(),
             has_job: job.is_some(),
             rule: job

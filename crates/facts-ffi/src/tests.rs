@@ -2672,22 +2672,6 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
     free_batch(key_ptr);
     assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
     free_schema(schema_ptr);
-
-    for bad in [
-        "", "a\0b", "a\\b", "a\\..\\b", "/", "/a", "a/", "a//b", ".", "..", "a/./b", "a/../b",
-        "C:foo", "C:/foo", "c:\\bar",
-    ] {
-        assert!(
-            facts_core::check_relative_path(bad).is_err(),
-            "expected '{bad}' to be rejected"
-        );
-    }
-    for ok in ["a.txt", "sub/a.txt", "a/.hidden", "a/b..c/d"] {
-        assert!(
-            facts_core::check_relative_path(ok).is_ok(),
-            "expected '{ok}' to be accepted"
-        );
-    }
 }
 
 fn seed_one_item_and_query(

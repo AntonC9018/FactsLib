@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use facts_core::{
     ChangedFile, CheckedFiles, CompletedFile, FileCheck, FileProblem, InputFile, InputFolders,
-    Need, WrittenFiles,
+    Need, RelativePath, WrittenFiles,
 };
 
 use super::*;
@@ -97,7 +97,7 @@ impl Files {
         name: &str,
     ) -> Result<facts_core::ChangeCounts, Box<dyn Error>> {
         let root = self.scans.to_str().ok_or("not text")?;
-        let meta = InputFile::open(root, name)?.hash(&NEVER)?;
+        let meta = InputFile::open(root, RelativePath::new(name)?)?.hash(&NEVER)?;
         let mut facts = FactBatch::new(self.test.engine.schema());
         facts.add(RowKind::Kind(kind))?;
         facts.set(NAME, Value::Text(name))?;
@@ -106,7 +106,7 @@ impl Files {
             FILE,
             Value::File {
                 origin,
-                path: name,
+                path: RelativePath::new(name)?,
                 meta,
             },
         )?;
@@ -191,10 +191,11 @@ impl Files {
     }
 
     fn known(&mut self, name: &str) -> Result<Vec<FileMeta>, Box<dyn Error>> {
-        Ok(self
-            .test
-            .engine
-            .known_input_files(self.test.partition, SCANS, name)?)
+        Ok(self.test.engine.known_input_files(
+            self.test.partition,
+            SCANS,
+            RelativePath::new(name)?,
+        )?)
     }
 
     fn facts_by(&mut self, path: &Path) -> Result<Vec<(KindId, String)>, Box<dyn Error>> {
@@ -794,7 +795,13 @@ fn an_input_file_that_only_got_another_time_does_not_change_its_fact() -> TestRe
         return Err("expected one fact".into());
     };
     assert!(meta.hash_again);
-    assert!(!InputFile::open(files.scans.to_str().ok_or("not text")?, "s")?.matches(&meta));
+    assert!(
+        !InputFile::open(
+            files.scans.to_str().ok_or("not text")?,
+            RelativePath::new("s")?
+        )?
+        .matches(&meta)
+    );
 
     make_old(&path, 5)?;
     let counts = files.record_as_it_is("s")?;
@@ -803,7 +810,13 @@ fn an_input_file_that_only_got_another_time_does_not_change_its_fact() -> TestRe
         return Err("expected one fact".into());
     };
     assert!(!meta.hash_again);
-    assert!(InputFile::open(files.scans.to_str().ok_or("not text")?, "s")?.matches(&meta));
+    assert!(
+        InputFile::open(
+            files.scans.to_str().ok_or("not text")?,
+            RelativePath::new("s")?
+        )?
+        .matches(&meta)
+    );
 
     // A check saves the new time too.
     make_old(&path, 6)?;

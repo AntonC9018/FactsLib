@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use facts_core::{
     AttemptId, ChangeSetId, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Keep, KindId,
-    PropertyId, PropertyType, RuleId, RunId, Timestamp, Value,
+    PropertyId, PropertyType, RelativePath, RuleId, RunId, Timestamp, Value,
 };
 
 use crate::error::{FactsText, Failure};
@@ -319,7 +319,7 @@ pub struct FactsFileValue {
 impl FactsFileValue {
     /// The texts are valid as long as those that are given.
     pub(crate) fn new(
-        (origin, path, meta): (FileOrigin<'_>, &str, FileMeta),
+        (origin, path, meta): (FileOrigin<'_>, RelativePath<'_>, FileMeta),
         full_path: &str,
     ) -> Self {
         let folder = match origin {
@@ -328,7 +328,7 @@ impl FactsFileValue {
         };
         Self {
             folder: bytes_to_facts_text(folder.as_bytes()),
-            path: bytes_to_facts_text(path.as_bytes()),
+            path: bytes_to_facts_text(path.as_str().as_bytes()),
             full_path: bytes_to_facts_text(full_path.as_bytes()),
             file: FactsFile::new(origin, meta),
         }

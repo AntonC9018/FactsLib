@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::database::FilesId;
 use crate::error::EngineError;
 use crate::files::names::{folder_of, path_on_disk};
+use crate::relative_path::RelativePath;
 use crate::value::FileWriterId;
 
 /// The file that says which database a folder belongs to.
@@ -82,7 +83,7 @@ impl FilesFolder {
 
     /// Returns where a written file is.
     #[must_use]
-    pub fn path_of(&self, writer: FileWriterId, index: u32, path: &str) -> PathBuf {
+    pub fn path_of(&self, writer: FileWriterId, index: u32, path: RelativePath<'_>) -> PathBuf {
         let mut full_path = self.folder_of(writer);
         full_path.extend(path_on_disk(path, index).split('/'));
         full_path

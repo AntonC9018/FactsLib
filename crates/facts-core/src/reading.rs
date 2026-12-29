@@ -336,7 +336,7 @@ fn describe(value: Value<'_>) -> String {
         Value::Bytes(bytes) => hex(bytes),
         Value::Hash(hash) => hex(&hash.0),
         Value::Fingerprint(fingerprint) => hex(fingerprint.as_bytes()),
-        Value::File { path, .. } => path.to_owned(),
+        Value::File { path, .. } => path.to_string(),
     }
 }
 

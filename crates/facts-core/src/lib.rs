@@ -18,6 +18,7 @@ mod matching;
 mod opening;
 mod projection;
 mod reading;
+mod relative_path;
 mod rules;
 mod run_lock;
 mod running;
@@ -46,10 +47,7 @@ pub use error::EngineError;
 pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
-pub use files::{
-    CompletedFile, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles,
-    check_relative_path,
-};
+pub use files::{CompletedFile, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles};
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,
     SearchedValue, SetLookup,
@@ -57,6 +55,7 @@ pub use lookup::{
 pub use manual_entries::{OutdatedManualEntry, OutdatedManualEntryPage};
 pub use opening::Need;
 pub use projection::{Projection, hash_projection};
+pub use relative_path::{RelativePath, RelativePathBuf};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
 pub use running::Frontier;
 pub use runs::{

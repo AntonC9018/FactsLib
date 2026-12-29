@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use facts_core::{
     ChangeCounts, ChangeSet, Database, DatabaseError, Engine, EngineError, FactBatch, FileOrigin,
     Filter, Fingerprint, Hash, Keep, KindId, PartitionMode, PropertyId, PropertyRole, PropertyType,
-    RowKind, Schema, Timestamp, Value,
+    RelativePath, RowKind, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -132,7 +132,7 @@ fn add_artifact(
         rs.file,
         Value::File {
             origin: FileOrigin::InputFolder(row.file_folder),
-            path: row.file_path,
+            path: RelativePath::new(row.file_path)?,
             meta: file_meta(row.file_size, row.file_mtime, row.file_content),
         },
     )?;
@@ -144,7 +144,7 @@ fn add_artifact(
             rs.opt_file,
             Value::File {
                 origin: FileOrigin::InputFolder("inputs"),
-                path,
+                path: RelativePath::new(path)?,
                 meta: file_meta(size, mtime, content),
             },
         )?;
@@ -756,7 +756,7 @@ fn verify_reopened_rows_and_filters(
         all.facts.get(0, rs.file),
         Some(Value::File {
             origin: FileOrigin::InputFolder("inputs"),
-            path: "a/b.txt",
+            path: RelativePath::new("a/b.txt")?,
             meta: file_meta(12, 100, b"file-v1"),
         })
     );
@@ -765,7 +765,7 @@ fn verify_reopened_rows_and_filters(
         all.facts.get(0, rs.opt_file),
         Some(Value::File {
             origin: FileOrigin::InputFolder("inputs"),
-            path: "out/r1.bin",
+            path: RelativePath::new("out/r1.bin")?,
             meta: file_meta(4, 200, b"out1"),
         })
     );
@@ -780,7 +780,7 @@ fn verify_reopened_rows_and_filters(
         all.facts.get(1, rs.file),
         Some(Value::File {
             origin: FileOrigin::InputFolder("inputs"),
-            path: "generated/out.dat",
+            path: RelativePath::new("generated/out.dat")?,
             meta: file_meta(99, 300, b"file-v2"),
         })
     );
@@ -1687,7 +1687,7 @@ fn file_missing_filter_catches_null_size_and_mtime_and_duplicate_keys() -> TestR
             file,
             Value::File {
                 origin: FileOrigin::InputFolder("scans"),
-                path: "a.pdf",
+                path: RelativePath::new("a.pdf")?,
                 meta: file_meta(10, 100, b"0123456789"),
             },
         )?;

@@ -13,6 +13,7 @@ use crate::files::cleanup::{ChangeSetLock, delete_unkept};
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
 use crate::files::input::{hash_all, size_and_time};
 use crate::files::names::check_new_name;
+use crate::relative_path::RelativePathBuf;
 use crate::runs::AttemptId;
 use crate::schema::properties_with_ids;
 use crate::validation::{fact_kind_of, rows_of, value_of};
@@ -52,7 +53,7 @@ pub struct CompletedFile {
     pub by: FileWriterId,
     pub index: u32,
     /// The name that it was created with.
-    pub path: String,
+    pub path: RelativePathBuf,
     pub full_path: PathBuf,
     pub meta: FileMeta,
 }
@@ -66,7 +67,7 @@ impl CompletedFile {
                 by: self.by,
                 index: self.index,
             },
-            path: &self.path,
+            path: self.path.as_path(),
             meta: self.meta,
         }
     }
@@ -245,7 +246,7 @@ fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<
 struct NewFile {
     files: Arc<WrittenFiles>,
     index: u32,
-    path: String,
+    path: RelativePathBuf,
     full_path: PathBuf,
     is_complete: bool,
 }
@@ -253,7 +254,7 @@ struct NewFile {
 impl NewFile {
     /// Takes the next index, and creates the folders of the file.
     fn reserve(files: &Arc<WrittenFiles>, name: &str) -> Result<Self, EngineError> {
-        check_new_name(name)?;
+        let path = check_new_name(name)?;
         files.files_folder.require_ours()?;
         let index = {
             let mut state = files.state();
@@ -276,8 +277,8 @@ impl NewFile {
         let new_file = Self {
             files: Arc::clone(files),
             index,
-            path: name.to_owned(),
-            full_path: files.files_folder.path_of(files.by, index, name),
+            path: path.to_buf(),
+            full_path: files.files_folder.path_of(files.by, index, path),
             is_complete: false,
         };
         let parent = new_file.full_path.parent().unwrap_or(&files.folder);
@@ -346,7 +347,7 @@ impl Drop for NewFile {
         self.files
             .state()
             .used_names
-            .remove(&self.path.to_lowercase());
+            .remove(&self.path.as_str().to_lowercase());
     }
 }
 

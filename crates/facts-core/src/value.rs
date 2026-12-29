@@ -2,6 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::relative_path::RelativePath;
 use crate::runs::AttemptId;
 use crate::schema::{Keep, PropertyType};
 
@@ -174,7 +175,7 @@ pub enum Value<'a> {
     Fingerprint(Fingerprint),
     File {
         origin: FileOrigin<'a>,
-        path: &'a str,
+        path: RelativePath<'a>,
         meta: FileMeta,
     },
 }

@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use facts_core::{
     AttemptId, Chunk, FactBatch, FileOrigin, Fingerprint, InputId, Keep, KindId, Property,
-    PropertyId, PropertyType, Rule, RuleId, Value,
+    PropertyId, PropertyType, RelativePath, Rule, RuleId, Value,
 };
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
@@ -274,10 +274,10 @@ impl FactsData {
         }))
     }
 
-    fn full_path(&self, origin: FileOrigin<'_>, path: &str) -> String {
+    fn full_path(&self, origin: FileOrigin<'_>, path: RelativePath<'_>) -> String {
         let full_path = match origin {
             FileOrigin::InputFolder(name) => match self.folders.input.path_of(name) {
-                Ok(Some(root)) => Path::new(root).join(path),
+                Ok(Some(root)) => Path::new(root).join(path.as_str()),
                 Ok(None) | Err(_) => return String::new(),
             },
             FileOrigin::Written { by, index } => self.folders.written.path_of(by, index, path),
@@ -287,7 +287,7 @@ impl FactsData {
 }
 
 impl<'a> Cell<'a> {
-    fn full_path(&self, origin: FileOrigin<'_>, path: &str) -> Option<&'a str> {
+    fn full_path(&self, origin: FileOrigin<'_>, path: RelativePath<'_>) -> Option<&'a str> {
         match self.row_set.derived.get(self.property.index())? {
             Derived::FullPaths(cells) => Some(
                 cells

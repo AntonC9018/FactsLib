@@ -19,7 +19,7 @@ use facts_core::{
     AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError,
     DeclarationError, Engine, EngineError, FactBatch, FileMeta, FileOrigin, FolderId, Frontier,
     Hash, InputId, JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole,
-    PropertyType, RowKind, RuleId, RunId, Schema, Timestamp, Value,
+    PropertyType, RelativePath, RowKind, RuleId, RunId, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -792,7 +792,7 @@ fn a_file_counts_by_its_content() -> TestResult {
             file,
             Value::File {
                 origin: FileOrigin::InputFolder("scans"),
-                path,
+                path: RelativePath::new(path)?,
                 meta,
             },
         )?;

@@ -9,9 +9,9 @@ use facts_core::{
     DatabaseError, Engine, EngineError, FactBatch, FactId, FileMeta, FileOrigin, FilePlace,
     FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, JobId, Keep, KindId,
     ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest,
-    NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind,
-    RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob,
-    StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
+    NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
+    RelativePath, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema, StoredCollisionPage,
+    StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -743,7 +743,7 @@ fn hash_and_fingerprint_rules() -> TestResult {
     assert_eq!(
         fp(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "a.pdf",
+            path: RelativePath::new("a.pdf")?,
             meta,
         })?
         .as_bytes(),
@@ -779,7 +779,7 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
         "First",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "d1.pdf",
+            path: RelativePath::new("d1.pdf")?,
             meta,
         }),
     )?;
@@ -806,7 +806,7 @@ fn fact_batch_columns_and_invalid_states() -> TestResult {
         batch.get(0, PropertyId(3)),
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "d1.pdf",
+            path: RelativePath::new("d1.pdf")?,
             meta,
         })
     );
@@ -917,7 +917,7 @@ fn changeset_validation_errors() -> TestResult {
         "T",
         Some(Value::File {
             origin: FileOrigin::InputFolder("unknown"),
-            path: "a.pdf",
+            path: RelativePath::new("a.pdf")?,
             meta: file_meta(1, 1, b"x"),
         }),
     )?;
@@ -1032,7 +1032,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "Title 1",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "d1.pdf",
+            path: RelativePath::new("d1.pdf")?,
             meta: file_meta(100, 1000, b"content-1"),
         }),
     )?;
@@ -1043,7 +1043,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "Title 2",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "out.pdf",
+            path: RelativePath::new("out.pdf")?,
             meta: file_meta(50, 2000, b"job-file"),
         }),
     )?;
@@ -1070,7 +1070,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "Title 1",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "d1.pdf",
+            path: RelativePath::new("d1.pdf")?,
             meta: file_meta(999, 9999, b"content-1"),
         }),
     )?;
@@ -1097,7 +1097,7 @@ fn save_tracks_file_hash_changes_and_noop_ids() -> TestResult {
         "Title 1",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "d1.pdf",
+            path: RelativePath::new("d1.pdf")?,
             meta: file_meta(100, 1000, b"content-2"),
         }),
     )?;
@@ -1486,7 +1486,7 @@ fn batch_rejects_negative_file_size() -> TestResult {
             PropertyId(3),
             Value::File {
                 origin: FileOrigin::InputFolder("scans"),
-                path: "bad.pdf",
+                path: RelativePath::new("bad.pdf")?,
                 meta: file_meta(-1, 0, b"x"),
             },
         )
@@ -1623,7 +1623,7 @@ fn save_plan_optional_file_and_cancellation() -> TestResult {
         "Opt",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "a.pdf",
+            path: RelativePath::new("a.pdf")?,
             meta: file_meta(5, 100, b"hello"),
         }),
     )?;
@@ -1639,7 +1639,7 @@ fn save_plan_optional_file_and_cancellation() -> TestResult {
         "Opt",
         Some(Value::File {
             origin: FileOrigin::InputFolder("scans"),
-            path: "b.pdf",
+            path: RelativePath::new("b.pdf")?,
             meta: file_meta(5, 100, b"hello"),
         }),
     )?;

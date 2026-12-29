@@ -2,6 +2,7 @@
 
 use facts_core::{
     DatabaseError, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, PartitionId, PropertyId,
+    RelativePath,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
@@ -60,8 +61,8 @@ pub(crate) fn place_condition(table: &str, property: PropertyId, first_param: us
 }
 
 /// Returns the values of [`FILE_PLACE_COLUMNS`].
-pub(crate) fn place_params(origin: FileOrigin<'_>, path: &str) -> Vec<SqlValue> {
-    let mut params = vec![SqlValue::Text(path.to_owned())];
+pub(crate) fn place_params(origin: FileOrigin<'_>, path: RelativePath<'_>) -> Vec<SqlValue> {
+    let mut params = vec![SqlValue::Text(path.to_string())];
     params.extend(origin_params(origin));
     params
 }

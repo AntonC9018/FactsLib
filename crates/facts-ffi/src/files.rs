@@ -3,7 +3,7 @@
 use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
 
-use facts_core::{FileOrigin, Hash, Hasher, InputFile, check_relative_path};
+use facts_core::{FileOrigin, Hash, Hasher, InputFile, RelativePath};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
@@ -66,7 +66,7 @@ pub extern "C" fn facts_input_file(
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
-        check_relative_path(path)?;
+        let path = RelativePath::new(path)?;
         let always_hash = options.is_some_and(|options| options.always_hash);
 
         let partition = get_partition(partition)?;

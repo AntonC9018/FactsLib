@@ -8,6 +8,7 @@ use crate::database::{
     MadeBy, StoredContent, StoredFact, StoredValue, StoredVersion, VersionContent,
 };
 use crate::error::EngineError;
+use crate::relative_path::RelativePath;
 use crate::schema::{FactId, Kind, KindId, SaveNumber, VersionId, properties_with_ids};
 use crate::validation::{fact_kind_of, rows_in, value_of};
 use crate::value::{FileMeta, FileOrigin, Fingerprint, Value};
@@ -147,7 +148,7 @@ pub(crate) struct PlannedWrite<'a> {
 #[derive(Debug)]
 pub(crate) struct KnownFile<'a> {
     pub(crate) origin: FileOrigin<'a>,
-    pub(crate) path: &'a str,
+    pub(crate) path: RelativePath<'a>,
     pub(crate) meta: FileMeta,
 }
 
@@ -467,9 +468,11 @@ fn value_equals(stored: Option<&StoredValue>, incoming: Value<'_>) -> Option<boo
     match (stored, incoming) {
         (None, Value::Missing) => Some(true),
         (None, _) | (Some(_), Value::Missing) => Some(false),
-        (Some(StoredValue::File(stored)), Value::File { origin, path, meta }) => {
-            Some(stored.origin() == origin && stored.path == path && stored.meta.hash == meta.hash)
-        }
+        (Some(StoredValue::File(stored)), Value::File { origin, path, meta }) => Some(
+            stored.origin() == origin
+                && stored.path.as_path() == path
+                && stored.meta.hash == meta.hash,
+        ),
         (Some(StoredValue::File(_)), _) | (Some(_), Value::File { .. }) => None,
         (Some(StoredValue::Fingerprint(stored)), incoming) => {
             Some(Fingerprint::of(incoming) == Some(*stored))

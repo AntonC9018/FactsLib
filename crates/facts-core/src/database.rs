@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
 use crate::lookup::Comparison;
+use crate::relative_path::{RelativePath, RelativePathBuf};
 use crate::rules::{InputId, RuleId};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob,
@@ -29,7 +30,7 @@ pub enum StoredValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
     pub origin: StoredFileOrigin,
-    pub path: String,
+    pub path: RelativePathBuf,
     pub meta: FileMeta,
 }
 
@@ -43,13 +44,13 @@ pub enum StoredFileOrigin {
 impl StoredFile {
     /// Copies the parts of a [`Value::File`].
     #[must_use]
-    pub fn new(origin: FileOrigin<'_>, path: &str, meta: FileMeta) -> Self {
+    pub fn new(origin: FileOrigin<'_>, path: RelativePath<'_>, meta: FileMeta) -> Self {
         Self {
             origin: match origin {
                 FileOrigin::InputFolder(name) => StoredFileOrigin::InputFolder(name.to_owned()),
                 FileOrigin::Written { by, index } => StoredFileOrigin::Written { by, index },
             },
-            path: path.to_owned(),
+            path: path.to_buf(),
             meta,
         }
     }
@@ -87,7 +88,7 @@ pub struct FilePlace<'a> {
     pub kind: KindId,
     pub property: PropertyId,
     pub origin: FileOrigin<'a>,
-    pub path: &'a str,
+    pub path: RelativePath<'a>,
 }
 
 /// The current content of a stored fact.
