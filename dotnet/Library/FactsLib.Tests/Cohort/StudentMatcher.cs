@@ -3,7 +3,6 @@ using System.Text;
 
 namespace FactsLib.Tests.Cohort;
 
-/// <summary>Finds the student whom a page belongs to by what is printed on it.</summary>
 internal sealed class StudentMatcher
 {
     private readonly Student[] _students;

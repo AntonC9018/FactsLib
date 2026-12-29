@@ -1,6 +1,5 @@
 namespace FactsLib.Tests.Cohort;
 
-/// <summary>A student who hands in documents.</summary>
 [FactKind]
 public sealed record Student([FactKey] int Id, string Name, string TitleRo, string TitleRu);
 
@@ -10,7 +9,6 @@ public sealed record ThesisPdf([FactKey] string Path, FactFile File);
 [FactKind]
 public sealed record Scan([FactKey] string Path, FactFile File);
 
-/// <summary>What the title page of a thesis says.</summary>
 [FactKind]
 public sealed record ThesisAuthor([FactKey] string Thesis, string Name);
 
@@ -20,7 +18,6 @@ public sealed record ThesisOwner([FactKey] string Thesis, int Student);
 [FactKind]
 public sealed record Page([FactKey] PageKey Key, FactFile Image);
 
-/// <summary>What OCR found on a page.</summary>
 [FactKind]
 public sealed record PageText(
     [FactKey] PageKey Page,
@@ -32,8 +29,6 @@ public sealed record PageText(
 [FactKind]
 public sealed record PageOwner([FactKey] PageKey Page, int Student);
 
-/// <param name="Student">The id of the student.</param>
-/// <param name="Missing">The names of the documents without which there is no ZIP, or empty if there is one.</param>
 [FactKind]
 public sealed record Completeness([FactKey] int Student, string Missing);
 
@@ -64,9 +59,6 @@ public sealed record PackInputs(
 
 public sealed record PackOutputs(Completeness Completeness, Package? Package);
 
-/// <summary>
-/// The pipeline of an application that makes one ZIP for each student, from scanned forms and a PDF of the thesis.
-/// </summary>
 internal sealed class CohortRules
 {
     internal CohortRules(FactsBuilder facts)

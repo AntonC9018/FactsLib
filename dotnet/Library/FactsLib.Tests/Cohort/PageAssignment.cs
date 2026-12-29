@@ -1,6 +1,5 @@
 namespace FactsLib.Tests.Cohort;
 
-/// <summary>Decides whose the pages of one scan are.</summary>
 internal static class PageAssignment
 {
     /// <summary>

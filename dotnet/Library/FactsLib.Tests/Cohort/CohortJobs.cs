@@ -37,7 +37,6 @@ internal sealed class CohortJobs
 
     internal RuleCode[] Code { get; }
 
-    /// <summary>Is called at the start of each job with its name.</summary>
     internal Action<string>? OnStarted { get; set; }
 
     /// <summary>Returns the names of the jobs that ran since the last call, sorted.</summary>

@@ -29,7 +29,6 @@ public sealed record ThesisEntry(ThesisType Type, string? Student, string Group,
 
 public sealed record ThesisPdfEntry(string File, string[] TitlePageNames, string Owner);
 
-/// <summary>What is printed on a scanned page, and whose page it is.</summary>
 public sealed record PageEntry(
     int Number,
     PageKind Kind,
@@ -53,7 +52,6 @@ public sealed record ExpectedPackage(
     PageReference[] Declaration,
     string[] Missing);
 
-/// <summary>The made-up cohort in <c>tests/fixtures</c>.</summary>
 public sealed record MockCohort(
     ThesisEntry[] Theses,
     ThesisPdfEntry[] ThesisPdfs,

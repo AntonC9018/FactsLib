@@ -3,7 +3,6 @@ using System.Text.Json;
 
 namespace FactsLib.Tests.Cohort;
 
-/// <summary>Runs a whole pipeline on the mock cohort, and checks what a change makes run again.</summary>
 public sealed class CohortTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

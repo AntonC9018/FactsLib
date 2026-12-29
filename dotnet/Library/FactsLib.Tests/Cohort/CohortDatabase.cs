@@ -3,7 +3,6 @@ using Microsoft.Data.Sqlite;
 
 namespace FactsLib.Tests.Cohort;
 
-/// <summary>The files of the mock cohort in folders, and a database that is kept up to date with them.</summary>
 internal sealed class CohortDatabase : IAsyncDisposable
 {
     private readonly TempFolder _temp = new();
@@ -25,7 +24,6 @@ internal sealed class CohortDatabase : IAsyncDisposable
 
     internal MockCohort Cohort { get; }
 
-    /// <summary>The list that is recorded before each run.</summary>
     internal List<Student> Students { get; }
 
     internal CohortRules Rules { get; private set; } = null!;
@@ -105,7 +103,6 @@ internal sealed class CohortDatabase : IAsyncDisposable
 
     internal void DeleteInput(string relativePath) => File.Delete(_temp.PathOf(relativePath));
 
-    /// <summary>Records the list and the files that are in the folders now.</summary>
     internal async Task Import()
     {
         var scans = new List<Scan>();
@@ -237,7 +234,6 @@ internal sealed class CohortDatabase : IAsyncDisposable
         return copyName;
     }
 
-    /// <summary>Closes the database, and continues with a copy.</summary>
     internal async Task ContinueWith(string copy)
     {
         await Engine.DisposeAsync();
