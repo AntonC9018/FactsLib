@@ -19,6 +19,21 @@ internal static unsafe partial class NativeMethods
         NativeText name,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_schema_add_output_folder")]
+    internal static partial FactsErrorCode SchemaAddOutputFolder(
+        nint schema,
+        NativeText name,
+        out NativeOutputFolderId folder,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_schema_add_published_file")]
+    internal static partial FactsErrorCode SchemaAddPublishedFile(
+        nint schema,
+        NativeOutputFolderId folder,
+        NativeKindId kind,
+        NativePropertyId property,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_schema_add_kind")]
     internal static partial FactsErrorCode SchemaAddKind(
         nint schema,
@@ -224,7 +239,8 @@ internal static unsafe partial class NativeMethods
         EngineHandle engine,
         nint key,
         FactsPartitionMode mode,
-        NativeTexts folders,
+        NativeTexts inputFolders,
+        NativeTexts outputFolders,
         out PartitionHandle partition,
         out NativeError error);
 
@@ -487,6 +503,37 @@ internal static unsafe partial class NativeMethods
         in NativeChangedFilesOptions options,
         out nint query,
         out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_publish")]
+    internal static partial FactsErrorCode Publish(
+        PartitionHandle partition,
+        NativeOutputFolderId folder,
+        in NativePublishOptions options,
+        NativeCancel cancel,
+        out PublishResultHandle result,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_published_file_count")]
+    internal static partial FactsErrorCode PublishedFileCount(PublishResultHandle result, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_published_file")]
+    internal static partial FactsErrorCode GetPublishedFile(
+        PublishResultHandle result,
+        uint index,
+        out NativePublishedFile file);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_published_fact")]
+    internal static partial FactsErrorCode GetPublishedFact(
+        PublishResultHandle result,
+        uint index,
+        uint factIndex,
+        out NativeRow row);
+
+    [LibraryImport(Library, EntryPoint = "facts_publish_result_facts")]
+    internal static partial FactsErrorCode PublishResultFacts(PublishResultHandle result, out nint data);
+
+    [LibraryImport(Library, EntryPoint = "facts_publish_result_free")]
+    internal static partial void PublishResultFree(nint result);
 
     [LibraryImport(Library, EntryPoint = "facts_query_facts_by_file")]
     internal static partial FactsErrorCode QueryFactsByFile(
@@ -768,6 +815,32 @@ internal enum FactsFileHashing : uint
     Always = 1,
 }
 
+internal enum FactsEditedFiles : uint
+{
+    Keep = 0,
+    Overwrite = 1,
+}
+
+internal enum FactsPublishStatus : uint
+{
+    Unchanged = 0,
+    Added = 1,
+    Replaced = 2,
+    Overwritten = 3,
+    Deleted = 4,
+    Edited = 5,
+    NameCollision = 6,
+    Failed = 7,
+}
+
+[Flags]
+internal enum FactsFreshness : uint
+{
+    None = 0,
+    JobMayRun = 1,
+    OutdatedManualEntry = 2,
+}
+
 internal enum FactsFileProblem : uint
 {
     Missing = 1,
@@ -851,6 +924,9 @@ internal readonly record struct NativeKindId(uint Number);
 
 [StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativePropertyId(uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeOutputFolderId(uint Number);
 
 [StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativeRuleId(uint Number);
@@ -1003,6 +1079,41 @@ internal struct NativeInputFileOptions
 internal struct NativeChangedFilesOptions
 {
     internal FactsFileHashing Hashing;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativePublishOptions
+{
+    internal FactsEditedFiles EditedFiles;
+    internal FactsFileHashing Hashing;
+    internal NativeBool DryRun;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativePublishError
+{
+    /// <summary>Empty if there is no error.</summary>
+    internal NativeText Message;
+    internal OptionalOsErrorCode OsErrorCode;
+
+    internal readonly OptionalPublishError ToOptional()
+    {
+        if (Message.Length == 0)
+        {
+            return OptionalPublishError.Null;
+        }
+        return new PublishError(Message.ToString(), OsErrorCode);
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativePublishedFile
+{
+    internal NativeText Path;
+    internal FactsPublishStatus Status;
+    internal FactsFreshness Freshness;
+    internal uint FactCount;
+    internal NativePublishError Error;
 }
 
 [StructLayout(LayoutKind.Sequential)]

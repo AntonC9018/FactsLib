@@ -124,12 +124,35 @@ public sealed class FactsBuilder
     public InputFolder InputFolder(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        if (_schema.TryGetInputFolder(name, out var existing))
+        if (_schema.InputFolders.Find(name) is { } existing)
         {
             return existing;
         }
         EnsureNotOpened();
-        return _schema.AddInputFolder(name);
+        return _schema.InputFolders.Add(name);
+    }
+
+    /// <summary>
+    /// Declares an output folder, or finds it by its name. The result adds the files of facts to it, and converts to
+    /// the <see cref="FactsLib.OutputFolder" />.
+    /// </summary>
+    public OutputFolderBuilder OutputFolder(string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        EnsureNotOpened();
+        var folder = _schema.OutputFolders.Find(name) ?? _schema.OutputFolders.Add(name);
+        return new OutputFolderBuilder(_schema, folder);
+    }
+
+    /// <summary>Declares an output folder, or finds it by its name, and adds the files of facts to it.</summary>
+    /// <param name="name">The name of the folder, which is not saved.</param>
+    /// <param name="configure">Adds the files.</param>
+    public OutputFolder OutputFolder(string name, Action<OutputFolderBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var folder = OutputFolder(name);
+        configure(folder);
+        return folder;
     }
 
     /// <summary>
@@ -269,7 +292,7 @@ public sealed class FactsBuilder
         NativeCall.ThrowIfError(NativeMethods.SchemaCreate(out var nativeSchema, out var error), in error);
         try
         {
-            foreach (var folder in schema.InputFolders)
+            foreach (var folder in schema.InputFolders.All)
             {
                 var nameBytes = NativeCall.ToUtf8Bytes(folder.Name);
                 fixed (byte* namePtr = nameBytes)
@@ -297,6 +320,11 @@ public sealed class FactsBuilder
                 }
                 EnsureSameId(found: kindId, expected: kind.NativeId, what: "kind");
                 AddNativeProperties(nativeSchema, kindId, kind);
+            }
+
+            foreach (var folder in schema.OutputFolders.All)
+            {
+                AddNativeOutputFolder(nativeSchema, folder);
             }
 
             foreach (var rule in schema.Rules)
@@ -332,6 +360,31 @@ public sealed class FactsBuilder
         finally
         {
             NativeMethods.SchemaFree(nativeSchema);
+        }
+    }
+
+    private static unsafe void AddNativeOutputFolder(nint nativeSchema, OutputFolder folder)
+    {
+        var nameBytes = NativeCall.ToUtf8Bytes(folder.Name);
+        NativeOutputFolderId folderId;
+        NativeError error;
+        fixed (byte* namePtr = nameBytes)
+        {
+            var name = NativeText.FromBytes(namePtr, nameBytes.Length);
+            var code = NativeMethods.SchemaAddOutputFolder(nativeSchema, name, out folderId, out error);
+            NativeCall.ThrowIfError(code, in error);
+        }
+        EnsureSameId(found: folderId, expected: folder.NativeId, what: "output folder");
+
+        foreach (var file in folder.Files)
+        {
+            var code = NativeMethods.SchemaAddPublishedFile(
+                nativeSchema,
+                folderId,
+                file.Kind.NativeId,
+                file.NativeId,
+                out error);
+            NativeCall.ThrowIfError(code, in error);
         }
     }
 

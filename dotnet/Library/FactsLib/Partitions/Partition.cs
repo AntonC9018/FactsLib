@@ -24,6 +24,12 @@ public sealed class PartitionOptions
 
     /// <summary>Maps declared input folders to paths on disk for this partition.</summary>
     public Dictionary<InputFolder, string> InputFolders { get; } = new();
+
+    /// <summary>
+    /// Maps declared output folders to paths on disk for this partition. Publishing creates missing ones. They can
+    /// neither be in another folder that the engine uses nor have one in them.
+    /// </summary>
+    public Dictionary<OutputFolder, string> OutputFolders { get; } = new();
 }
 
 /// <summary>An open partition of a <see cref="FactsEngine" />.</summary>
@@ -113,7 +119,7 @@ public sealed partial class Partition : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(options);
         var handle = RequireHandle();
-        _engine.Schema.EnsureInputFolderOwned(folder, nameof(folder));
+        _engine.Schema.InputFolders.EnsureOwned(folder, nameof(folder));
         ct.ThrowIfCancellationRequested();
 
         return await Calls.Run(nameof(InputFile), () => InputFileSync(handle, folder, path, options, ct), ct)

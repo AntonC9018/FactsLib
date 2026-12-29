@@ -510,6 +510,31 @@ public readonly struct Accessor : IEquatable<Accessor>
         return new RowLocation(_page, Row: _row);
     }
 
+    /// <summary>Returns the same fact with its class.</summary>
+    /// <exception cref="InvalidCastException">The fact is of another kind.</exception>
+    public Accessor<TFact> As<TFact>() where TFact : notnull
+    {
+        if (!TryAs<TFact>(out var fact))
+        {
+            var message = $"A fact of '{Kind.Name}' cannot be read as '{typeof(TFact).FullName}'.";
+            throw new InvalidCastException(message);
+        }
+        return fact;
+    }
+
+    /// <summary>Returns the same fact with its class, unless it is of another kind.</summary>
+    public bool TryAs<TFact>(out Accessor<TFact> fact) where TFact : notnull
+    {
+        var loc = RequireAlive();
+        if (loc.Kind.ClrType != typeof(TFact))
+        {
+            fact = default;
+            return false;
+        }
+        fact = loc.ToFact<TFact>();
+        return true;
+    }
+
     /// <summary>Reads a required property value.</summary>
     public T GetValue<T>(PropertyId<T> property) where T : notnull
     {

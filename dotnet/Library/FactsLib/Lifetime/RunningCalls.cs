@@ -15,7 +15,7 @@ internal sealed class RunningCalls(
     string owner,
     OpenedHandle handle,
     RunningCalls? parent = null,
-    string closed = "was disposed")
+    string closed = "was disposed") : IDataOwner
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _countByName = [];
@@ -28,7 +28,7 @@ internal sealed class RunningCalls(
     /// <summary>Whether the owner was disposed, but not whether what it came from was.</summary>
     internal bool IsClosed => _closed;
 
-    internal void ThrowIfClosed()
+    public void ThrowIfClosed()
     {
         parent?.ThrowIfClosed();
         if (_closed)
