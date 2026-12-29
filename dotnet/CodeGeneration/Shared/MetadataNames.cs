@@ -31,7 +31,10 @@ public static class MetadataNames
     public const string PartitionKeyBuilder = "FactsLib.PartitionKeyBuilder";
     public const string PartitionKeyValueBuilder = "FactsLib.PartitionKeyValueBuilder";
     public const string InputFolder = "FactsLib.InputFolder";
+    public const string OutputFolder = "FactsLib.OutputFolder";
+    public const string OutputFolderBuilder = "FactsLib.OutputFolderBuilder";
     public const string QueryResultGeneric = "FactsLib.QueryResult`1";
+    public const string PublishResult = "FactsLib.PublishResult";
     public const string PropertyId = "FactsLib.PropertyId";
     public const string PropertyId1 = "FactsLib.PropertyId`1";
     public const string PropertyId2 = "FactsLib.PropertyId`2";

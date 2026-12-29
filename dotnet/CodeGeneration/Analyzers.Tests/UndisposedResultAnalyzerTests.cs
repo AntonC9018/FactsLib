@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis;
 
 namespace FactsLib.Analyzers.Tests;
 
-public sealed class QueryResultAnalyzerTests
+public sealed class UndisposedResultAnalyzerTests
 {
     [Theory]
     [InlineData("await foreach (var page in year.QueryAllCurrent<Page>(ct)) { }")]
@@ -28,10 +28,14 @@ public sealed class QueryResultAnalyzerTests
     [InlineData("QueryResult<Accessor<Page>>? pages = null; pages ??= year.QueryAllCurrent<Page>(ct);")]
     [InlineData("var pages = year.QueryAllCurrent<Page>(ct); var same = pages; await foreach (var page in same) { }")]
     [InlineData("var pages = year.QueryAllCurrent<Page>(ct); var same = pages; pages = same;")]
+    [InlineData("await year.Publish(folder, new PublishOptions(), ct);")]
+    [InlineData("var result = await year.Publish(folder, new PublishOptions(), ct);")]
+    [InlineData("var result = await year.Publish(folder, new PublishOptions(), ct); foreach (var file in result.Files) { }")]
+    [InlineData("var count = (await year.Publish(folder, new PublishOptions(), ct).ConfigureAwait(false)).Files.Count;")]
     public async Task NeverDisposed_IsReported(string code)
     {
         Diagnostic warning = Assert.Single(await Analyze(code));
-        Assert.Equal(DiagnosticIds.QueryResultNotDisposed, warning.Id);
+        Assert.Equal(DiagnosticIds.ResultNotDisposed, warning.Id);
         Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
     }
 
@@ -54,6 +58,8 @@ public sealed class QueryResultAnalyzerTests
     [InlineData("await foreach (var page in _all.First()) { }")]
     [InlineData("var pages = _all.First(); var count = await pages.CountAsync(ct);")]
     [InlineData("_kept ??= year.QueryAllCurrent<Page>(ct);")]
+    [InlineData("using var result = await year.Publish(folder, new PublishOptions(), ct); var files = result.Files;")]
+    [InlineData("var result = await year.Publish(folder, new PublishOptions(), ct); result.Dispose();")]
     public async Task DisposedOrPassedOn_IsAccepted(string code)
     {
         Assert.Empty(await Analyze(code));
@@ -72,7 +78,7 @@ public sealed class QueryResultAnalyzerTests
                 private static readonly List<QueryResult<Accessor<Page>>> _all = [];
                 private static QueryResult<Accessor<Page>>? _kept;
 
-                public static async Task Run(Partition year, CancellationToken ct)
+                public static async Task Run(Partition year, OutputFolder folder, CancellationToken ct)
                 {
                     await Task.Yield();
                     {{code}}

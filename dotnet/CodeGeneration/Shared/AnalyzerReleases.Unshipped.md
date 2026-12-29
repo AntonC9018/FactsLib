@@ -16,5 +16,5 @@ FL0008 | FactsLib | Error | FactsUsageAnalyzer
 FL0009 | FactsLib | Error | FactsUsageAnalyzer
 FL0010 | FactsLib | Error | FactsUsageAnalyzer
 FL0011 | FactsLib | Error | FactsUsageAnalyzer
-FL0012 | FactsLib | Warning | QueryResultAnalyzer
+FL0012 | FactsLib | Warning | UndisposedResultAnalyzer
 FL0013 | FactsLib | Error | ConditionAnalyzer
