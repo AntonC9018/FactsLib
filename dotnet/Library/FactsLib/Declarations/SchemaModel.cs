@@ -4,8 +4,6 @@ namespace FactsLib;
 
 internal sealed class SchemaModel
 {
-    private readonly List<InputFolder> _inputFolders = [];
-    private readonly Dictionary<string, InputFolder> _inputFoldersByName = new(StringComparer.Ordinal);
     private readonly List<KindSchema> _kinds = [];
     private readonly Dictionary<string, KindSchema> _kindsByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Type, KindSchema> _kindsByType = [];
@@ -15,7 +13,12 @@ internal sealed class SchemaModel
     private volatile bool _frozen;
     private bool _finalized;
 
-    internal IReadOnlyList<InputFolder> InputFolders => _inputFolders;
+    internal DeclaredFolders<InputFolder> InputFolders { get; } =
+        new("Input folder", static (name, index) => new InputFolder(name, index));
+
+    internal DeclaredFolders<OutputFolder> OutputFolders { get; } =
+        new("Output folder", static (name, index) => new OutputFolder(name, index));
+
     internal IReadOnlyList<KindSchema> Kinds => _kinds;
     internal IReadOnlyList<RuleSchema> Rules => _rules;
     internal KindSchema? PartitionKey { get; private set; }
@@ -30,37 +33,14 @@ internal sealed class SchemaModel
         }
     }
 
-    internal InputFolder AddInputFolder(string name)
-    {
-        ThrowIfFrozen();
-        var folder = new InputFolder(name, _inputFolders.Count);
-        _inputFolders.Add(folder);
-        _inputFoldersByName.Add(name, folder);
-        return folder;
-    }
-
-    internal bool TryGetInputFolder(string name, out InputFolder folder) =>
-        _inputFoldersByName.TryGetValue(name, out folder!);
-
     internal InputFolder GetInputFolder(string name)
     {
-        if (_inputFoldersByName.TryGetValue(name, out var folder))
+        if (InputFolders.Find(name) is { } folder)
         {
             return folder;
         }
         var message = $"Unknown input folder '{name}'.";
         throw new EngineBugException(message);
-    }
-
-    internal void EnsureInputFolderOwned(InputFolder folder, string paramName)
-    {
-        var isOwned = folder.Index < _inputFolders.Count
-            && ReferenceEquals(objA: _inputFolders[folder.Index], objB: folder);
-        if (!isOwned)
-        {
-            var message = $"Input folder '{folder.Name}' does not belong to this engine.";
-            throw new ArgumentException(message: message, paramName: paramName);
-        }
     }
 
     internal KindSchema SetPartitionKey(Type? clrType, object? shape)

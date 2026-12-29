@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::database::FilesId;
 use crate::error::EngineError;
 use crate::files::names::{folder_of, path_on_disk};
+use crate::relative_path::RelativePath;
 use crate::value::FileWriterId;
 
 /// The file that says which database a folder belongs to.
@@ -82,7 +83,7 @@ impl FilesFolder {
 
     /// Returns where a written file is.
     #[must_use]
-    pub fn path_of(&self, writer: FileWriterId, index: u32, path: &str) -> PathBuf {
+    pub fn path_of(&self, writer: FileWriterId, index: u32, path: RelativePath<'_>) -> PathBuf {
         let mut full_path = self.folder_of(writer);
         full_path.extend(path_on_disk(path, index).split('/'));
         full_path
@@ -131,16 +132,7 @@ impl FilesFolder {
             }
             new_folders.push(folder);
         }
-        let mut builder = DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        if self.is_temporary() {
-            // Everyone can look into the folder that it is in.
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        }
-        builder
-            .create(&self.root)
-            .map_err(engine_file(&self.root))?;
+        self.create_folder(&self.root)?;
         for parent in new_folders.into_iter().filter_map(Path::parent) {
             self.sync_folder(parent)?;
         }
@@ -154,6 +146,21 @@ impl FilesFolder {
         };
         write().map_err(engine_file(&path))?;
         self.sync_folder(&self.root)
+    }
+
+    pub(super) fn create_locks(&self) -> Result<(), EngineError> {
+        self.create_folder(&self.locks)
+    }
+
+    fn create_folder(&self, folder: &Path) -> Result<(), EngineError> {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        if self.is_temporary() {
+            // Everyone can look into the folder that it is in.
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        }
+        builder.create(folder).map_err(engine_file(folder))
     }
 
     /// Forces the names in `folder` to disk, on systems that need it.

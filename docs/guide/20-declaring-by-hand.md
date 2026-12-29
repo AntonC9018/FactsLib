@@ -223,7 +223,18 @@ OptionalPropertyId<Slot> slot = classificationBuilder.Computed("Slot", reads: [t
     c => MapSlot(c.GetValue(type)), version: 1);
 ```
 
-[Publishing](10-publishing.md) takes the id of the file: `new PublishOptions { File = zip }`.
+An [output folder](10-publishing.md) takes the ids of the files:
+
+```csharp
+OutputFolder documents = facts.OutputFolder("documents", folder =>
+{
+    folder.Add(zip);
+    folder.Add(letter);                        // optional, so some facts publish no letter
+});
+```
+
+The facts in the result are `Accessor` objects, which read a property by its id:
+`file.Facts[0].GetValue(student)`.
 
 ## Tools that do not know the declarations
 

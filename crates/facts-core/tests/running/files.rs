@@ -5,22 +5,23 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use facts_core::{
-    ChangedFile, CheckedFiles, CompletedFile, FileCheck, FileProblem, InputFile, InputFolders,
-    Need, WrittenFiles,
+    ChangedFile, CheckedFiles, CompletedFile, FileCheck,
+    FileHashing::{self, Always, IfSizeOrTimeChanged},
+    FileProblem, InputFile, InputFolders, Need, OutputFolders, RelativePath, WrittenFiles,
 };
 
 use super::*;
 
-const SCAN: KindId = KindId(0);
-const IMAGE: KindId = KindId(1);
+pub(super) const SCAN: KindId = KindId(0);
+pub(super) const IMAGE: KindId = KindId(1);
 /// Also recorded by the host.
 const LETTER: KindId = KindId(2);
-const SCANS: &str = "scans";
-const DRAW: RuleId = RuleId(0);
-const FILE: PropertyId = PropertyId(1);
+pub(super) const SCANS: &str = "scans";
+pub(super) const DRAW: RuleId = RuleId(0);
+pub(super) const FILE: PropertyId = PropertyId(1);
 
 /// `draw` makes images of each scan. The host records the scans.
-fn schema() -> Result<Schema, Box<dyn Error>> {
+pub(super) fn schema() -> Result<Schema, Box<dyn Error>> {
     let mut schema = Schema::default();
     for name in ["scan", "image", "letter"] {
         let kind = schema.add_kind(name)?;
@@ -48,17 +49,19 @@ fn schema() -> Result<Schema, Box<dyn Error>> {
     let draw = schema.add_rule("draw", 1)?;
     schema.add_output(draw, IMAGE, Cardinality::Many)?;
     schema.add_anchor(draw, "Scan", SCAN)?;
+    let images = schema.add_output_folder("images")?;
+    schema.add_published_file(images, IMAGE, FILE)?;
     Ok(schema)
 }
 
-struct Files {
-    test: Fixture,
+pub(super) struct Files {
+    pub(super) test: Fixture,
     /// The input folder. It is deleted with the rest of the test's files.
-    scans: PathBuf,
+    pub(super) scans: PathBuf,
 }
 
 impl Files {
-    fn new() -> Result<Self, Box<dyn Error>> {
+    pub(super) fn new() -> Result<Self, Box<dyn Error>> {
         let file = TempDbFile::new("files");
         let test = Fixture::on(file, schema()?)?;
         let scans = facts_folder(&test)?.join("scans of the test");
@@ -73,12 +76,12 @@ impl Files {
         )?)
     }
 
-    fn root(&self) -> Result<PathBuf, Box<dyn Error>> {
+    pub(super) fn root(&self) -> Result<PathBuf, Box<dyn Error>> {
         facts_folder(&self.test)
     }
 
     /// Writes a scan and records it.
-    fn record_scan(
+    pub(super) fn record_scan(
         &mut self,
         name: &str,
         content: &str,
@@ -97,7 +100,7 @@ impl Files {
         name: &str,
     ) -> Result<facts_core::ChangeCounts, Box<dyn Error>> {
         let root = self.scans.to_str().ok_or("not text")?;
-        let meta = InputFile::open(root, name)?.hash(&NEVER)?;
+        let meta = InputFile::open(root, RelativePath::new(name)?)?.hash(&NEVER)?;
         let mut facts = FactBatch::new(self.test.engine.schema());
         facts.add(RowKind::Kind(kind))?;
         facts.set(NAME, Value::Text(name))?;
@@ -106,7 +109,7 @@ impl Files {
             FILE,
             Value::File {
                 origin,
-                path: name,
+                path: RelativePath::new(name)?,
                 meta,
             },
         )?;
@@ -118,7 +121,10 @@ impl Files {
             .save(self.test.partition, &changes, NOW, &NEVER)?)
     }
 
-    fn images(&self, images: &[(&str, &CompletedFile)]) -> Result<FactBatch, Box<dyn Error>> {
+    pub(super) fn images(
+        &self,
+        images: &[(&str, &CompletedFile)],
+    ) -> Result<FactBatch, Box<dyn Error>> {
         let mut facts = FactBatch::new(self.test.engine.schema());
         for (name, file) in images {
             facts.add(RowKind::Kind(IMAGE))?;
@@ -128,14 +134,21 @@ impl Files {
         Ok(facts)
     }
 
-    fn save(&mut self, changes: &ChangeSet) -> Result<facts_core::ChangeCounts, EngineError> {
+    pub(super) fn save(
+        &mut self,
+        changes: &ChangeSet,
+    ) -> Result<facts_core::ChangeCounts, EngineError> {
         self.test
             .engine
             .save(self.test.partition, changes, NOW, &NEVER)
     }
 
     /// Adds an image by hand whose file has its name as content.
-    fn enter(&mut self, changes: &mut ChangeSet, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    pub(super) fn enter(
+        &mut self,
+        changes: &mut ChangeSet,
+        name: &str,
+    ) -> Result<PathBuf, Box<dyn Error>> {
         let files = self.test.engine.change_set_files(changes)?;
         let file = write(&files, name, name)?;
         changes.add_manual_entries(&self.images(&[(name, &file)])?, "")?;
@@ -161,15 +174,15 @@ impl Files {
     }
 
     /// Checks all files, one fact at a time.
-    fn check(&mut self, always_hash: bool) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
+    fn check(&mut self, hashing: FileHashing) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
         let folders = self.folders()?;
-        self.check_in(&folders, always_hash)
+        self.check_in(&folders, hashing)
     }
 
     fn check_in(
         &mut self,
         folders: &InputFolders,
-        always_hash: bool,
+        hashing: FileHashing,
     ) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
         let mut check = FileCheck::default();
         let mut changed = Vec::new();
@@ -178,7 +191,7 @@ impl Files {
                 self.test
                     .engine
                     .recorded_files(self.test.partition, &check, 1, &NEVER)?;
-            let checked: CheckedFiles = recorded.check(folders, always_hash, &NEVER)?;
+            let checked: CheckedFiles = recorded.check(folders, hashing, &NEVER)?;
             let page =
                 self.test
                     .engine
@@ -191,18 +204,28 @@ impl Files {
     }
 
     fn known(&mut self, name: &str) -> Result<Vec<FileMeta>, Box<dyn Error>> {
-        Ok(self
-            .test
-            .engine
-            .known_input_files(self.test.partition, SCANS, name)?)
+        Ok(self.test.engine.known_input_files(
+            self.test.partition,
+            SCANS,
+            RelativePath::new(name)?,
+        )?)
     }
 
     fn facts_by(&mut self, path: &Path) -> Result<Vec<(KindId, String)>, Box<dyn Error>> {
+        self.facts_by_file_in(&OutputFolders::default(), path)
+    }
+
+    /// Returns the kind and the name of each fact that has the file.
+    pub(super) fn facts_by_file_in(
+        &mut self,
+        outputs: &OutputFolders,
+        path: &Path,
+    ) -> Result<Vec<(KindId, String)>, Box<dyn Error>> {
         let folders = self.folders()?;
         let found = self
             .test
             .engine
-            .facts_by_file(self.test.partition, &folders, path)?;
+            .facts_by_file(self.test.partition, &folders, outputs, path)?;
         let mut names = Vec::new();
         for (kind, facts) in found {
             for row in 0..facts.len() {
@@ -217,7 +240,7 @@ fn facts_folder(test: &Fixture) -> Result<PathBuf, Box<dyn Error>> {
     Ok(PathBuf::from(format!("{}.facts", test.file.path_str()?)))
 }
 
-fn job_files(
+pub(super) fn job_files(
     test: &mut Fixture,
     chunk: &mut Chunk,
     attempt: AttemptId,
@@ -226,7 +249,7 @@ fn job_files(
     chunk.job_files(&folder, attempt)
 }
 
-fn write(
+pub(super) fn write(
     files: &Arc<WrittenFiles>,
     name: &str,
     content: &str,
@@ -237,7 +260,7 @@ fn write(
 }
 
 /// Gives a file a time that is long ago, which differs for each `age`.
-fn make_old(path: &Path, age: u64) -> TestResult {
+pub(super) fn make_old(path: &Path, age: u64) -> TestResult {
     let hours = Duration::from_secs(age.checked_mul(3600).ok_or("too old")?);
     let time = SystemTime::now().checked_sub(hours).ok_or("too old")?;
     File::options().write(true).open(path)?.set_modified(time)?;
@@ -245,7 +268,7 @@ fn make_old(path: &Path, age: u64) -> TestResult {
 }
 
 /// The paths of the files in `folder`, relative to it.
-fn files_in(folder: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+pub(super) fn files_in(folder: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let mut files = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(next) = folders.pop() {
@@ -294,7 +317,7 @@ fn a_manual_entry_keeps_the_file_that_its_change_set_wrote() -> TestResult {
         files_in(&files.root()?.join("locks"))?,
         Vec::<String>::new()
     );
-    assert!(files.check(true)?.is_empty());
+    assert!(files.check(Always)?.is_empty());
 
     assert_eq!(
         files.facts_by(&first.full_path)?,
@@ -407,7 +430,7 @@ fn a_rerun_with_the_same_content_has_its_own_file() -> TestResult {
     files.clean_up()?;
     assert!(first.iter().all(|path| !path.exists()));
     assert!(second.iter().all(|path| path.exists()));
-    assert!(files.check(true)?.is_empty());
+    assert!(files.check(Always)?.is_empty());
     Ok(())
 }
 
@@ -569,7 +592,7 @@ fn a_file_of_several_facts_is_reported_once() -> TestResult {
     files.record_scan("s", "one")?;
     files.record_as(LETTER, "s")?;
     fs::remove_file(files.scans.join("s"))?;
-    assert_eq!(files.check(false)?.len(), 1);
+    assert_eq!(files.check(IfSizeOrTimeChanged)?.len(), 1);
     Ok(())
 }
 
@@ -586,7 +609,7 @@ fn a_check_leaves_out_files_that_were_recorded_anew_meanwhile() -> TestResult {
         .recorded_files(partition, &check, 10, &NEVER)?;
     files.record_scan("s", "another")?;
     fs::write(files.scans.join("t"), "changed")?;
-    let checked = recorded.check(&files.folders()?, false, &NEVER)?;
+    let checked = recorded.check(&files.folders()?, IfSizeOrTimeChanged, &NEVER)?;
     let page = files
         .test
         .engine
@@ -604,11 +627,11 @@ fn a_check_goes_on_if_it_cannot_save_the_new_times() -> TestResult {
     make_old(&files.scans.join("s"), 3)?;
     let other = Connection::open(files.test.file.path_str()?)?;
     other.execute_batch("BEGIN IMMEDIATE")?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     assert_eq!(files.known("s")?, before);
 
     other.execute_batch("ROLLBACK")?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     assert_ne!(files.known("s")?, before);
     Ok(())
 }
@@ -755,7 +778,7 @@ fn a_new_time_is_saved_for_every_fact_with_the_file() -> TestResult {
     assert_eq!(first, second);
 
     make_old(&files.scans.join("s"), 2)?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     let checked = times(&mut files)?;
     assert_ne!(checked.first(), Some(&first));
     assert_eq!(checked.first(), checked.last());
@@ -794,7 +817,13 @@ fn an_input_file_that_only_got_another_time_does_not_change_its_fact() -> TestRe
         return Err("expected one fact".into());
     };
     assert!(meta.hash_again);
-    assert!(!InputFile::open(files.scans.to_str().ok_or("not text")?, "s")?.matches(&meta));
+    assert!(
+        !InputFile::open(
+            files.scans.to_str().ok_or("not text")?,
+            RelativePath::new("s")?
+        )?
+        .matches(&meta)
+    );
 
     make_old(&path, 5)?;
     let counts = files.record_as_it_is("s")?;
@@ -803,11 +832,17 @@ fn an_input_file_that_only_got_another_time_does_not_change_its_fact() -> TestRe
         return Err("expected one fact".into());
     };
     assert!(!meta.hash_again);
-    assert!(InputFile::open(files.scans.to_str().ok_or("not text")?, "s")?.matches(&meta));
+    assert!(
+        InputFile::open(
+            files.scans.to_str().ok_or("not text")?,
+            RelativePath::new("s")?
+        )?
+        .matches(&meta)
+    );
 
     // A check saves the new time too.
     make_old(&path, 6)?;
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
     assert!(!files.known("s")?.contains(&meta));
     assert_eq!(files.known("s")?.len(), 1);
     assert_eq!(files.known("other")?, []);
@@ -829,7 +864,7 @@ fn a_check_finds_missing_and_changed_files() -> TestResult {
     let entered = files.enter(&mut changes, "m")?;
     files.save(&changes)?;
     drop(changes);
-    assert!(files.check(false)?.is_empty());
+    assert!(files.check(IfSizeOrTimeChanged)?.is_empty());
 
     fs::remove_file(files.scans.join("a"))?;
     fs::write(files.scans.join("b"), "other")?;
@@ -852,13 +887,13 @@ fn a_check_finds_missing_and_changed_files() -> TestResult {
         (of_a.clone(), FileProblem::Missing, true),
         (entered, FileProblem::Changed, false),
     ];
-    assert_eq!(problems(&files.check(false)?), expected);
+    assert_eq!(problems(&files.check(IfSizeOrTimeChanged)?), expected);
     expected.insert(3, (of_b.clone(), FileProblem::Changed, true));
-    assert_eq!(problems(&files.check(true)?), expected);
+    assert_eq!(problems(&files.check(Always)?), expected);
 
     // Nobody can tell what is in a folder that is not configured.
     let unknown = InputFolders::new(files.test.engine.schema(), &[None])?;
-    let unreadable = files.check_in(&unknown, false)?;
+    let unreadable = files.check_in(&unknown, IfSizeOrTimeChanged)?;
     let first = unreadable.first().ok_or("no problem")?;
     assert_eq!(first.problem, FileProblem::CannotRead);
     assert_eq!(first.full_path, PathBuf::new());
@@ -876,13 +911,13 @@ fn a_cancelled_check_can_go_on() -> TestResult {
     let mut check = FileCheck::default();
 
     let recorded = engine.recorded_files(partition, &check, 10, &NEVER)?;
-    let checked = recorded.check(&folders, false, &NEVER)?;
+    let checked = recorded.check(&folders, IfSizeOrTimeChanged, &NEVER)?;
     let cancelled = AtomicBool::new(true);
     let stopped = engine.changed_files(partition, &mut check, checked, &cancelled);
     assert!(matches!(stopped, Err(EngineError::Cancelled)));
 
     let recorded = engine.recorded_files(partition, &check, 10, &NEVER)?;
-    let checked = recorded.check(&folders, false, &NEVER)?;
+    let checked = recorded.check(&folders, IfSizeOrTimeChanged, &NEVER)?;
     let page = engine.changed_files(partition, &mut check, checked, &NEVER)?;
     assert_eq!(page.files.len(), 1);
     Ok(())
@@ -936,13 +971,13 @@ fn a_database_finds_only_its_own_files_folder() -> TestResult {
     assert_eq!(engine.need(), Some(Need::FilesFolder));
     engine.use_files_folder(&moved)?;
     assert_eq!(engine.need(), None);
-    assert!(files.check(true)?.is_empty());
+    assert!(files.check(Always)?.is_empty());
 
     // A new folder is empty, and the old one is then that of nobody.
     reopen(&mut files, None)?;
     files.test.engine.create_files_folder()?;
     assert_eq!(files.test.engine.need(), None);
-    let [ref lost] = *files.check(true)? else {
+    let [ref lost] = *files.check(Always)? else {
         return Err("expected one lost file".into());
     };
     assert_eq!(lost.problem, FileProblem::Missing);

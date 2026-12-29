@@ -70,7 +70,7 @@ public sealed record FactFile
             throw new InputFileException(
                 message: "The partition was opened without a path for the input folder of the file.",
                 path: Path,
-                osErrorCode: null);
+                osErrorCode: OptionalOsErrorCode.Null);
         }
         var options = new FileStreamOptions
         {

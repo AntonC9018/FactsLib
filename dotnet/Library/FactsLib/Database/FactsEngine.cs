@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -204,29 +203,21 @@ public sealed class FactsEngine : IAsyncDisposable
         PartitionOptions options,
         CancellationToken ct)
     {
-        var folderPaths = new string?[Schema.InputFolders.Count];
-        foreach (var (folder, path) in options.InputFolders)
-        {
-            Schema.EnsureInputFolderOwned(folder, nameof(options));
-            if (string.IsNullOrEmpty(path))
-            {
-                var message = $"Input folder '{folder.Name}' path must not be null or empty.";
-                throw new ArgumentException(message: message, paramName: nameof(options));
-            }
-            folderPaths[folder.Index] = path;
-        }
+        var inputPaths = Schema.InputFolders.OrderPaths(options.InputFolders, nameof(options));
+        var outputPaths = Schema.OutputFolders.OrderPaths(options.OutputFolders, nameof(options));
 
         return await Calls.Run(
                 nameof(OpenPartition),
-                () => OpenPartitionSync(keyBuffer, options.Mode, folderPaths, ct),
+                () => OpenPartitionSync(keyBuffer, options.Mode, inputPaths: inputPaths, outputPaths: outputPaths, ct),
                 ct)
             .ConfigureAwait(false);
     }
 
-    private unsafe Partition OpenPartitionSync(
+    private Partition OpenPartitionSync(
         FactRowBuffer keyBuffer,
         PartitionMode mode,
-        string?[] folderPaths,
+        string?[] inputPaths,
+        string?[] outputPaths,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -235,65 +226,18 @@ public sealed class FactsEngine : IAsyncDisposable
         {
             keyBuffer.WritePartitionKeyToBatch(batch);
 
-            var count = folderPaths.Length;
-            var folderBytes = new byte[count][];
-            for (var i = 0; i < count; i++)
-            {
-                folderBytes[i] = NativeCall.ToUtf8Bytes(folderPaths[i]);
-            }
-
-            var nativeTexts = new NativeText[count];
-            var handles = new GCHandle[count];
-            try
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    if (folderBytes[i].Length > 0)
-                    {
-                        handles[i] = GCHandle.Alloc(folderBytes[i], GCHandleType.Pinned);
-                        nativeTexts[i] = NativeText.FromBytes(
-                            (byte*) handles[i].AddrOfPinnedObject(),
-                            folderBytes[i].Length);
-                    }
-                    else
-                    {
-                        nativeTexts[i] = NativeText.Empty;
-                    }
-                }
-
-                fixed (NativeText* foldersPtr = nativeTexts)
-                {
-                    NativeText* ptr = null;
-                    if (count > 0)
-                    {
-                        ptr = foldersPtr;
-                    }
-                    var folders = new NativeTexts
-                    {
-                        Items = ptr,
-                        Count = (uint) count,
-                    };
-                    var code = NativeMethods.PartitionOpen(
-                        _handle,
-                        key: batch,
-                        mode: (FactsPartitionMode) mode,
-                        folders,
-                        out var partitionHandle,
-                        out error);
-                    NativeCall.ThrowIfError(code, in error);
-                    return new Partition(partitionHandle, this, folderPaths);
-                }
-            }
-            finally
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    if (handles[i].IsAllocated)
-                    {
-                        handles[i].Free();
-                    }
-                }
-            }
+            using var inputFolders = new PinnedTexts(inputPaths);
+            using var outputFolders = new PinnedTexts(outputPaths);
+            var code = NativeMethods.PartitionOpen(
+                _handle,
+                key: batch,
+                mode: (FactsPartitionMode) mode,
+                inputFolders: inputFolders.Get(),
+                outputFolders: outputFolders.Get(),
+                out var partitionHandle,
+                out error);
+            NativeCall.ThrowIfError(code, in error);
+            return new Partition(partitionHandle, this, inputPaths);
         }
         finally
         {

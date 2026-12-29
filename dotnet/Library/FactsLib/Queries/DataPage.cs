@@ -1,17 +1,31 @@
+using System.Runtime.InteropServices;
 using FactsLib.Native;
 
 namespace FactsLib;
+
+/// <summary>Something that the host disposes to say that it no longer reads the data that came from it.</summary>
+internal interface IDataOwner
+{
+    void ThrowIfClosed();
+}
 
 /// <summary>
 /// Facts in native memory. The memory is freed once nothing refers to it. Disposing the owner only makes reading it
 /// an error, so a read needs no lock, and can never find the memory freed.
 /// </summary>
 /// <param name="data">The memory.</param>
-/// <param name="owner">The calls of what the data came from. Reading is an error once it is closed.</param>
-internal sealed class NativeData(nint data, RunningCalls owner)
+/// <param name="owner">What the data came from. Reading is an error once it is closed.</param>
+/// <param name="memory">What the memory is a part of, which frees it. If it is null, this does.</param>
+internal sealed class NativeData(nint data, IDataOwner owner, SafeHandle? memory = null)
 {
     /// <summary>Frees the memory.</summary>
-    ~NativeData() => NativeMethods.DataFree(data);
+    ~NativeData()
+    {
+        if (memory is null)
+        {
+            NativeMethods.DataFree(data);
+        }
+    }
 
     internal void CheckAlive() => owner.ThrowIfClosed();
 

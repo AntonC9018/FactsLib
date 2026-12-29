@@ -315,7 +315,7 @@ pub extern "C" fn facts_file_writer_complete(
             .ok_or_else(|| Failure::internal("a path is not valid Unicode".to_owned()))?;
         // The writer keeps the texts alive.
         file_out.write(FactsFileValue::new(
-            (origin, &completed.path, completed.meta),
+            (origin, completed.path.as_path(), completed.meta),
             full_path,
         ));
         Ok(())

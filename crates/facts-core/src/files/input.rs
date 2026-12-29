@@ -9,11 +9,20 @@ use std::time::SystemTime;
 use crate::batch::ValueError;
 use crate::engine::check_cancelled;
 use crate::error::EngineError;
-use crate::files::names::check_relative_path;
+use crate::relative_path::RelativePath;
 use crate::schema::Schema;
 use crate::value::{FileMeta, Hash, Hasher, Timestamp};
 
 const BUFFER_SIZE: usize = 65_536;
+
+/// When to hash a file that was recorded before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileHashing {
+    /// Only if its size or time is another. So an edit that kept both is not noticed.
+    #[default]
+    IfSizeOrTimeChanged,
+    Always,
+}
 
 /// How exact the coarsest clock of a file system is, in ticks: FAT counts every two seconds.
 const COARSEST_CLOCK: i64 = 20_000_000;
@@ -70,10 +79,9 @@ pub struct InputFile {
 
 impl InputFile {
     /// Opens the file at `path` in the folder `root`. Links cannot lead out of the folder.
-    pub fn open(root: &str, path: &str) -> Result<Self, EngineError> {
-        check_relative_path(path)?;
+    pub fn open(root: &str, path: RelativePath<'_>) -> Result<Self, EngineError> {
         let root = Path::new(root);
-        let full_path = root.join(path);
+        let full_path = root.join(path.as_str());
         let canonical_root = fs::canonicalize(root).map_err(input_file(&full_path))?;
         let canonical_path = fs::canonicalize(&full_path).map_err(input_file(&full_path))?;
         if !canonical_path.starts_with(&canonical_root) {

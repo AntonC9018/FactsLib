@@ -6,6 +6,7 @@ use std::thread;
 
 mod files;
 mod lookups;
+mod publishing;
 
 use super::closing::{
     calls_running, close, close_while_running, outcome, run_until_stopped, wait_until,
@@ -187,12 +188,16 @@ impl Host {
         let mode = FactsOpenMode::FactsOpenOrCreate;
         let engine = open_engine(&path, mode, as_ref(schema));
         assert_eq!(outcome(|error| facts_migrate(engine, error)), OK);
+        let output_folders = as_ref(schema).inner.output_folders().len();
+        let outputs = vec![empty_txt(); output_folders];
+        let partition =
+            read(|partition, error| open_with_outputs(engine, &outputs, partition, error));
         let host = Self {
             dir,
             path,
             schema,
             engine,
-            partition: open_only_partition(engine),
+            partition,
         };
         host.record_pages();
         host
@@ -267,24 +272,32 @@ impl Host {
 }
 
 fn open_only_partition(engine: FactsEngine) -> FactsPartition {
+    read(|partition, error| open_with_outputs(engine, &[], partition, error))
+}
+
+fn open_with_outputs(
+    engine: FactsEngine,
+    outputs: &[FactsText],
+    partition: Option<&mut MaybeUninit<FactsPartition>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
     let key = read(|batch, error| facts_batch_create(engine, batch, error));
     let added = outcome(|error| facts_batch_add(Some(as_mut(key)), FACTS_PARTITION_KEY, error));
     assert_eq!(added, OK);
-    let partition = read(|partition, error| {
-        // SAFETY: there are no folders.
-        unsafe {
-            facts_partition_open(
-                engine,
-                Some(as_ref(key)),
-                MaybeUninit::new(FactsPartitionMode::FactsPartitionOpenOrCreate),
-                NO_FOLDERS,
-                partition,
-                error,
-            )
-        }
-    });
+    // SAFETY: `outputs` is valid during the call.
+    let code = unsafe {
+        facts_partition_open(
+            engine,
+            Some(as_ref(key)),
+            MaybeUninit::new(FactsPartitionMode::FactsPartitionOpenOrCreate),
+            NO_FOLDERS,
+            texts(outputs),
+            partition,
+            error,
+        )
+    };
     free_batch(key);
-    partition
+    code
 }
 
 fn open_frontier(run: FactsRun, rule: FactsRuleId) -> (FactsFrontier, FactsJobCounts) {

@@ -3,7 +3,7 @@
 use facts_core::{
     AttemptId, BatchRow, ChangeSetId, DatabaseError, FileMeta, FileOrigin, FileWriterId,
     Fingerprint, Hash, Hasher, Keep, Kind, MadeBy, Property, PropertyId, PropertyRole,
-    PropertyType, StoredFile, StoredValue, Timestamp, Value, properties_with_ids,
+    PropertyType, RelativePath, StoredFile, StoredValue, Timestamp, Value, properties_with_ids,
 };
 use rusqlite::types::Value as SqlValue;
 
@@ -233,7 +233,7 @@ pub(crate) fn push_field_params(
         }
         (PropertyType::File, Keep::Value, Value::File { origin, path, meta }) => {
             params.extend(origin_params(origin));
-            params.push(SqlValue::Text(path.to_owned()));
+            params.push(SqlValue::Text(path.to_string()));
             params.push(SqlValue::Integer(meta.size));
             params.push(SqlValue::Integer(meta.modified_at.0));
             params.push(SqlValue::Integer(i64::from(meta.hash_again)));
@@ -364,6 +364,8 @@ fn read_file<'a>(
                     "file property '{name}' has negative size {size}"
                 )));
             }
+            let path = RelativePath::new(path)
+                .map_err(|error| damaged(format!("file property '{name}': {error}")))?;
             Ok(Some(Value::File {
                 origin,
                 path,
@@ -502,7 +504,7 @@ fn hash_value(
                     hasher.update(&index.to_le_bytes());
                 }
             }
-            hash_with_length(hasher, path.as_bytes())?;
+            hash_with_length(hasher, path.as_str().as_bytes())?;
             hasher.update(&meta.size.to_le_bytes());
             hasher.update(&meta.hash.0);
         }

@@ -1,7 +1,7 @@
 namespace FactsLib;
 
 /// <summary>A declared root folder for input files.</summary>
-public sealed class InputFolder
+public sealed class InputFolder : IDeclaredFolder
 {
     internal InputFolder(string name, int index)
     {
@@ -13,4 +13,6 @@ public sealed class InputFolder
     public string Name { get; }
 
     internal int Index { get; }
+
+    int IDeclaredFolder.Index => Index;
 }

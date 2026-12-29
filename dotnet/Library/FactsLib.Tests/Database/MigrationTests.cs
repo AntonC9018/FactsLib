@@ -47,7 +47,7 @@ public sealed class MigrationTests
                 actualString: fileEx.Path,
                 comparisonType: StringComparison.Ordinal);
             // "File not found" is 2 on both Linux and Windows.
-            Assert.Equal(expected: 2, actual: fileEx.OsErrorCode);
+            Assert.Equal(expected: new OsErrorCode(2), actual: fileEx.OsErrorCode.ValueOrThrow);
 
             // Cancelled token throws OperationCanceledException.
             using var cts = new CancellationTokenSource();

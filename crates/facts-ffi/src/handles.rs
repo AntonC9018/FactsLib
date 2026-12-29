@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use facts_core::{
-    Chunk, Engine, FactId, FileCheck, FilesFolder, Filter, Frontier, Hasher, InputFolders, KindId,
-    PartitionId, RunId, Schema,
+    Chunk, Engine, FactId, FileCheck, FileHashing, FilesFolder, Filter, Frontier, Hasher,
+    InputFolders, KindId, PartitionId, RunId, Schema,
 };
+use facts_core::{OutputFolders, PartitionFolders};
 use facts_sqlite::SqliteDatabase;
 
 use crate::error::{FactsErrorCode, Failure};
@@ -521,6 +522,8 @@ pub(crate) struct PartitionHandle {
     pub(crate) engine: Arc<EngineHandle>,
     pub(crate) partition_id: PartitionId,
     pub(crate) folders: Folders,
+    /// Where `folders` really are, to find out whether a partition that is opened later overlaps them.
+    pub(crate) places: PartitionFolders,
     pub(crate) gate: Gate,
 }
 
@@ -551,6 +554,7 @@ impl PartitionHandle {
 #[derive(Debug, Clone)]
 pub(crate) struct Folders {
     pub(crate) input: InputFolders,
+    pub(crate) output: OutputFolders,
     pub(crate) written: Arc<FilesFolder>,
 }
 
@@ -572,7 +576,7 @@ pub(crate) enum Queried {
         query: FactQuery,
     },
     ChangedFiles {
-        always_hash: bool,
+        hashing: FileHashing,
     },
     /// The facts that have the file at this path.
     FactsByFile(PathBuf),
@@ -900,13 +904,16 @@ mod tests {
             current_call: Arc::default(),
             missing_folder: OnceLock::new(),
         });
+        let folders = Folders {
+            input: InputFolders::default(),
+            output: OutputFolders::default(),
+            written,
+        };
         let partition = PartitionHandle {
             engine: Arc::clone(&engine),
             partition_id: PartitionId(1),
-            folders: Folders {
-                input: InputFolders::default(),
-                written,
-            },
+            places: PartitionFolders::find(&folders.input, &folders.output, &folders.written),
+            folders,
             gate: Gate::new(),
         };
 

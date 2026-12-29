@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::relative_path::RelativePath;
 use crate::schema::{
     Keep, KindId, Property, PropertyId, PropertyType, Schema, properties_with_ids,
 };
@@ -158,7 +159,7 @@ impl Column {
                         }
                         FileOrigin::Written { by, index } => OriginCell::Written { by, index },
                     },
-                    path: push_text(texts, path),
+                    path: push_text(texts, path.as_str()),
                     meta,
                 };
                 write_at(values, row, cell)
@@ -196,7 +197,7 @@ impl Column {
                         }
                         OriginCell::Written { by, index } => FileOrigin::Written { by, index },
                     },
-                    path: texts.get(cell.path.range())?,
+                    path: RelativePath::of_checked(texts.get(cell.path.range())?),
                     meta: cell.meta,
                 }
             }
@@ -551,7 +552,7 @@ mod tests {
                 (PropertyType::File, Keep::Value),
                 Value::File {
                     origin: FileOrigin::InputFolder("folder"),
-                    path: "path",
+                    path: RelativePath::of_checked("path"),
                     meta: FileMeta {
                         size: 1,
                         modified_at: Timestamp(2),

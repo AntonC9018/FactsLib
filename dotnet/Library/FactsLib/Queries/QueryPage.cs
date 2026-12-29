@@ -123,6 +123,9 @@ internal sealed class MixedFactsPage
         return new RowLocation(found.Facts, index - found.Start);
     }
 
+    /// <summary>Finds a fact by its row set.</summary>
+    internal RowLocation Get(NativeRow row) => new(_rowSets[(int) row.RowSet].Facts, row.Row);
+
     /// <param name="Start">The index of its first fact in the page.</param>
     /// <param name="Facts">The facts, all of one kind.</param>
     private readonly record struct RowSet(uint Start, DataPage Facts);

@@ -345,6 +345,8 @@ public static class TypeClassification
             or MetadataNames.PartitionKeyBuilder
             or MetadataNames.PartitionKeyValueBuilder
             or MetadataNames.InputFolder
+            or MetadataNames.OutputFolder
+            or MetadataNames.OutputFolderBuilder
             or MetadataNames.PropertyId
             or MetadataNames.PropertyId1
             or MetadataNames.PropertyId2

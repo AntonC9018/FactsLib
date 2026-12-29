@@ -168,13 +168,27 @@ pub struct FactsJobNotFound {
     pub rule: FactsRuleId,
 }
 
+/// An error code of the operating system: `errno` on Linux, `GetLastError()` on Windows. 0 if the
+/// operating system reported none, such as for an input file that changed while it was read.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsOsErrorCode {
+    pub value: i32,
+}
+
+impl From<&io::Error> for FactsOsErrorCode {
+    fn from(cause: &io::Error) -> Self {
+        Self {
+            value: cause.raw_os_error().unwrap_or(0),
+        }
+    }
+}
+
 /// Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsFileError {
-    /// The operating system's error code: `errno` on Linux, `GetLastError()` on Windows. 0 if the
-    /// operating system reported none, such as for an input file that changed while it was read.
-    pub os_error_code: i32,
+    pub os_error_code: FactsOsErrorCode,
 }
 
 /// The code that the function returned tells which member is set. Most errors set none.
@@ -196,7 +210,7 @@ impl FactsErrorData {
     fn file(cause: &io::Error) -> Self {
         Self {
             file: FactsFileError {
-                os_error_code: cause.raw_os_error().unwrap_or(0),
+                os_error_code: cause.into(),
             },
         }
     }

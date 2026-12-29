@@ -17,7 +17,9 @@ mod manual_entries;
 mod matching;
 mod opening;
 mod projection;
+mod publishing;
 mod reading;
+mod relative_path;
 mod rules;
 mod run_lock;
 mod running;
@@ -34,12 +36,12 @@ mod written_files;
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
-pub use collisions::{Candidate, Collision, CollisionPage, JobKey};
+pub use collisions::{Candidate, Collision, CollisionPage, RowPosition};
 pub use database::{
     Database, DatabaseError, FilePlace, FilesId, FilesState, Filter, MadeBy, ManualEntryPage,
-    NewAttempt, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionMode, Search,
-    StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredFile,
-    StoredFileOrigin, StoredManualEntry, StoredValue, StoredVersion, VersionContent,
+    NewAttempt, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionMode, RecordedFile,
+    Search, StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact,
+    StoredFile, StoredFileOrigin, StoredManualEntry, StoredValue, StoredVersion, VersionContent,
 };
 pub use engine::Engine;
 pub use error::EngineError;
@@ -47,8 +49,8 @@ pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
 pub use files::{
-    CompletedFile, FileWriter, FilesFolder, InputFile, InputFolders, WrittenFiles,
-    check_relative_path,
+    CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, OutputFolders,
+    PartitionFolders, PublishError, PublishLock, WrittenFiles,
 };
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,
@@ -57,6 +59,11 @@ pub use lookup::{
 pub use manual_entries::{OutdatedManualEntry, OutdatedManualEntryPage};
 pub use opening::Need;
 pub use projection::{Projection, hash_projection};
+pub use publishing::{
+    ComparedFiles, EditedFiles, FilesToPublish, Freshness, PublishOptions, PublishResult,
+    PublishStatus, PublishedFile, RecordedElsewhere,
+};
+pub use relative_path::{RelativePath, RelativePathBuf};
 pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
 pub use running::Frontier;
 pub use runs::{
@@ -65,8 +72,9 @@ pub use runs::{
     StoredRun,
 };
 pub use schema::{
-    DeclarationError, FactId, FolderId, Keep, Kind, KindId, PartitionId, Property, PropertyId,
-    PropertyRole, PropertyType, SaveNumber, Schema, VersionId, properties_with_ids,
+    DeclarationError, FactId, FolderId, Keep, Kind, KindId, OutputFolder, OutputFolderId,
+    PartitionId, Property, PropertyId, PropertyRole, PropertyType, SaveNumber, Schema, VersionId,
+    properties_with_ids,
 };
 pub use value::{
     ChangeSetId, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Hasher, Timestamp, Value,

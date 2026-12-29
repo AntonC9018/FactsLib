@@ -1,6 +1,7 @@
 //! Names of files. Pure.
 
 use crate::batch::ValueError;
+use crate::relative_path::{RelativePath, RelativePathBuf};
 use crate::runs::AttemptId;
 use crate::value::{ChangeSetId, FileWriterId};
 
@@ -9,39 +10,10 @@ pub(super) const ATTEMPTS: &str = "attempts";
 /// The folder with a folder for each change set.
 pub(super) const CHANGE_SETS: &str = "manual";
 
-/// Checks a path inside a folder. It has `/` between its parts on every system, and cannot leave the
-/// folder.
-pub fn check_relative_path(path: &str) -> Result<(), ValueError> {
-    let refuse = |problem| Err(ValueError::new(format!("the path '{path}' {problem}")));
-    if path.is_empty() {
-        return Err(ValueError::new("the path of a file must not be empty"));
-    }
-    if path.contains('\0') {
-        return Err(ValueError::new(
-            "the path of a file must not contain NUL bytes",
-        ));
-    }
-    if path.contains('\\') {
-        return refuse("must have '/' between its parts, not a backslash");
-    }
-    if let [first, b':', ..] = path.as_bytes()
-        && first.is_ascii_alphabetic()
-    {
-        return refuse("must not start with a drive");
-    }
-    if path
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        return refuse("must be relative, without '.', '..' or empty parts");
-    }
-    Ok(())
-}
-
 /// Checks the name of a new file, which can be inside folders. It must be one that every system can
 /// hold (ADR 0020).
-pub(super) fn check_new_name(name: &str) -> Result<(), ValueError> {
-    check_relative_path(name)?;
+pub(super) fn check_new_name(name: &str) -> Result<RelativePath<'_>, ValueError> {
+    let path = RelativePath::new(name)?;
     for part in name.split('/') {
         let refuse = |problem: &str| {
             Err(ValueError::new(format!(
@@ -62,7 +34,7 @@ pub(super) fn check_new_name(name: &str) -> Result<(), ValueError> {
             return refuse(&format!("'{part}' is reserved"));
         }
     }
-    Ok(())
+    Ok(path)
 }
 
 /// Whether Windows takes `part` for a device. An extension does not change that.
@@ -85,8 +57,8 @@ fn is_reserved(part: &str) -> bool {
 
 /// Returns the path on disk of the file that was written at `index` with this path: `pages/1.png` is
 /// at `pages/0_1.png`.
-pub(super) fn path_on_disk(path: &str, index: u32) -> String {
-    match path.rsplit_once('/') {
+pub(super) fn path_on_disk(path: RelativePath<'_>, index: u32) -> String {
+    match path.as_str().rsplit_once('/') {
         Some((folders, name)) => format!("{folders}/{index}_{name}"),
         None => format!("{index}_{path}"),
     }
@@ -117,7 +89,7 @@ pub(super) fn folder_of(writer: FileWriterId) -> (&'static str, i64) {
 pub(crate) struct WrittenPath {
     pub(crate) by: FileWriterId,
     pub(crate) index: u32,
-    pub(crate) path: String,
+    pub(crate) path: RelativePathBuf,
 }
 
 /// Parses the path of a written file, relative to the files folder.
@@ -137,6 +109,7 @@ pub(crate) fn parse_written_path(path: &str) -> Option<WrittenPath> {
         let (index, name) = split_name(rest)?;
         (index, name.to_owned())
     };
+    let path = RelativePathBuf::new(path).ok()?;
     Some(WrittenPath { by, index, path })
 }
 
@@ -192,14 +165,20 @@ mod tests {
 
     #[test]
     fn the_index_is_in_the_name_on_disk_only() {
-        assert_eq!(path_on_disk("1.png", 0), "0_1.png");
-        assert_eq!(path_on_disk("pages/a_1.png", 12), "pages/12_a_1.png");
+        assert_eq!(
+            path_on_disk(RelativePath::of_checked("1.png"), 0),
+            "0_1.png"
+        );
+        assert_eq!(
+            path_on_disk(RelativePath::of_checked("pages/a_1.png"), 12),
+            "pages/12_a_1.png"
+        );
         assert_eq!(
             parse_written_path("attempts/8123/pages/12_a_1.png"),
             Some(WrittenPath {
                 by: FileWriterId::Attempt(AttemptId(8123)),
                 index: 12,
-                path: "pages/a_1.png".to_owned(),
+                path: RelativePath::of_checked("pages/a_1.png").to_buf(),
             })
         );
         assert_eq!(
@@ -207,7 +186,7 @@ mod tests {
             Some(WrittenPath {
                 by: FileWriterId::ChangeSet(ChangeSetId(7)),
                 index: 0,
-                path: "a".to_owned(),
+                path: RelativePath::of_checked("a").to_buf(),
             })
         );
         for other in [

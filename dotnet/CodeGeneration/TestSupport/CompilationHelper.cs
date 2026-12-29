@@ -103,7 +103,7 @@ internal static class CompilationHelper
     {
         GeneratorRunOutput result = RunGenerator(sources);
         ImmutableArray<DiagnosticAnalyzer> analyzers =
-            [new ConditionAnalyzer(), new FactsUsageAnalyzer(), new QueryResultAnalyzer()];
+            [new ConditionAnalyzer(), new FactsUsageAnalyzer(), new UndisposedResultAnalyzer()];
         CompilationWithAnalyzers withAnalyzers = result.OutputCompilation.WithAnalyzers(analyzers);
         return await withAnalyzers.GetAnalyzerDiagnosticsAsync(ct);
     }

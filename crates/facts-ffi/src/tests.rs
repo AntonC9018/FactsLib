@@ -47,8 +47,8 @@ use crate::schema::{
     facts_schema_add_property, facts_schema_create, facts_schema_free,
 };
 use crate::types::{
-    FACTS_PARTITION_KEY, FactsFile, FactsFileSource, FactsFileValue, FactsHash, FactsKeep,
-    FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
+    FACTS_PARTITION_KEY, FactsFile, FactsFileHashing, FactsFileSource, FactsFileValue, FactsHash,
+    FactsKeep, FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
     FactsTimestamp, FactsType,
 };
 
@@ -406,6 +406,7 @@ fn open_partition(
             Some(as_ref(key_ptr)),
             MaybeUninit::new(mode),
             texts(folders),
+            NO_FOLDERS,
             Some(&mut partition),
             Some(&mut err),
         )
@@ -793,7 +794,9 @@ fn reopen_with_different_schema_refuses_migration() {
     remove_dir_quietly(&dir);
 }
 
-const ALWAYS_HASH: FactsInputFileOptions = FactsInputFileOptions { always_hash: true };
+const ALWAYS_HASH: FactsInputFileOptions = FactsInputFileOptions {
+    hashing: MaybeUninit::new(FactsFileHashing::FactsHashAlways),
+};
 
 /// The operating system's code of a call that fails with `FactsErrorInputFile`.
 fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i32 {
@@ -809,7 +812,7 @@ fn input_file_os_error(partition: FactsPartition, folder: &str, path: &str) -> i
     );
     assert_eq!(code, FactsErrorCode::FactsErrorInputFile);
     // SAFETY: this code sets `file`.
-    unsafe { assume_init(err).data.file }.os_error_code
+    unsafe { assume_init(err).data.file }.os_error_code.value
 }
 
 fn call_input_file_err(
@@ -1603,6 +1606,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
             engine,
             Some(as_ref(key_ptr)),
             unknown_enum(),
+            NO_FOLDERS,
             NO_FOLDERS,
             Some(&mut p_out),
             Some(&mut err),
@@ -2664,6 +2668,7 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
             Some(as_ref(key_ptr)),
             MaybeUninit::new(FactsPartitionMode::FactsPartitionCreate),
             texts(&bad_folders),
+            NO_FOLDERS,
             Some(&mut part_out),
             Some(&mut err),
         )
@@ -2672,22 +2677,6 @@ fn nul_paths_and_unsafe_relative_paths_are_rejected() {
     free_batch(key_ptr);
     assert_eq!(facts_close(engine, Some(&mut err)), FactsErrorCode::FactsOk);
     free_schema(schema_ptr);
-
-    for bad in [
-        "", "a\0b", "a\\b", "a\\..\\b", "/", "/a", "a/", "a//b", ".", "..", "a/./b", "a/../b",
-        "C:foo", "C:/foo", "c:\\bar",
-    ] {
-        assert!(
-            facts_core::check_relative_path(bad).is_err(),
-            "expected '{bad}' to be rejected"
-        );
-    }
-    for ok in ["a.txt", "sub/a.txt", "a/.hidden", "a/b..c/d"] {
-        assert!(
-            facts_core::check_relative_path(ok).is_ok(),
-            "expected '{ok}' to be accepted"
-        );
-    }
 }
 
 fn seed_one_item_and_query(

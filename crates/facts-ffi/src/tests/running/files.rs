@@ -16,12 +16,12 @@ use crate::written_files::{
     facts_job_copy_file, facts_job_create_file,
 };
 
-const SCAN: FactsKindId = FactsKindId { number: 3 };
-const FILE: FactsPropertyId = FactsPropertyId { number: 1 };
+pub(super) const SCAN: FactsKindId = FactsKindId { number: 3 };
+pub(super) const FILE: FactsPropertyId = FactsPropertyId { number: 1 };
 const SCANS: FactsRuleId = FactsRuleId { number: 2 };
 
 /// `scan` outputs a file for each page.
-fn schema_with_files() -> *mut FactsSchema {
+pub(super) fn schema_with_files() -> *mut FactsSchema {
     let pointer = build_schema();
     let schema = as_mut(pointer);
     let kind = read(|kind, error| facts_schema_add_kind(Some(schema), txt("scan"), kind, error));
@@ -107,7 +107,7 @@ impl Host {
     }
 
     /// Enters a scan of a page by hand and returns where its file is.
-    fn save_entry(&self, name: &str, content: &str) -> PathBuf {
+    pub(super) fn save_entry(&self, name: &str, content: &str) -> PathBuf {
         let changes = self.change_set();
         let writer = create_file(changes, "scan.png");
         let file = fill(writer, content);
@@ -355,9 +355,9 @@ fn changed_and_found_files(host: &Host, path: &Path) {
     free_data(page);
     assert!(next_of(by_file).is_null());
 
-    assert!(changed_files(host, false).is_null());
+    assert!(changed_files(host, FactsFileHashing::FactsHashIfSizeOrTimeChanged).is_null());
     fs::write(path, b"other").expect("exists");
-    let page = changed_files(host, true);
+    let page = changed_files(host, FactsFileHashing::FactsHashAlways);
     let data = Some(as_ref(page));
     assert_eq!(read_code(|count| facts_changed_file_count(data, count)), 1);
     let changed: FactsChangedFile = read_code(|file| facts_get_changed_file(data, 0, file));
@@ -381,8 +381,10 @@ fn next_of(query: FactsQuery) -> *mut FactsData {
 }
 
 /// The first page.
-fn changed_files(host: &Host, always_hash: bool) -> *mut FactsData {
-    let options = FactsChangedFilesOptions { always_hash };
+fn changed_files(host: &Host, hashing: FactsFileHashing) -> *mut FactsData {
+    let options = FactsChangedFilesOptions {
+        hashing: MaybeUninit::new(hashing),
+    };
     let query = read(|query, error| {
         facts_query_changed_files(host.partition, Some(&options), query, error)
     });
@@ -439,7 +441,7 @@ fn a_missing_files_folder_must_be_settled() {
     );
     assert_eq!(need_of(host.engine).0, FactsNeed::FactsNeedNothing);
     host.partition = open_only_partition(host.engine);
-    let page = changed_files(&host, false);
+    let page = changed_files(&host, FactsFileHashing::FactsHashIfSizeOrTimeChanged);
     let changed = read_code(|file| facts_get_changed_file(Some(as_ref(page)), 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileMissing);
     assert!(!changed.has_job && !changed.has_key);

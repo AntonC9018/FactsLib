@@ -19,7 +19,10 @@ use crate::handles::{
     get_query, lock, lock_recover,
 };
 use crate::reports::{Next, Page, check_files, read_page};
-use crate::types::{FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, text_as_str};
+use crate::types::{
+    FactsFileHashing, FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, read_option,
+    text_as_str,
+};
 
 /// SQLite refuses expressions nested more than 1000 deep, and each condition can add a level. The
 /// limit also keeps code that recurses through a filter from overflowing the stack.
@@ -27,10 +30,9 @@ const MAX_CONDITIONS: usize = 900;
 
 /// How `facts_query_changed_files` compares files. All zero is the default.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct FactsChangedFilesOptions {
-    /// Whether to hash files even if their size and time are as recorded.
-    pub always_hash: bool,
+    pub hashing: MaybeUninit<FactsFileHashing>,
 }
 
 /// Postfix filter expression owned by the caller and freed with `facts_filter_free`.
@@ -518,7 +520,7 @@ pub extern "C" fn facts_query_collisions(
 /// @param[out] query Receives the opened query handle.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or an option is unknown.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
@@ -531,8 +533,9 @@ pub extern "C" fn facts_query_changed_files(
 ) -> FactsErrorCode {
     guard::call(error, || {
         let query = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
-        let always_hash = options.is_some_and(|options| options.always_hash);
-        let reads = Queried::ChangedFiles { always_hash };
+        // SAFETY: C callers pass initialized options.
+        let hashing = unsafe { read_option(options.map(|options| &options.hashing)) }?;
+        let reads = Queried::ChangedFiles { hashing };
         open_query("facts_query_changed_files", partition, query, |_| Ok(reads))
     })
 }
@@ -541,8 +544,10 @@ pub extern "C" fn facts_query_changed_files(
 /// returns all of them in one page, with a row set for each kind that has any. See
 /// `facts_row_set_count` and `facts_row_set_kind`.
 ///
-/// The file can be in an input folder of the partition, or one that a job or change set wrote. It does
-/// not have to exist. There are no facts if the engine does not know the path.
+/// The file can be in an input folder of the partition, or one that a job or change set wrote. It can also
+/// be in an output folder: then it counts by its name, so it can be edited, and several facts have it if
+/// their names collide. It does not have to exist. There are no facts if the engine does not know the
+/// path.
 /// @param partition Open partition handle.
 /// @param full_path Path on disk as UTF-8.
 /// @param[out] query Receives the opened query handle.
@@ -723,14 +728,15 @@ fn next_page(
             max_rows,
             stopped,
         )?),
-        Queried::ChangedFiles { always_hash } => {
-            check_files(partition, &mut state.check, *always_hash, max_rows, stopped)
+        Queried::ChangedFiles { hashing } => {
+            check_files(partition, &mut state.check, *hashing, max_rows, stopped)
         }
         Queried::FactsByFile(path) => {
             let mut engine = partition.engine.lock_state(stopped)?;
             let facts = engine.engine_mut()?.facts_by_file(
                 partition.partition_id,
                 &partition.folders.input,
+                &partition.folders.output,
                 path,
             )?;
             Ok(Page {

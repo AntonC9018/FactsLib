@@ -8,6 +8,7 @@ internal sealed class FileDatabase : IAsyncDisposable
     private readonly TempFolder _temp;
     private PartitionKey<Year> _years;
     private InputFolder _scans = null!;
+    private OutputFolder _images = null!;
 
     private FileDatabase(TempFolder temp)
     {
@@ -19,6 +20,7 @@ internal sealed class FileDatabase : IAsyncDisposable
     internal Rule<DrawInputs, Page> Draw { get; private set; } = null!;
     internal InputFolder Scans => _scans;
     internal string ScansPath => _temp.PathOf("scans");
+    internal string ImagesPath => _temp.PathOf("images");
     internal string DatabasePath => _temp.PathOf("theses.db");
     internal string FilesPath => $"{DatabasePath}.facts";
 
@@ -49,6 +51,9 @@ internal sealed class FileDatabase : IAsyncDisposable
         _scans = facts.InputFolder("scans");
         facts.Kind<Pdf>();
         facts.Kind<Page>();
+        var images = facts.OutputFolder("images");
+        images.Add((Page page) => page.Image);
+        _images = images;
         var draw = facts.Rule<DrawInputs>()
             .Producing<Page>()
             .Create("draw", version: 1);
@@ -68,7 +73,20 @@ internal sealed class FileDatabase : IAsyncDisposable
         {
             options.InputFolders[_scans] = scansPath;
         }
+        options.OutputFolders[_images] = ImagesPath;
         return await Engine.OpenPartition(_years, new Year(2026), options, Ct);
+    }
+
+    internal Task<PublishResult> Publish(PublishOptions? options = null)
+    {
+        return Year.Publish(_images, options ?? new PublishOptions(), Ct);
+    }
+
+    /// <summary>Publishes, when only one file should be reported.</summary>
+    internal async Task<PublishedFile> PublishOne()
+    {
+        using var result = await Publish();
+        return Assert.Single(result.Files);
     }
 
     internal string PathOf(string name) => _temp.PathOf(name);
@@ -174,20 +192,39 @@ internal sealed class FileDatabase : IAsyncDisposable
         return
         [
             .. owners
-                .Select(owner => Path.Combine(path1: folder, path2: owner))
-                .Where(Directory.Exists)
-                .SelectMany(static path => Directory.EnumerateFiles(path: path, searchPattern: "*", SearchOption.AllDirectories))
+                .SelectMany(owner => ListFiles(folder: folder, subfolder: owner))
+                .Order(StringComparer.Ordinal),
+        ];
+    }
+
+    private static IEnumerable<string> ListFiles(string folder, string subfolder)
+    {
+        var path = Path.Combine(path1: folder, path2: subfolder);
+        return ListFiles(path)
+            .Select(file => $"{subfolder}/{file}");
+    }
+
+    /// <summary>The files of a folder and its subfolders, as paths from it, in the order of their names.</summary>
+    internal static string[] ListFiles(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return [];
+        }
+        return
+        [
+            .. Directory.EnumerateFiles(path: folder, searchPattern: "*", SearchOption.AllDirectories)
                 .Select(path => Path.GetRelativePath(relativeTo: folder, path: path))
                 .Select(static path => path.Replace(oldChar: '\\', newChar: '/'))
                 .Order(StringComparer.Ordinal),
         ];
     }
 
-    internal async Task<List<FileProblem>> FindProblems(bool alwaysHash = false)
+    internal async Task<List<FileProblem>> FindProblems(FileHashing hashing = FileHashing.IfSizeOrTimeChanged)
     {
         var options = new ChangedFilesOptions
         {
-            AlwaysHash = alwaysHash,
+            Hashing = hashing,
         };
         await using var problems = Year.QueryChangedFiles(options, Ct);
         return await problems.ToListAsync(Ct);

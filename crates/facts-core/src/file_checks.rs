@@ -1,6 +1,6 @@
 //! Comparing the files of facts with those on disk, and finding the facts of a file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +11,11 @@ use crate::collisions::{Candidate, read_jobs};
 use crate::database::{Database, FilePlace, StoredFile};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
-use crate::files::{FilesFolder, InputFile, InputFolders, WrittenPath, parse_written_path};
+use crate::files::{
+    FileHashing, FilesFolder, InputFile, InputFolders, OutputFolders, WrittenPath,
+    parse_written_path,
+};
+use crate::relative_path::{RelativePath, RelativePathBuf, without_case};
 use crate::save_plan::key_of;
 use crate::schema::{
     FactId, Kind, KindId, PartitionId, PropertyId, PropertyType, Schema, properties_with_ids,
@@ -194,7 +198,7 @@ impl<D: Database> Engine<D> {
         if !times.is_empty() {
             let updated = in_transaction(&mut self.database, |database| {
                 for (file, meta) in &times {
-                    let place = (file.origin(), file.path.as_str());
+                    let place = (file.origin(), file.path.as_path());
                     update_time(database, schema, partition, place, meta)?;
                 }
                 Ok(())
@@ -263,7 +267,7 @@ impl<D: Database> Engine<D> {
         &mut self,
         partition: PartitionId,
         folder: &str,
-        path: &str,
+        path: RelativePath<'_>,
     ) -> Result<Vec<FileMeta>, EngineError> {
         self.require_ready()?;
         let origin = FileOrigin::InputFolder(folder);
@@ -292,17 +296,19 @@ impl<D: Database> Engine<D> {
     }
 
     /// Returns the current facts of `partition` that have the file at `full_path`, by kind. It is empty
-    /// if the engine does not know the file.
+    /// if the engine does not know the file. A file of an output folder counts by its name only, so it
+    /// can be edited, and several facts have it if their names collide.
     pub fn facts_by_file(
         &mut self,
         partition: PartitionId,
         folders: &InputFolders,
+        outputs: &OutputFolders,
         full_path: &Path,
     ) -> Result<Vec<(KindId, FactBatch)>, EngineError> {
         let files_folder = Arc::clone(self.require_ready()?);
         let mut paths = HashSet::new();
         for path in relative_paths(files_folder.root(), full_path) {
-            if let Some(written) = parse_written_path(&path) {
+            if let Some(written) = parse_written_path(path.as_str()) {
                 paths.insert(PathInFolder::Written(written));
             }
         }
@@ -312,6 +318,8 @@ impl<D: Database> Engine<D> {
             }
         }
 
+        let published = published_as(&self.schema, outputs, full_path);
+
         let schema = &self.schema;
         in_read_transaction(&mut self.database, |database| {
             let mut found: Vec<(KindId, FactBatch)> = Vec::new();
@@ -319,6 +327,7 @@ impl<D: Database> Engine<D> {
             let mut keys = HashSet::new();
             for (kind, property) in file_properties(schema) {
                 let mut facts = FactBatch::new(schema);
+                let mut with_file = Vec::new();
                 for path in &paths {
                     let (origin, path) = path.parts();
                     let place = FilePlace {
@@ -327,11 +336,20 @@ impl<D: Database> Engine<D> {
                         origin,
                         path,
                     };
-                    let with_file = database.facts_with_file(partition, &place)?;
-                    for row in rows_of(&with_file) {
-                        if keys.insert((kind, key_of_row(row)?)) {
-                            facts.add_copy(row).map_err(EngineError::internal)?;
+                    with_file.push(database.facts_with_file(partition, &place)?);
+                }
+                if let Some(names) = published.get(&(kind, property)) {
+                    let mut ids = Vec::new();
+                    for (fact, path) in database.current_file_paths(partition, kind, property)? {
+                        if names.contains(&without_case(path.as_str())) {
+                            ids.push(fact);
                         }
+                    }
+                    with_file.push(database.facts_by_id(partition, kind, &ids)?);
+                }
+                for row in with_file.iter().flat_map(rows_of) {
+                    if keys.insert((kind, key_of_row(row)?)) {
+                        facts.add_copy(row).map_err(EngineError::internal)?;
                     }
                 }
                 if !facts.is_empty() {
@@ -343,24 +361,44 @@ impl<D: Database> Engine<D> {
     }
 }
 
+/// Returns the names in lower case that the file at `full_path` has in output folders, for each
+/// property that they get files from.
+fn published_as(
+    schema: &Schema,
+    outputs: &OutputFolders,
+    full_path: &Path,
+) -> HashMap<(KindId, PropertyId), HashSet<String>> {
+    let mut published: HashMap<_, HashSet<String>> = HashMap::new();
+    for (name, root) in outputs.known() {
+        let paths = relative_paths(root, full_path);
+        let folders = schema.output_folders().iter();
+        for folder in folders.filter(|folder| folder.name == name) {
+            for property in &folder.files {
+                let names = paths.iter().map(|path| without_case(path.as_str()));
+                published.entry(*property).or_default().extend(names);
+            }
+        }
+    }
+    published
+}
+
 impl RecordedFile {
     fn place(&self) -> FilePlace<'_> {
         FilePlace {
             kind: self.kind,
             property: self.property,
             origin: self.file.origin(),
-            path: &self.file.path,
+            path: self.file.path.as_path(),
         }
     }
 }
 
 impl RecordedFiles {
-    /// Compares the files with those on disk. Hashes only those whose size or time is another, unless
-    /// `always_hash`.
+    /// Compares the files with those on disk. Hashes only those that `hashing` says.
     pub fn check(
         self,
         folders: &InputFolders,
-        always_hash: bool,
+        hashing: FileHashing,
         cancelled: &AtomicBool,
     ) -> Result<CheckedFiles, EngineError> {
         let files = self
@@ -372,21 +410,21 @@ impl RecordedFiles {
                 let (full_path, opened) = match file.origin() {
                     FileOrigin::InputFolder(name) => match folders.path_of(name)? {
                         Some(root) => (
-                            Path::new(root).join(&file.path),
+                            Path::new(root).join(file.path.as_str()),
                             Path::new(root)
                                 .is_dir()
-                                .then(|| InputFile::open(root, &file.path)),
+                                .then(|| InputFile::open(root, file.path.as_path())),
                         ),
                         None => (PathBuf::new(), None),
                     },
                     FileOrigin::Written { by, index } => {
-                        let full_path = self.files_folder.path_of(by, index, &file.path);
+                        let full_path = self.files_folder.path_of(by, index, file.path.as_path());
                         let opened = InputFile::open_anywhere(&full_path);
                         (full_path, Some(opened))
                     }
                 };
                 let found = match opened {
-                    Some(opened) => compare(file, opened, always_hash, cancelled)?,
+                    Some(opened) => compare(file, opened, hashing, cancelled)?,
                     None => Found::Problem(FileProblem::CannotRead),
                 };
                 Ok(CheckedFile {
@@ -409,7 +447,7 @@ pub(crate) fn update_time<D: Database>(
     database: &mut D,
     schema: &Schema,
     partition: PartitionId,
-    (origin, path): (FileOrigin<'_>, &str),
+    (origin, path): (FileOrigin<'_>, RelativePath<'_>),
     meta: &FileMeta,
 ) -> Result<(), EngineError> {
     let is_input = matches!(origin, FileOrigin::InputFolder(_));
@@ -450,11 +488,11 @@ fn is_recorded<D: Database>(
 fn compare(
     recorded: &StoredFile,
     opened: Result<InputFile, EngineError>,
-    always_hash: bool,
+    hashing: FileHashing,
     cancelled: &AtomicBool,
 ) -> Result<Found, EngineError> {
     let hashed = opened.and_then(|file| {
-        if !always_hash && file.matches(&recorded.meta) {
+        if hashing == FileHashing::IfSizeOrTimeChanged && file.matches(&recorded.meta) {
             return Ok(None);
         }
         file.hash(cancelled).map(Some)
@@ -485,20 +523,20 @@ fn compare(
 /// A path that a fact can have, with the folder that it is in.
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum PathInFolder<'a> {
-    Input(&'a str, String),
+    Input(&'a str, RelativePathBuf),
     Written(WrittenPath),
 }
 
 impl PathInFolder<'_> {
-    fn parts(&self) -> (FileOrigin<'_>, &str) {
+    fn parts(&self) -> (FileOrigin<'_>, RelativePath<'_>) {
         match self {
-            Self::Input(folder, path) => (FileOrigin::InputFolder(folder), path),
+            Self::Input(folder, path) => (FileOrigin::InputFolder(folder), path.as_path()),
             Self::Written(WrittenPath { by, index, path }) => (
                 FileOrigin::Written {
                     by: *by,
                     index: *index,
                 },
-                path,
+                path.as_path(),
             ),
         }
     }
@@ -506,7 +544,7 @@ impl PathInFolder<'_> {
 
 /// Returns the path of `full_path` in the folder `root`, with `/` between its parts. There can be two,
 /// because links can lead to both. It is empty if the file is somewhere else.
-fn relative_paths(root: &Path, full_path: &Path) -> HashSet<String> {
+fn relative_paths(root: &Path, full_path: &Path) -> HashSet<RelativePathBuf> {
     let forms = |path: &Path| {
         [
             std::path::absolute(path).ok(),
@@ -526,7 +564,7 @@ fn relative_paths(root: &Path, full_path: &Path) -> HashSet<String> {
         .collect()
 }
 
-fn with_slashes(path: &Path) -> Option<String> {
+fn with_slashes(path: &Path) -> Option<RelativePathBuf> {
     let parts: Vec<&str> = path
         .components()
         .map(|part| match part {
@@ -537,11 +575,11 @@ fn with_slashes(path: &Path) -> Option<String> {
             | Component::ParentDir => None,
         })
         .collect::<Option<_>>()?;
-    Some(parts.join("/"))
+    RelativePathBuf::new(parts.join("/")).ok()
 }
 
 /// Returns a hash that is the same only for the same file with the same content.
-fn id_of_file(origin: FileOrigin<'_>, path: &str, meta: &FileMeta) -> Hash {
+fn id_of_file(origin: FileOrigin<'_>, path: RelativePath<'_>, meta: &FileMeta) -> Hash {
     let mut hasher = Hasher::new();
     hasher.update(&meta.size.to_le_bytes());
     hasher.update(&meta.hash.0);
@@ -562,7 +600,7 @@ fn id_of_file(origin: FileOrigin<'_>, path: &str, meta: &FileMeta) -> Hash {
         }
     }
     hasher.update(b"\0");
-    hasher.update(path.as_bytes());
+    hasher.update(path.as_str().as_bytes());
     hasher.finish()
 }
 
@@ -577,7 +615,7 @@ fn has_files(kind: &Kind) -> bool {
         .any(|property| property.property_type == PropertyType::File)
 }
 
-fn file_properties(schema: &Schema) -> impl Iterator<Item = (KindId, PropertyId)> {
+pub(crate) fn file_properties(schema: &Schema) -> impl Iterator<Item = (KindId, PropertyId)> {
     schema.kinds_with_ids().flat_map(|(kind_id, kind)| {
         properties_with_ids(&kind.properties)
             .filter(|(_, property)| property.property_type == PropertyType::File)

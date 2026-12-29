@@ -1,15 +1,17 @@
 //! The state of the files folder, and the files that versions have.
 
 use facts_core::{
-    DatabaseError, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, PartitionId, PropertyId,
+    DatabaseError, FactId, FileMeta, FileOrigin, FilePlace, FilesId, FilesState, KindId,
+    PartitionId, PropertyId, RecordedFile, RelativePath, RelativePathBuf, Schema, Timestamp,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 
 use crate::columns::{execute, query};
+use crate::counting::{Joined, join_condition};
 use crate::encoding::origin_params;
 use crate::error::{damaged, map_sqlite_error};
-use crate::schema_sql::{FILE_PLACE_COLUMNS, kind_versions_table};
+use crate::schema_sql::{FILE_PLACE_COLUMNS, kind_facts_table, kind_versions_table};
 
 pub(crate) fn read_state(conn: &Connection) -> Result<FilesState, DatabaseError> {
     let states = query(
@@ -60,10 +62,89 @@ pub(crate) fn place_condition(table: &str, property: PropertyId, first_param: us
 }
 
 /// Returns the values of [`FILE_PLACE_COLUMNS`].
-pub(crate) fn place_params(origin: FileOrigin<'_>, path: &str) -> Vec<SqlValue> {
-    let mut params = vec![SqlValue::Text(path.to_owned())];
+pub(crate) fn place_params(origin: FileOrigin<'_>, path: RelativePath<'_>) -> Vec<SqlValue> {
+    let mut params = vec![SqlValue::Text(path.to_string())];
     params.extend(origin_params(origin));
     params
+}
+
+/// See [`facts_core::Database::current_file_paths`].
+pub(crate) fn current_paths(
+    conn: &Connection,
+    schema: &Schema,
+    partition: PartitionId,
+    kind: KindId,
+    property: PropertyId,
+) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
+    let sql = format!(
+        "SELECT f.fact_id, v.p{id}_path
+         FROM {} v
+         CROSS JOIN {} f ON f.fact_id = v.fact_id
+         WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1
+             AND v.p{id}_path IS NOT NULL AND {}
+         ORDER BY f.fact_id ASC",
+        kind_versions_table(kind),
+        kind_facts_table(kind),
+        join_condition(schema, kind, Joined::Counted)?,
+        id = property.0,
+    );
+    query(conn, &sql, [partition.0], |mut columns| {
+        let fact = FactId(columns.integer("fact_id")?);
+        Ok((fact, read_path(columns.text("file")?)?))
+    })
+}
+
+fn read_path(path: &str) -> Result<RelativePathBuf, DatabaseError> {
+    let path = RelativePath::new(path).map_err(|error| damaged(format!("a file: {error}")))?;
+    Ok(path.to_buf())
+}
+
+/// See [`facts_core::Database::recorded_files`].
+pub(crate) fn recorded_files(
+    conn: &Connection,
+    partition: Option<PartitionId>,
+    kind: KindId,
+    property: PropertyId,
+) -> Result<Vec<RecordedFile>, DatabaseError> {
+    let versions = kind_versions_table(kind);
+    // Only the facts have an index for the partition of versions that are not current.
+    let (from, of_partition) = if partition.is_some() {
+        (
+            format!(
+                "{} f CROSS JOIN {versions} v ON v.fact_id = f.fact_id",
+                kind_facts_table(kind)
+            ),
+            " AND f.partition_id = ?1",
+        )
+    } else {
+        (format!("{versions} v"), "")
+    };
+    let sql = format!(
+        "SELECT DISTINCT v.fact_id, v.p{id}_path, v.p{id}_size, v.p{id}_mtime, v.p{id}_hash,
+             v.p{id}_hash_again
+         FROM {from}
+         WHERE v.p{id}_path IS NOT NULL AND v.p{id}_index IS NOT NULL{of_partition}",
+        id = property.0,
+    );
+    query(
+        conn,
+        &sql,
+        params_from_iter(partition.map(|partition| partition.0)),
+        |mut columns| {
+            let fact = FactId(columns.integer("fact_id")?);
+            let name = "file";
+            let path = read_path(columns.text(name)?)?;
+            let meta = FileMeta {
+                size: columns.integer(name)?,
+                modified_at: Timestamp(columns.integer(name)?),
+                hash: columns
+                    .optional_hash(name)?
+                    .ok_or_else(|| damaged(format!("the file '{path}' has no hash")))?,
+                hash_again: columns.integer(name)? != 0,
+            };
+            Ok(RecordedFile { fact, path, meta })
+        },
+    )
 }
 
 pub(crate) fn update_file(

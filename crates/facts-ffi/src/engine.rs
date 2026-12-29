@@ -6,7 +6,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use facts_core::{Engine, InputFolders, Need, PartitionMode, Schema};
+use facts_core::PartitionFolders;
+use facts_core::{Engine, InputFolders, Need, PartitionMode};
+use facts_core::{OutputFolders, PartitionId};
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 
 use crate::batch::FactsBatch;
@@ -621,14 +623,18 @@ pub extern "C" fn facts_cancel_close(
 /// @param engine Open engine handle.
 /// @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
 /// @param mode Whether the partition must exist, be new, or either.
-/// @param folders Root paths of all input folders of the schema, in its order. Empty ones are not
+/// @param input_folders Root paths of all input folders of the schema, in its order. Empty ones are not
 /// configured.
+/// @param output_folders Paths of all output folders of the schema, in its order. Empty ones are not
+/// configured. They need not exist.
 /// @param[out] partition Receives the opened partition handle.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, folder count, UTF-8, or unknown `mode`.
 /// @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
-/// @retval FACTS_ERROR_INVALID_VALUE `key` is invalid.
+/// @retval FACTS_ERROR_INVALID_VALUE `key` is invalid, or an output folder is the same as another folder, or
+/// one is in the other. The others are the input and output folders of all open partitions and the folder of
+/// the engine's files. The same partition can be opened twice with the same folders.
 /// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
 /// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
 /// @retval FACTS_ERROR_PARTITION_NOT_FOUND Partition does not exist for `FACTS_PARTITION_OPEN`.
@@ -639,14 +645,15 @@ pub extern "C" fn facts_cancel_close(
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 ///
 /// # Safety
-/// If `folders.count > 0`, `folders.items` must point to `folders.count` readable `FactsText` values.
+/// If a `count` is not 0, its `items` must point to that many readable `FactsText` values.
 #[must_use]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn facts_partition_open(
     engine: FactsEngine,
     key: Option<&FactsBatch>,
     mode: MaybeUninit<FactsPartitionMode>,
-    folders: FactsTexts,
+    input_folders: FactsTexts,
+    output_folders: FactsTexts,
     partition: Option<&mut MaybeUninit<FactsPartition>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
@@ -657,7 +664,9 @@ pub unsafe extern "C" fn facts_partition_open(
         // SAFETY: C callers pass a number.
         let mode = unsafe { read_enum(&mode) }?;
         // SAFETY: forwarded from caller.
-        let folders = unsafe { folders.read("`folders.items` is NULL") }?;
+        let input_folders = unsafe { input_folders.read("`input_folders.items` is NULL") }?;
+        // SAFETY: forwarded from caller.
+        let output_folders = unsafe { output_folders.read("`output_folders.items` is NULL") }?;
 
         let partition_mode = match mode {
             FactsPartitionMode::FactsPartitionOpen => PartitionMode::Open,
@@ -667,18 +676,36 @@ pub unsafe extern "C" fn facts_partition_open(
 
         let handle = get_engine(engine)?;
         handle.run("facts_partition_open", |stopped| {
+            let schema = &handle.schema;
+            let written = handle
+                .lock_state(stopped)?
+                .engine_mut()?
+                .written_files_folder()?;
+            // SAFETY: C callers pass readable `FactsText` entries valid for the call.
+            let input = unsafe { read_folders(schema.input_folders().len(), input_folders) }?;
+            // SAFETY: C callers pass readable `FactsText` entries valid for the call.
+            let output = unsafe { read_folders(schema.output_folders().len(), output_folders) }?;
+            let folders = Folders {
+                input: InputFolders::new(schema, &input)?,
+                output: OutputFolders::new(schema, &output)?,
+                written,
+            };
+            // Without the lock, because a folder on another computer can take long.
+            let places = PartitionFolders::find(&folders.input, &folders.output, &folders.written);
+
             // Stays locked until the partition is in both lists.
             let mut state = handle.lock_state(stopped)?;
-            let core_engine = state.engine_mut()?;
-            // SAFETY: C callers pass readable `FactsText` entries valid for the call.
-            let input = unsafe { read_input_folders(core_engine.schema(), folders) }?;
-            let partition_id = core_engine.open_partition(&key.inner, partition_mode)?;
-            let written = core_engine.written_files_folder()?;
+            let existing = state.engine_mut()?.find_partition(&key.inner)?;
+            require_apart(&places, existing, &state.partitions)?;
+            let partition_id = state
+                .engine_mut()?
+                .open_partition(&key.inner, partition_mode)?;
 
             let id = lock(&PARTITIONS)?.insert(Arc::new(PartitionHandle {
                 engine: Arc::clone(&handle),
                 partition_id,
-                folders: Folders { input, written },
+                folders,
+                places,
                 gate: Gate::new(),
             }))?;
             state.partitions.push(id);
@@ -688,37 +715,53 @@ pub unsafe extern "C" fn facts_partition_open(
     })
 }
 
-/// Reads the paths of the input folders. An empty path means that the folder is not configured.
+/// Reads the paths of `declared` folders. An empty path means that the folder is not configured.
 ///
 /// # Safety
 /// `paths` must be valid for reading.
-unsafe fn read_input_folders(
-    schema: &Schema,
-    paths: &[FactsText],
-) -> Result<InputFolders, Failure> {
-    if paths.len() != schema.input_folders().len() {
+unsafe fn read_folders(declared: usize, paths: &[FactsText]) -> Result<Vec<Option<&str>>, Failure> {
+    if paths.len() != declared {
         return Err(Failure::invalid_argument(
-            "`folders.count` does not match the schema's input folders",
+            "The number of paths does not match the folders of the schema",
         ));
     }
-    let mut roots = Vec::with_capacity(paths.len());
-    for path in paths {
-        // SAFETY: forwarded from caller.
-        let path = unsafe {
-            text_as_str(
-                *path,
-                "`folders.items[i].data` is NULL",
-                "`folders.items[i]` is not valid UTF-8",
-            )
-        }?;
-        if path.contains('\0') {
-            return Err(Failure::invalid_argument(
-                "`folders.items[i]` must not contain NUL bytes",
-            ));
-        }
-        roots.push((!path.is_empty()).then_some(path));
-    }
-    Ok(InputFolders::new(schema, &roots)?)
+    paths
+        .iter()
+        .map(|path| {
+            // SAFETY: forwarded from caller.
+            let path = unsafe {
+                text_as_str(
+                    *path,
+                    "The path of a folder is NULL",
+                    "The path of a folder is not valid UTF-8",
+                )
+            }?;
+            if path.contains('\0') {
+                return Err(Failure::invalid_argument(
+                    "The path of a folder contains NUL bytes",
+                ));
+            }
+            Ok((!path.is_empty()).then_some(path))
+        })
+        .collect()
+}
+
+/// Fails if an output folder overlaps another folder. `partition` is `None` if it is new, and `open` are
+/// the open partitions.
+fn require_apart(
+    places: &PartitionFolders,
+    partition: Option<PartitionId>,
+    open: &[u64],
+) -> Result<(), Failure> {
+    let handles: Vec<_> = {
+        let partitions = lock(&PARTITIONS)?;
+        open.iter().filter_map(|&id| partitions.get(id)).collect()
+    };
+    let open: Vec<_> = handles
+        .iter()
+        .map(|handle| (handle.partition_id, &handle.places))
+        .collect();
+    Ok(places.check(partition, &open)?)
 }
 
 /// @brief Closes a partition handle, its queries and its runs, and cancels an open run. Calls that

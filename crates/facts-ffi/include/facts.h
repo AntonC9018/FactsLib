@@ -303,6 +303,99 @@ typedef uint32_t FactsPartitionMode;
 #endif // __cplusplus
 
 /**
+ * When to hash a file that was recorded before.
+ */
+enum FactsFileHashing
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Only if its size or time is another. So an edit that kept both is not noticed.
+   */
+  FACTS_HASH_IF_SIZE_OR_TIME_CHANGED = 0,
+  FACTS_HASH_ALWAYS = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileHashing FactsFileHashing;
+#else
+typedef uint32_t FactsFileHashing;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What to do with files of the output folder that the user edited.
+ */
+enum FactsEditedFiles
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Leave them, and report them.
+   */
+  FACTS_KEEP_EDITED = 0,
+  /**
+   * Replace those that a current fact has. The others stay.
+   */
+  FACTS_OVERWRITE_EDITED = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsEditedFiles FactsEditedFiles;
+#else
+typedef uint32_t FactsEditedFiles;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What `facts_publish` did with a file.
+ */
+enum FactsPublishStatus
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * It had the current content already.
+   */
+  FACTS_PUBLISH_UNCHANGED = 0,
+  FACTS_PUBLISH_ADDED = 1,
+  /**
+   * It had the content of an older version, or its name differed in case.
+   */
+  FACTS_PUBLISH_REPLACED = 2,
+  /**
+   * The user edited it, and it has the current content now.
+   */
+  FACTS_PUBLISH_OVERWRITTEN = 3,
+  /**
+   * No current fact has it.
+   */
+  FACTS_PUBLISH_DELETED = 4,
+  /**
+   * The user edited it, and it is still there. It has no facts if none has it any longer.
+   */
+  FACTS_PUBLISH_EDITED = 5,
+  /**
+   * Several facts have files with this name, or it is a file of another partition or fact kind.
+   */
+  FACTS_PUBLISH_NAME_COLLISION = 6,
+  /**
+   * See its error. If there was an older copy, it is still there.
+   */
+  FACTS_PUBLISH_FAILED = 7,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsPublishStatus FactsPublishStatus;
+#else
+typedef uint32_t FactsPublishStatus;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * What is wrong with a file.
  */
 enum FactsFileProblem
@@ -517,6 +610,32 @@ typedef uint32_t FactsFileFlags;
 #endif // __cplusplus
 
 /**
+ * Flags that say why the fact of a file may change. None are set if it is up to date.
+ */
+enum FactsFreshness
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The job that output it must run, or one that it depends on must. The fact can stay the same.
+   */
+  FACTS_FRESHNESS_JOB_MAY_RUN = 1,
+  /**
+   * The user entered it, and the jobs output something else since. See
+   * `facts_query_outdated_manual_entries`.
+   */
+  FACTS_FRESHNESS_OUTDATED_MANUAL_ENTRY = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFreshness FactsFreshness;
+#else
+typedef uint32_t FactsFreshness;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Flags describing a declared property.
  */
 enum FactsPropertyFlags
@@ -575,6 +694,12 @@ typedef struct FactsFilter FactsFilter;
  * Which jobs `facts_frontier_open` returns. There are no such options yet, so it can only be NULL.
  */
 typedef struct FactsOptions FactsOptions;
+
+/**
+ * What `facts_publish` did, owned by the caller and freed with `facts_publish_result_free`. It can be
+ * read until its engine is closed, as `FactsData`.
+ */
+typedef struct FactsPublishResult FactsPublishResult;
 
 /**
  * Schema declarations owned by the caller and freed with `facts_schema_free`.
@@ -667,14 +792,18 @@ typedef struct {
 } FactsJobNotFound;
 
 /**
+ * An error code of the operating system: `errno` on Linux, `GetLastError()` on Windows. 0 if the
+ * operating system reported none, such as for an input file that changed while it was read.
+ */
+typedef struct {
+  int32_t value;
+} FactsOsErrorCode;
+
+/**
  * Set for `FACTS_ERROR_INPUT_FILE` and `FACTS_ERROR_ENGINE_FILE`.
  */
 typedef struct {
-  /**
-   * The operating system's error code: `errno` on Linux, `GetLastError()` on Windows. 0 if the
-   * operating system reported none, such as for an input file that changed while it was read.
-   */
-  int32_t os_error_code;
+  FactsOsErrorCode os_error_code;
 } FactsFileError;
 
 /**
@@ -950,9 +1079,10 @@ typedef struct {
  */
 typedef struct {
   /**
-   * Whether to hash the file even if a current fact has it with the same size and time.
+   * `FACTS_HASH_IF_SIZE_OR_TIME_CHANGED` returns the hash of a current fact that has the file
+   * with the same size and time.
    */
-  bool always_hash;
+  FactsFileHashing hashing;
 } FactsInputFileOptions;
 
 /**
@@ -961,6 +1091,62 @@ typedef struct {
 typedef struct {
   uint64_t id;
 } FactsHasher;
+
+/**
+ * Names an output folder of a schema. They are numbered from 0 in the order they were added.
+ */
+typedef struct {
+  uint32_t number;
+} FactsOutputFolderId;
+
+/**
+ * How `facts_publish` works. All zero is the default.
+ */
+typedef struct {
+  FactsEditedFiles edited_files;
+  /**
+   * `FACTS_HASH_ALWAYS` also hashes the engine's own files that are copied.
+   */
+  FactsFileHashing hashing;
+  /**
+   * Whether to return what would happen without changing anything.
+   */
+  bool dry_run;
+} FactsPublishOptions;
+
+/**
+ * Why a file could not be published or deleted.
+ */
+typedef struct {
+  /**
+   * Empty if there is no error.
+   */
+  FactsText message;
+  FactsOsErrorCode os_error_code;
+} FactsPublishError;
+
+/**
+ * A file of an output folder that is, was or should be from a fact.
+ */
+typedef struct {
+  /**
+   * Path in the output folder, with `/` between its parts.
+   */
+  FactsText path;
+  FactsPublishStatus status;
+  /**
+   * Flags of `FactsFreshness`.
+   */
+  uint32_t freshness;
+  /**
+   * Has several only if their names collide. See `facts_get_published_fact`.
+   */
+  uint32_t fact_count;
+  /**
+   * Can also be set for a name collision, if a file could not be deleted.
+   */
+  FactsPublishError error;
+} FactsPublishedFile;
 
 /**
  * Handle to an open query cursor. `id == 0` is never valid.
@@ -973,10 +1159,7 @@ typedef struct {
  * How `facts_query_changed_files` compares files. All zero is the default.
  */
 typedef struct {
-  /**
-   * Whether to hash files even if their size and time are as recorded.
-   */
-  bool always_hash;
+  FactsFileHashing hashing;
 } FactsChangedFilesOptions;
 
 /**
@@ -2207,14 +2390,18 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
  * @param engine Open engine handle.
  * @param key Batch containing exactly one row of `FACTS_PARTITION_KEY`.
  * @param mode Whether the partition must exist, be new, or either.
- * @param folders Root paths of all input folders of the schema, in its order. Empty ones are not
+ * @param input_folders Root paths of all input folders of the schema, in its order. Empty ones are not
  * configured.
+ * @param output_folders Paths of all output folders of the schema, in its order. Empty ones are not
+ * configured. They need not exist.
  * @param[out] partition Receives the opened partition handle.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, folder count, UTF-8, or unknown `mode`.
  * @retval FACTS_ERROR_INVALID_HANDLE `engine` is invalid or closed.
- * @retval FACTS_ERROR_INVALID_VALUE `key` is invalid.
+ * @retval FACTS_ERROR_INVALID_VALUE `key` is invalid, or an output folder is the same as another folder, or
+ * one is in the other. The others are the input and output folders of all open partitions and the folder of
+ * the engine's files. The same partition can be opened twice with the same folders.
  * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
  * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
  * @retval FACTS_ERROR_PARTITION_NOT_FOUND Partition does not exist for `FACTS_PARTITION_OPEN`.
@@ -2225,13 +2412,14 @@ FACTS_MUST_USE FactsErrorCode facts_cancel_close(FactsCancel cancel, FactsError 
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  *
  * # Safety
- * If `folders.count > 0`, `folders.items` must point to `folders.count` readable `FactsText` values.
+ * If a `count` is not 0, its `items` must point to that many readable `FactsText` values.
  */
 FACTS_MUST_USE
 FactsErrorCode facts_partition_open(FactsEngine engine,
                                     const FactsBatch *key,
                                     FactsPartitionMode mode,
-                                    FactsTexts folders,
+                                    FactsTexts input_folders,
+                                    FactsTexts output_folders,
                                     FactsPartition *partition,
                                     FactsError *error);
 
@@ -2259,7 +2447,7 @@ FactsErrorCode facts_partition_close(FactsPartition partition,
  * @brief Reads metadata and computes the hash of a file inside a configured input folder.
  *
  * If a current fact of the partition has the file with the same size and time, this returns the hash of
- * that fact and does not read the file.
+ * that fact and does not read the file, unless `options` say otherwise.
  * @param partition Open partition handle.
  * @param folder Declared input folder name as UTF-8.
  * @param path Relative file path inside `folder` as UTF-8.
@@ -2268,7 +2456,7 @@ FactsErrorCode facts_partition_close(FactsPartition partition,
  * @param[out] file Receives what `facts_batch_set_file` needs.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8, or an option is unknown.
  * @retval FACTS_ERROR_INVALID_VALUE The folder is undeclared, or the path is unsafe.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
  * @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
@@ -2348,6 +2536,110 @@ FactsErrorCode facts_hasher_finish(FactsHasher hasher,
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE FactsErrorCode facts_hasher_close(FactsHasher hasher, FactsError *error);
+
+/**
+ * @brief Makes an output folder match the files of the current facts of a partition.
+ *
+ * Files that the user edited or put there stay, unless `options` say otherwise. The older files that
+ * no current fact has are deleted. A problem with one file does not stop the others: see the status of
+ * each. If the call fails or is cancelled, the files that were copied by then stay, and the next call
+ * does the rest.
+ *
+ * The folder is created if it does not exist. A second call for the same folder waits for the first.
+ * @param partition Open partition handle.
+ * @param folder Output folder of the schema. The partition must have been opened with its path.
+ * @param options How to publish, or NULL for the defaults.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] result Receives what was done. Free it with `facts_publish_result_free`.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success, though single files can have failed.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, or an option is unknown.
+ * @retval FACTS_ERROR_INVALID_VALUE The folder is not declared, or the partition was opened without its
+ * path.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The operation was cancelled.
+ * @retval FACTS_ERROR_ENGINE_FILE The output folder could not be used. Sets `data.file`.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. Nothing was changed. `detail` holds
+ * its path.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_publish(FactsPartition partition,
+                             FactsOutputFolderId folder,
+                             const FactsPublishOptions *options,
+                             FactsCancel cancel,
+                             FactsPublishResult **result,
+                             FactsError *error);
+
+/**
+ * @brief Counts the files of a publish result.
+ * @param result Result of `facts_publish`.
+ * @param[out] count Receives the number of files.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `result` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_published_file_count(const FactsPublishResult *result,
+                                          uint32_t *count);
+
+/**
+ * @brief Reads what was done with a file. Its texts stay valid until `result` is freed.
+ * @param result Result of `facts_publish`.
+ * @param index Which file, less than `facts_published_file_count`. They are in the order of their paths.
+ * @param[out] file Receives the file.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `result` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_published_file(const FactsPublishResult *result,
+                                        uint32_t index,
+                                        FactsPublishedFile *file);
+
+/**
+ * @brief Finds one of the facts that have a file. `facts_row_set_kind` tells its kind.
+ * @param result Result of `facts_publish`.
+ * @param index Which file, less than `facts_published_file_count`.
+ * @param fact_index Which fact of the file, less than its `fact_count`.
+ * @param[out] fact Receives where the fact is in the data of `facts_publish_result_facts`.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` or `fact_index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `result` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_published_fact(const FactsPublishResult *result,
+                                        uint32_t index,
+                                        uint32_t fact_index,
+                                        FactsRow *fact);
+
+/**
+ * @brief Returns the facts that the files of a publish result are from. Read them as those of a query.
+ * @param result Result of `facts_publish`.
+ * @param[out] data Receives the facts. They belong to `result` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `result` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_publish_result_facts(const FactsPublishResult *result,
+                                          const FactsData **data);
+
+/**
+ * @brief Frees a publish result and its facts. Passing NULL does nothing.
+ * @param result Result to free, or NULL.
+ *
+ * # Safety
+ * `result` must be NULL or a live pointer returned by `facts_publish`.
+ */
+void facts_publish_result_free(FactsPublishResult *result);
 
 /**
  * @brief Creates an empty postfix filter for `kind` on `engine`. It can have 900
@@ -2605,7 +2897,7 @@ FactsErrorCode facts_query_collisions(FactsPartition partition,
  * @param[out] query Receives the opened query handle.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or an option is unknown.
  * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
@@ -2620,8 +2912,10 @@ FactsErrorCode facts_query_changed_files(FactsPartition partition,
  * returns all of them in one page, with a row set for each kind that has any. See
  * `facts_row_set_count` and `facts_row_set_kind`.
  *
- * The file can be in an input folder of the partition, or one that a job or change set wrote. It does
- * not have to exist. There are no facts if the engine does not know the path.
+ * The file can be in an input folder of the partition, or one that a job or change set wrote. It can also
+ * be in an output folder: then it counts by its name, so it can be edited, and several facts have it if
+ * their names collide. It does not have to exist. There are no facts if the engine does not know the
+ * path.
  * @param partition Open partition handle.
  * @param full_path Path on disk as UTF-8.
  * @param[out] query Receives the opened query handle.
@@ -3196,6 +3490,45 @@ FACTS_MUST_USE
 FactsErrorCode facts_schema_add_input_folder(FactsSchema *schema,
                                              FactsText name,
                                              FactsError *error);
+
+/**
+ * @brief Declares a named output folder on `schema`, for `facts_publish`. Add its files with
+ * `facts_schema_add_published_file`.
+ * @param schema Schema to update.
+ * @param name Output folder name as UTF-8.
+ * @param[out] folder Receives the id of the folder.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL or `name` is invalid UTF-8.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `name` is empty or already declared.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_schema_add_output_folder(FactsSchema *schema,
+                                              FactsText name,
+                                              FactsOutputFolderId *folder,
+                                              FactsError *error);
+
+/**
+ * @brief Declares that an output folder gets the files that facts of a kind have in a property. Each file
+ * goes to the path that it was output with.
+ * @param schema Schema to update.
+ * @param folder Output folder id.
+ * @param kind Id of a kind that a rule outputs.
+ * @param property Id of a file property of `kind`.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL.
+ * @retval FACTS_ERROR_INVALID_DECLARATION An id is unknown, the property has no files, or the folder has
+ * it already. `facts_open` fails with it if no rule outputs `kind`.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_schema_add_published_file(FactsSchema *schema,
+                                               FactsOutputFolderId folder,
+                                               FactsKindId kind,
+                                               FactsPropertyId property,
+                                               FactsError *error);
 
 /**
  * @brief Declares a fact kind on `schema`.

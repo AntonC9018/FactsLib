@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use facts_core::{
     Candidate, ChangedFile, Collision, CollisionPage, Engine, EngineError, FactBatch, FactId,
-    FileCheck, FileProblem, Filter, KindId, OutdatedManualEntry, PartitionId, StoredFile,
-    StoredManualEntry,
+    FileCheck, FileHashing, FileProblem, Filter, KindId, OutdatedManualEntry, PartitionId,
+    StoredFile, StoredManualEntry,
 };
 use facts_sqlite::SqliteDatabase;
 
@@ -218,7 +218,7 @@ pub(crate) fn read_page(
 pub(crate) fn check_files(
     partition: &PartitionHandle,
     check: &mut FileCheck,
-    always_hash: bool,
+    hashing: FileHashing,
     max_rows: u32,
     stopped: &Arc<AtomicBool>,
 ) -> Result<Page, Failure> {
@@ -230,7 +230,7 @@ pub(crate) fn check_files(
             .engine_mut()?
             .recorded_files(id, check, max_rows, stopped)?;
         // Others can use the engine meanwhile.
-        let checked = recorded.check(&partition.folders.input, always_hash, stopped)?;
+        let checked = recorded.check(&partition.folders.input, hashing, stopped)?;
         let changed = engine
             .lock_state(stopped)?
             .engine_mut()?
@@ -369,7 +369,7 @@ impl FactsData {
             .as_ref()
             .map_or(Ok(None), |job| job_key_row(job, FILE_JOB_KEYS))?;
         Ok(FactsChangedFile {
-            file: FactsFileValue::new((file.origin(), &file.path, file.meta), full_path),
+            file: FactsFileValue::new((file.origin(), file.path.as_path(), file.meta), full_path),
             problem: (*problem).into(),
             has_job: job.is_some(),
             rule: job
@@ -410,13 +410,13 @@ fn own_candidates<'a>(
         .ok_or_else(|| Failure::internal("a collision has no candidates".to_owned()))
 }
 
-fn row_of(row_set: u32, row: usize) -> Result<FactsRow, Failure> {
+pub(crate) fn row_of(row_set: u32, row: usize) -> Result<FactsRow, Failure> {
     let row = u32::try_from(row)
         .map_err(|err| Failure::internal(format!("a row number exceeds u32: {err}")))?;
     Ok(FactsRow { row_set, row })
 }
 
-fn item_at<T>(items: &[T], index: u32) -> Result<&T, Failure> {
+pub(crate) fn item_at<T>(items: &[T], index: u32) -> Result<&T, Failure> {
     usize::try_from(index)
         .ok()
         .and_then(|index| items.get(index))

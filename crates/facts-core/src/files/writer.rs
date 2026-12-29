@@ -13,6 +13,7 @@ use crate::files::cleanup::{ChangeSetLock, delete_unkept};
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
 use crate::files::input::{hash_all, size_and_time};
 use crate::files::names::check_new_name;
+use crate::relative_path::{RelativePathBuf, without_case};
 use crate::runs::AttemptId;
 use crate::schema::properties_with_ids;
 use crate::validation::{fact_kind_of, rows_of, value_of};
@@ -52,7 +53,7 @@ pub struct CompletedFile {
     pub by: FileWriterId,
     pub index: u32,
     /// The name that it was created with.
-    pub path: String,
+    pub path: RelativePathBuf,
     pub full_path: PathBuf,
     pub meta: FileMeta,
 }
@@ -66,7 +67,7 @@ impl CompletedFile {
                 by: self.by,
                 index: self.index,
             },
-            path: &self.path,
+            path: self.path.as_path(),
             meta: self.meta,
         }
     }
@@ -187,7 +188,11 @@ impl Drop for WrittenFiles {
 
 /// Copies the content of `source` to a new file at `target`, and returns it opened at its start.
 #[cfg(target_os = "linux")]
-fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<File, EngineError> {
+pub(super) fn copy_content(
+    source: &Path,
+    target: &Path,
+    cancelled: &AtomicBool,
+) -> Result<File, EngineError> {
     use std::io::{Read as _, Seek as _};
 
     /// How much to copy between two looks at `cancelled`.
@@ -216,7 +221,11 @@ fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<
 
 /// Copies `source` to a new file at `target`, and returns it opened at its start.
 #[cfg(not(target_os = "linux"))]
-fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<File, EngineError> {
+pub(super) fn copy_content(
+    source: &Path,
+    target: &Path,
+    cancelled: &AtomicBool,
+) -> Result<File, EngineError> {
     crate::engine::check_cancelled(cancelled)?;
     let failed = engine_file(target);
     // Otherwise the error below could be about either file.
@@ -245,7 +254,7 @@ fn copy_content(source: &Path, target: &Path, cancelled: &AtomicBool) -> Result<
 struct NewFile {
     files: Arc<WrittenFiles>,
     index: u32,
-    path: String,
+    path: RelativePathBuf,
     full_path: PathBuf,
     is_complete: bool,
 }
@@ -253,7 +262,7 @@ struct NewFile {
 impl NewFile {
     /// Takes the next index, and creates the folders of the file.
     fn reserve(files: &Arc<WrittenFiles>, name: &str) -> Result<Self, EngineError> {
-        check_new_name(name)?;
+        let path = check_new_name(name)?;
         files.files_folder.require_ours()?;
         let index = {
             let mut state = files.state();
@@ -262,7 +271,7 @@ impl NewFile {
                 .checked_add(1)
                 .ok_or_else(|| ValueError::new("too many files were created"))?;
             if matches!(files.by, FileWriterId::Attempt(_))
-                && !state.used_names.insert(name.to_lowercase())
+                && !state.used_names.insert(without_case(name))
             {
                 return Err(ValueError::new(format!(
                     "the job has already created a file named '{name}' (ignoring case)"
@@ -276,8 +285,8 @@ impl NewFile {
         let new_file = Self {
             files: Arc::clone(files),
             index,
-            path: name.to_owned(),
-            full_path: files.files_folder.path_of(files.by, index, name),
+            path: path.to_buf(),
+            full_path: files.files_folder.path_of(files.by, index, path),
             is_complete: false,
         };
         let parent = new_file.full_path.parent().unwrap_or(&files.folder);
@@ -346,7 +355,7 @@ impl Drop for NewFile {
         self.files
             .state()
             .used_names
-            .remove(&self.path.to_lowercase());
+            .remove(&without_case(self.path.as_str()));
     }
 }
 

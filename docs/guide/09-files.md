@@ -34,15 +34,18 @@ hashed again next time, since a second change in the same clock tick would go un
 edits that kept both size and time, ask for it. Do this when a rescan is meant as a full check:
 
 ```csharp
-var options = new InputFileOptions { AlwaysHash = true };
+var options = new InputFileOptions
+{
+    Hashing = FileHashing.Always,
+};
 var file = await year.InputFile(rules.Theses, "ion.pdf", options, ct);
 ```
 
 If only the time changed, `Save` updates it in the saved fact and counts the fact as unchanged.
 
 `InputFile` throws an `InputFileException` if it cannot read the file. Its `OsErrorCode` is the
-error code of the operating system, or null if the engine itself refused the file, for example
-because the file changed while it was read.
+error code of the operating system. It has no value if the engine itself refused the file, for
+example because the file changed while it was read.
 
 Windows allows file names with an unpaired surrogate, which cannot be stored as UTF-8. `InputFile`
 throws `InvalidTextException` for them, so a scan can catch it to skip or report the file.
@@ -167,12 +170,16 @@ replace the folder of another database: for that, move the old folder away or se
 Someone may edit or delete a file behind the engine's back. A check on startup reports it:
 
 ```csharp
-await foreach (FileProblem file in year.QueryChangedFiles(new() { AlwaysHash = false }, ct))
+var options = new ChangedFilesOptions
+{
+    Hashing = FileHashing.IfSizeOrTimeChanged,
+};
+await foreach (FileProblem file in year.QueryChangedFiles(options, ct))
     Console.WriteLine($"{file.FullPath}: {file.Problem}, made by {file.Job}");
 ```
 
 It goes through the files of all current facts. `Job` is null for an input file and for one of a
-manual entry. `AlwaysHash` also finds edits that kept the size and time. Without a problem, the
+manual entry. `FileHashing.Always` also finds edits that kept the size and time. Without a problem, the
 check changes at most the saved time of a file.
 
 For an input file, record it again or retract its fact. For a file made by a job, the host can
@@ -182,7 +189,8 @@ user. The check goes page by page, so other calls can run meanwhile, and it can 
 
 The engine can also tell which facts have a file with `year.QueryFactsByFile(fullPath, ct)`. It
 returns objects of their classes, or an `Accessor` for a kind without a class. A file it never
-recorded, such as one the user dropped in, stays unknown.
+recorded, such as one the user dropped in, stays unknown. For a file in an [output
+folder](10-publishing.md), it finds the facts that publish a file with that name.
 
 ## Cleaning up
 

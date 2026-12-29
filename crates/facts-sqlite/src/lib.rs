@@ -18,11 +18,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use facts_core::RelativePathBuf;
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
     FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint, JobId, Kind,
     KindId, ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, Property,
-    PropertyId, PropertyRole, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    PropertyId, PropertyRole, RecordedFile, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
     StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredJob,
     StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp, Value, VersionContent,
     VersionId, properties_with_ids,
@@ -973,6 +974,25 @@ impl Database for SqliteDatabase {
         meta: &FileMeta,
     ) -> Result<(), DatabaseError> {
         files::update_file(&self.conn, partition, place, meta)
+    }
+
+    fn current_file_paths(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
+        let schema = self.require_schema()?;
+        files::current_paths(&self.conn, schema, partition, kind, property)
+    }
+
+    fn recorded_files(
+        &mut self,
+        partition: Option<PartitionId>,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<RecordedFile>, DatabaseError> {
+        files::recorded_files(&self.conn, partition, kind, property)
     }
 
     fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError> {

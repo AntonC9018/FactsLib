@@ -3,7 +3,7 @@
 use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
 
-use facts_core::{FileOrigin, Hash, Hasher, InputFile, check_relative_path};
+use facts_core::{FileHashing, FileOrigin, Hash, Hasher, InputFile, RelativePath};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
@@ -11,20 +11,23 @@ use crate::handles::{
     CLOSED_HASHER, FactsCancel, FactsHasher, FactsPartition, Gate, HASHERS, HasherHandle,
     get_hasher, get_partition, lock,
 };
-use crate::types::{FactsFile, FactsHash, text_as_bytes, text_as_str};
+use crate::types::{
+    FactsFile, FactsFileHashing, FactsHash, read_option, text_as_bytes, text_as_str,
+};
 
 /// How `facts_input_file` reads a file. All zero is the default.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct FactsInputFileOptions {
-    /// Whether to hash the file even if a current fact has it with the same size and time.
-    pub always_hash: bool,
+    /// `FACTS_HASH_IF_SIZE_OR_TIME_CHANGED` returns the hash of a current fact that has the file
+    /// with the same size and time.
+    pub hashing: MaybeUninit<FactsFileHashing>,
 }
 
 /// @brief Reads metadata and computes the hash of a file inside a configured input folder.
 ///
 /// If a current fact of the partition has the file with the same size and time, this returns the hash of
-/// that fact and does not read the file.
+/// that fact and does not read the file, unless `options` say otherwise.
 /// @param partition Open partition handle.
 /// @param folder Declared input folder name as UTF-8.
 /// @param path Relative file path inside `folder` as UTF-8.
@@ -33,7 +36,7 @@ pub struct FactsInputFileOptions {
 /// @param[out] file Receives what `facts_batch_set_file` needs.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or UTF-8, or an option is unknown.
 /// @retval FACTS_ERROR_INVALID_VALUE The folder is undeclared, or the path is unsafe.
 /// @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
 /// @retval FACTS_ERROR_INPUT_FILE The folder is unconfigured or the file could not be read.
@@ -66,8 +69,9 @@ pub extern "C" fn facts_input_file(
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
-        check_relative_path(path)?;
-        let always_hash = options.is_some_and(|options| options.always_hash);
+        let path = RelativePath::new(path)?;
+        // SAFETY: C callers pass initialized options.
+        let hashing = unsafe { read_option(options.map(|options| &options.hashing)) }?;
 
         let partition = get_partition(partition)?;
         partition.run("facts_input_file", cancel, |stopped| {
@@ -77,14 +81,13 @@ pub extern "C" fn facts_input_file(
                 .path_of(folder)?
                 .ok_or_else(|| Failure::refused_input_file(folder))?;
             let opened = InputFile::open(root, path)?;
-            let known = if always_hash {
-                Vec::new()
-            } else {
-                partition
+            let known = match hashing {
+                FileHashing::Always => Vec::new(),
+                FileHashing::IfSizeOrTimeChanged => partition
                     .engine
                     .lock_state(stopped)?
                     .engine_mut()?
-                    .known_input_files(partition.partition_id, folder, path)?
+                    .known_input_files(partition.partition_id, folder, path)?,
             };
             // Hashing does not need the engine, which others can use meanwhile.
             let meta = match known.into_iter().find(|known| opened.matches(known)) {

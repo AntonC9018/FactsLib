@@ -6,12 +6,15 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace FactsLib.Analyzers;
 
-/// <summary>Finds query results that no code can dispose anymore, or that are kept in a local and never disposed.</summary>
+/// <summary>
+/// Finds results of queries and publishes that no code can dispose anymore, or that are kept in a local and never
+/// disposed.
+/// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
-public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
+public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
 {
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(FactsDiagnostics.QueryResultNotDisposed);
+        ImmutableArray.Create(FactsDiagnostics.ResultNotDisposed);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -37,11 +40,11 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
         }
 
         IOperation result = invocation;
-        if (!IsQueryResult(result.Type))
+        if (!IsResult(result.Type))
         {
             // A method of the host can return a task of a result.
             IAwaitOperation? awaited = FindAwait(invocation);
-            if (awaited is null || !IsQueryResult(awaited.Type))
+            if (awaited is null || !IsResult(awaited.Type))
             {
                 return;
             }
@@ -54,7 +57,7 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
         {
             context.ReportDiagnostic(
                 Diagnostic.Create(
-                    FactsDiagnostics.QueryResultNotDisposed,
+                    FactsDiagnostics.ResultNotDisposed,
                     invocation.Syntax.GetLocation(),
                     invocation.TargetMethod.Name));
         }
@@ -63,7 +66,7 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
     /// <summary>Whether a method that returns this type, or a task of it, returns whatever type it is called with.</summary>
     private static bool IsChosenByCaller(ITypeSymbol type)
     {
-        if (type is INamedTypeSymbol { TypeArguments: [var argument] } && !IsQueryResult(type))
+        if (type is INamedTypeSymbol { TypeArguments: [var argument] } && !IsResult(type))
         {
             type = argument;
         }
@@ -177,10 +180,12 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
                     }
                     return Use.StoredIn(declarator.Symbol);
                 case IInvocationOperation call when call.Instance == value:
-                    if (call.TargetMethod.Name == "DisposeAsync")
+                    if (call.TargetMethod.Name is "Dispose" or "DisposeAsync")
                     {
                         return Use.PassedOn;
                     }
+                    return Use.Lost;
+                case IPropertyReferenceOperation property when property.Instance == value:
                     return Use.Lost;
                 default:
                     return Use.PassedOn;
@@ -201,7 +206,14 @@ public sealed class QueryResultAnalyzer : DiagnosticAnalyzer
         return parent is IUsingDeclarationOperation or IUsingOperation;
     }
 
-    private static bool IsQueryResult(ITypeSymbol? type) => IsGeneric(type, MetadataNames.QueryResultGeneric);
+    private static bool IsResult(ITypeSymbol? type) =>
+        IsGeneric(type, MetadataNames.QueryResultGeneric) || IsPublishResult(type);
+
+    private static bool IsPublishResult(ITypeSymbol? type)
+    {
+        return type is INamedTypeSymbol named
+            && TypeClassification.GetFullMetadataName(named) == MetadataNames.PublishResult;
+    }
 
     private static bool IsAsyncEnumerable(ITypeSymbol? type) => IsGeneric(type, MetadataNames.IAsyncEnumerableGeneric);
 

@@ -3,8 +3,7 @@
 use std::mem::MaybeUninit;
 
 use facts_core::{
-    FactBatch, Hash, PropertyId, PropertyType, RowKind, Timestamp, Value, ValueError,
-    check_relative_path,
+    FactBatch, Hash, PropertyId, PropertyType, RelativePath, RowKind, Timestamp, Value, ValueError,
 };
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
@@ -240,7 +239,7 @@ pub extern "C" fn facts_batch_set_file(
         // SAFETY: C callers pass a readable `FactsText` valid for the call.
         let path =
             unsafe { text_as_str(path, "`path.data` is NULL", "`path` is not valid UTF-8") }?;
-        check_relative_path(path)?;
+        let path = RelativePath::new(path)?;
         // SAFETY: C callers pass an initialized file.
         let origin = unsafe { file.origin(folder) }?;
         let meta = file.meta()?;

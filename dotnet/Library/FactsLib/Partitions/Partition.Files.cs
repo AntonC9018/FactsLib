@@ -17,7 +17,7 @@ public sealed partial class Partition
         ArgumentNullException.ThrowIfNull(options);
         var nativeOptions = new NativeChangedFilesOptions
         {
-            AlwaysHash = new NativeBool(options.AlwaysHash),
+            Hashing = (FactsFileHashing) options.Hashing,
         };
         var pages = new QueryPages<FileProblem>(nameof(QueryChangedFiles), this, Open, Read);
         return new QueryResult<FileProblem>(pages, filter: null, ct);
@@ -39,7 +39,7 @@ public sealed partial class Partition
     /// </summary>
     /// <remarks>
     /// The file can be in an input folder of this partition, or one that a job or change set wrote. It does not have to
-    /// exist.
+    /// exist. In an output folder, it is found by its name, even if the user edited it.
     /// </remarks>
     public QueryResult<object> QueryFactsByFile(string fullPath, CancellationToken ct)
     {

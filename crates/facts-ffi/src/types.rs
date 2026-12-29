@@ -3,9 +3,10 @@
 use std::mem::MaybeUninit;
 use std::time::SystemTime;
 
+use facts_core::OutputFolderId;
 use facts_core::{
-    AttemptId, ChangeSetId, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash, Keep, KindId,
-    PropertyId, PropertyType, RuleId, RunId, Timestamp, Value,
+    AttemptId, ChangeSetId, FileHashing, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash,
+    Keep, KindId, PropertyId, PropertyType, RelativePath, RuleId, RunId, Timestamp, Value,
 };
 
 use crate::error::{FactsText, Failure};
@@ -57,6 +58,25 @@ impl From<PropertyId> for FactsPropertyId {
 impl From<FactsPropertyId> for PropertyId {
     fn from(property: FactsPropertyId) -> Self {
         Self(property.number)
+    }
+}
+
+/// Names an output folder of a schema. They are numbered from 0 in the order they were added.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsOutputFolderId {
+    pub number: u32,
+}
+
+impl From<OutputFolderId> for FactsOutputFolderId {
+    fn from(folder: OutputFolderId) -> Self {
+        Self { number: folder.0 }
+    }
+}
+
+impl From<FactsOutputFolderId> for OutputFolderId {
+    fn from(folder: FactsOutputFolderId) -> Self {
+        Self(folder.number)
     }
 }
 
@@ -196,6 +216,36 @@ impl TryFrom<u32> for FactsFileSource {
     }
 }
 
+/// When to hash a file that was recorded before.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsFileHashing {
+    /// Only if its size or time is another. So an edit that kept both is not noticed.
+    FactsHashIfSizeOrTimeChanged = 0,
+    FactsHashAlways = 1,
+}
+
+impl TryFrom<u32> for FactsFileHashing {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsHashIfSizeOrTimeChanged),
+            1 => Ok(Self::FactsHashAlways),
+            _ => Err("Unknown `hashing` value"),
+        }
+    }
+}
+
+impl From<FactsFileHashing> for FileHashing {
+    fn from(hashing: FactsFileHashing) -> Self {
+        match hashing {
+            FactsFileHashing::FactsHashIfSizeOrTimeChanged => Self::IfSizeOrTimeChanged,
+            FactsFileHashing::FactsHashAlways => Self::Always,
+        }
+    }
+}
+
 /// Flags of a file.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,7 +369,7 @@ pub struct FactsFileValue {
 impl FactsFileValue {
     /// The texts are valid as long as those that are given.
     pub(crate) fn new(
-        (origin, path, meta): (FileOrigin<'_>, &str, FileMeta),
+        (origin, path, meta): (FileOrigin<'_>, RelativePath<'_>, FileMeta),
         full_path: &str,
     ) -> Self {
         let folder = match origin {
@@ -328,7 +378,7 @@ impl FactsFileValue {
         };
         Self {
             folder: bytes_to_facts_text(folder.as_bytes()),
-            path: bytes_to_facts_text(path.as_bytes()),
+            path: bytes_to_facts_text(path.as_str().as_bytes()),
             full_path: bytes_to_facts_text(full_path.as_bytes()),
             file: FactsFile::new(origin, meta),
         }
@@ -497,6 +547,32 @@ where
     // SAFETY: both have the same size, and the caller guarantees that `value` is initialized.
     let number: u32 = unsafe { std::mem::transmute_copy(value) };
     T::try_from(number).map_err(Failure::invalid_argument)
+}
+
+/// Reads an enum of options, which has its default if there are no options.
+///
+/// # Safety
+/// `value` must be initialized, but with any number.
+pub(crate) unsafe fn read_option<T, R>(value: Option<&MaybeUninit<T>>) -> Result<R, Failure>
+where
+    T: TryFrom<u32, Error = &'static str> + Into<R>,
+    R: Default,
+{
+    match value {
+        // SAFETY: forwarded from caller.
+        Some(value) => Ok(unsafe { read_enum(value) }?.into()),
+        None => Ok(R::default()),
+    }
+}
+
+/// Reads a flag of a C caller, which can have any number that is not 0 for true.
+///
+/// # Safety
+/// `value` must be initialized, but with any number.
+pub(crate) unsafe fn read_flag(value: MaybeUninit<bool>) -> bool {
+    // SAFETY: a `bool` is one byte, and any byte is a valid number.
+    let number: u8 = unsafe { std::mem::transmute::<MaybeUninit<bool>, u8>(value) };
+    number != 0
 }
 
 /// Converts a borrowed `FactsText` to a byte slice.

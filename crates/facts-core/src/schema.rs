@@ -37,6 +37,19 @@ impl PropertyId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FolderId(pub u32);
 
+/// Identifies a declared output folder within a schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OutputFolderId(pub u32);
+
+impl OutputFolderId {
+    /// The position of the folder in its schema. An id too large for this platform gives a position
+    /// that no folder has.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
 /// Identifies a partition in a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PartitionId(pub i64);
@@ -140,13 +153,23 @@ impl fmt::Display for DeclarationError {
 
 impl Error for DeclarationError {}
 
-/// The declared fact kinds, rules, partition properties, and input folders.
+/// A declared folder for the user, with the files that are published to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFolder {
+    pub name: String,
+    /// The file properties whose files it gets, in declaration order.
+    pub files: Vec<(KindId, PropertyId)>,
+}
+
+/// The declared fact kinds, rules, partition properties, and folders.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Schema {
     kinds: Vec<Kind>,
     pub(crate) rules: Vec<Rule>,
     partition_properties: Vec<Property>,
     input_folders: Vec<String>,
+    /// Not saved in the database, so that they can change at any time.
+    output_folders: Vec<OutputFolder>,
 }
 
 impl Schema {
@@ -199,6 +222,53 @@ impl Schema {
         Ok(FolderId(id))
     }
 
+    /// Declares a named output folder with a non-empty, unique name.
+    pub fn add_output_folder(&mut self, name: &str) -> Result<OutputFolderId, DeclarationError> {
+        let existing = self.output_folders.iter().map(|folder| &folder.name);
+        let id = next_id("output folder", name, existing)?;
+        self.output_folders.push(OutputFolder {
+            name: name.to_owned(),
+            files: Vec::new(),
+        });
+        Ok(OutputFolderId(id))
+    }
+
+    /// Publishes the files that current facts of `kind` have in `property` to `folder`.
+    pub fn add_published_file(
+        &mut self,
+        folder: OutputFolderId,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<(), DeclarationError> {
+        let declared_kind = self.require_kind(kind)?;
+        let declared = declared_kind.property(property).ok_or_else(|| {
+            DeclarationError::new(format!(
+                "unknown property id of kind '{}': {}",
+                declared_kind.name, property.0
+            ))
+        })?;
+        let what = format!(
+            "property '{}' of kind '{}'",
+            declared.name, declared_kind.name
+        );
+        if declared.property_type != PropertyType::File {
+            return Err(DeclarationError::new(format!(
+                "{what} cannot be published, because it is not a file"
+            )));
+        }
+        let folder = self.output_folders.get_mut(folder.index()).ok_or_else(|| {
+            DeclarationError::new(format!("unknown output folder id: {}", folder.0))
+        })?;
+        if folder.files.contains(&(kind, property)) {
+            return Err(DeclarationError::new(format!(
+                "{what} is published to output folder '{}' twice",
+                folder.name
+            )));
+        }
+        folder.files.push((kind, property));
+        Ok(())
+    }
+
     /// Returns all declared fact kinds in declaration order.
     #[must_use]
     pub fn kinds(&self) -> &[Kind] {
@@ -215,6 +285,12 @@ impl Schema {
     #[must_use]
     pub fn input_folders(&self) -> &[String] {
         &self.input_folders
+    }
+
+    /// Returns all declared output folders in declaration order.
+    #[must_use]
+    pub fn output_folders(&self) -> &[OutputFolder] {
+        &self.output_folders
     }
 
     /// Returns the fact kind that `id` identifies.
@@ -278,6 +354,17 @@ impl Schema {
                     "kind '{}' must have at least one key property",
                     kind.name
                 )));
+            }
+        }
+        for folder in &self.output_folders {
+            for &(kind, _) in &folder.files {
+                if self.maker_of(kind).is_none() {
+                    return Err(DeclarationError::new(format!(
+                        "kind '{}' cannot be published to output folder '{}', because no rule outputs it",
+                        self.require_kind(kind)?.name,
+                        folder.name
+                    )));
+                }
             }
         }
         self.validate_rules()

@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
 use crate::lookup::Comparison;
+use crate::relative_path::{RelativePath, RelativePathBuf};
 use crate::rules::{InputId, RuleId};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob,
@@ -29,7 +30,7 @@ pub enum StoredValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
     pub origin: StoredFileOrigin,
-    pub path: String,
+    pub path: RelativePathBuf,
     pub meta: FileMeta,
 }
 
@@ -43,13 +44,13 @@ pub enum StoredFileOrigin {
 impl StoredFile {
     /// Copies the parts of a [`Value::File`].
     #[must_use]
-    pub fn new(origin: FileOrigin<'_>, path: &str, meta: FileMeta) -> Self {
+    pub fn new(origin: FileOrigin<'_>, path: RelativePath<'_>, meta: FileMeta) -> Self {
         Self {
             origin: match origin {
                 FileOrigin::InputFolder(name) => StoredFileOrigin::InputFolder(name.to_owned()),
                 FileOrigin::Written { by, index } => StoredFileOrigin::Written { by, index },
             },
-            path: path.to_owned(),
+            path: path.to_buf(),
             meta,
         }
     }
@@ -81,13 +82,21 @@ pub struct FilesState {
     pub in_use: bool,
 }
 
+/// A written file that a version of a fact had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedFile {
+    pub fact: FactId,
+    pub path: RelativePathBuf,
+    pub meta: FileMeta,
+}
+
 /// Where a file is recorded.
 #[derive(Debug, Clone, Copy)]
 pub struct FilePlace<'a> {
     pub kind: KindId,
     pub property: PropertyId,
     pub origin: FileOrigin<'a>,
-    pub path: &'a str,
+    pub path: RelativePath<'a>,
 }
 
 /// The current content of a stored fact.
@@ -475,6 +484,16 @@ pub trait Database {
         partition: PartitionId,
         place: &FilePlace<'_>,
     ) -> Result<FactBatch, DatabaseError>;
+
+    /// Returns the path of the file that each current fact of `kind` has in `property`, if it has one,
+    /// in the order of the ids of the facts.
+    fn current_file_paths(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError>;
+
     /// Changes the time of the file at `place`, and whether to hash it again, in every current version
     /// that has it with the same size and hash.
     fn update_file(
@@ -483,6 +502,14 @@ pub trait Database {
         place: &FilePlace<'_>,
         meta: &FileMeta,
     ) -> Result<(), DatabaseError>;
+    /// Returns every written file that a version of `kind` ever had in `property`, each only once for
+    /// the same fact. They are from every partition if `partition` is `None`.
+    fn recorded_files(
+        &mut self,
+        partition: Option<PartitionId>,
+        kind: KindId,
+        property: PropertyId,
+    ) -> Result<Vec<RecordedFile>, DatabaseError>;
     /// Returns every file that was written and that a current version of any partition has, by what
     /// wrote it and its index. A file can be in the result more than once.
     fn written_files(&mut self) -> Result<Vec<(FileWriterId, u32)>, DatabaseError>;
