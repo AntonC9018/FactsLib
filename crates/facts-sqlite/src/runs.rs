@@ -10,9 +10,10 @@ use facts_core::{
 use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query, read_rows};
-use crate::counting::{Joined, check_maker, is_current, is_lost, join_condition};
+use crate::counting::{Joined, JoinedFacts, check_maker, is_current, is_lost};
 use crate::error::{damaged, internal, map_sqlite_error};
-use crate::schema_sql::{compared_columns, kind_facts_table, kind_versions_table, read_id};
+use crate::schema_sql::{compared_columns, kind_versions_table, read_id};
+use crate::with::{Reads, With};
 
 const RUN_FINISHED: i64 = 1;
 const RUN_CANCELLED: i64 = 2;
@@ -129,7 +130,12 @@ pub(crate) fn read_jobs(
     rule: &Rule,
     anchors: Option<&[AnchorId]>,
 ) -> Result<Vec<StoredJob>, DatabaseError> {
-    let sql = select_jobs(schema, rule)?;
+    let reads = if anchors.is_some() {
+        Reads::Some
+    } else {
+        Reads::Partition
+    };
+    let sql = select_jobs(schema, rule, reads)?;
     let anchor_input = rule.anchor().map(|(input, _)| input);
     let read_job = |columns: Columns<'_>| {
         let job = read_job(columns, anchor_input)?;
@@ -202,19 +208,18 @@ fn check_searched_facts(
         .map(|(column, _, _)| format!(" OR v.{column} IS NOT f.{column}"))
         .collect::<Vec<_>>()
         .concat();
+    let source = JoinedFacts::new(schema, kind, Joined::Counted, Reads::Partition)?;
     let found = query(
         conn,
         &format!(
-            "SELECT f.fact_id
-             FROM {} f
-             LEFT JOIN {} v ON {}
-             WHERE f.partition_id = ?1
-                 AND (({}) OR (v.version_id IS NOT NULL AND v.retracted IS NOT 1
-                     AND (v.retracted IS NOT 0 OR v.partition_id IS NOT f.partition_id{differences})))
-             LIMIT 1",
-            kind_facts_table(kind),
-            kind_versions_table(kind),
-            join_condition(schema, kind, Joined::Counted)?,
+            "{}SELECT f.fact_id
+{}
+WHERE f.partition_id = ?1
+    AND (({}) OR (v.version_id IS NOT NULL AND v.retracted IS NOT 1
+        AND (v.retracted IS NOT 0 OR v.partition_id IS NOT f.partition_id{differences})))
+LIMIT 1",
+            source.with,
+            source.facts_first(),
             is_lost(schema, kind)
         ),
         params![partition.0],
@@ -292,24 +297,25 @@ fn read_searches(
 
 /// Selects the jobs in partition `?1` of rule `?2`, with what the latest attempt read as the anchor.
 /// Without an anchor, that is an observation which no search made, and so damage.
-fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
-    let anchors = match rule.anchor() {
+fn select_jobs(schema: &Schema, rule: &Rule, reads: Reads) -> Result<String, DatabaseError> {
+    let (mut with, anchors) = if let Some((_, input)) = rule.anchor() {
+        let source = JoinedFacts::new(schema, input.kind, Joined::Counted, reads)?;
         // An anchor fact without a valid version stays, so that reading it reports damage.
-        Some((_, input)) => format!(
+        let anchors = format!(
             "SELECT f.fact_id AS anchor_id, v.retracted IS NOT 0 AS is_damaged, v.version_id,
-                    v.attempt_id, v.made_by_rule, v.made_by_anchor_id
-             FROM {} f
-             LEFT JOIN {} v ON {}
-             WHERE f.partition_id = ?1 AND {}",
-            kind_facts_table(input.kind),
-            kind_versions_table(input.kind),
-            join_condition(schema, input.kind, Joined::Counted)?,
+    v.attempt_id, v.made_by_rule, v.made_by_anchor_id
+{}
+WHERE f.partition_id = ?1 AND {}",
+            source.facts_first(),
             is_current(schema, input.kind)
-        ),
-        None => "SELECT ?1 AS anchor_id, 0 AS is_damaged, NULL AS version_id, NULL AS attempt_id,
-                        NULL AS made_by_rule, NULL AS made_by_anchor_id"
-            .to_owned(),
+        );
+        (source.with, anchors)
+    } else {
+        let anchors = "SELECT ?1 AS anchor_id, 0 AS is_damaged, NULL AS version_id,
+    NULL AS attempt_id, NULL AS made_by_rule, NULL AS made_by_anchor_id";
+        (With::default(), anchors.to_owned())
     };
+    with.add("anchors", &anchors);
     let is_of_anchor = match rule.anchor() {
         Some((input, _)) => format!("o.input_position = {}", input.0),
         None => "NOT EXISTS (
@@ -320,27 +326,27 @@ fn select_jobs(schema: &Schema, rule: &Rule) -> Result<String, DatabaseError> {
     };
     // Only the latest request matters: an attempt that answers it answers the earlier ones too.
     Ok(format!(
-        "SELECT j.anchor_id, j.is_damaged, j.version_id,
-                j.attempt_id, j.made_by_rule, j.made_by_anchor_id,
-                m.run_id, a.attempt_id, a.run_id, a.implementation_version, a.ending,
-                o.version_id, o.projection, r.request_id IS NOT NULL, r.latest_attempt_id
-         FROM ({anchors}) j
-         LEFT JOIN facts_attempts m ON m.attempt_id = j.attempt_id
-         LEFT JOIN facts_attempts a ON a.attempt_id = (
-             SELECT MAX(latest.attempt_id) FROM facts_attempts latest
-             WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
-         )
-         LEFT JOIN facts_observations o ON o.attempt_id = a.attempt_id AND {is_of_anchor}
-         LEFT JOIN facts_rerun_requests r ON r.request_id = (
-             SELECT MAX(latest.request_id) FROM facts_rerun_requests latest
-             WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
-         ) AND NOT EXISTS (
-             SELECT 1 FROM facts_attempts later
-             WHERE later.rule_position = ?2 AND later.anchor_id = j.anchor_id
-                 AND later.attempt_id > IFNULL(r.latest_attempt_id, 0)
-                 AND later.ending = {ATTEMPT_ACCEPTED}
-         )
-         WHERE TRUE"
+        "{with}SELECT j.anchor_id, j.is_damaged, j.version_id,
+    j.attempt_id, j.made_by_rule, j.made_by_anchor_id,
+    m.run_id, a.attempt_id, a.run_id, a.implementation_version, a.ending,
+    o.version_id, o.projection, r.request_id IS NOT NULL, r.latest_attempt_id
+FROM anchors j
+LEFT JOIN facts_attempts m ON m.attempt_id = j.attempt_id
+LEFT JOIN facts_attempts a ON a.attempt_id = (
+    SELECT MAX(latest.attempt_id) FROM facts_attempts latest
+    WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
+)
+LEFT JOIN facts_observations o ON o.attempt_id = a.attempt_id AND {is_of_anchor}
+LEFT JOIN facts_rerun_requests r ON r.request_id = (
+    SELECT MAX(latest.request_id) FROM facts_rerun_requests latest
+    WHERE latest.rule_position = ?2 AND latest.anchor_id = j.anchor_id
+) AND NOT EXISTS (
+    SELECT 1 FROM facts_attempts later
+    WHERE later.rule_position = ?2 AND later.anchor_id = j.anchor_id
+        AND later.attempt_id > IFNULL(r.latest_attempt_id, 0)
+        AND later.ending = {ATTEMPT_ACCEPTED}
+)
+WHERE TRUE"
     ))
 }
 

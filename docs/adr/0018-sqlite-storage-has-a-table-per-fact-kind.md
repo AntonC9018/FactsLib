@@ -27,7 +27,7 @@ views directly (#30).
   labels a value with the property's position and leaves out missing ones, so adding a property at
   the end changes no hash. If a property's position changes, `Migrate` hashes the kind's
   versions again. It checks the old hash first and leaves a wrong one wrong, since a new one would
-  hide the damage. Names are not in the hash, so only the saved declarations depend on them.
+  hide the damage. Names are not in the hash, so only the saved declarations and the views have them.
 - `Migrate` saves a changed rule declaration as the rule's next declaration version, so shared
   host code that changes many declarations needs no manual bumps. The host's implementation
   version covers only the rule's code.
@@ -53,6 +53,14 @@ views directly (#30).
   (`research/host-supplied-sqlite`).
 - The engine never takes part in a host's transaction, whose rollback would undo the engine's
   writes. Running host SQL inside a flush could be added later without changing anything else.
+- The generated queries are meant to be read by people, in the views and in logs. They name their
+  steps with `WITH`, after the declared kinds, instead of nesting them, so `Migrate` has to make the
+  views again when a kind or a rule gets another name.
+- A query that reads a whole partition works out each step once (`MATERIALIZED`), so its time grows
+  with the number of facts, also when several rules make the same facts. One that reads a few facts
+  works out the steps only for those, and so finds them by index.
+- SQLite plans a statement once (`SQLITE_DBCONFIG_ENABLE_QPSG`). By default it plans a lookup again
+  for each value it searches for, which took longer than the searches.
 - Custom storage chooses its own layout.
 
 Behaviour: [Storage](../guide/19-storage.md),

@@ -11,8 +11,9 @@ use facts_core::{
 use rusqlite::{Connection, params};
 
 use crate::columns::{Columns, execute, query};
-use crate::counting::{Joined, check_size, join_condition};
+use crate::counting::{Joined, JoinedFacts, check_size};
 use crate::error::{damaged, internal, map_sqlite_error};
+use crate::with::Reads;
 
 const FORMAT_VERSION: i64 = 1;
 const SCHEMA_VERSION: i64 = 1;
@@ -975,16 +976,15 @@ fn definitions(columns: &[ColumnSpec<String>], constraint: &str) -> String {
 }
 
 fn kind_current_view_sql(schema: &Schema, kind_id: KindId) -> Result<String, DatabaseError> {
-    let facts_table = kind_facts_table(kind_id);
-    let versions_table = kind_versions_table(kind_id);
-    let current_view = kind_current_view(kind_id);
-    let counted = join_condition(schema, kind_id, Joined::Counted)?;
+    let source = JoinedFacts::new(schema, kind_id, Joined::Counted, Reads::Some)?;
     Ok(format!(
-        "CREATE VIEW {current_view} AS \
-         SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.* \
-         FROM {facts_table} f \
-         JOIN {versions_table} v ON {counted} \
-         WHERE v.retracted = 0"
+        "CREATE VIEW {} AS
+{}SELECT f.partition_id AS _partition_id, f.fact_id AS _fact_id, v.*
+{}
+WHERE v.retracted = 0",
+        kind_current_view(kind_id),
+        source.with,
+        source.facts_with_version()
     ))
 }
 

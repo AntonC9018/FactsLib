@@ -124,14 +124,22 @@ impl<D: Database> Engine<D> {
             let partition = require_no_open_chunk(database, open_runs, run)?;
             let declared = require_rule(schema, rule)?;
 
-            let read = declared.inputs.iter().map(|input| input.kind).collect();
-            let above = schema.rules_for(read)?;
-            let unsettled = unsettled_jobs(database, schema, partition, &above, cancelled)?;
+            check_cancelled(cancelled)?;
+            let jobs = compared_jobs(database, schema, partition, (rule, declared), None)?;
+            // What is above a job matters only if the job can run otherwise. Damage there is reported by
+            // the frontiers of the rules that read it.
+            let unsettled = if jobs.iter().any(|job| job.can_run(run, declared)) {
+                let read = declared.inputs.iter().map(|input| input.kind).collect();
+                let above = schema.rules_for(read)?;
+                unsettled_jobs(database, schema, partition, &above, cancelled)?
+            } else {
+                Unsettled::default()
+            };
 
             let mut counts = JobCounts::default();
             let mut waiting = Vec::new();
             check_cancelled(cancelled)?;
-            for job in compared_jobs(database, schema, partition, (rule, declared), None)? {
+            for job in jobs {
                 let state = unsettled.state_of(run, declared, &job);
                 counts.add(state)?;
                 // Claiming saves why those that found several facts fail.
