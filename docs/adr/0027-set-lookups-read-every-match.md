@@ -40,6 +40,7 @@ classification of each page.
   move from one fact of the earlier set to another without making the job stale.
 - A set holds the version consumers get, so facts that several jobs output need no special
   handling (ADR 0025).
+- A set that many jobs read is saved for each of them, which gets slow with many jobs (ADR 0033).
 - Rules cannot declare an order in v1 (#62). Order never makes a job stale, so a job that needs one
   sorts.
 
