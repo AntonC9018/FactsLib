@@ -8,7 +8,7 @@ internal readonly record struct ModelScan(string Text, int Day)
 }
 
 /// <summary>A file that a job or change set wrote, with the text that was recorded.</summary>
-internal readonly record struct ModelImage(string FullPath, string Text);
+internal readonly record struct ModelImage(string FullPath, string Name, string Text);
 
 /// <summary>A problem that the check should report.</summary>
 internal readonly record struct ModelProblem(string FullPath, FileProblemKind Problem);
@@ -60,6 +60,19 @@ internal sealed class FileModel(string scansPath)
             .Where(scan => DrawnFor.GetValueOrDefault(scan.Key) != scan.Value.Text)
             .Select(static scan => scan.Key)
             .ToHashSet();
+    }
+
+    /// <summary>The current pages. Nothing that jobs do makes an entry stale.</summary>
+    internal IEnumerable<ModelPage> GetPagesToPublish()
+    {
+        var pending = GetPending();
+        return GetPages()
+            .Select(page =>
+            {
+                var (key, image) = page;
+                var jobMayRun = !Entered.ContainsKey(key) && pending.Contains(key.Pdf);
+                return new ModelPage(key, image, jobMayRun);
+            });
     }
 
     internal Dictionary<PageKey, ModelImage> GetPages()
