@@ -15,7 +15,7 @@ use crate::error::EngineError;
 use crate::file_checks::file_properties;
 use crate::files::{
     FileHashing, FilesFolder, Look, Obstacle, OutputDisk, PublishError, Seen, SourceFile, Stop,
-    as_on_disk, parent_of, per_file,
+    as_on_disk, in_folder, name_of, parent_of, per_file,
 };
 use crate::manual_entries::outdated_facts;
 use crate::relative_path::RelativePathBuf;
@@ -140,9 +140,22 @@ pub struct ComparedFiles {
 
 #[derive(Debug)]
 struct FoundFile {
-    /// The name on disk, if there is such a file.
+    /// The path as the facts spell it, but with the file's own name from the disk, if it is there. So a
+    /// folder keeps its name if only the case of that changed.
     path: RelativePathBuf,
+    /// The path as the disk spells it, if there is such a file.
+    on_disk: Option<String>,
     found: Found,
+}
+
+impl FoundFile {
+    fn at(path: &RelativePathBuf, found: Found) -> Self {
+        Self {
+            path: path.clone(),
+            on_disk: None,
+            found,
+        }
+    }
 }
 
 /// What is on disk at a name.
@@ -450,13 +463,11 @@ impl Name {
         for path in paths {
             check_cancelled(cancelled)?;
             let looked = per_file(self.look_at(path, has_several, disk, hashing, cancelled))?;
-            let file = looked.unwrap_or_else(|error| FoundFile {
-                path: path.clone(),
-                found: Found::Failed(error),
-            });
+            let file = looked.unwrap_or_else(|error| FoundFile::at(path, Found::Failed(error)));
             // Where case does not matter, two names can be the same file.
-            let is_new = files.iter().all(|other| other.path != file.path);
-            if is_new || matches!(file.found, Found::Failed(_)) {
+            let is_known =
+                file.on_disk.is_some() && files.iter().any(|other| other.on_disk == file.on_disk);
+            if !is_known {
                 files.push(file);
             }
         }
@@ -474,27 +485,24 @@ impl Name {
         let seen = match disk.look(path.as_path())? {
             Look::Seen(seen) => seen,
             Look::Blocked(obstacle) => {
-                return Ok(FoundFile {
-                    path: path.clone(),
-                    found: Found::Blocked(obstacle),
-                });
+                return Ok(FoundFile::at(path, Found::Blocked(obstacle)));
             }
         };
         if seen == Seen::Nothing {
-            return Ok(FoundFile {
-                path: path.clone(),
-                found: Found::Nothing,
-            });
+            return Ok(FoundFile::at(path, Found::Nothing));
         }
-        let path = if has_several {
-            disk.name_on_disk(path.as_path())?
+        let on_disk = if has_several {
+            disk.path_on_disk(path.as_path())?
         } else {
-            path.clone()
+            path.as_str().to_owned()
         };
+        let path = in_folder(parent_of(path.as_str()), name_of(&on_disk));
+        let path = RelativePathBuf::new(path).map_err(EngineError::from)?;
         let content =
             disk.find_content(path.as_path(), seen, &self.recorded, hashing, cancelled)?;
         Ok(FoundFile {
             path,
+            on_disk: Some(on_disk),
             found: content.map_or(Found::Edited(seen), |hash| Found::Ours(seen, hash)),
         })
     }
@@ -630,15 +638,14 @@ impl ComparedFiles {
         cancelled: &AtomicBool,
     ) -> Result<(), EngineError> {
         let files_folder = &self.files.files_folder;
-        let mut is_ours = false;
+        // Without them, a file to delete could be the last copy.
+        if planned.iter().any(Planned::has_changes) {
+            files_folder.require_ours()?;
+        }
         for planned in planned {
             let Step::Write { source, .. } = &planned.step else {
                 continue;
             };
-            if !is_ours {
-                files_folder.require_ours()?;
-                is_ours = true;
-            }
             check_cancelled(cancelled)?;
             let source = source.file(files_folder, &planned.file.path);
             if let Err(error) = per_file(source.check(self.options.hashing, cancelled))? {
@@ -749,6 +756,10 @@ impl Planned {
         self.file.error = Some(error);
         self.step = Step::Nothing;
         self.delete.clear();
+    }
+
+    fn has_changes(&self) -> bool {
+        !matches!(self.step, Step::Nothing) || !self.delete.is_empty()
     }
 
     fn delete_files(&mut self, disk: &OutputDisk) {

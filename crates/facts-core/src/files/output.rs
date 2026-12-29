@@ -14,7 +14,7 @@ use crate::error::EngineError;
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
 use crate::files::input::{FileHashing, InputFile, InputFolders, size_and_time};
 use crate::files::writer::copy_content;
-use crate::relative_path::{RelativePath, RelativePathBuf};
+use crate::relative_path::RelativePath;
 use crate::schema::{OutputFolderId, PartitionId, Schema};
 use crate::value::{FileMeta, FileWriterId, Hash, Hasher, Timestamp};
 
@@ -435,6 +435,8 @@ pub(crate) struct OutputDisk {
     root: PathBuf,
     /// What is at the paths of folders in it, so that each is looked at once.
     folders: HashMap<String, FolderState>,
+    /// How the disk spells the paths of folders in it, for those that [`Self::path_on_disk`] looked at.
+    spellings: HashMap<String, String>,
     /// The name of a copy that is not complete yet. No other database uses it.
     unfinished: String,
 }
@@ -451,6 +453,7 @@ impl OutputDisk {
         Ok(Self {
             root: root.to_owned(),
             folders: HashMap::from([(String::new(), state)]),
+            spellings: HashMap::from([(String::new(), String::new())]),
             unfinished: format!(".facts-{}.tmp", files_folder.id()),
         })
     }
@@ -501,42 +504,47 @@ impl OutputDisk {
         })
     }
 
-    /// Finds the name on disk of the file at `path`, which exists. It differs only in case, on systems
+    /// Finds out how the disk spells `path`, where a file exists. Only the case can differ, on systems
     /// that ignore it.
-    pub(crate) fn name_on_disk(
-        &self,
-        path: RelativePath<'_>,
-    ) -> Result<RelativePathBuf, PublishError> {
-        let full_path = self.path_of(path.as_str());
+    pub(crate) fn path_on_disk(&mut self, path: RelativePath<'_>) -> Result<String, PublishError> {
+        let folder = self.folder_on_disk(parent_of(path.as_str()))?;
+        self.entry_on_disk(&folder, name_of(path.as_str()))
+    }
+
+    fn folder_on_disk(&mut self, folder: &str) -> Result<String, PublishError> {
+        if let Some(known) = self.spellings.get(folder) {
+            return Ok(known.clone());
+        }
+        let parent = self.folder_on_disk(parent_of(folder))?;
+        let found = self.entry_on_disk(&parent, name_of(folder))?;
+        self.spellings.insert(folder.to_owned(), found.clone());
+        Ok(found)
+    }
+
+    fn entry_on_disk(&self, folder: &str, name: &str) -> Result<String, PublishError> {
+        let full_path = self.path_of(&in_folder(folder, name));
         let failed = |cause| PublishError::of_file(&full_path, cause);
-        let folder = full_path.parent().unwrap_or(&self.root);
-        let (parent, name) = path
-            .as_str()
-            .rsplit_once('/')
-            .map_or(("", path.as_str()), |(parent, name)| (parent, name));
         let mut found = None;
-        for entry in fs::read_dir(folder).map_err(failed)? {
+        for entry in fs::read_dir(self.path_of(folder)).map_err(failed)? {
             let entry = entry.map_err(failed)?.file_name();
             let Some(entry) = entry.to_str() else {
                 continue;
             };
             if entry == name {
-                return Ok(path.to_buf());
+                return Ok(in_folder(folder, name));
             }
             if entry.to_lowercase() == name.to_lowercase() {
-                found = Some(in_folder(parent, entry));
+                found = Some(in_folder(folder, entry));
             }
         }
         // Nothing can be listed if the system has yet another idea of the same name. Taking it for two
         // files could then delete the one to keep.
-        found
-            .and_then(|found| RelativePathBuf::new(found).ok())
-            .ok_or_else(|| {
-                PublishError::new(format!(
-                    "the name of '{}' on disk cannot be found",
-                    full_path.display()
-                ))
-            })
+        found.ok_or_else(|| {
+            PublishError::new(format!(
+                "the name of '{}' on disk cannot be found",
+                full_path.display()
+            ))
+        })
     }
 
     /// Whether the folder at `path` will be empty once the files in `going` are deleted. Only folders in
@@ -790,7 +798,12 @@ pub(crate) fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-fn in_folder(folder: &str, name: &str) -> String {
+/// Returns the last part of a path.
+pub(crate) fn name_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+pub(crate) fn in_folder(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_owned()
     } else {

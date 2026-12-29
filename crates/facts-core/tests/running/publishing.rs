@@ -431,6 +431,41 @@ fn a_name_can_change_its_case() -> TestResult {
 }
 
 #[test]
+fn a_folder_can_change_its_case() -> TestResult {
+    let mut test = Publishing::new()?;
+    test.output(&[("a", "Pages/a.png", "one"), ("b", "Pages/b.png", "two")])?;
+    test.publish()?;
+    test.output(&[("a", "pages/a.png", "one"), ("b", "pages/b.png", "new two")])?;
+    let files = test.publish()?;
+    let names: Vec<_> = files.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(names, ["pages/a.png", "pages/b.png"]);
+
+    // Where case does not matter, the folder keeps its name.
+    let contents = test.contents()?;
+    let folder = if test.folder.join("PAGES").exists() {
+        assert_eq!(files[0].1, Unchanged);
+        "Pages"
+    } else {
+        "pages"
+    };
+    assert_eq!(
+        contents,
+        [
+            content(&format!("{folder}/a.png"), "one"),
+            content(&format!("{folder}/b.png"), "new two")
+        ]
+    );
+    assert_eq!(
+        test.publish()?,
+        [
+            status("pages/a.png", Unchanged),
+            status("pages/b.png", Unchanged)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_lost_file_of_the_engine_fails_alone() -> TestResult {
     let mut test = Publishing::new()?;
     test.output(&[
@@ -501,6 +536,17 @@ fn nothing_changes_if_the_files_of_the_engine_are_gone() -> TestResult {
     test.publish()?;
     test.output(&[("a", "a.png", "three")])?;
     let id = test.files.root()?.join("facts-files-id");
+    let saved_id = fs::read(&id)?;
+    fs::remove_file(&id)?;
+    assert!(matches!(
+        test.result(PublishOptions::default()),
+        Err(EngineError::NeedsFilesFolder { .. })
+    ));
+    assert_eq!(test.contents()?.len(), 2);
+
+    // The published copies could be the last ones.
+    fs::write(&id, saved_id)?;
+    test.output(&[])?;
     fs::remove_file(&id)?;
     assert!(matches!(
         test.result(PublishOptions::default()),

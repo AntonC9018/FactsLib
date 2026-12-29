@@ -15,7 +15,8 @@ pub(crate) use folder::FoundFolder;
 pub use input::{FileHashing, InputFile, InputFolders};
 pub(crate) use names::{WrittenPath, parse_written_path};
 pub(crate) use output::{
-    Look, Obstacle, OutputDisk, Seen, SourceFile, Stop, as_on_disk, parent_of, per_file,
+    Look, Obstacle, OutputDisk, Seen, SourceFile, Stop, as_on_disk, in_folder, name_of, parent_of,
+    per_file,
 };
 pub use output::{OutputFolders, PartitionFolders, PublishError, PublishLock};
 pub(crate) use writer::check_written_files;

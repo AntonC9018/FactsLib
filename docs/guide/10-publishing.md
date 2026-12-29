@@ -112,6 +112,9 @@ The error also has the `OsErrorCode`, if the operating system reported one.
 `Publish` itself throws only if it can do nothing: the output folder cannot be created or read, or
 the whole folder with the engine's files is gone.
 
+If the name of a fact's file changes only in case, the file on disk gets the new name. On systems
+that ignore case, a folder keeps the name that it has.
+
 A link to a file counts as edited, and overwriting replaces the link, not the file that it points
 to. Files are not published into a folder that is a link, so they fail. The output folder itself can
 be one.
