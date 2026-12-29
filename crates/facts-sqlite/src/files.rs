@@ -8,10 +8,11 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 
 use crate::columns::{execute, query};
-use crate::counting::{Joined, join_condition};
+use crate::counting::{Joined, JoinedFacts};
 use crate::encoding::origin_params;
 use crate::error::{damaged, map_sqlite_error};
 use crate::schema_sql::{FILE_PLACE_COLUMNS, kind_facts_table, kind_versions_table};
+use crate::with::Reads;
 
 pub(crate) fn read_state(conn: &Connection) -> Result<FilesState, DatabaseError> {
     let states = query(
@@ -76,16 +77,15 @@ pub(crate) fn current_paths(
     kind: KindId,
     property: PropertyId,
 ) -> Result<Vec<(FactId, RelativePathBuf)>, DatabaseError> {
+    let source = JoinedFacts::new(schema, kind, Joined::Counted, Reads::Partition)?;
     let sql = format!(
-        "SELECT f.fact_id, v.p{id}_path
-         FROM {} v
-         CROSS JOIN {} f ON f.fact_id = v.fact_id
-         WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1
-             AND v.p{id}_path IS NOT NULL AND {}
-         ORDER BY f.fact_id ASC",
-        kind_versions_table(kind),
-        kind_facts_table(kind),
-        join_condition(schema, kind, Joined::Counted)?,
+        "{}SELECT f.fact_id, v.p{id}_path
+{}
+WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1
+    AND v.p{id}_path IS NOT NULL
+ORDER BY f.fact_id ASC",
+        source.with,
+        source.versions_first(),
         id = property.0,
     );
     query(conn, &sql, [partition.0], |mut columns| {

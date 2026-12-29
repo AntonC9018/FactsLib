@@ -11,6 +11,7 @@ mod filter;
 mod lock_wait;
 mod runs;
 mod schema_sql;
+mod with;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,8 @@ use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
 use crate::columns::{Columns, execute, for_each_row, query, read_rows};
 use crate::counting::{
-    Joined, candidates, check_maker, is_by_hand, is_current, is_derived, join_condition,
+    IS_CANDIDATE, Joined, JoinedFacts, add_live_versions, check_maker, is_current, is_derived,
+    live_versions, select_ranked,
 };
 use crate::encoding::{
     Field, VersionMeta, compared_param, fields_of_row, hash_version, key_of_fields, key_params,
@@ -46,6 +48,7 @@ use crate::schema_sql::{
     ColumnSpec, NEXT_ID, NEXT_SAVE, compared_column, compared_columns, file_properties,
     kind_facts_table, kind_versions_table, names, read_id, take_numbers, version_columns,
 };
+use crate::with::{Reads, With};
 
 /// Controls whether opening a SQLite database creates a missing file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,22 +743,32 @@ impl Database for SqliteDatabase {
         query.filter(kind, "f", filter)?;
         let facts_table = kind_facts_table(kind_id);
         let versions_table = kind_versions_table(kind_id);
+        let mut with = With::default();
+        add_live_versions(schema, kind_id, Reads::Some, &mut with)?;
         // The first count is only there because it is much faster.
         let sql = format!(
-            "SELECT f.fact_id, EXISTS (
-                 SELECT 1 FROM {versions_table} v WHERE {}
-             )
-             FROM {facts_table} f
-             WHERE f.partition_id = ?1
-                 AND (SELECT COUNT(*) FROM {versions_table} v
-                      WHERE v.fact_id = f.fact_id AND v.is_current = 1) > 1
-                 AND (SELECT COUNT(*) FROM ({})) > 1",
-            is_by_hand("v"),
-            candidates(schema, kind_id, "f.fact_id")?
+            "{with}SELECT f.fact_id, EXISTS (
+    SELECT 1 FROM {versions_table} v
+    WHERE v.fact_id = f.fact_id AND v.is_current = 1 AND +v.made_by_rule IS NULL
+)
+FROM {facts_table} f
+WHERE f.partition_id = ?1
+    AND (SELECT COUNT(*) FROM {versions_table} v
+         WHERE v.fact_id = f.fact_id AND v.is_current = 1) > 1
+    AND (SELECT COUNT(*) FROM {} c
+         WHERE c.fact_id = f.fact_id AND {IS_CANDIDATE}) > 1",
+            live_versions(schema, kind_id)?
         );
+        let candidates = select_ranked(
+            schema,
+            kind_id,
+            "c.version_id, c.made_by_rule, c.made_by_anchor_id",
+            "?1",
+            IS_CANDIDATE,
+        )?;
         let mut select_candidates = self
             .conn
-            .prepare(&candidates(schema, kind_id, "?1")?)
+            .prepare(&format!("{with}{candidates}"))
             .map_err(map_sqlite_error)?;
         let mut collisions = Vec::new();
         let next_after = query.read(&self.conn, &sql, cancelled, |columns| {
@@ -789,12 +802,14 @@ impl Database for SqliteDatabase {
         kind_id: KindId,
         facts: &[FactId],
     ) -> Result<Vec<Option<VersionId>>, DatabaseError> {
+        let schema = self.require_schema()?;
+        let source = JoinedFacts::new(schema, kind_id, Joined::OfJobs, Reads::Some)?;
         let sql = format!(
-            "SELECT v.version_id FROM {} f LEFT JOIN {} v ON {}
-             WHERE f.partition_id = ?1 AND f.fact_id = ?2",
-            kind_facts_table(kind_id),
-            kind_versions_table(kind_id),
-            join_condition(self.require_schema()?, kind_id, Joined::OfJobs)?
+            "{}SELECT v.version_id
+{}
+WHERE f.partition_id = ?1 AND f.fact_id = ?2",
+            source.with,
+            source.facts_first()
         );
         let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
         facts
@@ -943,18 +958,16 @@ impl Database for SqliteDatabase {
         let schema = self.require_schema()?;
         let kind = self.require_kind(place.kind)?;
         // Starts with the versions, which have an index for their files.
+        let source = JoinedFacts::new(schema, place.kind, Joined::Counted, Reads::Some)?;
         let sql = format!(
-            "SELECT {}
-             FROM {} v
-             CROSS JOIN {} f ON f.fact_id = v.fact_id
-             WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{}
-                 AND {}
-             ORDER BY f.fact_id ASC",
+            "{}SELECT {}
+{}
+WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{}
+ORDER BY f.fact_id ASC",
+            source.with,
             fact_columns(kind)?,
-            kind_versions_table(place.kind),
-            kind_facts_table(place.kind),
-            files::place_condition("v.", place.property, 2),
-            join_condition(schema, place.kind, Joined::Counted)?
+            source.versions_first(),
+            files::place_condition("v.", place.property, 2)
         );
         let mut params = vec![SqlValue::Integer(partition.0)];
         params.extend(files::place_params(place.origin, place.path));
@@ -1142,15 +1155,14 @@ fn select_facts(schema: &Schema, kind_id: KindId, joined: Joined) -> Result<Stri
     let kind = schema
         .kind(kind_id)
         .ok_or_else(|| internal(format!("unknown kind id: {}", kind_id.0)))?;
+    let source = JoinedFacts::new(schema, kind_id, joined, Reads::Some)?;
     Ok(format!(
-        "SELECT {}
-         FROM {} f
-         LEFT JOIN {} v ON {}
-         WHERE f.partition_id = ?1",
+        "{}SELECT {}
+{}
+WHERE f.partition_id = ?1",
+        source.with,
         fact_columns(kind)?,
-        kind_facts_table(kind_id),
-        kind_versions_table(kind_id),
-        join_condition(schema, kind_id, joined)?
+        source.facts_first()
     ))
 }
 
@@ -1191,18 +1203,16 @@ fn select_matches(
         .collect::<Result<String, DatabaseError>>()?;
     // Starts with the versions, which have an index for these properties. A retracted version has only
     // its key.
+    let source = JoinedFacts::new(schema, kind_id, Joined::Counted, Reads::Some)?;
     Ok(format!(
-        "SELECT f.fact_id, v.retracted IS NOT 0 AS is_damaged, v.version_id,
-                v.attempt_id, v.made_by_rule, v.made_by_anchor_id, m.run_id
-         FROM {} v
-         CROSS JOIN {} f ON f.fact_id = v.fact_id
-         LEFT JOIN facts_attempts m ON m.attempt_id = v.attempt_id
-         WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{compared}
-             AND {}
-         ORDER BY f.fact_id ASC",
-        kind_versions_table(kind_id),
-        kind_facts_table(kind_id),
-        join_condition(schema, kind_id, Joined::Counted)?
+        "{}SELECT f.fact_id, v.retracted IS NOT 0 AS is_damaged, v.version_id,
+    v.attempt_id, v.made_by_rule, v.made_by_anchor_id, m.run_id
+{}
+LEFT JOIN facts_attempts m ON m.attempt_id = v.attempt_id
+WHERE v.partition_id = ?1 AND v.is_current = 1 AND v.retracted IS NOT 1{compared}
+ORDER BY f.fact_id ASC",
+        source.with,
+        source.versions_first()
     ))
 }
 
@@ -1642,14 +1652,12 @@ mod tests {
 
         for joined in [Joined::Counted, Joined::ByHand] {
             let sql = format!(
-                "EXPLAIN QUERY PLAN SELECT v.version_id FROM {} f LEFT JOIN {} v ON {}",
-                kind_facts_table(kind_id),
-                kind_versions_table(kind_id),
-                join_condition(&schema, kind_id, joined)?
+                "EXPLAIN QUERY PLAN {}",
+                select_facts(&schema, kind_id, joined)?
             );
             let plan: Vec<String> = conn
                 .prepare(&sql)?
-                .query_map([], |row| row.get("detail"))?
+                .query_map([1], |row| row.get("detail"))?
                 .collect::<Result<_, _>>()?;
             let plan = plan.join(" | ");
             assert!(plan.contains("(fact_id=?"), "{plan}");

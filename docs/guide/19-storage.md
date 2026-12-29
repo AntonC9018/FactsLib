@@ -55,6 +55,17 @@ Use the view of each kind that shows its current facts. It leaves out orphans an
 that counts. The "current" column of the table alone does not. EF Core can map the tables and
 views.
 
+To see how the engine decides which version counts, read the SQL of a view. Its queries for your own
+declarations are written the same way:
+
+```sql
+WITH
+k0_Scan AS (...),       -- the saved versions of each scan, and their place in the order
+k1_Page AS (...),       -- the same for pages: a page made from a scan that is gone has no place
+counted AS (...)        -- each page, with the one version that comes first
+SELECT ...
+```
+
 A view follows the anchors above its kind. `Migrate` refuses declarations for which that takes more
 than 15 steps, such as a chain of 16 rules in which each reads what the one before it made. Rules
 that make the same kind from the same kind of anchor count once. If a kind can be made from several

@@ -53,6 +53,12 @@ views directly (#30).
   (`research/host-supplied-sqlite`).
 - The engine never takes part in a host's transaction, whose rollback would undo the engine's
   writes. Running host SQL inside a flush could be added later without changing anything else.
+- The generated queries are meant to be read by people, in the views and in logs. They name their
+  steps with `WITH`, after the declared kinds, instead of nesting them, so `Migrate` has to make the
+  views again when a kind or a rule gets another name.
+- A query that reads a whole partition works out each step once (`MATERIALIZED`), so its time grows
+  with the number of facts, also when several rules make the same facts. One that reads a few facts
+  works out the steps only for those, and so finds them by index.
 - Custom storage chooses its own layout.
 
 Behaviour: [Storage](../guide/19-storage.md),
