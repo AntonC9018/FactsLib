@@ -10,40 +10,69 @@ internal sealed class FilterParser<TValues>
     private readonly ParameterExpression _fact;
     private readonly InputSchema? _anchor;
     private readonly ParameterExpression _values = Expression.Parameter(typeof(TValues), name: "values");
-    private readonly ParameterReplacer _replacer;
     private readonly List<FilterStep<TValues>> _steps = [];
 
-    private FilterParser(LambdaExpression filter, InputSchema? anchor)
+    private FilterParser(ParameterExpression fact, InputSchema? anchor)
     {
-        _fact = filter.Parameters[0];
+        _fact = fact;
         _anchor = anchor;
-        var replacements = new Dictionary<ParameterExpression, Expression>();
-        if (filter.Parameters is [_, var single])
-        {
-            replacements.Add(single, _values);
-        }
-        else
-        {
-            for (var i = 1; i < filter.Parameters.Count; i++)
-            {
-                var value = Expression.Field(_values, $"Item{i}");
-                replacements.Add(filter.Parameters[i], value);
-            }
-        }
-        _replacer = new ParameterReplacer(replacements);
     }
 
-    /// <param name="filter">What to read.</param>
-    /// <param name="anchor">
-    /// Set if the lambda takes the inputs of a rule. It can then only use the key of this one.
-    /// </param>
-    internal static FilterShape<TValues> Parse(LambdaExpression filter, InputSchema? anchor = null)
+    internal static FilterShape<TValues> Parse(LambdaExpression filter)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        var parser = new FilterParser<TValues>(filter, anchor);
-        parser.ReadCondition(filter.Body);
-        return new ParsedFilterShape<TValues>([.. parser._steps]);
+        var parser = new FilterParser<TValues>(filter.Parameters[0], anchor: null);
+        var condition = parser.ReplaceValues(filter);
+        parser.ReadCondition(condition);
+        return parser.NewShape();
     }
+
+    /// <summary>Compares each of the properties with the value of the same position.</summary>
+    /// <param name="anchor">Set if the lambdas take the inputs of a rule. They can then only use its key.</param>
+    /// <param name="properties">Lambdas that return a property.</param>
+    internal static FilterShape<TValues> ParseProperties(
+        InputSchema? anchor,
+        params ReadOnlySpan<LambdaExpression> properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties[0]);
+        var fact = properties[0].Parameters[0];
+        var parser = new FilterParser<TValues>(fact, anchor);
+        for (var i = 0; i < properties.Length; i++)
+        {
+            var property = properties[i];
+            ArgumentNullException.ThrowIfNull(property);
+            var replacements = new Dictionary<ParameterExpression, Expression>
+            {
+                [property.Parameters[0]] = fact,
+            };
+            var searched = new ParameterReplacer(replacements).Visit(property.Body);
+            var value = parser.GetValue(index: i, count: properties.Length);
+            parser.AddComparison(searched: searched, value: value);
+            if (i > 0)
+            {
+                parser._steps.Add(new JoinStep<TValues>(isAnd: true));
+            }
+        }
+        return parser.NewShape();
+    }
+
+    private ParsedFilterShape<TValues> NewShape() => new([.. _steps]);
+
+    /// <summary>Returns the condition, with all its values read from one parameter.</summary>
+    private Expression ReplaceValues(LambdaExpression filter)
+    {
+        var replacements = new Dictionary<ParameterExpression, Expression>();
+        var count = filter.Parameters.Count - 1;
+        for (var i = 0; i < count; i++)
+        {
+            var value = GetValue(index: i, count: count);
+            replacements.Add(filter.Parameters[i + 1], value);
+        }
+        return new ParameterReplacer(replacements).Visit(filter.Body);
+    }
+
+    private Expression GetValue(int index, int count) =>
+        count == 1 ? _values : Expression.Field(_values, $"Item{index + 1}");
 
     private void ReadCondition(Expression condition)
     {
@@ -82,6 +111,11 @@ internal sealed class FilterParser<TValues>
 
         var searched = isLeftFact ? comparison.Left : comparison.Right;
         var value = isLeftFact ? comparison.Right : comparison.Left;
+        AddComparison(searched: searched, value: value);
+    }
+
+    private void AddComparison(Expression searched, Expression value)
+    {
         var isNullCheck = LambdaFilterCompiler.IsNullLiteral(value);
         var member = LambdaFilterCompiler.UnwrapConvert(searched, comparingToNull: isNullCheck)!;
         if (LambdaFilterCompiler.GetMemberPath(member, _fact, skipNullableValue: false) is not { } path)
@@ -175,7 +209,7 @@ internal sealed class FilterParser<TValues>
             throw NewError(value, $"a property cannot be compared with a value of the type {type.Name}");
         }
 
-        var read = Expression.Lambda(_replacer.Visit(original), _values);
+        var read = Expression.Lambda(original, _values);
         var step = isNullable ? typeof(NullableEqualsStep<,>) : typeof(EqualsStep<,>);
         var stepType = step.MakeGenericType(typeof(TValues), type);
         return (FilterStep<TValues>) Activator.CreateInstance(stepType, path, read.Compile())!;

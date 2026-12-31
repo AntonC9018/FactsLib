@@ -95,7 +95,6 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
             MetadataNames.SetLookupBuilderGeneric when method.Name == "Match" => ConditionForm.Match,
             MetadataNames.SetLookupBuilderGeneric => ConditionForm.Where,
             MetadataNames.Partition or MetadataNames.Filter => ConditionForm.Query,
-            MetadataNames.FactKindGeneric or MetadataNames.RuleGeneric => ConditionForm.Query,
             _ => null,
         };
     }

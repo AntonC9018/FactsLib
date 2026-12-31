@@ -1,4 +1,3 @@
-using System.Linq.Expressions;
 using FactsLib.Generated;
 
 namespace FactsLib;
@@ -54,38 +53,6 @@ public sealed class Rule<TInputs, TOutput> : IRule where TInputs : notnull
                 var chunk = Wrap(state);
                 return function(chunk, ct);
             });
-    }
-
-    /// <summary>Reads a filter of the jobs, by the key of their anchor, once, so that queries do not have to read it again.</summary>
-    /// <inheritdoc cref="Filter.Parse{TFact}(Expression{Func{TFact, bool}})" />
-    public Filter<TInputs, ValueTuple> CreateFilter(Expression<Func<TInputs, bool>> filter)
-    {
-        var shape = FilterParser<ValueTuple>.Parse(filter, Schema.RequireAnchor());
-        return shape.NewFilter<TInputs>(default);
-    }
-
-    /// <summary>Reads a filter of the jobs, by the key of their anchor, once, which each query then gives the values that it compares with.</summary>
-    /// <inheritdoc cref="Filter.Parse{TFact}(Expression{Func{TFact, bool}})" />
-    public ParsedFilter<TInputs, T> CreateFilter<T>(Expression<Func<TInputs, T, bool>> filter)
-    {
-        var shape = FilterParser<T>.Parse(filter, Schema.RequireAnchor());
-        return new ParsedFilter<TInputs, T>(shape);
-    }
-
-    /// <summary>Reads a filter of the jobs, by the key of their anchor, once, which each query then gives the values that it compares with.</summary>
-    /// <inheritdoc cref="Filter.Parse{TFact}(Expression{Func{TFact, bool}})" />
-    public ParsedFilter<TInputs, T1, T2> CreateFilter<T1, T2>(Expression<Func<TInputs, T1, T2, bool>> filter)
-    {
-        var shape = FilterParser<ValueTuple<T1, T2>>.Parse(filter, Schema.RequireAnchor());
-        return new ParsedFilter<TInputs, T1, T2>(shape);
-    }
-
-    /// <summary>Reads a filter of the jobs, by the key of their anchor, once, which each query then gives the values that it compares with.</summary>
-    /// <inheritdoc cref="Filter.Parse{TFact}(Expression{Func{TFact, bool}})" />
-    public ParsedFilter<TInputs, T1, T2, T3> CreateFilter<T1, T2, T3>(Expression<Func<TInputs, T1, T2, T3, bool>> filter)
-    {
-        var shape = FilterParser<ValueTuple<T1, T2, T3>>.Parse(filter, Schema.RequireAnchor());
-        return new ParsedFilter<TInputs, T1, T2, T3>(shape);
     }
 
     internal ClaimedChunk<TInputs, TOutput> Wrap(ChunkState chunk) => new(chunk, _shape);

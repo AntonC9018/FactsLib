@@ -1,33 +1,32 @@
 namespace FactsLib.Tests;
 
-public sealed class CreatedFilterTests
+public sealed class FilterByTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task AKindGivesTheLambdaItsType()
+    public async Task AKindCreatesAFilterByProperties()
     {
         using var temp = new TempFolder();
         await using var database = await SampleDatabase.Open(temp, Ct);
         var samples = database.Samples;
 
-        var isTitle = samples.CreateFilter(sample => sample.Type == DocType.Title);
-        var inGroup = samples.CreateFilter<string>((sample, group) => sample.Key.Group == group);
-        var hasGroupAndNumber = samples.CreateFilter<string, int>(
-            (sample, group, number) => sample.Key.Group == group && sample.Key.Number == number);
-        var hasAnyId = samples.CreateFilter<int, int, int>(
-            (sample, first, second, third) => sample.Id == first || sample.Id == second || sample.Id == third);
+        var byGroup = samples.FilterBy(sample => sample.Key.Group);
+        var byGroupAndNumber = samples.FilterBy(sample => sample.Key.Group, sample => sample.Key.Number);
+        var byNote = samples.FilterBy(sample => sample.Note);
+        var byThree = samples.FilterBy(sample => sample.Type, sample => sample.Flag, sample => sample.File.Hash);
 
-        await database.AssertFinds(isTitle, static s => s.Type == DocType.Title, count: 1, Ct);
-        await database.AssertFinds(inGroup.With("first"), static s => s.Key.Group == "first", count: 2, Ct);
-        await database.AssertFinds(inGroup.With("second"), static s => s.Key.Group == "second", count: 1, Ct);
-        await database.AssertFinds(hasGroupAndNumber.With("first", 3), static s => s.Id == 3, count: 1, Ct);
-        var firstOrThird = hasAnyId.With(first: 1, second: 3, third: 5);
-        await database.AssertFinds(firstOrThird, static s => s.Id is 1 or 3, count: 2, Ct);
+        await database.AssertFinds(byGroup.With("first"), static s => s.Key.Group == "first", count: 2, Ct);
+        await database.AssertFinds(byGroup.With("second"), static s => s.Key.Group == "second", count: 1, Ct);
+        await database.AssertFinds(byGroupAndNumber.With("first", 3), static s => s.Id == 3, count: 1, Ct);
+        await database.AssertFinds(byNote.With("third"), static s => s.Note == "third", count: 1, Ct);
+        await database.AssertFinds(byNote.With(value: null), static s => s.Note is null, count: 1, Ct);
+        var likeFirst = byThree.With(DocType.Title, second: true, SampleDatabase.First.File.Hash);
+        await database.AssertFinds(likeFirst, static s => s.Id == 1, count: 1, Ct);
     }
 
     [Fact]
-    public async Task ARuleGivesTheLambdaItsInputs()
+    public async Task ARuleCreatesAFilterByTheKeyOfTheAnchor()
     {
         await using var database = await ThesisRules.CreateDatabase();
         var rules = database.Declarations;
@@ -38,7 +37,7 @@ public sealed class CreatedFilterTests
         }
         await database.RunBoth();
 
-        var ofPdf = rules.Classify.CreateFilter<string>((inputs, pdf) => inputs.Page.Key.Pdf == pdf);
+        var ofPdf = rules.Classify.FilterBy(inputs => inputs.Page.Key.Pdf);
 
         var ofA = ofPdf.With("a.pdf").ForAnchor<ScanPage>();
         await using var found = database.Partition.QueryCurrent(ofA, Ct);
@@ -66,6 +65,6 @@ public sealed class CreatedFilterTests
             actualString: error.Message,
             StringComparison.Ordinal);
 
-        object FindByText() => rules.Classify.CreateFilter<string>((inputs, text) => inputs.Page.Text == text);
+        object FindByText() => rules.Classify.FilterBy(inputs => inputs.Page.Text);
     }
 }
