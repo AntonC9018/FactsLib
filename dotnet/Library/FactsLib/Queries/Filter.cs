@@ -1,7 +1,7 @@
 namespace FactsLib;
 
 /// <summary>A filter built from property ids of an untyped fact kind.</summary>
-public readonly struct Filter
+public readonly partial struct Filter
 {
     internal readonly FilterNode? Node;
     internal readonly KindSchema? Owner;

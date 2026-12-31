@@ -70,12 +70,14 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
         }
 
         ImmutableArray<IParameterSymbol> parameters = lambda.Symbol.Parameters;
-        IParameterSymbol? earlier = form == ConditionForm.Query ? null : parameters[0];
+        bool isQuery = form == ConditionForm.Query;
+        IParameterSymbol? earlier = isQuery ? null : parameters[0];
+        IParameterSymbol fact = isQuery ? parameters[0] : parameters[parameters.Length - 1];
         var checker = new ConditionChecker(
             context.Compilation,
             context.ReportDiagnostic,
             form,
-            fact: parameters[parameters.Length - 1],
+            fact: fact,
             earlier: earlier);
         checker.Check(body);
     }
@@ -92,7 +94,7 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
             MetadataNames.LookupBuilderGeneric => ConditionForm.Where,
             MetadataNames.SetLookupBuilderGeneric when method.Name == "Match" => ConditionForm.Match,
             MetadataNames.SetLookupBuilderGeneric => ConditionForm.Where,
-            MetadataNames.Partition => ConditionForm.Query,
+            MetadataNames.Partition or MetadataNames.Filter => ConditionForm.Query,
             _ => null,
         };
     }

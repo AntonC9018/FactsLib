@@ -413,7 +413,7 @@ internal static class LambdaFilterCompiler
         throw new ArgumentException("PropertyId in query expression does not belong to this fact kind.");
     }
 
-    private static bool IsNullLiteral(Expression expr)
+    internal static bool IsNullLiteral(Expression expr)
     {
         while (expr is UnaryExpression
             {
@@ -426,7 +426,7 @@ internal static class LambdaFilterCompiler
         return expr is ConstantExpression { Value: null };
     }
 
-    private static Expression? UnwrapConvert(Expression? expr, bool comparingToNull)
+    internal static Expression? UnwrapConvert(Expression? expr, bool comparingToNull)
     {
         while (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
         {

@@ -5,6 +5,7 @@ public static class MetadataNames
     public const string FactKindAttribute = "FactsLib.FactKindAttribute";
     public const string FactKeyAttribute = "FactsLib.FactKeyAttribute";
     public const string FilterAttribute = "FactsLib.FilterAttribute";
+    public const string Filter = "FactsLib.Filter";
     public const string FactsBuilder = "FactsLib.FactsBuilder";
     public const string RuleOutputsBuilderGeneric = "FactsLib.RuleOutputsBuilder`1";
     public const string ChangeSet = "FactsLib.ChangeSet";

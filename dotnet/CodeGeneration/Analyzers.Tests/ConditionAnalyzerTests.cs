@@ -97,6 +97,20 @@ public sealed class ConditionAnalyzerTests
     [InlineData("page.Count!.Value == 1", "Compare it without `.Value`")]
     public Task AQueryCannotUse(string condition, string reason) => AssertRefused(NewQuery(condition), reason);
 
+    [Theory]
+    [InlineData("page.Key.Pdf == pdf && page.Key.Number != other.Number")]
+    [InlineData("page.Note == pdf.Trim()")]
+    public Task AParsedFilterCanUse(string condition) => AssertAccepted(NewParsedFilter(condition));
+
+    [Theory]
+    [InlineData("page.Key.Number > other.Number", "joined with `&&`, `||` and `!`")]
+    [InlineData("pdf == other.Pdf", "it does not use the fact")]
+    [InlineData("page.Key == other", "Compare each of its properties with a value")]
+    public Task AParsedFilterCannotUse(string condition, string reason)
+    {
+        return AssertRefused(NewParsedFilter(condition), reason);
+    }
+
     [Fact]
     public async Task ItIsReportedAtThePartThatIsNotSupported()
     {
@@ -112,6 +126,11 @@ public sealed class ConditionAnalyzerTests
     }
 
     private static string NewQuery(string condition) => $"partition.QueryCurrent<Page>(page => {condition}, default);";
+
+    private static string NewParsedFilter(string condition)
+    {
+        return $"Filter.Parse((Page page, string pdf, PageKey other) => {condition});";
+    }
 
     private static async Task AssertAccepted(string statement) => Assert.Empty(await FindErrors(statement));
 
