@@ -70,6 +70,11 @@ public static class FactsDiagnostics
         title: "Unsupported expression in a condition",
         messageFormat: "'{0}' cannot be used in a condition: {1}");
 
+    public static readonly DiagnosticDescriptor InvalidFilterMethod = Create(
+        id: DiagnosticIds.InvalidFilterMethod,
+        title: "Method cannot be a filter",
+        messageFormat: "'{0}' cannot be a filter: {1}");
+
     private static DiagnosticDescriptor Create(
         string id,
         string title,

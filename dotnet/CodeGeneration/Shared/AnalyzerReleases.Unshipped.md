@@ -18,3 +18,4 @@ FL0010 | FactsLib | Error | FactsUsageAnalyzer
 FL0011 | FactsLib | Error | FactsUsageAnalyzer
 FL0012 | FactsLib | Warning | UndisposedResultAnalyzer
 FL0013 | FactsLib | Error | ConditionAnalyzer
+FL0014 | FactsLib | Error | ConditionAnalyzer

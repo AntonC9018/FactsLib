@@ -1,3 +1,4 @@
+using FactsLib.Generated;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -35,6 +36,18 @@ internal sealed class NotFilterNode(FilterNode negated) : FilterNode
     internal override bool UsesOnlyKey { get; } = negated.UsesOnlyKey;
 }
 
+/// <summary>A filter that writes itself, so nothing has to be built from its conditions first.</summary>
+internal abstract class GeneratedFilterNode : FilterNode
+{
+    internal abstract void Write(FilterWriter target);
+}
+
+internal sealed class GeneratedFilterNode<TValues>(TValues values, FilterShape<TValues> shape) : GeneratedFilterNode
+{
+    internal override bool UsesOnlyKey => shape.UsesOnlyKey;
+    internal override void Write(FilterWriter target) => shape.Write(values, target);
+}
+
 internal static class FilterCompiler
 {
     internal static unsafe nint Compile(EngineHandle engine, KindSchema kind, FilterNode node)
@@ -46,7 +59,7 @@ internal static class FilterCompiler
         {
             foreach (var step in InStackOrder(node))
             {
-                Emit(filter, step);
+                Emit(filter, kind, step);
             }
             return filter;
         }
@@ -80,7 +93,7 @@ internal static class FilterCompiler
     }
 
     /// <summary>Adds a condition, or replaces those that <paramref name="node" /> consists of.</summary>
-    private static void Emit(nint filter, FilterNode node)
+    private static void Emit(nint filter, KindSchema kind, FilterNode node)
     {
         switch (node)
         {
@@ -99,6 +112,9 @@ internal static class FilterCompiler
                 return;
             case NotFilterNode:
                 NativeCall.ThrowIfError(NativeMethods.FilterNot(filter, out var notError), in notError);
+                return;
+            case GeneratedFilterNode generated:
+                generated.Write(new FilterWriter(filter, kind));
                 return;
             default:
                 var message = $"Unknown filter node type: {node.GetType().Name}.";

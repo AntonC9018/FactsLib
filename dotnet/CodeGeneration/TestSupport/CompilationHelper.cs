@@ -10,7 +10,8 @@ namespace FactsLib.CodeGeneration.Testing;
 internal readonly record struct GeneratorRunOutput(
     CSharpCompilation OutputCompilation,
     ImmutableArray<Diagnostic> GeneratorDiagnostics,
-    string? GeneratedSource);
+    string? GeneratedSource,
+    ImmutableArray<string> GeneratedFilters);
 
 internal static class CompilationHelper
 {
@@ -80,8 +81,9 @@ internal static class CompilationHelper
     public static GeneratorRunOutput RunGenerator(CSharpCompilation input)
     {
         var generator = new FactsGenerator();
+        var filterGenerator = new FilterGenerator();
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            generators: [generator.AsSourceGenerator()],
+            generators: [generator.AsSourceGenerator(), filterGenerator.AsSourceGenerator()],
             parseOptions: ParseOptions);
 
         driver = driver.RunGeneratorsAndUpdateCompilation(
@@ -90,11 +92,20 @@ internal static class CompilationHelper
             diagnostics: out ImmutableArray<Diagnostic> generatorDiagnostics);
 
         GeneratorDriverRunResult runResult = driver.GetRunResult();
-        SyntaxTree? generatedTree = runResult.GeneratedTrees.FirstOrDefault();
-        string? generated = generatedTree
-            ?.GetText()
-            .ToString();
-        return new GeneratorRunOutput((CSharpCompilation) outputCompilation, generatorDiagnostics, generated);
+        string? generated = ReadSources(runResult.Results[0]).FirstOrDefault();
+        ImmutableArray<string> filters = ReadSources(runResult.Results[1]);
+        return new GeneratorRunOutput(
+            (CSharpCompilation) outputCompilation,
+            generatorDiagnostics,
+            generated,
+            filters);
+    }
+
+    private static ImmutableArray<string> ReadSources(GeneratorRunResult result)
+    {
+        return result.GeneratedSources
+            .Select(static source => source.SourceText.ToString())
+            .ToImmutableArray();
     }
 
     public static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(

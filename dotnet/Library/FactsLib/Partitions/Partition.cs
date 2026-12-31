@@ -199,6 +199,15 @@ public sealed partial class Partition : IAsyncDisposable
         return NewResult<TFact>(nameof(QueryCurrent), kind, node, residual: null, ct);
     }
 
+    /// <summary>Finds current facts of kind <typeparamref name="TFact" /> matching a generated filter.</summary>
+    public QueryResult<Accessor<TFact>> QueryCurrent<TFact, TValues>(
+        Filter<TFact, TValues> filter,
+        CancellationToken ct) where TFact : notnull
+    {
+        var kind = _engine.Schema.RequireKindByType(typeof(TFact));
+        return NewResult<TFact>(nameof(QueryCurrent), kind, filter.ToNode(), residual: null, ct);
+    }
+
     /// <summary>Finds current facts of kind <typeparamref name="TFact" /> matching the predicate.</summary>
     public QueryResult<Accessor<TFact>> QueryCurrent<TFact>(
         Expression<Func<TFact, bool>> filter,

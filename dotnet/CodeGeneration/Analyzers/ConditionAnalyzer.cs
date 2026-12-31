@@ -7,14 +7,17 @@ using Microsoft.CodeAnalysis.Operations;
 namespace FactsLib.Analyzers;
 
 /// <summary>
-/// Finds what the engine cannot check in the conditions of lookups and queries. The library refuses the same in
-/// lookups, but only when it runs, and is slow in queries, where it reads each fact to check it.
+/// Finds what the engine cannot check in the conditions of lookups and queries, and in methods that are filters. The
+/// library refuses the same in lookups, but only when it runs, and is slow in queries, where it reads each fact to
+/// check it.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ConditionAnalyzer : DiagnosticAnalyzer
 {
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-        ImmutableArray.Create(FactsDiagnostics.UnsupportedCondition);
+        ImmutableArray.Create(
+            item1: FactsDiagnostics.UnsupportedCondition,
+            item2: FactsDiagnostics.InvalidFilterMethod);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -22,6 +25,20 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
 
         context.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
+        context.RegisterOperationAction(AnalyzeFilterMethod, OperationKind.MethodBody);
+    }
+
+    private static void AnalyzeFilterMethod(OperationAnalysisContext context)
+    {
+        if (context.ContainingSymbol is IMethodSymbol method
+            && TypeClassification.HasAttribute(method, MetadataNames.FilterAttribute))
+        {
+            FilterMethodReader.Read(
+                method,
+                (IMethodBodyOperation) context.Operation,
+                context.Compilation,
+                context.ReportDiagnostic);
+        }
     }
 
     private static void AnalyzeInvocation(OperationAnalysisContext context)
@@ -37,9 +54,30 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
             // A condition that is not written here is only checked at run time.
             if (IsCondition(argument.Parameter) && FindLambda(argument.Value) is { } lambda)
             {
-                new ConditionChecker(context, form, lambda).Check();
+                CheckLambda(context, form, lambda);
             }
         }
+    }
+
+    private static void CheckLambda(
+        OperationAnalysisContext context,
+        ConditionForm form,
+        IAnonymousFunctionOperation lambda)
+    {
+        if (lambda.Body.Operations is not [IReturnOperation { ReturnedValue: { } body }])
+        {
+            return;
+        }
+
+        ImmutableArray<IParameterSymbol> parameters = lambda.Symbol.Parameters;
+        IParameterSymbol? earlier = form == ConditionForm.Query ? null : parameters[0];
+        var checker = new ConditionChecker(
+            context.Compilation,
+            context.ReportDiagnostic,
+            form,
+            fact: parameters[parameters.Length - 1],
+            earlier: earlier);
+        checker.Check(body);
     }
 
     private static ConditionForm? FindForm(IMethodSymbol method)
@@ -87,16 +125,4 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
 
         return current as IAnonymousFunctionOperation;
     }
-}
-
-internal enum ConditionForm
-{
-    /// <summary>The condition of a lookup, whose first parameter is all earlier inputs.</summary>
-    Where,
-
-    /// <summary>The condition of a match, whose first parameter is a fact of an earlier set.</summary>
-    Match,
-
-    /// <summary>The filter of a query, whose only parameter is the fact.</summary>
-    Query,
 }

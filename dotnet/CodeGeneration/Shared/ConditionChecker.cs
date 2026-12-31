@@ -1,47 +1,63 @@
 using System.Collections.Immutable;
-using FactsLib.Shared;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace FactsLib.Analyzers;
+namespace FactsLib.Shared;
+
+public enum ConditionForm
+{
+    /// <summary>The condition of a lookup, whose first parameter is all earlier inputs.</summary>
+    Where,
+
+    /// <summary>The condition of a match, whose first parameter is a fact of an earlier set.</summary>
+    Match,
+
+    /// <summary>The filter of a query, which compares the fact with values.</summary>
+    Query,
+}
 
 /// <summary>Checks one condition, by the rules of LookupConditionReader and LambdaFilterCompiler.</summary>
-internal sealed class ConditionChecker
+public sealed class ConditionChecker
 {
     private const string UsesSetReason = "it uses a set. Use Match to compare with its facts";
     private const string NotAPropertyReason = "it is not a property of a fact";
 
-    private readonly OperationAnalysisContext _context;
+    private readonly Compilation _compilation;
+    private readonly Action<Diagnostic> _report;
     private readonly ConditionForm _form;
-    private readonly IAnonymousFunctionOperation _lambda;
     private readonly IParameterSymbol _fact;
     /// <summary>What the fact can be compared with, or null in a query.</summary>
     private readonly IParameterSymbol? _earlier;
     private bool _comparesFacts;
-    private bool _hasError;
 
-    public ConditionChecker(OperationAnalysisContext context, ConditionForm form, IAnonymousFunctionOperation lambda)
+    /// <param name="compilation">The code that has the condition.</param>
+    /// <param name="report">Takes what cannot be used.</param>
+    /// <param name="form">What the condition is for.</param>
+    /// <param name="fact">The fact that is checked.</param>
+    /// <param name="earlier">What the fact can be compared with. Null in a query.</param>
+    public ConditionChecker(
+        Compilation compilation,
+        Action<Diagnostic> report,
+        ConditionForm form,
+        IParameterSymbol fact,
+        IParameterSymbol? earlier)
     {
-        _context = context;
+        _compilation = compilation;
+        _report = report;
         _form = form;
-        _lambda = lambda;
-        ImmutableArray<IParameterSymbol> parameters = lambda.Symbol.Parameters;
-        _fact = parameters[parameters.Length - 1];
-        _earlier = form == ConditionForm.Query ? null : parameters[0];
+        _fact = fact;
+        _earlier = earlier;
     }
 
-    public void Check()
-    {
-        if (_lambda.Body.Operations is not [IReturnOperation { ReturnedValue: { } body }])
-        {
-            return;
-        }
+    /// <summary>Whether something was found that cannot be used.</summary>
+    public bool HasError { get; private set; }
 
-        CheckCondition(body);
-        if (_form == ConditionForm.Match && !_comparesFacts && !_hasError)
+    public void Check(IOperation condition)
+    {
+        CheckCondition(condition);
+        if (_form == ConditionForm.Match && !_comparesFacts && !HasError)
         {
-            Report(body, "it does not compare the fact to find with the one of the earlier set");
+            Report(condition, "it does not compare the fact to find with the one of the earlier set");
         }
     }
 
@@ -51,7 +67,7 @@ internal sealed class ConditionChecker
         {
             case IInvalidOperation:
                 // The compiler reports it.
-                _hasError = true;
+                HasError = true;
                 return;
             case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } both:
                 CheckCondition(both.LeftOperand);
@@ -322,7 +338,7 @@ internal sealed class ConditionChecker
     {
         if (type is INamedTypeSymbol named && TypeClassification.IsNestedCompositeCandidate(named))
         {
-            ImmutableArray<LeafPropertyModel>? leaves = FactTypeReader.ReadLeaves(named, _context.Compilation);
+            ImmutableArray<LeafPropertyModel>? leaves = FactTypeReader.ReadLeaves(named, _compilation);
             return leaves;
         }
 
@@ -372,7 +388,7 @@ internal sealed class ConditionChecker
             return false;
         }
 
-        CommonConversion widening = _context.Compilation.ClassifyCommonConversion(
+        CommonConversion widening = _compilation.ClassifyCommonConversion(
             source: fromCore,
             destination: toCore);
         if (widening.IsImplicit)
@@ -454,13 +470,13 @@ internal sealed class ConditionChecker
 
     private void Report(IOperation operation, string reason)
     {
-        _hasError = true;
+        HasError = true;
         var diagnostic = Diagnostic.Create(
             FactsDiagnostics.UnsupportedCondition,
             operation.Syntax.GetLocation(),
             operation.Syntax.ToString(),
             reason);
-        _context.ReportDiagnostic(diagnostic);
+        _report(diagnostic);
     }
 
     /// <param name="Operation">Where it is.</param>

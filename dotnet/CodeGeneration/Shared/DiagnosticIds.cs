@@ -17,4 +17,5 @@ public static class DiagnosticIds
     public const string NoAccessibleConstructor = "FL0011";
     public const string ResultNotDisposed = "FL0012";
     public const string UnsupportedCondition = "FL0013";
+    public const string InvalidFilterMethod = "FL0014";
 }
