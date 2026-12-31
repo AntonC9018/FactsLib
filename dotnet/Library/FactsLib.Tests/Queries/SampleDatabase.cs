@@ -1,7 +1,7 @@
 namespace FactsLib.Tests;
 
 /// <summary>A partition with three facts, to compare what filters find with what C# accepts.</summary>
-internal sealed record SampleDatabase(FactsEngine Engine, Partition Partition) : IAsyncDisposable
+internal sealed record SampleDatabase(FactsEngine Engine, Partition Partition, FactKind<Sample> Samples) : IAsyncDisposable
 {
     internal static readonly Sample First = NewSample(id: 1, "first") with
     {
@@ -28,7 +28,7 @@ internal sealed record SampleDatabase(FactsEngine Engine, Partition Partition) :
         var facts = new FactsBuilder();
         facts.InputFolder(SampleFile.Folder.Name);
         var years = facts.PartitionKey<Year>();
-        facts.Kind<Sample>();
+        FactKind<Sample> samples = facts.Kind<Sample>();
         var path = temp.PathOf("filters.db");
         var engine = await facts.Open($"Data Source={path}", TestHandlers.Migrate, ct);
         var options = new PartitionOptions
@@ -41,7 +41,7 @@ internal sealed record SampleDatabase(FactsEngine Engine, Partition Partition) :
             changes.RecordRange([First, Second, Third]);
             await changes.Save(ct);
         }
-        return new SampleDatabase(engine, partition);
+        return new SampleDatabase(engine, partition, samples);
     }
 
     internal async Task AssertFinds<TValues>(

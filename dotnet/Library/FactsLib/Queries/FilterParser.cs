@@ -8,13 +8,15 @@ namespace FactsLib;
 internal sealed class FilterParser<TValues>
 {
     private readonly ParameterExpression _fact;
+    private readonly InputSchema? _anchor;
     private readonly ParameterExpression _values = Expression.Parameter(typeof(TValues), name: "values");
     private readonly ParameterReplacer _replacer;
     private readonly List<FilterStep<TValues>> _steps = [];
 
-    private FilterParser(LambdaExpression filter)
+    private FilterParser(LambdaExpression filter, InputSchema? anchor)
     {
         _fact = filter.Parameters[0];
+        _anchor = anchor;
         var replacements = new Dictionary<ParameterExpression, Expression>();
         if (filter.Parameters is [_, var single])
         {
@@ -31,10 +33,14 @@ internal sealed class FilterParser<TValues>
         _replacer = new ParameterReplacer(replacements);
     }
 
-    internal static FilterShape<TValues> Parse(LambdaExpression filter)
+    /// <param name="filter">What to read.</param>
+    /// <param name="anchor">
+    /// Set if the lambda takes the inputs of a rule. It can then only use the key of this one.
+    /// </param>
+    internal static FilterShape<TValues> Parse(LambdaExpression filter, InputSchema? anchor = null)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        var parser = new FilterParser<TValues>(filter);
+        var parser = new FilterParser<TValues>(filter, anchor);
         parser.ReadCondition(filter.Body);
         return new ParsedFilterShape<TValues>([.. parser._steps]);
     }
@@ -86,7 +92,8 @@ internal sealed class FilterParser<TValues>
         if (isNullCheck)
         {
             var part = FindRequiredPart(member, path);
-            _steps.Add(new MissingStep<TValues>(part));
+            var missing = FindInFact(member, part);
+            _steps.Add(new MissingStep<TValues>(missing));
             return;
         }
         if (IsFileHash(member))
@@ -97,8 +104,29 @@ internal sealed class FilterParser<TValues>
         {
             RequireComparable(member);
         }
-        var step = NewComparison(path, member: member, value: value);
+        var property = FindInFact(member, path);
+        var step = NewComparison(property, member: member, value: value);
         _steps.Add(step);
+    }
+
+    /// <summary>Returns the path of a property from its fact, if the lambda takes the inputs of a rule.</summary>
+    private string FindInFact(Expression member, string path)
+    {
+        if (_anchor is not { } anchor)
+        {
+            return path;
+        }
+        var prefix = $"{anchor.Name}.";
+        if (path.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var name = path[prefix.Length..];
+            var isKnown = anchor.Kind.TryGetProperty(name, out var property);
+            if (isKnown && property.IsKey)
+            {
+                return name;
+            }
+        }
+        throw NewError(member, $"jobs can only be found by the key of `{anchor.Name}`, the anchor of the rule");
     }
 
     /// <summary>Returns the property that is missing exactly if a member is null, which can be an object.</summary>

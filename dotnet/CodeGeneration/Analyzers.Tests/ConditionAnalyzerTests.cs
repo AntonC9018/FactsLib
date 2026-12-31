@@ -111,6 +111,17 @@ public sealed class ConditionAnalyzerTests
         return AssertRefused(NewParsedFilter(condition), reason);
     }
 
+    [Theory]
+    [InlineData("pages.CreateFilter<string, int>((page, pdf, count) => page.Key.Pdf == pdf && page.Count == count);")]
+    [InlineData("rule.CreateFilter<string>((inputs, pdf) => inputs.First.Key.Pdf == pdf);")]
+    [InlineData("rule.CreateFilter(inputs => inputs.First.Key.Number != number);")]
+    public Task AKindOrARuleCanCreate(string statement) => AssertAccepted(statement);
+
+    [Theory]
+    [InlineData("pages.CreateFilter<int>((page, count) => page.Count > count);", "joined with `&&`, `||` and `!`")]
+    [InlineData("rule.CreateFilter<int>((inputs, count) => inputs.First.Count > count);", "joined with `&&`, `||` and `!`")]
+    public Task AKindOrARuleCannotCreate(string statement, string reason) => AssertRefused(statement, reason);
+
     [Fact]
     public async Task ItIsReportedAtThePartThatIsNotSupported()
     {
@@ -193,7 +204,9 @@ public sealed class ConditionAnalyzerTests
                     string name,
                     int number,
                     PageKey key,
-                    Hash<byte[]> hash)
+                    Hash<byte[]> hash,
+                    FactKind<Page> pages,
+                    Rule<Inputs, Other> rule)
                 {
                     {{statement}}
                 }

@@ -18,6 +18,16 @@ namespace FactsLib
             _shape = shape;
         }
 
+        /// <summary>Turns a filter of the jobs of a rule into one of the facts that they belong to.</summary>
+        internal Filter<TAnchor, TValues> ForAnchor<TAnchor>() where TAnchor : notnull
+        {
+            if (_shape is null)
+            {
+                throw new ArgumentException(message: "Filter is not initialized.", paramName: "filter");
+            }
+            return new Filter<TAnchor, TValues>(_values, _shape);
+        }
+
         internal FilterNode ToNode()
         {
             if (_shape is null)
