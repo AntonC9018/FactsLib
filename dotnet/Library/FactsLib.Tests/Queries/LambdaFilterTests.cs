@@ -10,6 +10,18 @@ public sealed record OptionalFilterFact(
     Hash<string>? OptTextHash,
     Fingerprint<string>? OptTextFp);
 
+internal sealed record FilterSearch(FilterRange Range, int? Highest)
+{
+    internal const int DefaultLowest = 7;
+    internal static readonly int Limit = 8;
+    internal static FilterSearch Default { get; } = new(new FilterRange(DefaultLowest), Highest: null);
+}
+
+internal readonly record struct FilterRange(int Lowest)
+{
+    internal int Broken => throw new NotSupportedException();
+}
+
 internal static class UnrelatedHelper
 {
     internal static int GetValue(ComputedCollisionFact fact, int offset) => fact.Id + offset;
@@ -94,6 +106,27 @@ public sealed class LambdaFilterTests
             var compiled = LambdaFilterCompiler.Compile(kind, filter);
             Assert.NotNull(compiled.Pushable);
             Assert.Null(compiled.Residual);
+        }
+    }
+
+    [Fact]
+    public void AFilterReadsTheMembersOfItsValues()
+    {
+        var search = new FilterSearch(new FilterRange(Lowest: 5), Highest: 6);
+        FilterSearch? nothing = null;
+
+        Assert.Equal(expected: 5, Evaluate(() => search.Range.Lowest));
+        Assert.Equal(expected: 6, Evaluate(() => search.Highest!.Value));
+        Assert.Equal(expected: 7, Evaluate(static () => FilterSearch.Default.Range.Lowest));
+        Assert.Equal(expected: 8, Evaluate(static () => FilterSearch.Limit));
+        AssertFails<NullReferenceException>(() => nothing!.Range.Lowest);
+        AssertFails<NotSupportedException>(() => search.Range.Broken);
+
+        static object? Evaluate(Expression<Func<int>> value) => LambdaFilterCompiler.Evaluate(value.Body);
+
+        static void AssertFails<TException>(Expression<Func<int>> value) where TException : Exception
+        {
+            Assert.Throws<TException>(() => Evaluate(value));
         }
     }
 

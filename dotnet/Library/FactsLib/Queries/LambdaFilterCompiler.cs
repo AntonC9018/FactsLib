@@ -601,22 +601,41 @@ internal static class LambdaFilterCompiler
         }
         if (expr is MemberExpression member)
         {
-            if (member.Expression is ConstantExpression targetConst)
-            {
-                if (member.Member is FieldInfo field)
-                {
-                    var fieldValue = field.GetValue(targetConst.Value);
-                    return fieldValue;
-                }
-                if (member.Member is PropertyInfo prop)
-                {
-                    var propValue = prop.GetValue(targetConst.Value);
-                    return propValue;
-                }
-            }
+            var memberValue = EvaluateMember(member);
+            return memberValue;
         }
         var evaluated = EvaluateCompiled(expr);
         return evaluated;
+    }
+
+    /// <summary>Reads a member without compiling, which takes 100 times as long.</summary>
+    private static object? EvaluateMember(MemberExpression member)
+    {
+        object? target = null;
+        if (member.Expression is { } owner)
+        {
+            target = Evaluate(owner);
+            // Reflection fails in another way than C# if there is no object, and has no value for a nullable struct.
+            if (target is null || Nullable.GetUnderlyingType(owner.Type) is not null)
+            {
+                var compiledValue = EvaluateCompiled(member);
+                return compiledValue;
+            }
+        }
+
+        if (member.Member is FieldInfo field)
+        {
+            var fieldValue = field.GetValue(target);
+            return fieldValue;
+        }
+        var property = (PropertyInfo) member.Member;
+        var propertyValue = property.GetValue(
+            target,
+            BindingFlags.DoNotWrapExceptions,
+            binder: null,
+            index: null,
+            culture: null);
+        return propertyValue;
     }
 
     private static object? EvaluateCompiled(Expression expr)
