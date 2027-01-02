@@ -16,7 +16,7 @@ use crate::files::{
 };
 use crate::relative_path::{RelativePath, RelativePathBuf, without_case};
 use crate::rows::{JobReference, ToRead};
-use crate::save_plan::key_of;
+use crate::save_plan::{check_count, key_of};
 use crate::schema::{
     FactId, Kind, KindId, PartitionId, PropertyId, PropertyType, Schema, properties_with_ids,
 };
@@ -224,6 +224,7 @@ impl<D: Database> Engine<D> {
                     ids.push(id);
                     continue;
                 };
+                check_cancelled(cancelled)?;
                 // A fact may have got another file since it was read.
                 if !is_recorded(database, partition, &file.recorded)? {
                     continue;
@@ -244,17 +245,20 @@ impl<D: Database> Engine<D> {
                 });
             }
             let (positions, attempts): (Vec<usize>, Vec<_>) = attempts.into_iter().unzip();
+            check_cancelled(cancelled)?;
             let jobs = database.jobs_of_attempts(&attempts)?;
+            check_count(&jobs, attempts.len())?;
             let mut job_keys = ToRead::default();
             for (position, job) in positions.into_iter().zip(jobs) {
                 let job = job_keys.add_job(schema, job)?;
-                if let Some(file) = files.get_mut(position) {
-                    file.job = Some(job);
-                }
+                let file = files
+                    .get_mut(position)
+                    .ok_or_else(|| EngineError::internal("a changed file is missing"))?;
+                file.job = Some(job);
             }
             Ok(ChangedFiles {
                 files,
-                job_keys: job_keys.read_keys(database, partition)?,
+                job_keys: job_keys.read_keys(database, partition, cancelled)?,
                 is_last,
             })
         })?;

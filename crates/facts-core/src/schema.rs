@@ -55,7 +55,7 @@ impl OutputFolderId {
 pub struct PartitionId(pub i64);
 
 /// Identifies a fact in a database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FactId(pub i64);
 
 /// Identifies a version of a fact in a database.

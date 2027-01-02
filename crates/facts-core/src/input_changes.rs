@@ -1,6 +1,6 @@
 //! How what two attempts read, or an attempt and a job now, differs.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::error::EngineError;
 use crate::rows::{RowPosition, ToRead};
@@ -22,9 +22,9 @@ pub struct InputChange {
 }
 
 /// An [`InputChange`] whose facts were not read yet.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VersionChange {
-    input: u32,
+    input: InputId,
     before: Option<VersionId>,
     after: Option<VersionId>,
 }
@@ -36,49 +36,63 @@ impl VersionChange {
         rule: &Rule,
         facts: &mut ToRead<VersionId>,
     ) -> Result<InputChange, EngineError> {
-        let input = InputId(self.input);
         let kind = rule
-            .input(input)
+            .input(self.input)
             .ok_or_else(|| EngineError::internal("a change is of an unknown input"))?
             .kind;
         let mut add = |version: Option<VersionId>| version.map(|version| facts.add(kind, version));
         Ok(InputChange {
-            input,
+            input: self.input,
             before: add(self.before),
             after: add(self.after),
         })
     }
 }
 
-/// The version of a fact that was read before and the one read now, with their projections.
-type Versions = [Option<(VersionId, Hash)>; 2];
+/// A version of a fact, and the hash of what a job depends on in it.
+#[derive(Debug, Clone, Copy)]
+struct ReadVersion {
+    version: VersionId,
+    projection: Hash,
+}
 
-/// Returns the facts that differ, by their inputs and ids. Several facts found where there should be one
-/// count as none, because the job does not get them.
-pub(crate) fn changes_between(before: &[Observation], after: &[Observation]) -> Vec<VersionChange> {
-    let mut read: BTreeMap<(u32, i64), Versions> = BTreeMap::new();
-    for (place, observations) in [before, after].into_iter().enumerate() {
-        for observation in observations {
-            let Observed::Found {
+/// The facts that a job got, by their inputs and ids. Several facts found where there should be one count
+/// as none, because the job does not get them.
+fn facts_read(observations: &[Observation]) -> BTreeMap<(InputId, FactId), ReadVersion> {
+    let facts = observations
+        .iter()
+        .filter_map(|observation| match observation.outcome {
+            Observed::Found {
                 fact,
                 version,
                 projection,
-            } = observation.outcome
-            else {
-                continue;
-            };
-            let versions = read.entry((observation.input.0, fact.0)).or_default();
-            if let Some(read) = versions.get_mut(place) {
-                *read = Some((version, projection));
-            }
-        }
-    }
-    read.into_iter()
-        .filter(|(_, [before, after])| before.map(|it| it.1) != after.map(|it| it.1))
-        .map(|((input, _), [before, after])| VersionChange {
-            input,
-            before: before.map(|it| it.0),
-            after: after.map(|it| it.0),
+            } => Some((
+                (observation.input, fact),
+                ReadVersion {
+                    version,
+                    projection,
+                },
+            )),
+            Observed::Nothing | Observed::Several => None,
+        });
+    facts.collect()
+}
+
+/// Returns the facts that differ, by their inputs and ids.
+pub(crate) fn changes_between(before: &[Observation], after: &[Observation]) -> Vec<VersionChange> {
+    let before = facts_read(before);
+    let after = facts_read(after);
+    let facts: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    facts
+        .into_iter()
+        .filter_map(|fact| {
+            let (before, after) = (before.get(fact), after.get(fact));
+            let is_same = before.map(|it| it.projection) == after.map(|it| it.projection);
+            (!is_same).then(|| VersionChange {
+                input: fact.0,
+                before: before.map(|it| it.version),
+                after: after.map(|it| it.version),
+            })
         })
         .collect()
 }

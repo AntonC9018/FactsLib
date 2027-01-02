@@ -1,10 +1,11 @@
 //! The attempts and runs that were saved.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 
 use crate::batch::FactBatch;
 use crate::database::{AttemptEntry, AttemptsOf, Database, PageRequest, RunPage};
-use crate::engine::{Engine, in_read_transaction};
+use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
 use crate::input_changes::{InputChange, VersionChange, changes_between, have_changed};
 use crate::job_queries::{Detail, check_job_filter};
@@ -72,7 +73,7 @@ impl<D: Database> Engine<D> {
             let stored = database.attempts(partition, query.of, page)?;
             let causes = match query.detail {
                 Detail::Summary => vec![Cause::default(); stored.attempts.len()],
-                Detail::Full => causes_of(database, &stored.attempts)?,
+                Detail::Full => causes_of(database, &stored.attempts, page.cancelled)?,
             };
             let mut facts = ToRead::default();
             let mut keys = ToRead::default();
@@ -88,7 +89,9 @@ impl<D: Database> Engine<D> {
                         implementation_version: attempt.implementation_version,
                         started_at: attempt.started_at,
                         ended_at: attempt.ended_at,
-                        ending: attempt.ending.map(|ending| ending.with(query.detail)),
+                        ending: attempt
+                            .ending
+                            .map(|ending| ending.with_detail(query.detail)),
                         reasons: cause.reasons,
                         changes: changes
                             .map(|change| change.resolve(rule, &mut facts))
@@ -98,8 +101,8 @@ impl<D: Database> Engine<D> {
                 .collect::<Result<_, EngineError>>()?;
             Ok(AttemptPage {
                 attempts,
-                facts: facts.read_versions(database, partition)?,
-                keys: keys.read_keys(database, partition)?,
+                facts: facts.read_versions(database, partition, page.cancelled)?,
+                keys: keys.read_keys(database, partition, page.cancelled)?,
                 next_after: stored.next_after,
             })
         })
@@ -127,8 +130,10 @@ struct Cause {
 fn causes_of<D: Database>(
     database: &mut D,
     attempts: &[AttemptEntry],
+    cancelled: &AtomicBool,
 ) -> Result<Vec<Cause>, EngineError> {
     let ids: Vec<AttemptId> = attempts.iter().map(|attempt| attempt.attempt).collect();
+    check_cancelled(cancelled)?;
     let before = database.before_attempts(&ids)?;
     check_count(&before, ids.len())?;
     let compared = attempts.iter().zip(&before).flat_map(|(attempt, before)| {
@@ -136,7 +141,7 @@ fn causes_of<D: Database>(
         let compared = previous.into_iter().chain([attempt.attempt]);
         compared.map(|id| (attempt.job.rule, id))
     });
-    let observed = read_observations(database, compared)?;
+    let observed = read_observations(database, compared, cancelled)?;
     let observed_by = |id: AttemptId| {
         let observed = observed.get(&id).map(Vec::as_slice);
         observed.ok_or_else(|| EngineError::internal("an attempt was not read"))
@@ -176,6 +181,7 @@ fn causes_of<D: Database>(
 pub(crate) fn read_observations<D: Database>(
     database: &mut D,
     attempts: impl Iterator<Item = (RuleId, AttemptId)>,
+    cancelled: &AtomicBool,
 ) -> Result<HashMap<AttemptId, Vec<Observation>>, EngineError> {
     let mut by_rule: HashMap<RuleId, Vec<AttemptId>> = HashMap::new();
     for (rule, attempt) in unique(attempts) {
@@ -183,6 +189,7 @@ pub(crate) fn read_observations<D: Database>(
     }
     let mut observed = HashMap::new();
     for (rule, attempts) in by_rule {
+        check_cancelled(cancelled)?;
         let of_rule = database.observations(rule, &attempts)?;
         check_count(&of_rule, attempts.len())?;
         observed.extend(attempts.into_iter().zip(of_rule));

@@ -12,9 +12,7 @@ use crate::reading::{Missing, Reader, unique};
 use crate::rows::{JobReference, RowPosition, ToRead};
 use crate::rules::{InputId, Rule, RuleId};
 use crate::running::require_rule;
-use crate::runs::{
-    AttemptEnding, AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons, Unsettled,
-};
+use crate::runs::{AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons, Unsettled};
 use crate::schema::{FactId, KindId, PartitionId, Schema, VersionId};
 use crate::validation::{unknown_kind, validate_key_filter};
 
@@ -132,8 +130,8 @@ impl<D: Database> Engine<D> {
                 .collect::<Result<_, _>>()?;
             Ok(JobPage {
                 jobs,
-                facts: facts.read_versions(database, partition)?,
-                keys: keys.read_keys(database, partition)?,
+                facts: facts.read_versions(database, partition, page.cancelled)?,
+                keys: keys.read_keys(database, partition, page.cancelled)?,
                 next_after: (end < found.len()).then_some(JobCursor { found, next: end }),
             })
         })
@@ -244,28 +242,6 @@ fn find_jobs<D: Database>(
     Ok(found)
 }
 
-impl AttemptFailure {
-    fn with(self, detail: Detail) -> Self {
-        match detail {
-            Detail::Summary => Self {
-                details: String::new(),
-                ..self
-            },
-            Detail::Full => self,
-        }
-    }
-}
-
-impl AttemptEnding {
-    /// Leaves out the details of a failure unless they were asked for.
-    pub(crate) fn with(self, detail: Detail) -> Self {
-        match self {
-            Self::Failed(failure) => Self::Failed(failure.clone().with(detail)),
-            Self::Accepted | Self::Rejected | Self::Cancelled | Self::Interrupted => self,
-        }
-    }
-}
-
 /// Returns for each job what it would read now and its latest attempt did not.
 fn changes_of<'a, D: Database>(
     reader: &mut Reader<'_, D>,
@@ -305,7 +281,9 @@ impl FoundJob {
             },
             states,
             reasons: job.reasons(rule),
-            failure: job.failure().map(|failure| failure.clone().with(detail)),
+            failure: job
+                .failure()
+                .map(|failure| failure.clone().with_detail(detail)),
             changes,
             missing,
             above,

@@ -261,6 +261,25 @@ fn a_summary_of_attempts_has_no_details() -> TestResult {
 }
 
 #[test]
+fn an_unknown_ending_of_the_attempt_before_is_damage() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "old")])?;
+    let first = test.start()?;
+    test.split(first)?;
+    test.end(first)?;
+    test.record(PDF, &[("a", "new")])?;
+    let second = test.start()?;
+    test.split(second)?;
+    Connection::open(test.file.path_str()?)?.execute(
+        "UPDATE facts_attempts SET ending = 9 WHERE run_id = ?1",
+        [first.0],
+    )?;
+    let attempts = test.attempt_page(AttemptsOf::Run(second), Detail::Full, &first_page(1));
+    assert!(message(attempts).contains("unknown ending 9"));
+    Ok(())
+}
+
+#[test]
 fn a_rule_without_an_anchor_has_attempts() -> TestResult {
     let mut test = Fixture::new()?;
     let run = test.start()?;

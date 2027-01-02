@@ -562,7 +562,7 @@ WHERE a.attempt_id = ?1"
                     (Some(previous), Some(version)) => Some(PreviousAttempt {
                         attempt: AttemptId(previous),
                         implementation_version: read_implementation_version(version)?,
-                        is_accepted: ending == Some(ATTEMPT_ACCEPTED),
+                        is_accepted: is_accepted(ending)?,
                     }),
                     (None, None) => None,
                     _ => return Err(damaged("an attempt has no implementation version")),
@@ -754,6 +754,20 @@ pub(crate) fn read_maker(
         )));
     }
     Ok((made_by, made_in))
+}
+
+/// Whether the `ending` of an attempt says that its result was accepted.
+fn is_accepted(ending: Option<i64>) -> Result<bool, DatabaseError> {
+    match ending {
+        Some(ATTEMPT_ACCEPTED) => Ok(true),
+        None
+        | Some(ATTEMPT_FAILED | ATTEMPT_CANCELLED | ATTEMPT_REJECTED | ATTEMPT_INTERRUPTED) => {
+            Ok(false)
+        }
+        Some(ending) => Err(damaged(format!(
+            "an attempt has an unknown ending {ending}"
+        ))),
+    }
 }
 
 fn read_implementation_version(version: i64) -> Result<ImplementationVersion, DatabaseError> {
