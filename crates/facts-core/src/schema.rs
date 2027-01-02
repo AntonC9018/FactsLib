@@ -8,7 +8,7 @@ use crate::rules::Rule;
 use crate::schema_difference::check_same_declarations;
 
 /// Identifies a fact kind within a schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KindId(pub u32);
 
 /// Identifies a property within a fact kind or partition key.

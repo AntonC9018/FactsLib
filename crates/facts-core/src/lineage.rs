@@ -1,6 +1,6 @@
 //! Everything that a fact was made from.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
@@ -239,7 +239,8 @@ fn find_makers<D: Database>(
     partition: PartitionId,
     versions: &[Version],
 ) -> Result<Vec<(Version, MadeBy)>, EngineError> {
-    let mut by_kind: HashMap<KindId, Vec<VersionId>> = HashMap::new();
+    // Sorted, so that a lineage always lists the same facts in the same order.
+    let mut by_kind: BTreeMap<KindId, Vec<VersionId>> = BTreeMap::new();
     for (kind, version) in versions {
         by_kind.entry(*kind).or_default().push(*version);
     }
