@@ -113,6 +113,22 @@ pub(crate) fn find_change_sets(
     Ok(found)
 }
 
+/// What a cleanup did. It counts files and not their folders.
+#[derive(Debug, Default)]
+pub struct DeletedFiles {
+    pub deleted_count: u32,
+    pub deleted_bytes: u64,
+    /// What could not be deleted. The next cleanup tries it again.
+    pub not_deleted: Vec<NotDeletedFile>,
+}
+
+/// An unused file that is still there, or a folder that could not be read and may have some.
+#[derive(Debug)]
+pub struct NotDeletedFile {
+    pub path: PathBuf,
+    pub cause: io::Error,
+}
+
 /// What a cleanup deletes.
 #[derive(Debug)]
 pub(crate) struct Unused {
@@ -124,30 +140,31 @@ pub(crate) struct Unused {
 }
 
 impl Unused {
-    /// Deletes what it can. The next cleanup tries the rest again.
+    /// Deletes what it can.
     pub(crate) fn delete(
         self,
         folder: &FilesFolder,
         cancelled: &AtomicBool,
-    ) -> Result<(), EngineError> {
+    ) -> Result<DeletedFiles, EngineError> {
         for lock in self.change_sets.locks {
             lock.delete();
         }
+        let mut deleted = DeletedFiles::default();
         let none = HashSet::new();
         let kept_of = |writer| self.kept.get(&writer).unwrap_or(&none);
         for (id, path) in numbered_folders(&folder.root().join(ATTEMPTS))? {
             check_cancelled(cancelled)?;
             let attempt = AttemptId(id);
             if attempt < self.first_new {
-                delete_unkept(&path, kept_of(FileWriterId::Attempt(attempt)));
+                delete_unkept(&path, kept_of(FileWriterId::Attempt(attempt)), &mut deleted);
             }
         }
         for id in self.change_sets.folders {
             check_cancelled(cancelled)?;
             let writer = FileWriterId::ChangeSet(id);
-            delete_unkept(&folder.folder_of(writer), kept_of(writer));
+            delete_unkept(&folder.folder_of(writer), kept_of(writer), &mut deleted);
         }
-        Ok(())
+        Ok(deleted)
     }
 }
 
@@ -164,33 +181,53 @@ pub(crate) fn delete_attempts(folder: &FilesFolder, attempts: &[AttemptId]) {
 }
 
 /// Deletes the files in the folder of a job or change set whose indexes are not in `kept`, and the
-/// folders that are empty then. Leaves what it cannot delete.
-pub(super) fn delete_unkept(folder: &Path, kept: &HashSet<u32>) {
-    if kept.is_empty() {
-        ignore_failure(fs::remove_dir_all(folder));
-        return;
-    }
-    let Ok(entries) = entries(folder) else {
-        return;
+/// folders that are empty then. Leaves what it cannot delete. If nothing is kept, files with other names
+/// are deleted too.
+pub(super) fn delete_unkept(folder: &Path, kept: &HashSet<u32>, deleted: &mut DeletedFiles) {
+    let entries = match read_entries(folder) {
+        Ok(entries) => entries,
+        Err(cause) => return deleted.leave(folder, cause),
     };
     for entry in entries {
+        let path = entry.path();
         if entry.file_type().is_ok_and(|it| it.is_dir()) {
-            delete_unkept_in(&entry.path(), kept);
-        } else if entry
-            .file_name()
-            .to_str()
-            .and_then(split_name)
-            .is_some_and(|(index, _)| !kept.contains(&index))
-        {
-            ignore_failure(fs::remove_file(entry.path()));
+            delete_unkept(&path, kept, deleted);
+            continue;
+        }
+        let name = entry.file_name();
+        let index = name.to_str().and_then(split_name).map(|(index, _)| index);
+        if kept.is_empty() || index.is_some_and(|index| !kept.contains(&index)) {
+            match delete_file(&entry) {
+                Ok(bytes) => {
+                    deleted.deleted_count = deleted.deleted_count.saturating_add(1);
+                    deleted.deleted_bytes = deleted.deleted_bytes.saturating_add(bytes);
+                }
+                Err(cause) => deleted.leave(&path, cause),
+            }
         }
     }
-}
-
-fn delete_unkept_in(folder: &Path, kept: &HashSet<u32>) {
-    delete_unkept(folder, kept);
     // This fails if something is left in it.
     ignore_failure(fs::remove_dir(folder));
+}
+
+/// Returns how large the file was.
+fn delete_file(entry: &DirEntry) -> io::Result<u64> {
+    let size = entry.metadata()?.len();
+    fs::remove_file(entry.path())?;
+    Ok(size)
+}
+
+impl DeletedFiles {
+    fn leave(&mut self, path: &Path, cause: io::Error) {
+        // Another cleanup deleted it just now.
+        if cause.kind() == ErrorKind::NotFound {
+            return;
+        }
+        self.not_deleted.push(NotDeletedFile {
+            path: path.to_owned(),
+            cause,
+        });
+    }
 }
 
 /// Returns the folders in `parent` whose names are numbers.
@@ -204,8 +241,12 @@ fn numbered_folders(parent: &Path) -> Result<Vec<(i64, PathBuf)>, EngineError> {
 
 /// Returns what is in `folder`, or nothing if it does not exist.
 fn entries(folder: &Path) -> Result<Vec<DirEntry>, EngineError> {
-    match fs::read_dir(folder).and_then(Iterator::collect::<io::Result<_>>) {
+    match read_entries(folder) {
         Err(cause) if cause.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         result => result.map_err(engine_file(folder)),
     }
+}
+
+fn read_entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    fs::read_dir(folder)?.collect()
 }

@@ -59,8 +59,8 @@ pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
 pub use files::{
-    CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, OutputFolders,
-    PartitionFolders, PublishError, PublishLock, WrittenFiles,
+    CompletedFile, DeletedFiles, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders,
+    NotDeletedFile, OutputFolders, PartitionFolders, PublishError, PublishLock, WrittenFiles,
 };
 pub use history::{AttemptPage, AttemptQuery, AttemptRecord};
 pub use input_changes::InputChange;

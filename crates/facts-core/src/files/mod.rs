@@ -9,6 +9,7 @@ mod names;
 mod output;
 mod writer;
 
+pub use cleanup::{DeletedFiles, NotDeletedFile};
 pub(crate) use cleanup::{Unused, delete_attempts, find_change_sets};
 pub use folder::FilesFolder;
 pub(crate) use folder::FoundFolder;

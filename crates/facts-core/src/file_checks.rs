@@ -110,7 +110,33 @@ pub struct ChangedFiles {
     pub is_last: bool,
 }
 
+/// How many facts to read at once when their files are only counted.
+const ROWS_TO_COUNT: u32 = 1000;
+
+impl FileCheck {
+    /// How many files were checked. A file that several facts have counts once.
+    #[must_use]
+    pub fn checked_count(&self) -> u32 {
+        u32::try_from(self.checked.len()).unwrap_or(u32::MAX)
+    }
+}
+
 impl<D: Database> Engine<D> {
+    /// Counts the files that a [`FileCheck`] of the partition would check now.
+    pub fn count_recorded_files(
+        &mut self,
+        partition: PartitionId,
+        cancelled: &AtomicBool,
+    ) -> Result<u32, EngineError> {
+        let mut check = FileCheck::default();
+        while check.next.kind < self.schema.kinds().len() {
+            let page = self.recorded_files(partition, &check, ROWS_TO_COUNT, cancelled)?;
+            check.next = page.next;
+            check.checked.extend(page.files.iter().map(|file| file.id));
+        }
+        Ok(check.checked_count())
+    }
+
     /// Reads the next files of `check`. Check them without the engine, and then call
     /// [`Self::changed_files`].
     pub fn recorded_files(
