@@ -204,16 +204,17 @@ impl QueryPage for FactsAttemptPage {
             .lock_state(stopped)?
             .engine_mut()?
             .attempts(partition.partition_id, &attempt_query, &request)?;
-        query.after = page.next_after;
         let keys = KeySets {
             first: count_of(&page.facts)?,
         };
         let mut row_sets = page.facts;
         row_sets.extend(page.keys);
-        Ok(Read {
+        let read = Read {
             page: Self(Listed::new(partition, row_sets, page.attempts, keys)?),
             is_last: page.next_after.is_none(),
-        })
+        };
+        query.after = page.next_after;
+        Ok(read)
     }
 
     fn is_empty(&self) -> bool {
@@ -249,11 +250,12 @@ impl QueryPage for FactsRunPage {
             .lock_state(stopped)?
             .engine_mut()?
             .runs(partition.partition_id, &request)?;
-        query.after = page.next_after;
-        Ok(Read {
+        let read = Read {
             page: Self(Listed::new(partition, Vec::new(), page.runs, ())?),
             is_last: page.next_after.is_none(),
-        })
+        };
+        query.after = page.next_after;
+        Ok(read)
     }
 
     fn is_empty(&self) -> bool {

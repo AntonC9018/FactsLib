@@ -59,7 +59,7 @@ pub(crate) trait QueryPage: Sized {
     /// Returns `None` if the query is for another type of page.
     fn query_of(queried: &mut Queried) -> Option<&mut Self::Query>;
 
-    /// Reads the next page and moves `query` behind it.
+    /// Reads the next page and moves `query` behind it. A call that fails leaves `query` where it was.
     fn read(
         query: &mut Self::Query,
         partition: &PartitionHandle,
@@ -184,8 +184,11 @@ pub(crate) const NO_ROW: FactsRow = FactsRow { row_set: 0, row: 0 };
 
 /// Finds a fact of a list of batches, of which `first` is the row set of the first one.
 pub(crate) fn row_at(position: RowPosition, first: u32) -> Result<FactsRow, Failure> {
-    let row_set = u32::try_from(position.batch).unwrap_or(u32::MAX);
-    row_of(first.saturating_add(row_set), position.row)
+    let row_set = u32::try_from(position.batch)
+        .ok()
+        .and_then(|batch| first.checked_add(batch))
+        .ok_or_else(|| Failure::internal("a row set number exceeds u32".to_owned()))?;
+    row_of(row_set, position.row)
 }
 
 /// Like [`row_at`], but without a position it returns [`NO_ROW`].

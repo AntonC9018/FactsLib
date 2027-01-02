@@ -692,24 +692,27 @@ impl QueryPage for FactsData {
         let id = partition.partition_id;
         let mut state = partition.engine.lock_state(stopped)?;
         let engine = state.engine_mut()?;
-        let (row_sets, is_last) = match query {
+        match query {
             FactsSource::Current(query) => {
                 let filter = query.filter.as_ref();
                 let page =
                     engine.current_page(id, query.kind, filter, query.after, max_rows, stopped)?;
+                let read = Read {
+                    page: Self::new(vec![(query.kind, page.facts)], partition)?,
+                    is_last: page.next_after.is_none(),
+                };
                 query.after = page.next_after;
-                (vec![(query.kind, page.facts)], page.next_after.is_none())
+                Ok(read)
             }
             FactsSource::ByFile(path) => {
                 let folders = &partition.folders;
                 let facts = engine.facts_by_file(id, &folders.input, &folders.output, path)?;
-                (facts, true)
+                Ok(Read {
+                    page: Self::new(facts, partition)?,
+                    is_last: true,
+                })
             }
-        };
-        Ok(Read {
-            page: Self::new(row_sets, partition)?,
-            is_last,
-        })
+        }
     }
 
     fn is_empty(&self) -> bool {

@@ -48,7 +48,7 @@ typedef void (*FactsHostFunction)(void *context, FactsCall *call);
 typedef struct {
     FactsText name;
     FactsType type;
-    uint32_t implementation_version;
+    FactsImplementationVersion implementation_version;
     FactsPropertyIds arguments;
     FactsHostFunction function;
     void *context;
