@@ -6,15 +6,17 @@ namespace FactsLib;
 /// </summary>
 public readonly struct InputChange
 {
+    private readonly string? _name;
+
     internal InputChange(string name, Accessor? before, Accessor? after)
     {
-        Name = name;
+        _name = name;
         Before = before;
         After = after;
     }
 
     /// <summary>The name of the input, such as <c>Page</c>.</summary>
-    public string Name { get; }
+    public string Name => _name ?? throw new InvalidOperationException("The InputChange is not initialized.");
 
     /// <summary>What the job read before, or null if it did not read this fact.</summary>
     public Accessor? Before { get; }

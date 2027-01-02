@@ -171,7 +171,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_query_lineage")]
     internal static partial FactsErrorCode QueryLineage(
         PartitionHandle partition,
-        nint key,
+        KeyBatch key,
         NativeCancel cancel,
         out LineageHandle lineage,
         out NativeError error);

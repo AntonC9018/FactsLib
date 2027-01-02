@@ -36,6 +36,9 @@ internal sealed class AttemptPage(NativePage<AttemptPageHandle> page, SchemaMode
     internal static AttemptPage? Read(PageRequest request, SchemaModel schema) =>
         request.Read(Functions) is { } page ? new AttemptPage(page, schema) : null;
 
+    /// <inheritdoc cref="NativeData.ToText" />
+    internal string? ToText(NativeText text) => page.Facts.ToText(text);
+
     internal NativeAttemptRecord ReadAttempt(uint index)
     {
         var code = NativeMethods.GetAttempt(page.Get(), index, out var attempt);
@@ -92,9 +95,9 @@ internal readonly struct AttemptRow(AttemptPage page, uint index)
         }
     }
 
-    internal string? Error => ToText(Read().Error);
+    internal string? Error => page.ToText(Read().Error);
 
-    internal string? ErrorDetails => ToText(Read().ErrorDetails);
+    internal string? ErrorDetails => page.ToText(Read().ErrorDetails);
 
     internal StaleReasons Reasons => new(Read().Reasons);
 
@@ -123,12 +126,5 @@ internal readonly struct AttemptRow(AttemptPage page, uint index)
             throw new InvalidOperationException("The attempt is not initialized.");
         }
         return page.ReadAttempt(index);
-    }
-
-    private string? ToText(NativeText text)
-    {
-        var copy = text.ToOptionalString();
-        GC.KeepAlive(page);
-        return copy;
     }
 }

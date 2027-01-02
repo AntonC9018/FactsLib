@@ -33,6 +33,14 @@ internal sealed class NativeData(nint data, IDataOwner owner, MemoryHandle memor
         CheckAlive();
         return data;
     }
+
+    /// <summary>Copies a text of this memory while it is still there. Returns null if it is empty.</summary>
+    internal string? ToText(NativeText text)
+    {
+        var copy = text.ToOptionalString();
+        GC.KeepAlive(this);
+        return copy;
+    }
 }
 
 /// <summary>Facts of one kind in native memory: a page of query results, or what the jobs of a chunk read.</summary>

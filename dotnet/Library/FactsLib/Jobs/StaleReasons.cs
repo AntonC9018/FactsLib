@@ -18,7 +18,7 @@ public readonly record struct StaleReasons
     /// <summary>A fact that it reads changed, appeared or is gone, or a lookup finds another one.</summary>
     public bool InputsChanged => Has(FactsStaleReasons.InputsChanged);
 
-    /// <summary>The rule has another version than when the job ran.</summary>
+    /// <summary>The rule has another implementation version than when the job ran.</summary>
     public bool ImplementationVersionChanged => Has(FactsStaleReasons.ImplementationVersionChanged);
 
     /// <summary>The latest attempt failed, was rejected or was stopped, or it still runs.</summary>

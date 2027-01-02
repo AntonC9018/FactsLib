@@ -1,3 +1,5 @@
+using FactsLib.Native;
+
 namespace FactsLib;
 
 /// <summary>A page of results that are each about a fact of one kind, which has a row in the first row set.</summary>
@@ -15,4 +17,7 @@ internal abstract class FactPage(NativeData data, KindSchema kind)
 
     /// <summary>The other row sets.</summary>
     internal RowSets Others { get; } = new(data, kind.OwnerSchema);
+
+    /// <inheritdoc cref="NativeData.ToText" />
+    internal string? ToText(NativeText text) => data.ToText(text);
 }

@@ -119,16 +119,16 @@ internal readonly struct CollisionRow(CollisionPage page, uint index)
 /// <summary>One of the candidates of a collision.</summary>
 internal readonly struct CandidateRow(CollisionPage page, uint collision, uint index)
 {
-    internal JobReference Job => page.Others.GetJob(Read().Job);
+    internal JobReference Job => RequirePage().Others.GetJob(Read().Job);
 
-    internal RowLocation Fact => page.Others.GetFact(Read().Fact);
+    internal RowLocation Fact => RequirePage().Others.GetFact(Read().Fact);
 
     private NativeCandidate Read()
     {
-        if (page is null)
-        {
-            throw new InvalidOperationException("The candidate is not initialized.");
-        }
-        return page.ReadCandidate(collision: collision, index: index);
+        return RequirePage()
+            .ReadCandidate(collision: collision, index: index);
     }
+
+    private CollisionPage RequirePage() =>
+        page ?? throw new InvalidOperationException("The candidate is not initialized.");
 }

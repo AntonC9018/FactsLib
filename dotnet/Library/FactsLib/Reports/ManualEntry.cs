@@ -74,17 +74,7 @@ internal readonly struct ManualEntryRow(EntryPage page, uint index)
         }
     }
 
-    internal string? Note
-    {
-        get
-        {
-            var note = Read()
-                .Note
-                .ToOptionalString();
-            GC.KeepAlive(page);
-            return note;
-        }
-    }
+    internal string? Note => RequirePage().ToText(Read().Note);
 
     internal DateTimeOffset EnteredAt => PropertyCodec.FromUnixTicks(Read().EnteredAt.Ticks);
 
