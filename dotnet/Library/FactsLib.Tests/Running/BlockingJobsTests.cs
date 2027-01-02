@@ -8,6 +8,10 @@ public sealed class BlockingJobsTests
         | BlockingJobs.Failed
         | BlockingJobs.MissingFact;
 
+    private static readonly JobStates AllStates = JobStates.Stale
+        | JobStates.PotentiallyAffected
+        | JobStates.UpToDate;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -86,6 +90,61 @@ public sealed class BlockingJobsTests
         await database.Record(new Advisor(Author: "Ana", Name: "Dr. Rusu"));
         Assert.False(await IsZipBlocked(database, BlockingJobs.None));
         Assert.True(await IsZipBlocked(database, BlockingJobs.CanAddFacts));
+    }
+
+    [Fact]
+    public async Task ChangingWhatARuleDeclaresNeedsNoMigration()
+    {
+        await using var database = await CreateDatabase(packed: "Maria");
+        await database.RunOnce(database.Declarations.PackWith(), database.Declarations.RunZip());
+
+        await using var reopened = await database.Reopen(
+            static facts => new BundleRules(facts, zipBlockedBy: BlockingJobs.MissingFact),
+            TestHandlers.None);
+
+        // The ZIP is finished, so nothing blocks it.
+        await reopened.Record(new Author("Ana"));
+        await using var jobs = reopened.Partition.QueryJobs(reopened.Declarations.Zip, AllStates, Ct);
+        var job = await jobs.SingleAsync(Ct);
+        Assert.Equal(expected: JobStates.UpToDate, actual: job.State);
+    }
+
+    [Fact]
+    public async Task AJobCanWaitWithNoJobAboveIt()
+    {
+        await using var database = await BundleRules.CreateDatabase(zipBlockedBy: BlockingJobs.MissingFact);
+        await database.Record(new Author("Ana"));
+
+        await using var jobs = database.Partition.QueryJobDetails(database.Declarations.Zip, AllStates, Ct);
+        var job = await jobs.SingleAsync(Ct);
+
+        Assert.Equal(expected: JobStates.Stale | JobStates.BlockedByJobAbove, actual: job.State);
+        Assert.Empty(job.JobsAbove);
+        Assert.Empty(job.MissingInputs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALookupOfOneFactCanWaitForMoreToo(bool waits)
+    {
+        var blockedBy = waits ? BlockingJobs.CanAddFacts : BlockingJobs.None;
+        await using var database = await RuleDatabase<CoverRules>.Create(facts => new CoverRules(facts, blockedBy));
+        await database.Record(new Author("Ion"));
+        await database.RunOnce(new ExecuteAllOptions
+        {
+            Rules = [database.Declarations.RunZip()],
+            WithoutRules = [database.Declarations.Bind],
+        });
+        await database.Record(new Author("Ana"));
+
+        await using var run = await database.Partition.StartRun(Ct);
+        await using var frontier = await run.Frontier(database.Declarations.Bind, Ct);
+
+        // The ZIP of Ana is not made yet, so the cover of Ana is blocked anyway.
+        var counts = frontier.RuleProgress.AtStart;
+        Assert.Equal(expected: 2, actual: counts.Blocked + counts.ToRun);
+        Assert.Equal(expected: waits, actual: counts.Blocked == 2);
     }
 
     [Fact]

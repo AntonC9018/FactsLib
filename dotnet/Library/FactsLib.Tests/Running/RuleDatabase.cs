@@ -89,10 +89,12 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
     }
 
     /// <summary>Closes this database and opens its file with other declarations.</summary>
-    internal async Task<RuleDatabase<TDeclarations>> Reopen(Func<FactsBuilder, TDeclarations> declare)
+    internal async Task<RuleDatabase<TDeclarations>> Reopen(
+        Func<FactsBuilder, TDeclarations> declare,
+        OpenHandlers? handlers = null)
     {
         await Engine.DisposeAsync();
-        return await Open(_temp, _path, declare, busyTimeout: null, _shuffleSeed);
+        return await Open(_temp, _path, declare, busyTimeout: null, _shuffleSeed, handlers);
     }
 
     /// <summary>
@@ -126,7 +128,8 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
         string path,
         Func<FactsBuilder, TDeclarations> declare,
         TimeSpan? busyTimeout,
-        ulong shuffleSeed)
+        ulong shuffleSeed,
+        OpenHandlers? handlers = null)
     {
         var facts = new FactsBuilder();
         var years = facts.PartitionKey<Year>();
@@ -137,7 +140,7 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
             BusyTimeout = busyTimeout ?? TimeSpan.FromSeconds(30),
             ShuffleSeed = shuffleSeed,
         };
-        var engine = await facts.Open(options, TestHandlers.Migrate, Ct);
+        var engine = await facts.Open(options, handlers ?? TestHandlers.Migrate, Ct);
         var partitionOptions = new PartitionOptions
         {
             Mode = PartitionMode.OpenOrCreate,
