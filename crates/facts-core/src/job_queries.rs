@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{FactBatch, ValueError};
+use crate::blocking::Unsettled;
 use crate::database::{Database, Filter, PageRequest, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
@@ -12,9 +13,7 @@ use crate::reading::{Missing, Reader, unique};
 use crate::rows::{JobReference, RowPosition, ToRead};
 use crate::rules::{InputId, Rule, RuleId};
 use crate::running::{compared_jobs, require_rule};
-use crate::runs::{
-    AttemptEnding, AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons, Unsettled,
-};
+use crate::runs::{AttemptEnding, AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons};
 use crate::schema::{FactId, KindId, PartitionId, Schema, VersionId};
 use crate::validation::{unknown_kind, validate_key_filter};
 

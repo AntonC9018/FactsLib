@@ -1,5 +1,6 @@
 //! Lookups: how the jobs of a rule search for facts, and which of several matches they find.
 
+use crate::blocking::BlockingJobs;
 use crate::rules::InputId;
 use crate::schema::{
     DeclarationError, Keep, Kind, Property, PropertyId, PropertyRole, PropertyType,
@@ -20,6 +21,9 @@ pub struct Lookup {
     /// Whether the job is blocked while there is no match. Otherwise it runs without the fact. It is no
     /// part of what must match the saved declarations, because it does not change what a job reads.
     pub blocked_if_missing: bool,
+    /// Which other jobs block the job because of what this lookup may find, besides those that the run
+    /// asks for. It is no part of what must match the saved declarations either.
+    pub blocked_by: BlockingJobs,
 }
 
 /// How a job searches for all facts of an input. A fact must meet all conditions and all matches.
@@ -31,6 +35,8 @@ pub struct SetLookup {
     pub matches: Vec<Match>,
     /// Like [`Match::blocks`], it is no part of what must match the saved declarations.
     pub blocked_if_empty: bool,
+    /// Like [`Lookup::blocked_by`].
+    pub blocked_by: BlockingJobs,
 }
 
 /// How a condition compares two values. Null equals only null.

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::ValueError;
+use crate::blocking::{BlockingJobs, Unsettled};
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
 use crate::database::{Database, NewAttempt, NewAttempts, WhichJobs};
@@ -17,8 +18,8 @@ use crate::reading::Reader;
 use crate::rules::{Rule, RuleId};
 use crate::run_lock::{OpenRuns, take_run_lock};
 use crate::runs::{
-    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, ComparedJob, FailureKind,
-    JobCounts, JobState, RunEnding, RunId, Unsettled, facts_to_compare,
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, ComparedJob, FailedJobs,
+    FailureKind, JobCounts, JobState, RunEnding, RunId, facts_to_compare,
 };
 use crate::schema::{PartitionId, Schema, is_same_schema};
 use crate::value::Timestamp;
@@ -33,6 +34,24 @@ pub struct Frontier {
     /// The jobs that were not looked at since, last one first.
     waiting: Vec<AnchorId>,
     counts: JobCounts,
+    failed_jobs: FailedJobs,
+}
+
+/// Which jobs of a rule a frontier has.
+#[derive(Debug, Clone, Copy)]
+pub struct FrontierOptions {
+    /// What blocks a job, besides what its rule declares.
+    pub blocked_by: BlockingJobs,
+    pub failed_jobs: FailedJobs,
+}
+
+impl Default for FrontierOptions {
+    fn default() -> Self {
+        Self {
+            blocked_by: BlockingJobs::OF_CURRENT_FACTS,
+            failed_jobs: FailedJobs::default(),
+        }
+    }
 }
 
 impl Frontier {
@@ -116,6 +135,7 @@ impl<D: Database> Engine<D> {
         &mut self,
         run: RunId,
         rule: RuleId,
+        options: &FrontierOptions,
         cancelled: &AtomicBool,
     ) -> Result<Frontier, EngineError> {
         self.require_ready()?;
@@ -136,7 +156,8 @@ impl<D: Database> Engine<D> {
             )?;
             // What is above a job matters only if the job can run otherwise. Damage there is reported by
             // the frontiers of the rules that read it.
-            let unsettled = if jobs.iter().any(|job| job.can_run(run, declared)) {
+            let can_run = |job: &ComparedJob| job.can_run(run, declared, options.failed_jobs);
+            let unsettled = if jobs.iter().any(can_run) {
                 let read = declared.inputs.iter().map(|input| input.kind).collect();
                 let above = schema.rules_for(read)?;
                 unsettled_jobs(database, schema, partition, &above, cancelled)?
@@ -148,7 +169,7 @@ impl<D: Database> Engine<D> {
             let mut waiting = Vec::new();
             check_cancelled(cancelled)?;
             for job in jobs {
-                let state = unsettled.state_of(run, declared, &job);
+                let state = unsettled.state_of(run, declared, &job, options);
                 counts.add(state)?;
                 // Claiming saves why those that found several facts fail.
                 if matches!(state, JobState::ToRun | JobState::SeveralFound) {
@@ -162,6 +183,7 @@ impl<D: Database> Engine<D> {
                 rule,
                 waiting,
                 counts,
+                failed_jobs: options.failed_jobs,
             })
         })
     }
@@ -210,7 +232,7 @@ impl<D: Database> Engine<D> {
                     WhichJobs::Of(&anchors),
                     Detail::Summary,
                 )?;
-                jobs.retain(|job| job.can_run(run, rule));
+                jobs.retain(|job| job.can_run(run, rule, frontier.failed_jobs));
                 if !jobs.is_empty() {
                     let chunk =
                         save_claim(database, schema, frontier, rule, &jobs, at, shuffle_seed)?;

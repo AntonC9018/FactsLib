@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod batch;
+mod blocking;
 mod changes;
 mod chunk;
 mod chunk_plan;
@@ -39,6 +40,7 @@ mod version_writer;
 mod written_files;
 
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
+pub use blocking::BlockingJobs;
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
 pub use collisions::{Collision, CollisionPage};
@@ -78,11 +80,11 @@ pub use rows::{JobReference, RowPosition};
 pub use rules::{
     Cardinality, ImplementationVersion, Input, InputId, InputRole, Output, Rule, RuleId,
 };
-pub use running::Frontier;
+pub use running::{Frontier, FrontierOptions};
 pub use runs::{
-    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
-    JobStates, Observation, Observed, RerunRequest, RunEnding, RunId, StaleReasons, StoredAttempt,
-    StoredJob, StoredMatch, StoredRun,
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailedJobs, FailureKind,
+    JobCounts, JobId, JobStates, Observation, Observed, RerunRequest, RunEnding, RunId,
+    StaleReasons, StoredAttempt, StoredJob, StoredMatch, StoredRun,
 };
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, OutputFolder, OutputFolderId,

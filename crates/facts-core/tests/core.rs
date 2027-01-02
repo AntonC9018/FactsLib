@@ -8,12 +8,12 @@ use facts_core::{
     AnchorId, AttemptEnding, AttemptEntryPage, AttemptId, AttemptsOf, BeforeAttempt, Cardinality,
     ChangeCounts, ChangeSet, Comparison, Database, DatabaseError, Engine, EngineError, FactBatch,
     FactId, FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint,
-    FolderId, Hash, Hasher, ImplementationVersion, JobId, Keep, KindId, MadeBy, ManualEntryPage,
-    Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest, NewVersion,
-    Observation, Page, PageRequest, PartitionId, PartitionMode, PropertyId, PropertyRole,
-    PropertyType, RecordedFile, RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId,
-    RunPage, SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob, StoredMatch,
-    StoredRun, Timestamp, Value, VersionContent, VersionId, WhichJobs,
+    FolderId, FrontierOptions, Hash, Hasher, ImplementationVersion, JobId, Keep, KindId, MadeBy,
+    ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest,
+    NewVersion, Observation, Page, PageRequest, PartitionId, PartitionMode, PropertyId,
+    PropertyRole, PropertyType, RecordedFile, RelativePath, RelativePathBuf, RowKind, RuleId,
+    RunEnding, RunId, RunPage, SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob,
+    StoredMatch, StoredRun, Timestamp, Value, VersionContent, VersionId, WhichJobs,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -1875,7 +1875,12 @@ fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResul
     engine.save(partition, &changes, Timestamp(0), &AtomicBool::new(false))?;
 
     let run = engine.start_run(partition, Timestamp(0))?;
-    let mut frontier = engine.frontier(run, RULE, &AtomicBool::new(false))?;
+    let mut frontier = engine.frontier(
+        run,
+        RULE,
+        &FrontierOptions::default(),
+        &AtomicBool::new(false),
+    )?;
     trace.lock().map_err(|err| err.to_string())?.searches = 0;
     let chunk = engine.claim(&mut frontier, 1, Timestamp(0), &AtomicBool::new(false))?;
     assert_eq!(chunk.ok_or("no job")?.input_rows(0, input).len(), 10);

@@ -64,6 +64,14 @@ impl Reading {
         }
     }
 
+    /// Returns the facts found, including all of several.
+    pub(crate) fn all_facts(&self) -> &[StoredMatch] {
+        match self {
+            Self::Several(matches) => matches,
+            Self::NotSearched | Self::Nothing | Self::Found(_) | Self::Set(_) => self.facts(),
+        }
+    }
+
     /// Returns the facts that the job gets.
     pub(crate) fn facts(&self) -> &[StoredMatch] {
         match self {
@@ -130,12 +138,7 @@ impl JobReading {
 
     /// The facts found, including all of several.
     pub(crate) fn facts(&self) -> impl Iterator<Item = &StoredMatch> {
-        self.inputs.iter().flat_map(|reading| match reading {
-            Reading::Several(matches) => matches.as_slice(),
-            Reading::NotSearched | Reading::Nothing | Reading::Found(_) | Reading::Set(_) => {
-                reading.facts()
-            }
-        })
+        self.inputs.iter().flat_map(Reading::all_facts)
     }
 
     /// Returns the first lookup that finds several facts, with these facts.

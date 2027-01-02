@@ -4,7 +4,9 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Chunk, ChunkCounts, JobCounts, PropertyType, RuleId, Schema, WrittenFiles};
+use facts_core::{
+    Chunk, ChunkCounts, FrontierOptions, JobCounts, PropertyType, RuleId, Schema, WrittenFiles,
+};
 
 use crate::batch::FactsBatch;
 use crate::data::FactsData;
@@ -302,7 +304,12 @@ pub extern "C" fn facts_frontier_open(
         handle.run("facts_frontier_open", cancel, |stopped| {
             let mut state = handle.partition.engine.lock_state(stopped)?;
             let engine = state.engine_mut()?;
-            let frontier = engine.frontier(handle.run_id, rule.into(), stopped)?;
+            let frontier = engine.frontier(
+                handle.run_id,
+                rule.into(),
+                &FrontierOptions::default(),
+                stopped,
+            )?;
             let counts = frontier.counts();
             // Now, so that creating a file does not wait for the database.
             let can_write_files =
