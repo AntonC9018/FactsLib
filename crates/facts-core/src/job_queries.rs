@@ -52,7 +52,7 @@ pub struct JobStatus {
     /// Empty without [`Detail::Full`].
     pub missing_inputs: Vec<MissingInput>,
     /// The jobs that output what the job would read now and that must or may run again. Empty without
-    /// [`Detail::Full`].
+    /// [`Detail::Full`]. Jobs that might add a fact are not here, even if the job waits for them.
     pub jobs_above: Vec<JobReference>,
 }
 
@@ -293,10 +293,7 @@ impl FoundJob {
             Detail::Full => (job.reading.missing.clone(), unique(unsettled.above(job))),
         };
         Self {
-            job: JobId {
-                rule: id,
-                anchor: job.stored.anchor,
-            },
+            job: job.id(id),
             states,
             reasons: job.reasons(rule),
             failure: job.failure().map(|failure| failure.clone().with(detail)),

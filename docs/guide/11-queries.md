@@ -70,6 +70,10 @@ await foreach (var job in waiting)
 `change.After?.As<Classification>()` reads the others. The details of an error, such as its stack
 trace, are in `job.ErrorDetails`.
 
+A job can be `BlockedByJobAbove` although `JobsAbove` and `MissingInputs` are empty. It then waits
+for jobs that might add a fact, because its rule
+[asks for that](13-running-part-of-the-work.md#which-jobs-block).
+
 ## History
 
 ```csharp

@@ -27,7 +27,10 @@ public readonly record struct JobStates
     /// <summary>The job must run, but a fact that it needs does not exist.</summary>
     public static JobStates BlockedByMissingFact { get; } = new(FactsJobStates.BlockedByMissingFact);
 
-    /// <summary>The job must run, but one that it depends on must or may run first.</summary>
+    /// <summary>
+    /// The job must run, but one above it must or may run first. It outputs what this job would read, or might add a
+    /// fact for which the rule waits because of <c>BlockedBy</c> in its declaration.
+    /// </summary>
     public static JobStates BlockedByJobAbove { get; } = new(FactsJobStates.BlockedByJobAbove);
 
     /// <summary><see cref="BlockedByMissingFact" /> or <see cref="BlockedByJobAbove" />.</summary>

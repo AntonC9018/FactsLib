@@ -29,7 +29,9 @@ await run.ExecuteAll(new ExecuteAllOptions
   `FactKey` if their kinds differ.
 - A starting fact that does not exist leads to nothing, so nothing runs. This is not an error. After
   a typing mistake in a key, the [numbers](#progress) show that there was nothing to do.
-- Downstream of a retracted fact are the jobs that read it, so they can still run.
+- Downstream of a retracted fact are the jobs that read it, so they can still run. A job that failed
+  because it found several facts read none of them. So after one of them is retracted, start at the
+  one that is left, or at the anchor of the job.
 - A rescan takes no closure.
 
 A pass can also be limited to some rules. The others are listed in `WithoutRules`, so that none is
@@ -93,6 +95,9 @@ and leaves them out, without an error. `ExecuteAll` avoids this mistake.
 | `ExcludeFailedInRun` (default) | It is tried once in each run |
 | `ExcludeAllFailed` | It is left out until something it depends on changes, or a user [asks for it](12-corrections.md) |
 | `Include` | It is tried once in each pass or frontier, also if it failed earlier in the same run |
+
+The first two also leave out a job whose result was rejected or cancelled earlier in the same run.
+The next run tries it again.
 
 ### Which jobs block
 

@@ -44,7 +44,8 @@ public readonly struct JobDetails<TInputs> where TInputs : notnull
 
     /// <summary>
     /// The jobs that must or may run first, because they output what this one reads. Only those that it reads from
-    /// directly are here.
+    /// directly are here. So there can be none for a job that is <see cref="JobStates.BlockedByJobAbove" />, if it
+    /// waits for jobs that might add a fact.
     /// </summary>
     public IReadOnlyList<JobReference> JobsAbove => _row.JobsAbove;
 

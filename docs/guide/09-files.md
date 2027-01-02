@@ -188,8 +188,9 @@ itself, because the job may be slow. A file from a manual entry can only be supp
 user. The check goes page by page, so other calls can run meanwhile, and it can be cancelled.
 
 `ChangedFilesOptions.Progress` takes an `IProgress<FileCheckProgress>` and reports the files checked
-so far, and how many there are. They are counted once, before the first one. If facts are saved
-during the check, the two can end up slightly different.
+so far, and how many there are. They are counted once, before the first one, and other calls wait
+for that: about a quarter of a second for 100,000 files. If facts are saved during the check, the
+two can end up slightly different.
 
 The engine can also tell which facts have a file with `year.QueryFactsByFile(fullPath, ct)`. It
 returns objects of their classes, or an `Accessor` for a kind without a class. A file it never

@@ -489,7 +489,8 @@ enum FactsJobStates
    */
   FACTS_JOB_BLOCKED_BY_MISSING_FACT = 16,
   /**
-   * Stale, and a job that it depends on must or may run too.
+   * Stale, and a job above it must or may run too. That one outputs what this job would read, or
+   * might add a fact for which the rule waits because of its blocking jobs.
    */
   FACTS_JOB_BLOCKED_BY_JOB_ABOVE = 32,
 };

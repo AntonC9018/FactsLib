@@ -37,7 +37,8 @@ pub enum FactsJobStates {
     FactsJobFailed = 8,
     /// Stale, and its rule needs a fact that is missing.
     FactsJobBlockedByMissingFact = 16,
-    /// Stale, and a job that it depends on must or may run too.
+    /// Stale, and a job above it must or may run too. That one outputs what this job would read, or
+    /// might add a fact for which the rule waits because of its blocking jobs.
     FactsJobBlockedByJobAbove = 32,
 }
 
