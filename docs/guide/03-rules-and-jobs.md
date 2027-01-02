@@ -22,6 +22,7 @@ class ThesisRules
     public Rule<AttributeInputs, PageOwner[]> Attribute { get; }
     public InputFolder Theses { get; }
     public PartitionKey<Year> Years { get; }
+    public FactKind<PageOwner> PageOwners { get; }   // for filters, chapter 11
 
     public ThesisRules(FactsBuilder facts)
     {
@@ -30,7 +31,7 @@ class ThesisRules
         facts.Kind<Pdf>();
         facts.Kind<Page>();
         facts.Kind<Classification>();
-        facts.Kind<PageOwner>();
+        PageOwners = facts.Kind<PageOwner>();
 
         var split = facts.Rule<SplitInputs>().ProducingMany<Page>()
             .Create("split", version: 1);
