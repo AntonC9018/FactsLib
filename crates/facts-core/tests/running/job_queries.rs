@@ -5,7 +5,10 @@ use facts_core::{
     JobStates, JobStatus, MatchBlocks, PageRequest, RowPosition, StaleReasons,
 };
 
-use super::lookups::{GRADE, KEY, PACK, PACKAGE, STUDENT, SUBMISSION, row};
+use super::lookups::{
+    GRADE, KEY, OTHER, PACK, PACKAGE, STUDENT, STUDENT_INPUT, SUBMISSION, SUPERVISOR, equals_input,
+    kinds, row,
+};
 use super::sets::{GATHER, of_submissions};
 use super::*;
 
@@ -365,6 +368,33 @@ fn a_lookup_can_be_missing_or_find_something_new() -> TestResult {
             "pack ana: no Submission for []",
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn several_facts_where_none_was_are_a_reason_without_changes() -> TestResult {
+    let mut schema = kinds()?;
+    let rule = schema.add_rule("report", ImplementationVersion(1))?;
+    schema.add_output(rule, PACKAGE, Cardinality::One)?;
+    schema.add_anchor(rule, "Student", STUDENT)?;
+    let supervisor = schema.add_lookup(rule, "Supervisor", SUPERVISOR)?;
+    let same_office = equals_input(OTHER, STUDENT_INPUT, OTHER);
+    schema.add_condition(rule, supervisor, same_office)?;
+    let mut test = Fixture::with_schema(schema)?;
+    test.record_rows(STUDENT, &[row("ion", "office")])?;
+    let run = test.start()?;
+    let mut chunk = test.require_claim(run, rule)?;
+    let attempt = chunk.jobs().first().ok_or("no job")?.attempt;
+    chunk.complete(attempt, &test.rows(PACKAGE, &[row("p", "")])?)?;
+    test.finish(&mut chunk)?;
+    test.end(run)?;
+
+    test.record_rows(SUPERVISOR, &[row("a", "office"), row("b", "office")])?;
+    assert_eq!(
+        test.jobs(Some(rule), all())?,
+        ["report ion: stale (inputs)"]
+    );
+    assert_eq!(test.causes(rule)?, <[String; 0]>::default());
     Ok(())
 }
 

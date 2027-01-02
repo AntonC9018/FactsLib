@@ -7,7 +7,7 @@ use super::*;
 
 pub(super) const STUDENT: KindId = KindId(0);
 pub(super) const SUBMISSION: KindId = KindId(1);
-const SUPERVISOR: KindId = KindId(2);
+pub(super) const SUPERVISOR: KindId = KindId(2);
 pub(super) const GRADE: KindId = KindId(3);
 pub(super) const PACKAGE: KindId = KindId(4);
 

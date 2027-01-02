@@ -209,6 +209,32 @@ fn attempts_are_read_in_pages() -> TestResult {
 }
 
 #[test]
+fn later_pages_leave_out_attempts_made_since_the_first() -> TestResult {
+    let mut test = Fixture::new()?;
+    test.record(PDF, &[("a", "1"), ("b", "1"), ("c", "1")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.end(run)?;
+    let all = test.attempt_page(of_rule(SPLIT), Detail::Summary, &first_page(100))?;
+    let first = test.attempt_page(of_rule(SPLIT), Detail::Summary, &first_page(1))?;
+
+    test.record(PDF, &[("a", "2"), ("b", "2")])?;
+    let run = test.start()?;
+    test.split(run)?;
+    test.end(run)?;
+    let request = PageRequest {
+        after: first.next_after,
+        ..first_page(100)
+    };
+    let rest = test.attempt_page(of_rule(SPLIT), Detail::Summary, &request)?;
+    let ids = |page: &AttemptPage| -> Vec<AttemptId> {
+        page.attempts.iter().map(|it| it.attempt).collect()
+    };
+    assert_eq!([ids(&first), ids(&rest)].concat(), ids(&all));
+    Ok(())
+}
+
+#[test]
 fn a_summary_of_attempts_has_no_details() -> TestResult {
     let mut test = Fixture::new()?;
     test.record(PDF, &[("a", "")])?;
