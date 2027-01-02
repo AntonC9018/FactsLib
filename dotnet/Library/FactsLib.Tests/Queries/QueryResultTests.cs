@@ -83,13 +83,14 @@ public sealed class QueryResultTests : IAsyncLifetime
     [Fact]
     public async Task EnumeratingAgainDoesNotAskTheFilterAgain()
     {
-        var minimum = 0;
+        var accepted = Enumerable.Range(start: 1, ItemCount).ToHashSet();
+        var kind = _engine.FindKind<BulkItem>();
         // The library itself checks this filter, since the engine cannot.
 #pragma warning disable FL0013
-        await using var items = _partition.QueryCurrent<BulkItem>(item => item.Id > minimum, Ct);
+        await using var items = _partition.QueryCurrent(kind.Filter(item => accepted.Contains(item.Id)), Ct);
 #pragma warning restore FL0013
         var first = await items.ToListAsync(Ct);
-        minimum = 300;
+        accepted.Clear();
 
         var again = await items.ToListAsync(Ct);
 

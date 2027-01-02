@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace FactsLib;
@@ -13,22 +12,21 @@ namespace FactsLib;
 public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
 {
     private readonly QueryPages<T> _pages;
-    private readonly Func<T, bool>? _filter;
     private readonly CancellationToken _ct;
 
-    /// <summary>
-    /// What the filter first said about the rows of each page. It can use variables that change, and enumerating again
-    /// must return the same results.
-    /// </summary>
-    private readonly ConcurrentDictionary<int, FilterAnswer[]> _answers = new();
-
-    /// <param name="pages">The pages of the query, which this disposes.</param>
-    /// <param name="filter">What the engine could not check. Null accepts every row.</param>
+    /// <param name="name">The method that the host called.</param>
+    /// <param name="partition">What the query reads. It must stay open to enumerate, but not to read results.</param>
+    /// <param name="open">Opens the query in the engine.</param>
+    /// <param name="readPage">Makes a page from its data.</param>
     /// <param name="ct">Stops reading.</param>
-    internal QueryResult(QueryPages<T> pages, Func<T, bool>? filter, CancellationToken ct)
+    internal QueryResult(
+        string name,
+        Partition partition,
+        OpenQuery open,
+        Func<NativeData, ResultPage<T>> readPage,
+        CancellationToken ct)
     {
-        _pages = pages;
-        _filter = filter;
+        _pages = new QueryPages<T>(name, partition, open, readPage);
         _ct = ct;
     }
 
@@ -57,39 +55,15 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
                 yield break;
             }
 
-            var rowCount = page.Count;
-            var answers = _filter is null ? null : _answers.GetOrAdd(index, _ => new FilterAnswer[rowCount]);
-            for (uint row = 0; row < rowCount; row++)
+            for (uint row = 0; row < page.Count; row++)
             {
                 ct.ThrowIfCancellationRequested();
                 _pages.ThrowIfClosed();
-                var result = page.Read(row);
-                if (answers is null || IsAccepted(result, ref answers[row]))
+                if (page.IsAccepted(row))
                 {
-                    yield return result;
+                    yield return page.Read(row);
                 }
             }
         }
-    }
-
-    /// <summary>
-    /// Asks the filter, unless there is an answer. Enumerations at the same time can both ask, and then the first
-    /// answer counts for both.
-    /// </summary>
-    private bool IsAccepted(T result, ref FilterAnswer saved)
-    {
-        if (saved == FilterAnswer.None)
-        {
-            var answer = _filter!(result) ? FilterAnswer.Accepted : FilterAnswer.Rejected;
-            Interlocked.CompareExchange(location1: ref saved, value: answer, comparand: FilterAnswer.None);
-        }
-        return saved == FilterAnswer.Accepted;
-    }
-
-    private enum FilterAnswer
-    {
-        None = 0,
-        Accepted,
-        Rejected,
     }
 }

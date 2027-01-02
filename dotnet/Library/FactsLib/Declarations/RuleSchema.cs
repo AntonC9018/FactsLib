@@ -221,7 +221,8 @@ internal sealed class RuleSchema(
         _inputs.Add(input);
     }
 
-    private InputSchema? FindAnchor() => _inputs.Find(static input => input.Search is null);
+    /// <summary>Returns the input whose facts decide which jobs exist, or null if there is only one job.</summary>
+    internal InputSchema? FindAnchor() => _inputs.Find(static input => input.Search is null);
 
     /// <summary>Returns the input whose facts decide which jobs exist.</summary>
     internal InputSchema RequireAnchor()

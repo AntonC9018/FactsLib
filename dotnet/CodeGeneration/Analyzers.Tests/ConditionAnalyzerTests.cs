@@ -97,6 +97,19 @@ public sealed class ConditionAnalyzerTests
     [InlineData("page.Count!.Value == 1", "Compare it without `.Value`")]
     public Task AQueryCannotUse(string condition, string reason) => AssertRefused(NewQuery(condition), reason);
 
+    [Theory]
+    [InlineData("inputs.First.Key.Pdf == name")]
+    [InlineData("inputs.First.Key.Pdf == name || !(inputs.First.Key.Number == number)")]
+    public Task AQueryOfJobsCanUse(string condition) => AssertAccepted(NewJobQuery(condition));
+
+    [Theory]
+    [InlineData("inputs.First.Key.Number > 1", "joined with `&&`, `||` and `!`")]
+    [InlineData("number == 1", "it does not use the fact")]
+    public Task AQueryOfJobsCannotUse(string condition, string reason)
+    {
+        return AssertRefused(NewJobQuery(condition), reason);
+    }
+
     [Fact]
     public async Task ItIsReportedAtThePartThatIsNotSupported()
     {
@@ -111,7 +124,9 @@ public sealed class ConditionAnalyzerTests
         return $"others.Match(inputs => inputs.Pages, (page, other) => {condition});";
     }
 
-    private static string NewQuery(string condition) => $"partition.QueryCurrent<Page>(page => {condition}, default);";
+    private static string NewQuery(string condition) => $"pages.Filter(page => {condition});";
+
+    private static string NewJobQuery(string condition) => $"rule.Filter(inputs => {condition});";
 
     private static async Task AssertAccepted(string statement) => Assert.Empty(await FindErrors(statement));
 
@@ -167,7 +182,8 @@ public sealed class ConditionAnalyzerTests
             public static class Use
             {
                 public static void Run(
-                    Partition partition,
+                    FactKind<Page> pages,
+                    Rule<Inputs, Other> rule,
                     LookupBuilder<Inputs, Page> found,
                     SetLookupBuilder<Inputs, Other> others,
                     OptionalPropertyId<Page, string> tag,

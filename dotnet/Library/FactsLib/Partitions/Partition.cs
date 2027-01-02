@@ -1,4 +1,3 @@
-using System.Linq.Expressions;
 using FactsLib.Native;
 
 namespace FactsLib;
@@ -185,122 +184,88 @@ public sealed partial class Partition : IAsyncDisposable
         where TFact : notnull
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        return NewResult<TFact>(nameof(QueryAllCurrent), kind, filterNode: null, residual: null, ct);
+        return NewFacts<TFact>(FactQuery.AllCurrent, kind, filter: default, ct);
     }
 
-    // A filter is either a lambda or built from property ids; both are wanted.
-#pragma warning disable CR1001
     /// <summary>Finds current facts of kind <typeparamref name="TFact" /> matching <paramref name="filter" />.</summary>
     public QueryResult<Accessor<TFact>> QueryCurrent<TFact>(Filter<TFact> filter, CancellationToken ct)
         where TFact : notnull
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        var node = filter.RequireFor(kind);
-        return NewResult<TFact>(nameof(QueryCurrent), kind, node, residual: null, ct);
+        return NewFacts<TFact>(FactQuery.Current, kind, filter.RequireFor(kind), ct);
     }
-
-    /// <summary>Finds current facts of kind <typeparamref name="TFact" /> matching the predicate.</summary>
-    public QueryResult<Accessor<TFact>> QueryCurrent<TFact>(
-        Expression<Func<TFact, bool>> filter,
-        CancellationToken ct) where TFact : notnull
-    {
-        ArgumentNullException.ThrowIfNull(filter);
-        var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        var compiled = LambdaFilterCompiler.Compile(kind, filter);
-        return NewResult(nameof(QueryCurrent), kind, compiled.Pushable, compiled.Residual, ct);
-    }
-#pragma warning restore CR1001
 
     /// <summary>Finds all current facts of an untyped <paramref name="kind" />.</summary>
     public QueryResult<Accessor> QueryAllCurrent(FactKind kind, CancellationToken ct)
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
-        return NewResult(nameof(QueryAllCurrent), schema, filterNode: null, ct);
+        return NewFacts(FactQuery.AllCurrent, schema, filter: default, ct);
     }
 
     /// <summary>Finds current facts of an untyped <paramref name="kind" /> matching <paramref name="filter" />.</summary>
     public QueryResult<Accessor> QueryCurrent(FactKind kind, Filter filter, CancellationToken ct)
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
-        var node = filter.RequireFor(schema);
-        return NewResult(nameof(QueryCurrent), schema, node, ct);
+        return NewFacts(FactQuery.Current, schema, filter.RequireFor(schema), ct);
     }
 
-    private QueryResult<Accessor<TFact>> NewResult<TFact>(
-        string name,
+    private QueryResult<Accessor<TFact>> NewFacts<TFact>(
+        FactQuery query,
         KindSchema kind,
-        FilterNode? filterNode,
-        Func<Accessor<TFact>, bool>? residual,
+        CompiledFilter filter,
         CancellationToken ct) where TFact : notnull
     {
         return NewResult(
-            name,
-            NativeMethods.QueryCurrent,
+            query,
             kind,
-            filterNode,
+            filter,
             readRow: static (page, row) => new RowLocation(page.Facts, row).ToFact<TFact>(),
-            residual,
             ct);
     }
 
-    private QueryResult<Accessor> NewResult(
-        string name,
+    private QueryResult<Accessor> NewFacts(
+        FactQuery query,
         KindSchema kind,
-        FilterNode? filterNode,
+        CompiledFilter filter,
         CancellationToken ct)
     {
         return NewResult(
-            name,
-            NativeMethods.QueryCurrent,
+            query,
             kind,
-            filterNode,
+            filter,
             readRow: static (page, row) => new RowLocation(page.Facts, row).ToFact(),
-            residual: null,
             ct);
     }
 
-    /// <param name="name">The method that the host called.</param>
-    /// <param name="open">Opens the query in the engine.</param>
+    /// <param name="query">What to find.</param>
     /// <param name="kind">The kind of the facts.</param>
-    /// <param name="filter">What the engine checks, or null for all facts of the kind.</param>
+    /// <param name="filter">Which of its facts.</param>
     /// <param name="readRow">Makes the result from its row.</param>
-    /// <param name="residual">What the engine could not check. Null accepts every row.</param>
     /// <param name="ct">Stops reading.</param>
-#pragma warning disable CR1000 // Every query of facts needs all of these.
     private QueryResult<T> NewResult<T>(
-        string name,
-        OpenFactQuery open,
+        FactQuery query,
         KindSchema kind,
-        FilterNode? filter,
+        CompiledFilter filter,
         Func<QueryPage, uint, T> readRow,
-        Func<T, bool>? residual,
         CancellationToken ct)
-#pragma warning restore CR1000
     {
-        var pages = new QueryPages<T>(name, this, Open, Read);
-        return new QueryResult<T>(pages, residual, ct);
+        return new QueryResult<T>(query.Name, this, Open, Read, ct);
 
-        FactsErrorCode Open(PartitionHandle partition, out nint query, out NativeError error)
+        FactsErrorCode Open(PartitionHandle partition, out nint opened, out NativeError error)
         {
-            if (filter is null)
-            {
-                return open(partition, kind.NativeId, filter: 0, query: out query, out error);
-            }
-            var compiled = FilterCompiler.Compile(_engine.RequireHandle(), kind, filter);
-            try
-            {
-                return open(partition, kind.NativeId, filter: compiled, query: out query, out error);
-            }
-            finally
-            {
-                NativeMethods.FilterFree(compiled);
-            }
+            using var compiled = FilterCompiler.Compile(_engine.RequireHandle(), kind, filter.Engine);
+            return query.Open(partition, kind.NativeId, filter: compiled.Handle, query: out opened, out error);
         }
 
         ResultPage<T> Read(NativeData data)
         {
             var page = new QueryPage(data, kind);
-            return new ResultPage<T>(page.GetRowCount(), row => readRow(page, row));
+            Func<uint, bool>? matches = null;
+            if (filter.Library is { } library)
+            {
+                matches = row => query.FindFact(page, row, library.UsesOnlyKey) is { } fact && library.Matches(fact);
+            }
+            return new ResultPage<T>(page.GetRowCount(), row => readRow(page, row), matches);
         }
     }
 

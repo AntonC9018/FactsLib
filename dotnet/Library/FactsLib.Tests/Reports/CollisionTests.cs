@@ -132,17 +132,18 @@ public sealed class CollisionTests
         var second = new Scan("b.pdf", PageCount: 1);
         await database.Record(first, second);
         await RunSplit(database);
+        var pages = database.Engine.FindKind<ScanPage>();
 
-        Assert.Equal(expected: 1, actual: await Count(year.QueryCollisions<ScanPage>(p => p.Key.Pdf == "shared", Ct)));
-        Assert.Equal(expected: 0, actual: await Count(year.QueryCollisions<ScanPage>(p => p.Key.Pdf == "other", Ct)));
+        Assert.Equal(expected: 1, actual: await Count(year.QueryCollisions(pages.Filter(p => p.Key.Pdf == "shared"), Ct)));
+        Assert.Equal(expected: 0, actual: await Count(year.QueryCollisions(pages.Filter(p => p.Key.Pdf == "other"), Ct)));
         // The library itself checks these, since the engine cannot.
 #pragma warning disable FL0013
-        Assert.Equal(expected: 1, actual: await Count(year.QueryCollisions<ScanPage>(p => p.Key.Number > 0, Ct)));
-        Assert.Equal(expected: 0, actual: await Count(year.QueryCollisions<ScanPage>(p => p.Key.Number > 1, Ct)));
+        Assert.Equal(expected: 1, actual: await Count(year.QueryCollisions(pages.Filter(p => p.Key.Number > 0), Ct)));
+        Assert.Equal(expected: 0, actual: await Count(year.QueryCollisions(pages.Filter(p => p.Key.Number > 1), Ct)));
 
-        Assert.Throws<ArgumentException>(Discard(() => year.QueryCollisions<ScanPage>(p => p.Text.Length > 1, Ct)));
+        Assert.Throws<ArgumentException>(Discard(() => year.QueryCollisions(pages.Filter(p => p.Text.Length > 1), Ct)));
 #pragma warning restore FL0013
-        Assert.Throws<ArgumentException>(Discard(() => year.QueryCollisions<ScanPage>(p => p.Text == "none", Ct)));
+        Assert.Throws<ArgumentException>(Discard(() => year.QueryCollisions(pages.Filter(p => p.Text == "none"), Ct)));
 
         static async Task<int> Count(QueryResult<Collision<ScanPage>> collisions)
         {

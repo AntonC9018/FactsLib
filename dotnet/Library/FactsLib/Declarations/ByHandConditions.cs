@@ -9,7 +9,8 @@ internal static class ByHandConditions
     internal static IReadOnlyList<LookupCondition> FromFilter(InputSchema input, Filter filter)
     {
         var conditions = new List<LookupCondition>();
-        AddFilter(filter.RequireFor(input.Kind), conditions);
+        var compiled = filter.RequireFor(input.Kind);
+        AddFilter(compiled.RequireOnlyEngine(), conditions);
         return conditions;
     }
 

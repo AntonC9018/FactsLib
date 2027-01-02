@@ -19,8 +19,7 @@ public sealed partial class Partition
         {
             Hashing = (FactsFileHashing) options.Hashing,
         };
-        var pages = new QueryPages<FileProblem>(nameof(QueryChangedFiles), this, Open, Read);
-        return new QueryResult<FileProblem>(pages, filter: null, ct);
+        return new QueryResult<FileProblem>(nameof(QueryChangedFiles), this, Open, Read, ct);
 
         FactsErrorCode Open(PartitionHandle partition, out nint query, out NativeError error) =>
             NativeMethods.QueryChangedFiles(partition, in nativeOptions, out query, out error);
@@ -46,8 +45,7 @@ public sealed partial class Partition
         ArgumentException.ThrowIfNullOrEmpty(fullPath);
         // The working folder can change before the query is read.
         var path = NativeCall.ToUtf8Bytes(Path.GetFullPath(fullPath));
-        var pages = new QueryPages<object>(nameof(QueryFactsByFile), this, Open, Read);
-        return new QueryResult<object>(pages, filter: null, ct);
+        return new QueryResult<object>(nameof(QueryFactsByFile), this, Open, Read, ct);
 
         unsafe FactsErrorCode Open(PartitionHandle partition, out nint query, out NativeError error)
         {

@@ -54,9 +54,15 @@ public sealed class ConditionAnalyzer : DiagnosticAnalyzer
             MetadataNames.LookupBuilderGeneric => ConditionForm.Where,
             MetadataNames.SetLookupBuilderGeneric when method.Name == "Match" => ConditionForm.Match,
             MetadataNames.SetLookupBuilderGeneric => ConditionForm.Where,
-            MetadataNames.Partition => ConditionForm.Query,
+            MetadataNames.FilterExtensions when IsRule(method.Parameters[0].Type) => ConditionForm.Jobs,
+            MetadataNames.FilterExtensions => ConditionForm.Facts,
             _ => null,
         };
+    }
+
+    private static bool IsRule(ITypeSymbol type)
+    {
+        return TypeClassification.GetFullMetadataName(type.OriginalDefinition) == MetadataNames.RuleGeneric;
     }
 
     /// <summary>Whether a parameter is a lambda that returns whether a fact matches.</summary>
@@ -97,6 +103,9 @@ internal enum ConditionForm
     /// <summary>The condition of a match, whose first parameter is a fact of an earlier set.</summary>
     Match,
 
-    /// <summary>The filter of a query, whose only parameter is the fact.</summary>
-    Query,
+    /// <summary>A filter of facts, whose only parameter is the fact.</summary>
+    Facts,
+
+    /// <summary>A filter of jobs, whose only parameter is all inputs.</summary>
+    Jobs,
 }

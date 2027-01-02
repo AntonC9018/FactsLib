@@ -18,7 +18,42 @@ internal delegate FactsErrorCode OpenFactQuery(
 /// <summary>A page of the results of a query, which are made when they are read.</summary>
 /// <param name="Count">How many results there are.</param>
 /// <param name="Read">Makes the result at an index.</param>
-internal sealed record ResultPage<T>(uint Count, Func<uint, T> Read);
+/// <param name="Filter">What the engine could not check of the result at an index. Null accepts every one.</param>
+internal sealed record ResultPage<T>(uint Count, Func<uint, T> Read, Func<uint, bool>? Filter = null)
+{
+    /// <summary>
+    /// What the filter first said about each result. It can use objects that change, and enumerating again must return
+    /// the same results.
+    /// </summary>
+    private readonly FilterAnswer[]? _answers = Filter is null ? null : new FilterAnswer[Count];
+
+    /// <summary>
+    /// Asks the filter, unless there is an answer. Enumerations at the same time can both ask, and then the first
+    /// answer counts for both.
+    /// </summary>
+    internal bool IsAccepted(uint index)
+    {
+        if (_answers is null || Filter is null)
+        {
+            return true;
+        }
+        ref var saved = ref _answers[index];
+        if (saved == FilterAnswer.None)
+        {
+            var answer = Filter(index) ? FilterAnswer.Accepted : FilterAnswer.Rejected;
+            Interlocked.CompareExchange(location1: ref saved, value: answer, comparand: FilterAnswer.None);
+        }
+        var isAccepted = saved == FilterAnswer.Accepted;
+        return isAccepted;
+    }
+
+    private enum FilterAnswer
+    {
+        None = 0,
+        Accepted,
+        Rejected,
+    }
+}
 
 /// <summary>The pages of a query, read when they are needed and kept until this is disposed.</summary>
 internal sealed class QueryPages<T> : IAsyncDisposable

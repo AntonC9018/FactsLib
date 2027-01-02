@@ -10,7 +10,7 @@ try
     var ct = CancellationToken.None;
     var facts = new FactsBuilder();
     var years = facts.PartitionKey<int>();
-    facts.Kind<Greeting>();
+    FactKind<Greeting> kind = facts.Kind<Greeting>();
 
     var handlers = new OpenHandlers
     {
@@ -33,7 +33,7 @@ try
 
     var key = Greeting.NewKey("hi");
     var found = new List<string>();
-    await using var greetings = partition.QueryCurrent<Greeting>(g => g.Id == key.Value, ct);
+    await using var greetings = partition.QueryCurrent(kind.Filter(g => g.Id == key.Value), ct);
     await foreach (var row in greetings)
     {
         found.Add(row.Message.GetValue());
