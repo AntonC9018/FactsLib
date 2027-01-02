@@ -1,3 +1,5 @@
+using static FactsLib.Tests.JobQueries;
+
 namespace FactsLib.Tests;
 
 /// <summary>Querying jobs, as in chapter 11 of the guide.</summary>
@@ -5,20 +7,7 @@ public sealed class JobQueryTests
 {
     private const string Ion = PageOwnerRules.Ion;
 
-    private static readonly JobStates AllStates =
-        JobStates.UpToDate | JobStates.PotentiallyAffected | JobStates.Stale;
-
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    private static async Task<List<string>> Print<T>(QueryResult<T> result)
-    {
-        await using (result)
-        {
-            return await result
-                .Select(static row => row!.ToString()!)
-                .ToListAsync(Ct);
-        }
-    }
 
     private static TFact Read<TFact>(Accessor? fact) where TFact : notnull
     {
@@ -99,6 +88,9 @@ public sealed class JobQueryTests
         var page = Assert.Single(missing.FactsWithoutMatch)
             .As<ScanPage>();
         Assert.Equal(expected: 2, actual: page.Key.Number);
+        Assert.Equal(
+            expected: "Classifications for ScanPage { Key.Pdf = ion.pdf, Key.Number = 2 }",
+            actual: missing.ToString());
 
         await using var failed = year.QueryJobDetails(rules.Classify, JobStates.Failed, Ct);
         var failure = await failed.SingleAsync(Ct);
@@ -150,6 +142,47 @@ public sealed class JobQueryTests
             var above = found[3].JobsAbove.Select(static job => job.ToString());
             // Its first page reads what was entered, whatever the job outputs.
             Assert.Equal(expected: ["split(ion.pdf)", "classify(ion.pdf, 2)"], actual: above);
+        }
+    }
+
+    [Fact]
+    public async Task DetailsTellWhichFactsCameAndWent()
+    {
+        await using var database = await PageOwnerRules.CreateDatabase();
+        var (rules, year) = (database.Declarations, database.Partition);
+        await database.Record(new Scan(Ion, PageCount: 2));
+        await database.RunAll();
+
+        await database.Record(new Scan(Ion, PageCount: 3));
+        await database.RunAll(failing: 3);
+        await using (var jobs = year.QueryJobDetails(rules.Attribute, JobStates.Stale, Ct))
+        {
+            var job = await jobs.SingleAsync(Ct);
+            var change = Assert.Single(job.Changes);
+            Assert.Null(change.Before);
+            Assert.NotNull(change.After);
+            Assert.Equal(
+                expected: "Pages: nothing -> ScanPage { Key.Pdf = ion.pdf, Key.Number = 3, Text = body }",
+                actual: change.ToString());
+        }
+
+        await database.Record(new Scan(Ion, PageCount: 1));
+        var onlySplit = new ExecuteAllOptions
+        {
+            Rules = [rules.Split.RunWith(ThesisJobs.Split, chunkSize: 1)],
+            WithoutRules = [rules.Classify, rules.Attribute],
+        };
+        await using (var run = await year.StartRun(Ct))
+        {
+            await run.ExecuteAll(onlySplit, Ct);
+            await run.Finish(Ct);
+        }
+        await using (var jobs = year.QueryJobDetails(rules.Attribute, JobStates.Stale, Ct))
+        {
+            var job = await jobs.SingleAsync(Ct);
+            Assert.Equal(expected: ["Pages", "Classifications"], actual: job.Changes.Select(static it => it.Name));
+            Assert.All(job.Changes, static it => Assert.NotNull(it.Before));
+            Assert.All(job.Changes, static it => Assert.Null(it.After));
         }
     }
 
@@ -206,6 +239,9 @@ public sealed class JobQueryTests
         Assert.Throws<ObjectDisposedException>(() => job.State);
         Assert.Throws<ObjectDisposedException>(() => job.Inputs.Pdf.Path.GetValue());
         Assert.Throws<InvalidOperationException>(() => default(JobStatus).State);
+        Assert.Throws<InvalidOperationException>(() => default(InputChange).Name);
+        Assert.Throws<InvalidOperationException>(() => default(MissingInput).Name);
+        Assert.Throws<InvalidOperationException>(() => default(MissingInput).FactsWithoutMatch);
         Assert.Throws<InvalidOperationException>(() => default(JobDetails<SplitInputs>).Inputs);
     }
 

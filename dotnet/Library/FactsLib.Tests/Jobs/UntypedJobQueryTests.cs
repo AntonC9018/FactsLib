@@ -1,11 +1,10 @@
+using static FactsLib.Tests.JobQueries;
+
 namespace FactsLib.Tests;
 
 /// <summary>Querying the jobs, attempts and lineage of rules that use ids instead of generated code.</summary>
 public sealed class UntypedJobQueryTests
 {
-    private static readonly JobStates AllStates =
-        JobStates.UpToDate | JobStates.PotentiallyAffected | JobStates.Stale;
-
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     /// <summary>A rule that copies each page, and one that counts all of them.</summary>
@@ -108,16 +107,6 @@ public sealed class UntypedJobQueryTests
                 job.Complete(total);
             }
             return Task.CompletedTask;
-        }
-    }
-
-    private static async Task<List<string>> Print<T>(QueryResult<T> result)
-    {
-        await using (result)
-        {
-            return await result
-                .Select(static row => row!.ToString()!)
-                .ToListAsync(Ct);
         }
     }
 

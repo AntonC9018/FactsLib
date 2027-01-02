@@ -78,11 +78,12 @@ public sealed class RunningModelTests
                         }
                         break;
                 }
-                await AssertSame(database, model, ran);
+                await AssertSame(database, model, ran, step);
                 gatheringCount += model.Gatherings.Current.Count();
                 collisionCount += model.Pages.Collisions.Count();
                 outdatedCount += model.Pages.OutdatedEntries.Count();
             }
+            await ModelQueryChecks.AssertSameAttempts(database, model);
         }
         catch
         {
@@ -361,7 +362,7 @@ public sealed class RunningModelTests
                     job.Complete(output);
                     break;
                 case JobAction.Fail:
-                    job.Fail("broken");
+                    job.Fail(RunningModel.FailureText);
                     break;
                 case JobAction.ReportNothing:
                     break;
@@ -375,7 +376,11 @@ public sealed class RunningModelTests
         }
     }
 
-    private static async Task AssertSame(RuleDatabase<ReviewRules> database, RunningModel model, List<string> ran)
+    private static async Task AssertSame(
+        RuleDatabase<ReviewRules> database,
+        RunningModel model,
+        List<string> ran,
+        int step)
     {
         Assert.Equal(expected: model.Ran, actual: ran);
         Assert.Equal(expected: model.Runs, actual: database.ReadRuns());
@@ -398,7 +403,7 @@ public sealed class RunningModelTests
         Assert.Equal(expected: Values(model.Reviews), actual: await database.ReadCurrent<Review>());
         Assert.Equal(expected: Values(model.Gatherings), actual: await database.ReadCurrent<Gathering>());
 
-        await ModelQueryChecks.AssertSameQueries(database.Partition, model);
+        await ModelQueryChecks.AssertSameQueries(database, model, step);
     }
 
     private static IEnumerable<TFact> Values<TFact>(ModelKind<PageKey, TFact> model) where TFact : class =>

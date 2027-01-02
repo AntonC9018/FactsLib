@@ -45,6 +45,9 @@ internal sealed record ModelPass(
 /// </summary>
 internal sealed class RunningModel
 {
+    /// <summary>What a job of <see cref="JobAction.Fail" /> says.</summary>
+    internal const string FailureText = "broken";
+
     private const int SplitVersion = 1;
     private const int ReviewVersion = 1;
     private const int GatherVersion = 1;
@@ -640,6 +643,7 @@ internal sealed class RunningModel
                 Run: pass.Run,
                 Rule: job.Rule,
                 Job: job.Name,
+                Version: job.Version,
                 reasons,
                 Ending: null,
                 Failure: null);
@@ -740,6 +744,7 @@ internal sealed class RunningModel
     /// <param name="Run">The number of the run.</param>
     /// <param name="Rule">The name of the rule.</param>
     /// <param name="Job">The name of the job.</param>
+    /// <param name="Version">The version of the rule that ran.</param>
     /// <param name="Reasons">Why it ran.</param>
     /// <param name="Ending">Null while it runs.</param>
     /// <param name="Failure">Why it failed, if it did.</param>
@@ -747,6 +752,7 @@ internal sealed class RunningModel
         int Run,
         string Rule,
         string Job,
+        int Version,
         StaleReasons Reasons,
         SavedEnding? Ending,
         SavedFailure? Failure);
