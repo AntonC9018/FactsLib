@@ -155,6 +155,42 @@ fn what_several_jobs_read_is_there_once() -> TestResult {
 }
 
 #[test]
+fn a_job_is_there_for_each_attempt_whose_facts_were_used() -> TestResult {
+    let mut schema = sample_schema(1)?;
+    let collect = schema.add_rule("collect", ImplementationVersion(1))?;
+    schema.add_output(collect, REPORT, Cardinality::One)?;
+    schema.add_anchor(collect, "Pdf", PDF)?;
+    schema.add_lookup_set(collect, "Pages", PAGE)?;
+    let mut test = Fixture::with_schema(schema)?;
+    for pdf in ["old", "new"] {
+        test.record(PDF, &[("a", pdf)])?;
+        let run = test.start()?;
+        // Only the first page is another one the second time.
+        test.split_into(run, &[("a/1", pdf), ("a/2", "same")])?;
+        let mut chunk = test.require_claim(run, collect)?;
+        for (name, attempt) in named_attempts(&chunk)? {
+            chunk.complete(attempt, &test.facts(REPORT, &[(&name, pdf)])?)?;
+        }
+        test.finish(&mut chunk)?;
+        test.end(run)?;
+    }
+    assert_eq!(
+        test.lineage_text(REPORT, "a")?,
+        [
+            "report a=new from collect a",
+            "pdf a=new from the host",
+            "page a/1=new from split a",
+            "page a/2=same from split a",
+            "pdf a=old from the host",
+            "split a; Pdf: [pdf a=old]",
+            "split a; Pdf: [pdf a=new]",
+            "collect a; Pdf: [pdf a=new]; Pages: [page a/1=new, page a/2=same]",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_lineage_needs_one_key() -> TestResult {
     let mut test = Fixture::new()?;
     for (names, expected) in [

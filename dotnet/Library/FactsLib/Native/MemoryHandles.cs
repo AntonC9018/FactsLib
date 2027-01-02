@@ -3,7 +3,7 @@ using Microsoft.Win32.SafeHandles;
 namespace FactsLib.Native;
 
 /// <summary>
-/// Memory with a result of the engine, which is freed once nothing refers to it. It is not something open in the
+/// Memory that the engine allocated, which is freed once nothing refers to it. It is not something open in the
 /// engine, so freeing it works at any time.
 /// </summary>
 internal abstract class MemoryHandle() : SafeHandleZeroOrMinusOneIsInvalid(ownsHandle: true)

@@ -126,15 +126,18 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    /// <summary>Whether a pattern only compares with null, and so does not hand out the value.</summary>
-    private static bool IsNullCheck(IPatternOperation pattern)
+    /// <summary>Returns the local in which a pattern stores the value that it checks, or null if it only checks it.</summary>
+    private static ILocalSymbol? FindDeclared(IPatternOperation pattern)
     {
-        return pattern switch
+        ISymbol? declared = pattern switch
         {
-            IConstantPatternOperation => true,
-            INegatedPatternOperation negated => IsNullCheck(negated.Pattern),
-            _ => false,
+            IDeclarationPatternOperation declaration => declaration.DeclaredSymbol,
+            IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
+            INegatedPatternOperation negated => FindDeclared(negated.Pattern),
+            IBinaryPatternOperation both => FindDeclared(both.LeftPattern) ?? FindDeclared(both.RightPattern),
+            _ => null,
         };
+        return declared as ILocalSymbol;
     }
 
     /// <summary>Finds what happens to a result, given an expression that returns it.</summary>
@@ -154,11 +157,21 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
                     value = value.Parent;
                     continue;
                 case IExpressionStatementOperation or IForEachLoopOperation:
-                case IBinaryOperation:
-                case IIsPatternOperation check when IsNullCheck(check.Pattern):
+                case IBinaryOperation or IIsTypeOperation:
                     return Use.Lost;
-                case IIsPatternOperation { Pattern: IRecursivePatternOperation { DeclaredSymbol: ILocalSymbol declared } }:
-                    return Use.StoredIn(declared);
+                case IIsPatternOperation check:
+                    if (FindDeclared(check.Pattern) is { } declared)
+                    {
+                        return Use.StoredIn(declared);
+                    }
+                    return Use.Lost;
+                case IConditionalAccessOperation access when access.Operation == value:
+                    // In `graph?.Start`, this is what `.Start` is read from.
+                    value = access.WhenNotNull
+                        .DescendantsAndSelf()
+                        .OfType<IConditionalAccessInstanceOperation>()
+                        .First();
+                    continue;
                 case ISimpleAssignmentOperation assignment when assignment.Value == value:
                     if (assignment.Target is ILocalReferenceOperation target)
                     {

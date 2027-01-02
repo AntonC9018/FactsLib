@@ -119,6 +119,8 @@ internal sealed class QueryPages<T> : IAsyncDisposable
             .ConfigureAwait(false);
         try
         {
+            // It can have been disposed while this waited.
+            _calls.ThrowIfClosed();
             if (index < _pages.Count)
             {
                 return _pages[index];

@@ -348,16 +348,9 @@ pub extern "C" fn facts_row_count(
     row_set: u32,
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
-    guard::call_code(|| {
-        let data = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        let count = count.ok_or_else(|| Failure::invalid_argument("`count` is NULL"))?;
-        data.require_open()?;
-        guard::call_engine(&data.engine, || {
-            let rows = u32::try_from(data.require_row_set(row_set)?.facts.len())
-                .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))?;
-            count.write(rows);
-            Ok(())
-        })
+    get_position(data, count, "`count` is NULL", |data| {
+        u32::try_from(data.require_row_set(row_set)?.facts.len())
+            .map_err(|err| Failure::internal(format!("row count exceeds u32: {err}")))
     })
 }
 
@@ -491,8 +484,7 @@ pub extern "C" fn facts_input_count(
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     get_position(data, count, "`count` is NULL", |data| {
-        u32::try_from(data.input_rows(job, input)?.len())
-            .map_err(|err| Failure::internal(format!("a job reads too many facts: {err}")))
+        count_of(data.input_rows(job, input)?)
     })
 }
 

@@ -4,9 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash as MapKey;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::database::{Database, Search};
+use crate::engine::check_cancelled;
 use crate::error::EngineError;
 use crate::job_queries::Detail;
 use crate::lookup::Comparison;
@@ -206,6 +208,7 @@ pub(crate) struct Reader<'a, D> {
     pub(crate) partition: PartitionId,
     pub(crate) rule: &'a Rule,
     pub(crate) detail: Detail,
+    pub(crate) cancelled: &'a AtomicBool,
 }
 
 impl<'a, D: Database> Reader<'a, D> {
@@ -214,6 +217,7 @@ impl<'a, D: Database> Reader<'a, D> {
         let mut readings: Vec<JobReading> = jobs.iter().map(|_| JobReading::default()).collect();
         // A lookup only uses inputs before it.
         for (id, input) in self.rule.inputs_with_ids() {
+            check_cancelled(self.cancelled)?;
             match &input.role {
                 InputRole::Anchor => {
                     for (reading, job) in readings.iter_mut().zip(jobs) {
@@ -245,6 +249,7 @@ impl<'a, D: Database> Reader<'a, D> {
         }
         let mut projections = Projections::default();
         for (id, facts) in by_input {
+            check_cancelled(self.cancelled)?;
             let input = self.require_input(id)?;
             let projection = self.rule.projection_of(id, input);
             let kind = self.require_kind(input.kind)?;
@@ -425,6 +430,11 @@ pub(crate) fn find_current<D: Database>(
         .collect();
     let found = database.find_matches(place.partition, kind, &conditions, &searches)?;
     check_count(&found, searches.len())?;
+    if found.iter().any(|found| found.len() > 1) {
+        return Err(EngineError::internal(
+            "several current facts have the same key",
+        ));
+    }
     Ok(found.into_iter().flatten().collect())
 }
 

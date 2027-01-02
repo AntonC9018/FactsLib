@@ -82,8 +82,8 @@ internal sealed class NativePage<THandle>(THandle handle, NativeData facts, uint
     internal uint Count { get; } = count;
 
     /// <summary>
-    /// Returns the page to read a result. The caller must call <see cref="GC.KeepAlive" /> with this object after
-    /// reading the texts of the result.
+    /// Returns the page to read a result. After reading the texts of the result, the caller must call
+    /// <see cref="GC.KeepAlive" />, as <see cref="NativeData.ToText" /> does.
     /// </summary>
     internal THandle Get()
     {

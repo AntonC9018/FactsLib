@@ -84,7 +84,9 @@ impl<D: Database> Engine<D> {
             let mut graph = Graph::default();
             graph.add(start);
             graph.follow(database, schema, partition, cancelled)?;
-            graph.resolve(database, schema, partition).map(Some)
+            graph
+                .resolve(database, schema, partition, cancelled)
+                .map(Some)
         })
     }
 }
@@ -132,7 +134,7 @@ impl Graph {
         let mut followed = 0;
         while let Some(added) = self.versions.get(followed..).filter(|it| !it.is_empty()) {
             check_cancelled(cancelled)?;
-            let makers = find_makers(database, partition, added)?;
+            let makers = find_makers(database, partition, added, cancelled)?;
             followed = self.versions.len();
             let attempts = makers
                 .iter()
@@ -147,10 +149,13 @@ impl Graph {
             let mut observed = read_observations(
                 database,
                 attempts.iter().map(|(job, attempt)| (job.rule, *attempt)),
+                cancelled,
             )?;
             for (job, attempt) in attempts {
                 let rule = require_rule(schema, job.rule)?;
-                let mut observed = observed.remove(&attempt).unwrap_or_default();
+                let mut observed = observed.remove(&attempt).ok_or_else(|| {
+                    EngineError::internal("an attempt was not read, or is of several jobs")
+                })?;
                 // The order in which queries return facts.
                 observed.sort_by_key(fact_of);
                 for observation in &observed {
@@ -174,6 +179,7 @@ impl Graph {
         database: &mut D,
         schema: &Schema,
         partition: PartitionId,
+        cancelled: &AtomicBool,
     ) -> Result<Lineage, EngineError> {
         // An attempt only reads what was output before it started.
         let mut attempts: Vec<AttemptId> = self.jobs.keys().copied().collect();
@@ -186,32 +192,40 @@ impl Graph {
             .iter()
             .map(|version| {
                 let attempt = self.made_by.get(version);
-                LineageFact {
+                let job = attempt.map(|attempt| {
+                    let place = job_places.get(attempt).copied();
+                    place.ok_or_else(|| EngineError::internal("the job of a version is missing"))
+                });
+                Ok(LineageFact {
                     row: values.add(version.0, version.1),
                     is_manual: attempt.is_none() && schema.maker_of(version.0).is_some(),
-                    job: attempt.and_then(|attempt| job_places.get(attempt)).copied(),
-                }
+                    job: job.transpose()?,
+                })
             })
-            .collect();
+            .collect::<Result<_, EngineError>>()?;
         let mut keys = ToRead::default();
         let mut jobs = Vec::with_capacity(attempts.len());
         for attempt in attempts {
-            let Some((job, observed)) = self.jobs.remove(&attempt) else {
-                continue;
-            };
+            let (job, observed) = self
+                .jobs
+                .remove(&attempt)
+                .ok_or_else(|| EngineError::internal("an attempt of a lineage is missing"))?;
             let rule = require_rule(schema, job.rule)?;
-            let reads = rule.inputs_with_ids().map(|(input, declared)| LineageRead {
-                input,
-                facts: observed
+            let reads = rule.inputs_with_ids().map(|(input, declared)| {
+                let of_input = observed
                     .iter()
-                    .filter(|observation| observation.input == input)
-                    .filter_map(version_of)
-                    .filter_map(|version| self.places.get(&(declared.kind, version)))
-                    .copied()
-                    .collect(),
+                    .filter(|observation| observation.input == input);
+                let facts = of_input.filter_map(version_of).map(|version| {
+                    let place = self.places.get(&(declared.kind, version)).copied();
+                    place.ok_or_else(|| EngineError::internal("a fact of a lineage is missing"))
+                });
+                Ok(LineageRead {
+                    input,
+                    facts: facts.collect::<Result<_, EngineError>>()?,
+                })
             });
             jobs.push(LineageJob {
-                reads: reads.collect(),
+                reads: reads.collect::<Result<_, EngineError>>()?,
                 job: keys.add_job(schema, job)?,
                 attempt,
             });
@@ -219,8 +233,8 @@ impl Graph {
         Ok(Lineage {
             facts,
             jobs,
-            values: values.read_versions(database, partition)?,
-            keys: keys.read_keys(database, partition)?,
+            values: values.read_versions(database, partition, cancelled)?,
+            keys: keys.read_keys(database, partition, cancelled)?,
         })
     }
 }
@@ -230,6 +244,7 @@ pub(crate) fn find_makers<D: Database>(
     database: &mut D,
     partition: PartitionId,
     versions: &[Version],
+    cancelled: &AtomicBool,
 ) -> Result<Vec<(Version, MadeBy)>, EngineError> {
     // Sorted, so that a lineage always lists the same facts in the same order.
     let mut by_kind: BTreeMap<KindId, Vec<VersionId>> = BTreeMap::new();
@@ -238,6 +253,7 @@ pub(crate) fn find_makers<D: Database>(
     }
     let mut found = Vec::new();
     for (kind, versions) in by_kind {
+        check_cancelled(cancelled)?;
         let makers = database.makers(partition, kind, &versions)?;
         check_count(&makers, versions.len())?;
         let made = versions.into_iter().zip(makers);

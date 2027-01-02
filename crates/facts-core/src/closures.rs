@@ -16,9 +16,9 @@ use crate::error::EngineError;
 use crate::history::read_observations;
 use crate::job_queries::Detail;
 use crate::lineage::{Version, find_makers};
-use crate::reading::{Place, find_current, unique};
+use crate::reading::{Place, Reader, find_current, unique};
 use crate::rules::{Rule, RuleId};
-use crate::running::{compared_jobs, require_rule};
+use crate::running::require_rule;
 use crate::runs::{AnchorId, AttemptId, ComparedJob, JobId, Observation, Observed};
 use crate::save_plan::key_of;
 use crate::schema::{FactId, KindId, Schema, VersionId, is_same_schema};
@@ -72,7 +72,8 @@ impl Closure<'_> {
 
 /// Finds the jobs that are downstream of some facts, from the first rule to the last.
 #[derive(Debug)]
-pub(crate) struct Downstream {
+pub(crate) struct Downstream<'a> {
+    cancelled: &'a AtomicBool,
     start: HashSet<FactId>,
     /// Every job that was added, and whether it is in the closure.
     jobs: HashMap<JobId, bool>,
@@ -80,11 +81,12 @@ pub(crate) struct Downstream {
     attempts: HashMap<AttemptId, bool>,
 }
 
-impl Downstream {
+impl<'a> Downstream<'a> {
     pub(crate) fn new<D: Database>(
         database: &mut D,
         place: Place<'_>,
         closure: &Closure<'_>,
+        cancelled: &'a AtomicBool,
     ) -> Result<Self, EngineError> {
         let mut start = HashSet::new();
         for (kind, keys) in closure.keys(place.schema)? {
@@ -93,6 +95,7 @@ impl Downstream {
             start.extend(found.into_iter().flatten());
         }
         Ok(Self {
+            cancelled,
             start,
             jobs: HashMap::new(),
             attempts: HashMap::new(),
@@ -142,9 +145,10 @@ impl Downstream {
             return Ok(reached);
         }
         let asked: Vec<Version> = others.iter().map(|read| read.version).collect();
-        let makers: HashMap<Version, MadeBy> = find_makers(database, place.partition, &asked)?
-            .into_iter()
-            .collect();
+        let makers: HashMap<Version, MadeBy> =
+            find_makers(database, place.partition, &asked, self.cancelled)?
+                .into_iter()
+                .collect();
         let to_follow = makers.values().filter(|maker| {
             !self.contains(maker.job) && !self.attempts.contains_key(&maker.attempt)
         });
@@ -168,7 +172,7 @@ impl Downstream {
         place: Place<'_>,
         attempts: &[MadeBy],
     ) -> Result<(), EngineError> {
-        let read = versions_read_by(database, place.schema, attempts)?;
+        let read = versions_read_by(database, place.schema, attempts, self.cancelled)?;
         // An attempt only read what older ones had output, so this ends.
         let reached = self.reached(database, place, read.values().flatten().copied())?;
         for (attempt, read) in read {
@@ -202,7 +206,7 @@ pub(crate) fn upstream_jobs<D: Database>(
     // A job is complete once all rules that depend on its rule were followed.
     for id in rules.into_iter().rev().take_while(|id| *id != target) {
         check_cancelled(cancelled)?;
-        upstream.follow(database, place, id)?;
+        upstream.follow(database, place, id, cancelled)?;
     }
     Ok(upstream.jobs_of(target).collect())
 }
@@ -226,6 +230,7 @@ impl Upstream {
         database: &mut D,
         place: Place<'_>,
         id: RuleId,
+        cancelled: &AtomicBool,
     ) -> Result<(), EngineError> {
         let mut orphaned: HashSet<AnchorId> = self.jobs_of(id).map(|job| job.anchor).collect();
         if orphaned.is_empty() {
@@ -233,14 +238,15 @@ impl Upstream {
         }
         let rule = require_rule(place.schema, id)?;
         // Only a read of all jobs checks that the searches of their lookups can be trusted.
-        let jobs = compared_jobs(
+        let mut reader = Reader {
             database,
-            place.schema,
-            place.partition,
-            (id, rule),
-            WhichJobs::All,
-            Detail::Summary,
-        )?;
+            schema: place.schema,
+            partition: place.partition,
+            rule,
+            detail: Detail::Summary,
+            cancelled,
+        };
+        let jobs = reader.compared_jobs(id, WhichJobs::All)?;
         let mut read = Vec::new();
         for job in &jobs {
             if !orphaned.remove(&job.stored.anchor) {
@@ -259,11 +265,11 @@ impl Upstream {
                 attempts.map(move |&attempt| MadeBy { job, attempt })
             })
             .collect();
-        let of_orphaned = versions_read_by(database, place.schema, &attempts)?;
+        let of_orphaned = versions_read_by(database, place.schema, &attempts, cancelled)?;
         read.extend(of_orphaned.into_values().flatten());
 
         let versions = unique(read.into_iter().map(|read| read.version));
-        for (_, maker) in find_makers(database, place.partition, &versions)? {
+        for (_, maker) in find_makers(database, place.partition, &versions, cancelled)? {
             self.add(maker.job, Some(maker.attempt));
         }
         Ok(())
@@ -290,6 +296,7 @@ fn versions_read_by<D: Database>(
     database: &mut D,
     schema: &Schema,
     attempts: &[MadeBy],
+    cancelled: &AtomicBool,
 ) -> Result<HashMap<AttemptId, Vec<ReadVersion>>, EngineError> {
     let rules: HashMap<AttemptId, RuleId> = attempts
         .iter()
@@ -298,6 +305,7 @@ fn versions_read_by<D: Database>(
     let observed = read_observations(
         database,
         rules.iter().map(|(attempt, rule)| (*rule, *attempt)),
+        cancelled,
     )?;
     observed
         .into_iter()

@@ -246,12 +246,13 @@ impl QueryPage for FactsManualEntryPage {
                 max_rows,
                 stopped,
             )?;
-        query.after = page.next_after;
         let row_sets = vec![(query.kind, page.facts)];
-        Ok(Read {
+        let read = Read {
             page: Self(Listed::new(partition, row_sets, page.entries, ())?),
             is_last: page.next_after.is_none(),
-        })
+        };
+        query.after = page.next_after;
+        Ok(read)
     }
 
     fn is_empty(&self) -> bool {
@@ -289,12 +290,13 @@ impl QueryPage for FactsOutdatedManualEntryPage {
                 max_rows,
                 stopped,
             )?;
-        query.after = page.next_after;
         let row_sets = vec![(query.kind, page.facts), (query.kind, page.jobs_facts)];
-        Ok(Read {
+        let read = Read {
             page: Self(Listed::new(partition, row_sets, page.entries, ())?),
             is_last: page.next_after.is_none(),
-        })
+        };
+        query.after = page.next_after;
+        Ok(read)
     }
 
     fn is_empty(&self) -> bool {
@@ -332,10 +334,9 @@ impl QueryPage for FactsCollisionPage {
                 max_rows,
                 stopped,
             )?;
-        query.after = page.next_after;
         let mut row_sets = vec![(query.kind, page.keys), (query.kind, page.facts)];
         row_sets.extend(page.job_keys);
-        Ok(Read {
+        let read = Read {
             page: Self(Listed::new(
                 partition,
                 row_sets,
@@ -343,7 +344,9 @@ impl QueryPage for FactsCollisionPage {
                 page.candidates,
             )?),
             is_last: page.next_after.is_none(),
-        })
+        };
+        query.after = page.next_after;
+        Ok(read)
     }
 
     fn is_empty(&self) -> bool {

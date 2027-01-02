@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch};
 use crate::database::{Database, Filter, StoredCandidate};
-use crate::engine::{Engine, in_read_transaction};
+use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
 use crate::rows::{JobReference, ToRead};
 use crate::save_plan::is_same_fact;
@@ -74,6 +74,7 @@ impl<D: Database> Engine<D> {
                 .flat_map(|collision| collision.candidates.iter().copied())
                 .collect();
             let versions: Vec<_> = stored.iter().map(|candidate| candidate.version).collect();
+            check_cancelled(cancelled)?;
             let facts = database.versions(partition, kind, &versions)?;
             if facts.len() != versions.len() {
                 return Err(EngineError::internal(
@@ -112,7 +113,7 @@ impl<D: Database> Engine<D> {
                 keys,
                 candidates,
                 facts,
-                job_keys: job_keys.read_keys(database, partition)?,
+                job_keys: job_keys.read_keys(database, partition, cancelled)?,
                 next_after: found.next_after,
             })
         })

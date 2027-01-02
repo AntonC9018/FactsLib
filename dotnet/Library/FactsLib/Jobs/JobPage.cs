@@ -17,6 +17,9 @@ internal sealed class JobPage(NativePage<JobPageHandle> page, SchemaModel schema
     internal static JobPage? Read(PageRequest request, SchemaModel schema) =>
         request.Read(Functions) is { } page ? new JobPage(page, schema) : null;
 
+    /// <inheritdoc cref="NativeData.ToText" />
+    internal string? ToText(NativeText text) => page.Facts.ToText(text);
+
     internal NativeJob ReadJob(uint index)
     {
         var code = NativeMethods.GetJob(page.Get(), index, out var job);
@@ -76,9 +79,9 @@ internal readonly struct JobRow(JobPage page, uint index)
 
     internal StaleReasons Reasons => new(Read().Reasons);
 
-    internal string? Error => ToText(Read().Error);
+    internal string? Error => page.ToText(Read().Error);
 
-    internal string? ErrorDetails => ToText(Read().ErrorDetails);
+    internal string? ErrorDetails => page.ToText(Read().ErrorDetails);
 
     internal IReadOnlyList<InputChange> Changes
     {
@@ -135,12 +138,5 @@ internal readonly struct JobRow(JobPage page, uint index)
             throw new InvalidOperationException("The job is not initialized.");
         }
         return page.ReadJob(index);
-    }
-
-    private string? ToText(NativeText text)
-    {
-        var copy = text.ToOptionalString();
-        GC.KeepAlive(page);
-        return copy;
     }
 }

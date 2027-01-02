@@ -127,6 +127,7 @@ public sealed partial class Partition
     public async Task<Lineage?> QueryLineage<TKey>(TKey key, CancellationToken ct) where TKey : IFactKey
     {
         ct.ThrowIfCancellationRequested();
+        Calls.ThrowIfClosed();
         using var batch = new KeyBatch(_engine.RequireHandle());
         batch.Add(_engine.Schema, key);
         return await Calls.Run(nameof(QueryLineage), () => ReadLineage(batch, ct), ct)
@@ -139,7 +140,7 @@ public sealed partial class Partition
 #pragma warning disable CA2000 // The lineage keeps it, and an invalid one needs no disposal.
         var code = NativeMethods.QueryLineage(
             _handle,
-            key: key.Handle,
+            key: key,
             cancel.Handle,
             lineage: out var lineage,
             out var error);

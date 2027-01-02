@@ -12,8 +12,8 @@ use crate::input_changes::{InputChange, VersionChange, changes_between};
 use crate::reading::{Missing, Reader, unique};
 use crate::rows::{JobReference, RowPosition, ToRead};
 use crate::rules::{InputId, Rule, RuleId};
-use crate::running::{compared_jobs, require_rule};
-use crate::runs::{AttemptEnding, AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons};
+use crate::running::require_rule;
+use crate::runs::{AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons};
 use crate::schema::{FactId, KindId, PartitionId, Schema, VersionId};
 use crate::validation::{unknown_kind, validate_key_filter};
 
@@ -131,8 +131,8 @@ impl<D: Database> Engine<D> {
                 .collect::<Result<_, _>>()?;
             Ok(JobPage {
                 jobs,
-                facts: facts.read_versions(database, partition)?,
-                keys: keys.read_keys(database, partition)?,
+                facts: facts.read_versions(database, partition, page.cancelled)?,
+                keys: keys.read_keys(database, partition, page.cancelled)?,
                 next_after: (end < found.len()).then_some(JobCursor { found, next: end }),
             })
         })
@@ -195,14 +195,26 @@ fn find_jobs<D: Database>(
     let mut unsettled = Unsettled::default();
     let mut found = Vec::new();
     for id in rules {
-        check_cancelled(cancelled)?;
         let rule = require_rule(schema, id)?;
         let is_searched = query.rule.is_none_or(|searched| searched == id);
         let which = match query.filter {
             Some(filter) if is_searched => WhichJobs::Matching(filter),
             Some(_) | None => WhichJobs::All,
         };
-        let jobs = compared_jobs(database, schema, partition, (id, rule), which, query.detail)?;
+        let detail = if is_searched {
+            query.detail
+        } else {
+            Detail::Summary
+        };
+        let mut reader = Reader {
+            database,
+            schema,
+            partition,
+            rule,
+            detail,
+            cancelled,
+        };
+        let jobs = reader.compared_jobs(id, which)?;
         unsettled.add(id, rule, &jobs);
         if !is_searched {
             continue;
@@ -214,13 +226,6 @@ fn find_jobs<D: Database>(
                 of_rule.push((job, states));
             }
         }
-        let mut reader = Reader {
-            database,
-            schema,
-            partition,
-            rule,
-            detail: query.detail,
-        };
         let changes = match query.detail {
             Detail::Summary => vec![Vec::new(); of_rule.len()],
             Detail::Full => changes_of(&mut reader, of_rule.iter().map(|(job, _)| *job))?,
@@ -236,28 +241,6 @@ fn find_jobs<D: Database>(
     }
     check_cancelled(cancelled)?;
     Ok(found)
-}
-
-impl AttemptFailure {
-    fn with(self, detail: Detail) -> Self {
-        match detail {
-            Detail::Summary => Self {
-                details: String::new(),
-                ..self
-            },
-            Detail::Full => self,
-        }
-    }
-}
-
-impl AttemptEnding {
-    /// Leaves out the details of a failure unless they were asked for.
-    pub(crate) fn with(self, detail: Detail) -> Self {
-        match self {
-            Self::Failed(failure) => Self::Failed(failure.clone().with(detail)),
-            Self::Accepted | Self::Rejected | Self::Cancelled | Self::Interrupted => self,
-        }
-    }
 }
 
 /// Returns for each job what it would read now and its latest attempt did not.
@@ -296,7 +279,9 @@ impl FoundJob {
             job: job.id(id),
             states,
             reasons: job.reasons(rule),
-            failure: job.failure().map(|failure| failure.clone().with(detail)),
+            failure: job
+                .failure()
+                .map(|failure| failure.clone().with_detail(detail)),
             changes,
             missing,
             above,

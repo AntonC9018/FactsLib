@@ -22,6 +22,11 @@ internal readonly record struct FilterRange(int Lowest)
     internal int Broken => throw new NotSupportedException();
 }
 
+internal sealed record FilterDefault(int Value)
+{
+    public static implicit operator int(FilterDefault? value) => value?.Value ?? 9;
+}
+
 internal static class UnrelatedHelper
 {
     internal static int GetValue(ComputedCollisionFact fact, int offset) => fact.Id + offset;
@@ -115,11 +120,13 @@ public sealed class LambdaFilterTests
     {
         var search = new FilterSearch(new FilterRange(Lowest: 5), Highest: 6);
         FilterSearch? nothing = null;
+        FilterDefault? noDefault = null;
 
         Assert.Equal(expected: 5, Evaluate(() => search.Range.Lowest));
         Assert.Equal(expected: 6, Evaluate(() => search.Highest!.Value));
         Assert.Equal(expected: 7, Evaluate(static () => FilterSearch.Default.Range.Lowest));
         Assert.Equal(expected: 8, Evaluate(static () => FilterSearch.Limit));
+        Assert.Equal(expected: 9, actual: Evaluate(() => noDefault));
         AssertFails<NullReferenceException>(() => nothing!.Range.Lowest);
         AssertFails<NotSupportedException>(() => search.Range.Broken);
 
@@ -139,6 +146,7 @@ public sealed class LambdaFilterTests
         var years = facts.PartitionKey<Year>();
         var builder = facts.Kind<ComputedCollisionFact>();
         var scanner = builder.AddOptionalProperty<string>("Scanner");
+        var operatorName = builder.AddOptionalProperty<string>("Operator");
         FactKind<ComputedCollisionFact> kind = builder;
 
         var dbPath = temp.PathOf("lambda.db");
@@ -192,6 +200,16 @@ public sealed class LambdaFilterTests
         var extraQuery = part.QueryCurrent(kind.Filter(x => Facts.GetValue(x, scanner) == "Canon"), Ct);
         var extraMatches = await CollectIds(extraQuery);
         Assert.Equal(expected: [1, 4], actual: extraMatches);
+
+        // A filter keeps the property that it was made with.
+        var chosen = scanner;
+#pragma warning disable FL0013
+        var ofChosen = kind.Filter(x => Facts.GetValue(x, chosen) == "Canon" && x.Id > 0);
+#pragma warning restore FL0013
+        chosen = operatorName;
+        Assert.NotEqual(expected: scanner, actual: chosen);
+        var chosenMatches = await CollectIds(part.QueryCurrent(ofChosen, Ct));
+        Assert.Equal(expected: [1, 4], actual: chosenMatches);
 
         // A missing value differs from every value.
         var notTenQuery = part.QueryCurrent(kind.Filter(x => x.OptId != 10), Ct);

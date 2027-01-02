@@ -50,19 +50,19 @@ await foreach (var job in jobs)
   the rule and the key.
 - The jobs are found once, when the first page is read.
 
-`QueryJobDetails` takes the same arguments, and also tells what a job waits for. That takes longer,
-so use it for the jobs that somebody looks at:
+`QueryJobDetails` takes the same arguments, and also tells what changed and what blocks a job. That
+takes longer, so use it for the jobs that somebody looks at:
 
 ```csharp
-await using var waiting = year.QueryJobDetails(rules.Attribute, JobStates.Stale, ct);
-await foreach (var job in waiting)
+await using var stale = year.QueryJobDetails(rules.Attribute, JobStates.Stale, ct);
+await foreach (var job in stale)
 {
     foreach (InputChange change in job.Changes)
         Console.WriteLine($"{job}: {change}");           // a fact as it was read before, and now
     foreach (MissingInput missing in job.MissingInputs)
         Console.WriteLine($"{job} needs {missing}");     // for example the pages without a type
     foreach (JobReference above in job.JobsAbove)
-        Console.WriteLine($"{job} waits for {above}");   // only those right above it
+        Console.WriteLine($"{job} is below {above}");    // only those right above it
 }
 ```
 
@@ -77,7 +77,7 @@ for jobs that might add a fact, because its rule
 ## History
 
 ```csharp
-// Every time that one job was tried, the newest first.
+// Every attempt of one job, the newest first.
 Filter<ClassifyInputs> ofPage = rules.Classify.Filter(
     inputs => inputs.Page.Key.Pdf == "ion.pdf" && inputs.Page.Key.Number == 2);
 await using var attempts = year.QueryAttempts(rules.Classify, ofPage, ct);
@@ -89,8 +89,8 @@ await using var runs = year.QueryRuns(ct);
 await foreach (var run in runs.Take(5))
 {
     Console.WriteLine($"{run.StartedAt}: {run.Ending}");
-    await using var tried = year.QueryAttempts(run.Id, ct);
-    await foreach (var attempt in tried)
+    await using var ofRun = year.QueryAttempts(run.Id, ct);
+    await foreach (var attempt in ofRun)
         Console.WriteLine($"    {attempt}");
 }
 ```
@@ -218,7 +218,7 @@ Classification(ion.pdf, 1) was entered by hand
 - A job that ran again with the same result made no new version. So the graph has the attempt that
   first made the value, and what that one read.
 - The job that classified page 1 is missing, because nothing read its result.
-- A job that ran twice appears twice if results of both runs were used.
+- A job appears once for each of its attempts whose results were used.
 - Like the result of a query, you must dispose it, and its facts cannot be read after that.
 
 The same graph depth first, from the fact back to what it came from. A fact version is one object in

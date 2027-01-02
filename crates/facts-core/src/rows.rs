@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 use std::hash::Hash as MapKey;
+use std::sync::atomic::AtomicBool;
 
 use crate::batch::FactBatch;
 use crate::database::Database;
+use crate::engine::check_cancelled;
 use crate::error::EngineError;
 use crate::rules::RuleId;
 use crate::runs::JobId;
@@ -64,11 +66,13 @@ impl<Id: Copy + Eq + MapKey> ToRead<Id> {
 
     fn read_each(
         self,
+        cancelled: &AtomicBool,
         mut read: impl FnMut(KindId, &[Id]) -> Result<FactBatch, EngineError>,
     ) -> Result<Vec<(KindId, FactBatch)>, EngineError> {
         self.kinds
             .into_iter()
             .map(|(kind, ids)| {
+                check_cancelled(cancelled)?;
                 let facts = read(kind, &ids)?;
                 if facts.len() != ids.len() {
                     return Err(EngineError::internal(format!(
@@ -104,8 +108,11 @@ impl ToRead<FactId> {
         self,
         database: &mut D,
         partition: PartitionId,
+        cancelled: &AtomicBool,
     ) -> Result<Vec<(KindId, FactBatch)>, EngineError> {
-        self.read_each(|kind, facts| Ok(database.keys(partition, kind, facts)?))
+        self.read_each(cancelled, |kind, facts| {
+            Ok(database.keys(partition, kind, facts)?)
+        })
     }
 }
 
@@ -114,7 +121,10 @@ impl ToRead<VersionId> {
         self,
         database: &mut D,
         partition: PartitionId,
+        cancelled: &AtomicBool,
     ) -> Result<Vec<(KindId, FactBatch)>, EngineError> {
-        self.read_each(|kind, versions| Ok(database.versions(partition, kind, versions)?))
+        self.read_each(cancelled, |kind, versions| {
+            Ok(database.versions(partition, kind, versions)?)
+        })
     }
 }

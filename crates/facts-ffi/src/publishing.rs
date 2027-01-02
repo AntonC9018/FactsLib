@@ -11,7 +11,7 @@ use crate::data::{FactsData, FactsRow, count_of, read_data};
 use crate::error::{FactsError, FactsErrorCode, FactsOsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{FactsCancel, FactsPartition, PartitionHandle, get_partition};
-use crate::pages::{item_at, row_at};
+use crate::pages::{free, item_at, row_at};
 use crate::types::{
     FactsFileHashing, FactsOutputFolderId, bytes_to_facts_text, flags_if, read_flag, read_option,
 };
@@ -381,8 +381,6 @@ pub extern "C" fn facts_publish_result_facts(
 /// `result` must be NULL or a live pointer returned by `facts_publish`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn facts_publish_result_free(result: *mut FactsPublishResult) {
-    if !result.is_null() {
-        // SAFETY: caller guarantees `result` was allocated by `facts_publish` and is not freed twice.
-        let _ = unsafe { Box::from_raw(result) };
-    }
+    // SAFETY: forwarded from caller.
+    unsafe { free(result) };
 }

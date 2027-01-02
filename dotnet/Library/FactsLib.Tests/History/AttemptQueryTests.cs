@@ -77,6 +77,17 @@ public sealed class AttemptQueryTests
         Assert.True(found[2].Reasons.NeverRan);
         Assert.Empty(found[2].Changes);
 
+        var ofIon = rules.Attribute.Filter(static inputs => inputs.Pdf.Path == Ion);
+        await using var filtered = year.QueryAttemptDetails(rules.Attribute, ofIon, Ct);
+        Assert.Equal(
+            expected: found.Select(static attempt => attempt.Id),
+            actual: await filtered
+                .Select(static attempt => attempt.Id)
+                .ToListAsync(Ct));
+        var ofAna = rules.Attribute.Filter(static inputs => inputs.Pdf.Path == "ana.pdf");
+        await using var ofOther = year.QueryAttemptDetails(rules.Attribute, ofAna, Ct);
+        Assert.Empty(await ofOther.ToListAsync(Ct));
+
         await using var ofRun = year.QueryAttemptDetails(found[1].Run, Ct);
         var untyped = await ofRun.SingleAsync(Ct);
         Assert.Equal(expected: found[1].Id, actual: untyped.Id);
@@ -120,12 +131,17 @@ public sealed class AttemptQueryTests
 
         await using var runs = year.QueryRuns(Ct);
         var found = await runs.ToListAsync(Ct);
+        var lastTwo = await runs
+            .Take(2)
+            .Select(static run => run.Id)
+            .ToListAsync(Ct);
         await runs.DisposeAsync();
 
         Assert.Equal(
             expected: [null, RunEnding.Cancelled, RunEnding.Finished],
             actual: found.Select(static run => run.Ending));
         Assert.Equal(expected: open.Id, actual: found[0].Id);
+        Assert.Equal(expected: [found[0].Id, found[1].Id], actual: lastTwo);
         Assert.Null(found[0].EndedAt);
         Assert.InRange(found[2].EndedAt!.Value, low: found[2].StartedAt, high: found[1].StartedAt);
     }
@@ -148,5 +164,76 @@ public sealed class AttemptQueryTests
         Assert.Null(attempt.Ending);
         Assert.Null(attempt.EndedAt);
         Assert.Equal(expected: "split(ion.pdf): Running", actual: attempt.ToString());
+    }
+
+    [Fact]
+    public async Task AnAttemptWithoutASavedResultTellsHowItEnded()
+    {
+        await using var first = await PageOwnerRules.CreateDatabase();
+        await first.Record(new Scan(Ion, PageCount: 1));
+        string copy;
+        await using (var run = await first.Partition.StartRun(Ct))
+        {
+            await using var frontier = await run.Frontier(first.Declarations.Split, Ct);
+            await using (var outdated = await frontier.Claim(maxJobs: 1, Ct))
+            {
+                Assert.NotNull(outdated);
+                await first.Record(new Scan(Ion, PageCount: 2));
+                await ThesisJobs.Split(outdated, Ct);
+                await outdated.Finish(Ct);
+            }
+            await using var nextFrontier = await run.Frontier(first.Declarations.Split, Ct);
+            await using (var unfinished = await nextFrontier.Claim(maxJobs: 1, Ct))
+            {
+                Assert.NotNull(unfinished);
+            }
+        }
+        await using (var run = await first.Partition.StartRun(Ct))
+        {
+            await using var frontier = await run.Frontier(first.Declarations.Split, Ct);
+            await using var chunk = await frontier.Claim(maxJobs: 1, Ct);
+            Assert.NotNull(chunk);
+            copy = first.CopyAsAfterCrash();
+        }
+        await using var database = await first.OpenCopy(copy, PageOwnerRules.Declare);
+        var year = database.Partition;
+        await using var next = await year.StartRun(Ct);
+
+        await using var attempts = year.QueryAttempts(database.Declarations.Split, Ct);
+        Assert.Equal(
+            expected: [AttemptEnding.Interrupted, AttemptEnding.Cancelled, AttemptEnding.Rejected],
+            actual: await attempts
+                .Select(static attempt => attempt.Ending)
+                .ToListAsync(Ct));
+        await using var runs = year.QueryRuns(Ct);
+        Assert.Equal(
+            expected: [null, RunEnding.Interrupted, RunEnding.Cancelled],
+            actual: await runs
+                .Select(static run => run.Ending)
+                .ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task TheAttemptsOfAJobStayAfterItIsGone()
+    {
+        await using var database = await PageOwnerRules.CreateDatabase();
+        var (rules, year) = (database.Declarations, database.Partition);
+        await database.Record(new Scan(Ion, PageCount: 1));
+        await database.RunAll();
+        using (var changes = year.NewChangeSet())
+        {
+            changes.Retract(Scan.NewKey(Ion));
+            await changes.Save(Ct);
+        }
+        await using var jobs = year.QueryJobs(rules.Split, JobQueries.AllStates, Ct);
+        Assert.Empty(await jobs.ToListAsync(Ct));
+
+        var ofIon = rules.Split.Filter(static inputs => inputs.Pdf.Path == Ion);
+        await using var attempts = year.QueryAttemptDetails(rules.Split, ofIon, Ct);
+        var attempt = await attempts.SingleAsync(Ct);
+
+        Assert.Equal(expected: Ion, actual: attempt.Inputs.Pdf.Path.GetValue());
+        Assert.Equal(expected: AttemptEnding.Accepted, actual: attempt.Ending);
+        Assert.True(attempt.Reasons.NeverRan);
     }
 }

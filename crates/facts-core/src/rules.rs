@@ -16,7 +16,7 @@ pub struct RuleId(pub u32);
 pub struct ImplementationVersion(pub u32);
 
 /// Identifies an input within a rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InputId(pub u32);
 
 impl InputId {

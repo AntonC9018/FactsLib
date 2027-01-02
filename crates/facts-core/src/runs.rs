@@ -3,6 +3,7 @@
 use std::ops::{BitOr, BitOrAssign};
 
 use crate::error::EngineError;
+use crate::job_queries::Detail;
 use crate::reading::{JobReading, Reading};
 use crate::rules::{ImplementationVersion, InputId, Rule, RuleId};
 use crate::schema::{FactId, PartitionId, VersionId};
@@ -313,6 +314,29 @@ pub(crate) struct ComparedJob {
     new_versions_from: Vec<RunId>,
 }
 
+impl AttemptFailure {
+    /// Leaves out the details unless they were asked for.
+    pub(crate) fn with_detail(self, detail: Detail) -> Self {
+        match detail {
+            Detail::Summary => Self {
+                details: String::new(),
+                ..self
+            },
+            Detail::Full => self,
+        }
+    }
+}
+
+impl AttemptEnding {
+    /// Leaves out the details of a failure unless they were asked for.
+    pub(crate) fn with_detail(self, detail: Detail) -> Self {
+        match self {
+            Self::Failed(failure) => Self::Failed(failure.with_detail(detail)),
+            Self::Accepted | Self::Rejected | Self::Cancelled | Self::Interrupted => self,
+        }
+    }
+}
+
 impl StoredAttempt {
     fn is_accepted(&self) -> bool {
         self.ending == Some(AttemptEnding::Accepted)
@@ -455,9 +479,10 @@ impl ComparedJob {
         }
     }
 
-    /// Whether the latest attempt read something else than the job would read now.
+    /// Whether the latest attempt read something else than the job would read now. A job that never ran
+    /// has nothing to compare.
     pub(crate) fn has_changed(&self) -> bool {
-        self.difference == Difference::Content
+        self.stored.latest_attempt.is_some() && self.difference == Difference::Content
     }
 
     /// Whether the job can still be claimed, apart from the jobs that block it.
@@ -486,7 +511,7 @@ impl ComparedJob {
         let attempt = self.stored.latest_attempt.as_ref();
         StaleReasons {
             never_ran: attempt.is_none(),
-            inputs_changed: attempt.is_some() && self.has_changed(),
+            inputs_changed: self.has_changed(),
             implementation_version_changed: attempt.is_some_and(|attempt| {
                 attempt.implementation_version != rule.implementation_version
             }),

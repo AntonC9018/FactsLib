@@ -105,6 +105,8 @@ public sealed class ConditionAnalyzerTests
     [Theory]
     [InlineData("inputs.First.Key.Number > 1", "joined with `&&`, `||` and `!`")]
     [InlineData("number == 1", "it does not use the fact")]
+    [InlineData("inputs.Pages.Count == number", "it uses a set, but only the key of the anchor can be used")]
+    [InlineData("inputs.First.Key.Number == inputs.First.Number", "Compare the key of the anchor with a value")]
     public Task AQueryOfJobsCannotUse(string condition, string reason)
     {
         return AssertRefused(NewJobQuery(condition), reason);

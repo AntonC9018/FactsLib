@@ -552,17 +552,17 @@ internal static class LambdaFilterCompiler
         if (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
         {
             var inner = Evaluate(convert.Operand);
-            if (inner is null)
-            {
-                if (!convert.Type.IsValueType || Nullable.GetUnderlyingType(convert.Type) is not null)
-                {
-                    return null;
-                }
-                var convertedNull = EvaluateCompiled(expr);
-                return convertedNull;
-            }
             if (convert.Method is null)
             {
+                if (inner is null)
+                {
+                    if (!convert.Type.IsValueType || Nullable.GetUnderlyingType(convert.Type) is not null)
+                    {
+                        return null;
+                    }
+                    var convertedNull = EvaluateCompiled(expr);
+                    return convertedNull;
+                }
                 var target = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
                 if (target.IsInstanceOfType(inner))
                 {
@@ -708,6 +708,9 @@ internal static class LambdaFilterCompiler
                 {
                     UsesOnlyKey &= property.IsKey;
                     var propType = node.Arguments[1].Type;
+                    // A variable with the id can change later too.
+                    var idValue = Evaluate(node.Arguments[1]);
+                    var id = Expression.Constant(idValue, propType);
                     var def = propType.GetGenericTypeDefinition();
                     if (def == typeof(PropertyId<,>))
                     {
@@ -716,7 +719,7 @@ internal static class LambdaFilterCompiler
                             .GetMethods(BindingFlags.Public | BindingFlags.Instance)
                             .Single(static m => m.Name == nameof(Accessor<TFact>.GetValue) && m.GetParameters().Length == 1)
                             .MakeGenericMethod(valueType);
-                        return Expression.Call(accessorParam, getValue, node.Arguments[1]);
+                        return Expression.Call(accessorParam, getValue, id);
                     }
                     if (def == typeof(OptionalPropertyId<,>))
                     {
@@ -729,7 +732,7 @@ internal static class LambdaFilterCompiler
                         var readOpt = typeof(Accessor<TFact>)
                             .GetMethod(name: methodName, bindingAttr: BindingFlags.Instance | BindingFlags.NonPublic)!
                             .MakeGenericMethod(valueType);
-                        return Expression.Call(accessorParam, readOpt, node.Arguments[1]);
+                        return Expression.Call(accessorParam, readOpt, id);
                     }
                 }
             }
