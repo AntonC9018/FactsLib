@@ -21,7 +21,7 @@ public readonly record struct StaleReasons
     /// <summary>The rule has another version than when the job ran.</summary>
     public bool ImplementationVersionChanged => Has(FactsStaleReasons.ImplementationVersionChanged);
 
-    /// <summary>The latest attempt failed, was rejected or was stopped.</summary>
+    /// <summary>The latest attempt failed, was rejected or was stopped, or it still runs.</summary>
     public bool LatestAttemptNotAccepted => Has(FactsStaleReasons.LatestAttemptNotAccepted);
 
     /// <summary>

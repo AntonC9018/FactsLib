@@ -158,7 +158,7 @@ pub struct StaleReasons {
     /// An input changed, appeared or is gone, or a lookup finds something else.
     pub inputs_changed: bool,
     pub implementation_version_changed: bool,
-    /// It failed, was rejected or was stopped.
+    /// It failed, was rejected or was stopped, or it still runs.
     pub latest_attempt_not_accepted: bool,
     /// The user asked for the job to run again, and no result was accepted since.
     pub rerun_requested: bool,

@@ -9,7 +9,9 @@ use crate::runs::{Observation, Observed};
 use crate::schema::{FactId, VersionId};
 use crate::value::Hash;
 
-/// A fact that a job read before and now, if something that the job depends on differs.
+/// A fact that a job read before and now, if something that the job depends on differs. A lookup that finds
+/// several facts where there should be one reads none. So a job whose lookup found nothing and now finds
+/// several has changed inputs, but no such fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputChange {
     pub input: InputId,

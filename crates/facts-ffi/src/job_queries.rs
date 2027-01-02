@@ -98,7 +98,7 @@ pub enum FactsStaleReasons {
     /// An input changed, appeared or is gone, or a lookup finds something else.
     FactsStaleInputsChanged = 2,
     FactsStaleImplementationVersionChanged = 4,
-    /// It failed, was rejected or was stopped.
+    /// It failed, was rejected or was stopped, or it still runs.
     FactsStaleLatestAttemptNotAccepted = 8,
     /// The user asked for the job to run again, and no result was accepted since.
     FactsStaleRerunRequested = 16,
@@ -179,7 +179,8 @@ pub struct FactsJob {
     pub job_above_count: u32,
 }
 
-/// A fact that a job read before and now, if something that the job depends on differs.
+/// A fact that a job read before and now, if something that the job depends on differs. A lookup that finds
+/// several facts where there should be one reads none.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsInputChange {

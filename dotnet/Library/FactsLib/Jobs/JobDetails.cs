@@ -33,6 +33,10 @@ public readonly struct JobDetails<TInputs> where TInputs : notnull
     public string? Error => _row.Error;
 
     /// <summary>What differs from what the job read in its latest attempt. Empty if it never ran.</summary>
+    /// <remarks>
+    /// A lookup that finds several facts where there should be one reads none of them. If it found nothing
+    /// before, <see cref="StaleReasons.InputsChanged" /> is set without a change here.
+    /// </remarks>
     public IReadOnlyList<InputChange> Changes => _row.Changes;
 
     /// <summary>The facts that the job needs and that do not exist.</summary>

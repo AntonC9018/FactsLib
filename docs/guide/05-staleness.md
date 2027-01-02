@@ -75,7 +75,7 @@ without a new version costs almost nothing to check.
 - An input changed, appeared or was retracted.
 - A lookup would now find another fact, or several.
 - The rule's version changed.
-- Its latest attempt was not accepted.
+- Its latest attempt was not accepted, or it still runs.
 - The user [asked for it to run again](12-corrections.md).
 - One of its rows is [damaged](18-damaged-data.md).
 - It ran although a [blocking condition](07-set-lookups.md) its rule has since gained is not met.

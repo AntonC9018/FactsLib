@@ -411,7 +411,7 @@ enum FactsStaleReasons
   FACTS_STALE_INPUTS_CHANGED = 2,
   FACTS_STALE_IMPLEMENTATION_VERSION_CHANGED = 4,
   /**
-   * It failed, was rejected or was stopped.
+   * It failed, was rejected or was stopped, or it still runs.
    */
   FACTS_STALE_LATEST_ATTEMPT_NOT_ACCEPTED = 8,
   /**
@@ -1363,7 +1363,8 @@ typedef struct {
 } FactsAttemptRecord;
 
 /**
- * A fact that a job read before and now, if something that the job depends on differs.
+ * A fact that a job read before and now, if something that the job depends on differs. A lookup that finds
+ * several facts where there should be one reads none.
  */
 typedef struct {
   FactsInputId input;

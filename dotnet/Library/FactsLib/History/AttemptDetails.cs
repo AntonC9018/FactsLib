@@ -46,6 +46,10 @@ public readonly struct AttemptDetails<TInputs> where TInputs : notnull
     public StaleReasons Reasons => _row.Reasons;
 
     /// <summary>What it read differently than the attempt before it. Empty if there was none.</summary>
+    /// <remarks>
+    /// A lookup that finds several facts where there should be one reads none of them. If it found nothing
+    /// before, <see cref="StaleReasons.InputsChanged" /> is set without a change here.
+    /// </remarks>
     public IReadOnlyList<InputChange> Changes => _row.Changes;
 
     /// <summary>More about <see cref="Error" />, such as a stack trace, or null if there is nothing.</summary>
