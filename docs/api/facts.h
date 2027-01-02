@@ -57,34 +57,6 @@ FactsErrorCode facts_schema_add_computed(FactsSchema *schema, FactsKindId kind,
                                          const FactsComputedDeclaration *declaration,
                                          FactsPropertyId *property, FactsError *error);
 
-typedef enum {
-    FACTS_BLOCKING_CURRENT = 0,
-    FACTS_BLOCKING_POSSIBLE = 1,
-    FACTS_BLOCKING_POSSIBLE_WITH_FAILED = 2
-} FactsBlockingMode;
-
-FactsErrorCode facts_input_blocking_mode(FactsSchema *schema, FactsInputId input,
-                                         FactsBlockingMode mode, FactsError *error);
-
-/* ---- Running ---- */
-
-typedef enum { FACTS_UPSTREAM = 1, FACTS_DOWNSTREAM = 2 } FactsDirection;
-
-typedef enum {
-    FACTS_EXCLUDE_FAILED_IN_RUN = 0,
-    FACTS_EXCLUDE_ALL_FAILED = 1,
-    FACTS_INCLUDE_FAILED = 2
-} FactsFailedJobs;
-
-/* NULL options mean the defaults of ADR 0026. */
-FactsErrorCode facts_options_create(FactsOptions **options, FactsError *error);
-FactsErrorCode facts_options_set_closure(FactsOptions *options, const FactsBatch *start_keys,
-                                         FactsDirection direction);
-FactsErrorCode facts_options_set_failed_jobs(FactsOptions *options, FactsFailedJobs failed_jobs);
-FactsErrorCode facts_options_set_blocking_mode(FactsOptions *options, FactsBlockingMode mode);
-FactsErrorCode facts_options_include_blocked(FactsOptions *options);
-void facts_options_free(FactsOptions *options);
-
 /* ---- Files ---- */
 
 FactsErrorCode facts_full_check(FactsEngine engine, FactsCancel cancel, FactsData **problems,

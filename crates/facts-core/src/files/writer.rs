@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::batch::{FactBatch, ValueError};
 use crate::error::EngineError;
-use crate::files::cleanup::{ChangeSetLock, delete_unkept};
+use crate::files::cleanup::{ChangeSetLock, DeletedFiles, delete_unkept};
 use crate::files::folder::{FilesFolder, engine_file, ignore_failure};
 use crate::files::input::{hash_all, size_and_time};
 use crate::files::names::check_new_name;
@@ -179,7 +179,11 @@ impl Drop for WrittenFiles {
         if let FileWriterId::Attempt(_) = self.by {
             return;
         }
-        delete_unkept(&self.folder, &self.state().kept);
+        delete_unkept(
+            &self.folder,
+            &self.state().kept,
+            &mut DeletedFiles::default(),
+        );
         if let Some(lock) = self.lock.take() {
             lock.delete();
         }

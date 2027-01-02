@@ -9,6 +9,9 @@ internal abstract class SearchSchema(RuleSchema rule, string inputName)
 
     internal IReadOnlyList<LookupCondition> Conditions => _conditions;
 
+    /// <summary>The unfinished jobs for which a job waits before it searches.</summary>
+    internal BlockingJobs BlockedBy { get; private set; }
+
     /// <summary>Names the input in errors.</summary>
     protected string Name => $"Rule '{rule.Name}', input '{inputName}'";
 
@@ -16,6 +19,12 @@ internal abstract class SearchSchema(RuleSchema rule, string inputName)
     {
         ThrowIfFrozen();
         _conditions.AddRange(conditions);
+    }
+
+    internal void BlockBy(BlockingJobs jobs)
+    {
+        ThrowIfFrozen();
+        BlockedBy |= jobs;
     }
 
     /// <summary>Checks what can only be known once everything is declared.</summary>

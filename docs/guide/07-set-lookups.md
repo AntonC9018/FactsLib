@@ -89,7 +89,7 @@ the pages after it go to the previous student. A rule can say when its jobs must
 | `BlockedIfEmpty` | The set is empty, such as when splitting failed |
 | `BlockedIfUnmatched` | A fact of the earlier set has no match, such as a page without a classification |
 | `BlockedIfNullOrUnmatched` | The same, or a compared property of such a fact is null |
-| `BlockedBy(mode)` | More facts may still appear ([chapter 13](13-running-part-of-the-work.md)) |
+| `BlockedBy(jobs)` | Such jobs may still add facts ([chapter 13](13-running-part-of-the-work.md#which-jobs-block)) |
 
 ```mermaid
 graph LR
@@ -121,7 +121,7 @@ page instead of nothing, so a missing classification always means "not done yet"
 
 A condition says when a job runs, not what it reads. Adding one does not make every job run again.
 Only a job that ran with a gap the rule now forbids, and which is still there, becomes stale and
-blocked. A changed blocking mode leaves finished jobs alone.
+blocked. A changed `BlockedBy` leaves finished jobs alone.
 
 ## What is saved
 

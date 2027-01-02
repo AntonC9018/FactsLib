@@ -12,6 +12,7 @@
 mod batch;
 mod changes;
 mod claimed_jobs;
+mod cleanup;
 mod compared;
 mod conditions;
 mod data;
@@ -54,6 +55,10 @@ pub use claimed_jobs::{
     FactsClaimedJobs, facts_claimed_jobs_count, facts_claimed_jobs_facts, facts_claimed_jobs_free,
     facts_input_count, facts_input_row, facts_job_attempt,
 };
+pub use cleanup::{
+    FactsDeletedFileCounts, FactsDeletedFiles, FactsNotDeletedFile, facts_delete_unused_files,
+    facts_deleted_file_counts, facts_deleted_files_free, facts_get_not_deleted_file,
+};
 pub use conditions::{
     FactsComparison, FactsCondition, FactsMatch, FactsMatchBlocks, FactsMatchCondition,
     FactsMatchNullCheck, facts_input_match, facts_input_where_earlier_missing,
@@ -68,9 +73,9 @@ pub use data::{
 };
 pub use engine::{
     FactsNeed, FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create,
-    facts_close, facts_create_files_folder, facts_delete_unused_files, facts_get_need,
-    facts_kind_id, facts_migrate, facts_open, facts_partition_close, facts_partition_open,
-    facts_property_id, facts_use_files_folder,
+    facts_close, facts_create_files_folder, facts_get_need, facts_kind_id, facts_migrate,
+    facts_open, facts_partition_close, facts_partition_open, facts_property_id,
+    facts_use_files_folder,
 };
 pub use error::{
     FACTS_DETAIL_SIZE, FactsDatabaseError, FactsError, FactsErrorCode, FactsErrorData,
@@ -121,27 +126,28 @@ pub use query::{
 };
 pub use reports::{
     FactsCandidate, FactsChangedFile, FactsChangedFilePage, FactsCollision, FactsCollisionPage,
-    FactsFileProblem, FactsManualEntry, FactsManualEntryPage, FactsOutdatedManualEntry,
-    FactsOutdatedManualEntryPage, facts_changed_file_page_count, facts_changed_file_page_facts,
-    facts_changed_file_page_free, facts_collision_page_count, facts_collision_page_facts,
-    facts_collision_page_free, facts_get_candidate, facts_get_changed_file, facts_get_collision,
-    facts_get_manual_entry, facts_get_outdated_manual_entry, facts_manual_entry_page_count,
-    facts_manual_entry_page_facts, facts_manual_entry_page_free,
-    facts_outdated_manual_entry_page_count, facts_outdated_manual_entry_page_facts,
-    facts_outdated_manual_entry_page_free, facts_query_next_changed_files,
-    facts_query_next_collisions, facts_query_next_manual_entries,
+    FactsFileCheckProgress, FactsFileProblem, FactsManualEntry, FactsManualEntryPage,
+    FactsOutdatedManualEntry, FactsOutdatedManualEntryPage, facts_changed_file_page_count,
+    facts_changed_file_page_facts, facts_changed_file_page_free, facts_changed_file_page_progress,
+    facts_collision_page_count, facts_collision_page_facts, facts_collision_page_free,
+    facts_get_candidate, facts_get_changed_file, facts_get_collision, facts_get_manual_entry,
+    facts_get_outdated_manual_entry, facts_manual_entry_page_count, facts_manual_entry_page_facts,
+    facts_manual_entry_page_free, facts_outdated_manual_entry_page_count,
+    facts_outdated_manual_entry_page_facts, facts_outdated_manual_entry_page_free,
+    facts_query_next_changed_files, facts_query_next_collisions, facts_query_next_manual_entries,
     facts_query_next_outdated_manual_entries,
 };
 pub use rules::{
-    FactsBlockedIf, FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsPickOrder,
-    FactsRuleDeclaration, facts_input_blocked_if, facts_input_invalidated_only_by_existence,
-    facts_input_invalidated_when_any_of_these_change, facts_input_pick, facts_rule_add_input,
-    facts_rule_add_output, facts_rule_at, facts_rule_count, facts_rule_id, facts_schema_add_rule,
+    FactsBlockedIf, FactsBlockingJobs, FactsCardinality, FactsInputDeclaration, FactsInputRole,
+    FactsPickOrder, FactsRuleDeclaration, facts_input_blocked_by, facts_input_blocked_if,
+    facts_input_invalidated_only_by_existence, facts_input_invalidated_when_any_of_these_change,
+    facts_input_pick, facts_rule_add_input, facts_rule_add_output, facts_rule_at, facts_rule_count,
+    facts_rule_id, facts_schema_add_rule,
 };
 pub use runs::{
-    FactsChunkCounts, FactsJobCounts, FactsOptions, facts_chunk_finish, facts_complete, facts_fail,
-    facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
-    facts_run_finish, facts_run_start,
+    FactsChunkCounts, FactsClosure, FactsDirection, FactsFailedJobs, FactsFrontierOptions,
+    FactsJobCounts, facts_chunk_finish, facts_complete, facts_fail, facts_frontier_claim,
+    facts_frontier_close, facts_frontier_open, facts_run_close, facts_run_finish, facts_run_start,
 };
 pub use schema::{
     FactsPropertyDeclaration, FactsSchema, facts_schema_add_input_folder, facts_schema_add_kind,

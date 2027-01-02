@@ -54,6 +54,7 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
             {
                 yield break;
             }
+            page.Use();
 
             for (uint row = 0; row < page.Count; row++)
             {

@@ -47,6 +47,8 @@ public sealed class FactKeyBuilder : IFactKey
 
     void IFactKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
 
+    FactKey IFactKey.Copy() => this;
+
     /// <summary>Snapshots the builder into an untyped <see cref="FactKey" />.</summary>
     public static implicit operator FactKey(FactKeyBuilder key) =>
         new(key.Buffer.SnapshotKey());
@@ -98,6 +100,8 @@ public sealed class FactKeyBuilder<TFact> : IFactKey<TFact> where TFact : notnul
     }
 
     void IFactKey.WriteToBatch(SchemaModel schema, nint batch) => Buffer.WriteKeyToBatch(schema, batch);
+
+    FactKey IFactKey.Copy() => this;
 
     /// <summary>Snapshots the builder into a typed <see cref="FactKey{TFact}" />.</summary>
     public static implicit operator FactKey<TFact>(FactKeyBuilder<TFact> key) =>

@@ -159,6 +159,40 @@ public sealed class CohortTests
     }
 
     [Fact]
+    public async Task OnlyWhatOneScanAffectsIsUpdated()
+    {
+        await using var database = await CreateFinished();
+        const string student = "Umbreluță Nicolae";
+        database.WriteThesis(new ThesisPdfEntry("teza_016.pdf", TitlePageNames: [student], Owner: student));
+        var pages = database.PagesOf("scan_015.pdf");
+        pages[1] = pages[1] with
+        {
+            IsNoisy = false,
+        };
+        database.WriteScan("scan_015.pdf", pages);
+        await database.Import();
+
+        var closure = Closure.Downstream(Scan.NewKey("scan_015.pdf"));
+        await database.Run(closure);
+        string[] ofScan =
+        [
+            "pack Veverițeanu Ion",
+            "read scan_015.pdf 2",
+            "split scan_015.pdf",
+        ];
+        Assert.Equal(expected: ofScan, actual: database.Jobs.TakeStarted());
+
+        string[] ofThesis =
+        [
+            "assign teza_016.pdf",
+            $"pack {student}",
+            "read teza_016.pdf",
+        ];
+        Assert.Equal(expected: ofThesis, actual: await database.Update());
+        await database.AssertSameAsRebuilt();
+    }
+
+    [Fact]
     public async Task AThesisOfAnotherStudentMoves()
     {
         await using var database = await CreateFinished();

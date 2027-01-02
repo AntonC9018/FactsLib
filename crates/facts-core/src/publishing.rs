@@ -17,6 +17,7 @@ use crate::files::{
     as_on_disk, in_folder, name_of, parent_of, parents_of, per_file,
 };
 use crate::manual_entries::outdated_facts;
+use crate::reading::Place;
 use crate::relative_path::{RelativePathBuf, without_case};
 use crate::rows::RowPosition;
 use crate::running::unsettled_jobs;
@@ -359,7 +360,8 @@ impl FilesToPublish {
             }
         }
         let rules = schema.rules_for(kinds.clone())?;
-        let unsettled = unsettled_jobs(database, schema, partition, &rules, cancelled)?;
+        let place = Place { schema, partition };
+        let unsettled = unsettled_jobs(database, place, &rules, None, cancelled)?;
 
         let mut names: BTreeMap<String, NameParts> = BTreeMap::new();
         for kind in kinds {

@@ -6,6 +6,7 @@ use std::thread;
 
 mod files;
 mod lookups;
+mod options;
 mod publishing;
 mod queries;
 
@@ -28,8 +29,8 @@ use crate::rules::{
     facts_schema_add_rule,
 };
 use crate::runs::{
-    FactsChunkCounts, FactsJobCounts, FactsOptions, close_runs, facts_chunk_finish, facts_complete,
-    facts_fail, facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
+    FactsChunkCounts, FactsJobCounts, close_runs, facts_chunk_finish, facts_complete, facts_fail,
+    facts_frontier_claim, facts_frontier_close, facts_frontier_open, facts_run_close,
     facts_run_finish, facts_run_start,
 };
 use crate::types::{FactsAttemptId, FactsInputId, FactsPropertyIds, FactsRuleId, FactsRunId};
@@ -310,7 +311,7 @@ fn open_frontier(run: FactsRun, rule: FactsRuleId) -> (FactsFrontier, FactsJobCo
         facts_frontier_open(
             run,
             rule,
-            null(),
+            None,
             NO_CANCEL,
             frontier,
             Some(&mut counts),
@@ -744,7 +745,7 @@ fn a_cancelled_frontier_call_changes_nothing() {
         facts_frontier_open(
             run,
             CLASSIFY,
-            null(),
+            None,
             cancel,
             Some(&mut other),
             Some(&mut counts),
@@ -771,19 +772,6 @@ fn a_cancelled_frontier_call_changes_nothing() {
     );
     free_jobs(jobs);
 
-    let options = std::ptr::dangling::<FactsOptions>();
-    let with_options = outcome(|error| {
-        facts_frontier_open(
-            run,
-            CLASSIFY,
-            options,
-            NO_CANCEL,
-            Some(&mut other),
-            Some(&mut counts),
-            error,
-        )
-    });
-    assert_eq!(with_options.0, FactsErrorCode::FactsErrorInvalidArgument);
     assert_eq!(outcome(|error| facts_cancel_close(cancel, error)), OK);
     host.delete();
 }

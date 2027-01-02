@@ -2,15 +2,19 @@
 
 use super::*;
 use crate::changes::{facts_change_set_add_manual_entries, facts_change_set_prepare_files};
+use crate::cleanup::{
+    FactsDeletedFileCounts, FactsDeletedFiles, FactsNotDeletedFile, facts_delete_unused_files,
+    facts_deleted_file_counts, facts_deleted_files_free, facts_get_not_deleted_file,
+};
 use crate::data::{facts_row_set_count, facts_row_set_kind};
-use crate::engine::{facts_create_files_folder, facts_delete_unused_files, facts_use_files_folder};
+use crate::engine::{facts_create_files_folder, facts_use_files_folder};
 use crate::query::{
     FactsChangedFilesOptions, facts_query_changed_files, facts_query_facts_by_file,
 };
 use crate::reports::{
-    FactsChangedFile, FactsChangedFilePage, FactsFileProblem, facts_changed_file_page_count,
-    facts_changed_file_page_facts, facts_changed_file_page_free, facts_get_changed_file,
-    facts_query_next_changed_files,
+    FactsChangedFile, FactsChangedFilePage, FactsFileCheckProgress, FactsFileProblem,
+    facts_changed_file_page_count, facts_changed_file_page_facts, facts_changed_file_page_free,
+    facts_changed_file_page_progress, facts_get_changed_file, facts_query_next_changed_files,
 };
 use crate::written_files::{
     FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,
@@ -147,8 +151,62 @@ fn file_at(data: *const FactsData, row: FactsRow) -> FactsFileValue {
     file
 }
 
-fn delete_unused_files(engine: FactsEngine) -> (FactsErrorCode, String) {
-    outcome(|error| facts_delete_unused_files(engine, NO_CANCEL, error))
+fn refuse_to_delete_files(engine: FactsEngine) -> (FactsErrorCode, String) {
+    let mut result = poisoned_uninit();
+    outcome(|error| facts_delete_unused_files(engine, NO_CANCEL, Some(&mut result), error))
+}
+
+fn delete_unused_files(engine: FactsEngine) -> *mut FactsDeletedFiles {
+    read(|result, error| facts_delete_unused_files(engine, NO_CANCEL, result, error))
+}
+
+/// Frees `deleted`.
+fn counts_of(deleted: *mut FactsDeletedFiles) -> FactsDeletedFileCounts {
+    let counts = read_code(|counts| facts_deleted_file_counts(Some(as_ref(deleted)), counts));
+    // SAFETY: the tests free every result once.
+    unsafe { facts_deleted_files_free(deleted) };
+    counts
+}
+
+const NOTHING_DELETED: FactsDeletedFileCounts = FactsDeletedFileCounts {
+    deleted_bytes: 0,
+    deleted_count: 0,
+    not_deleted_count: 0,
+};
+
+/// A path that is too long fails for every user. Permissions do not stop an administrator.
+#[cfg(unix)]
+#[test]
+fn a_cleanup_tells_what_it_could_not_delete() {
+    let host = Host::with_files("not-deleted");
+    let scan = host.save_entry("a", "scan");
+    let folder = scan.parent().expect("exists");
+    let deep = PathBuf::from_iter(vec!["long".repeat(50); 15]);
+    // Only the parts of such a path can be created, and then be joined.
+    let (lower, upper) = (folder.join("lower"), folder.join("upper").join(&deep));
+    fs::create_dir_all(lower.join(&deep)).expect("is short enough");
+    fs::create_dir_all(&upper).expect("is short enough");
+    fs::rename(&lower, upper.join("lower")).expect("nobody uses it");
+    fs::write(folder.join("1_a"), "unused").expect("exists");
+
+    let deleted = delete_unused_files(host.engine);
+    let result = Some(as_ref(deleted));
+    let file: FactsNotDeletedFile = read_code(|file| facts_get_not_deleted_file(result, 0, file));
+    assert!(Path::new(&read_text(file.full_path)).starts_with(&upper));
+    assert_ne!(read_text(file.message), "");
+    assert_ne!(file.os_error_code.value, 0);
+    let mut none = poisoned_uninit();
+    assert_eq!(
+        facts_get_not_deleted_file(result, 1, Some(&mut none)),
+        FactsErrorCode::FactsErrorInvalidArgument
+    );
+    let expected = FactsDeletedFileCounts {
+        deleted_bytes: 6,
+        deleted_count: 1,
+        not_deleted_count: 1,
+    };
+    assert_eq!(counts_of(deleted), expected);
+    host.delete();
 }
 
 #[test]
@@ -192,7 +250,7 @@ fn files_of_a_change_set_stay_only_if_an_entry_has_them() {
     free_writer(used);
     free_writer(unused);
     // An open change set is left alone.
-    assert_eq!(delete_unused_files(host.engine), OK);
+    assert_eq!(counts_of(delete_unused_files(host.engine)), NOTHING_DELETED);
     assert!(unused_path.exists());
     free_change_set(changes);
     assert!(!unused_path.exists());
@@ -330,12 +388,13 @@ fn a_job_writes_and_copies_files() {
 
     // Jobs of an open run may still write files.
     assert_eq!(
-        delete_unused_files(host.engine).0,
+        refuse_to_delete_files(host.engine).0,
         FactsErrorCode::FactsErrorRunAlreadyOpen
     );
     assert_eq!(outcome(|error| facts_run_finish(run, error)), OK);
     assert_eq!(outcome(|error| facts_run_close(run, error)), OK);
-    assert_eq!(delete_unused_files(host.engine), OK);
+    let deleted = counts_of(delete_unused_files(host.engine));
+    assert_eq!(deleted.not_deleted_count, 0);
     assert_eq!(fs::read(&copied_path).expect("kept"), b"scan");
 
     changed_and_found_files(&host, &copied_path);
@@ -387,15 +446,64 @@ fn next_of(query: FactsQuery) -> *mut FactsData {
     read(|data, error| facts_query_next(query, 1, NO_CANCEL, data, error))
 }
 
-/// The first page.
-fn changed_files(host: &Host, hashing: FactsFileHashing) -> *mut FactsChangedFilePage {
+fn open_changed_files(host: &Host, hashing: FactsFileHashing, count_files: bool) -> FactsQuery {
     let options = FactsChangedFilesOptions {
         hashing: MaybeUninit::new(hashing),
+        count_files: MaybeUninit::new(count_files),
     };
-    let query = read(|query, error| {
-        facts_query_changed_files(host.partition, Some(&options), query, error)
-    });
-    let page = read(|page, error| facts_query_next_changed_files(query, 1, NO_CANCEL, page, error));
+    read(|query, error| facts_query_changed_files(host.partition, Some(&options), query, error))
+}
+
+fn next_changed_files(query: FactsQuery) -> *mut FactsChangedFilePage {
+    read(|page, error| facts_query_next_changed_files(query, 1, NO_CANCEL, page, error))
+}
+
+/// How many changed files a page has, and how far the check is.
+fn progress_of(page: *mut FactsChangedFilePage) -> (u32, FactsFileCheckProgress) {
+    let page = Some(as_ref(page));
+    (
+        read_code(|count| facts_changed_file_page_count(page, count)),
+        read_code(|progress| facts_changed_file_page_progress(page, progress)),
+    )
+}
+
+#[test]
+fn a_file_check_tells_how_far_it_is() {
+    let host = Host::with_files("check-progress");
+    host.save_entry("a", "first");
+    fs::write(host.save_entry("b", "second"), "other").expect("exists");
+    host.save_entry("c", "third");
+    for count_files in [true, false] {
+        let query = open_changed_files(&host, FactsFileHashing::FactsHashAlways, count_files);
+        let total_count = if count_files { 3 } else { 0 };
+        for (checked_count, changed) in [(1, 0), (2, 1), (3, 0)] {
+            let page = next_changed_files(query);
+            let expected = FactsFileCheckProgress {
+                checked_count,
+                total_count,
+            };
+            assert_eq!(progress_of(page), (changed, expected));
+            free_changed_files(page);
+        }
+        let end = next_changed_files(query);
+        if !end.is_null() {
+            assert_eq!(progress_of(end).1.checked_count, 3);
+            free_changed_files(end);
+            assert!(next_changed_files(query).is_null());
+        }
+        assert_eq!(outcome(|error| facts_query_close(query, error)), OK);
+    }
+    host.delete();
+}
+
+/// The first page with a changed file, or NULL.
+fn changed_files(host: &Host, hashing: FactsFileHashing) -> *mut FactsChangedFilePage {
+    let query = open_changed_files(host, hashing, false);
+    let mut page = next_changed_files(query);
+    while !page.is_null() && progress_of(page).0 == 0 {
+        free_changed_files(page);
+        page = next_changed_files(query);
+    }
     assert_eq!(outcome(|error| facts_query_close(query, error)), OK);
     page
 }
@@ -424,7 +532,7 @@ fn a_missing_files_folder_must_be_settled() {
         need_of(host.engine),
         (FactsNeed::FactsNeedFilesFolder, expected.clone())
     );
-    let refused = delete_unused_files(host.engine);
+    let refused = refuse_to_delete_files(host.engine);
     assert_eq!(
         refused,
         (FactsErrorCode::FactsErrorNeedsFilesFolder, expected)

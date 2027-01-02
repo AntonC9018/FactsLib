@@ -130,19 +130,23 @@ public sealed class FactsEngine : IAsyncDisposable
 
     /// <summary>
     /// Deletes the files that jobs and change sets wrote and that no saved fact has. It skips the files of open change
-    /// sets, and files that the system does not let it delete. Input files are never deleted.
+    /// sets. Input files are never deleted. A file that the system does not let it delete is in the result.
     /// </summary>
     /// <exception cref="RunAlreadyOpenException">A partition has an open run. The exception names it.</exception>
-    public async Task DeleteUnusedFiles(CancellationToken ct)
+    public async Task<DeletedFiles> DeleteUnusedFiles(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        await Calls.Run(
+        return await Calls.Run(
                 nameof(DeleteUnusedFiles),
                 () =>
                 {
                     using var cancel = NativeCancelScope.Create(ct);
-                    var code = NativeMethods.DeleteUnusedFiles(_handle, cancel.Handle, out var error);
-                    NativeCall.ThrowIfError(code, in error, ct);
+                    var code = NativeMethods.DeleteUnusedFiles(_handle, cancel.Handle, out var deleted, out var error);
+                    using (deleted)
+                    {
+                        NativeCall.ThrowIfError(code, in error, ct);
+                        return DeletedFiles.Read(deleted);
+                    }
                 },
                 ct)
             .ConfigureAwait(false);

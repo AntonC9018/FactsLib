@@ -11,6 +11,7 @@ use crate::database::{Database, Search};
 use crate::engine::check_cancelled;
 use crate::error::EngineError;
 use crate::job_queries::Detail;
+use crate::lookup::Comparison;
 use crate::projection::hash_projection;
 use crate::rules::{Input, InputId, InputRole, Rule};
 use crate::runs::{Observation, Observed, StoredJob, StoredMatch};
@@ -21,6 +22,13 @@ use crate::value::{Fingerprint, Hash, Hasher, Timestamp, Value};
 
 /// A failure names at most this many of the facts that a lookup found.
 const MAX_NAMED_MATCHES: usize = 10;
+
+/// Where facts are read from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) schema: &'a Arc<Schema>,
+    pub(crate) partition: PartitionId,
+}
 
 /// What the jobs of a chunk read for one input.
 #[derive(Debug)]
@@ -63,6 +71,14 @@ impl Reading {
             Self::Nothing
         } else {
             Self::Set(Arc::new(facts))
+        }
+    }
+
+    /// Returns the facts found, including all of several.
+    pub(crate) fn all_facts(&self) -> &[StoredMatch] {
+        match self {
+            Self::Several(matches) => matches,
+            Self::NotSearched | Self::Nothing | Self::Found(_) | Self::Set(_) => self.facts(),
         }
     }
 
@@ -132,12 +148,7 @@ impl JobReading {
 
     /// The facts found, including all of several.
     pub(crate) fn facts(&self) -> impl Iterator<Item = &StoredMatch> {
-        self.inputs.iter().flat_map(|reading| match reading {
-            Reading::Several(matches) => matches.as_slice(),
-            Reading::NotSearched | Reading::Nothing | Reading::Found(_) | Reading::Set(_) => {
-                reading.facts()
-            }
-        })
+        self.inputs.iter().flat_map(Reading::all_facts)
     }
 
     /// Returns the first lookup that finds several facts, with these facts.
@@ -398,6 +409,33 @@ fn shuffled_places(
             Ok(hasher.finish().0)
         })
         .collect()
+}
+
+/// Returns the current facts of a kind that have one of these keys.
+pub(crate) fn find_current<D: Database>(
+    database: &mut D,
+    place: Place<'_>,
+    kind: KindId,
+    keys: Vec<Vec<Fingerprint>>,
+) -> Result<Vec<StoredMatch>, EngineError> {
+    let conditions: Vec<_> = place
+        .schema
+        .require_kind(kind)?
+        .key_properties()
+        .map(|(id, _)| (id, Comparison::Equal))
+        .collect();
+    let searches: Vec<Vec<_>> = keys
+        .into_iter()
+        .map(|key| key.into_iter().map(Some).collect())
+        .collect();
+    let found = database.find_matches(place.partition, kind, &conditions, &searches)?;
+    check_count(&found, searches.len())?;
+    if found.iter().any(|found| found.len() > 1) {
+        return Err(EngineError::internal(
+            "several current facts have the same key",
+        ));
+    }
+    Ok(found.into_iter().flatten().collect())
 }
 
 /// Returns the values without repeating any, in the order in which they first come.

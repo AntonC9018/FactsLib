@@ -489,7 +489,8 @@ enum FactsJobStates
    */
   FACTS_JOB_BLOCKED_BY_MISSING_FACT = 16,
   /**
-   * Stale, and a job that it depends on must or may run too.
+   * Stale, and a job above it must or may run too. That one outputs what this job would read, or
+   * might add a fact for which the rule waits because of its blocking jobs.
    */
   FACTS_JOB_BLOCKED_BY_JOB_ABOVE = 32,
 };
@@ -731,6 +732,97 @@ typedef uint32_t FactsBlockedIf;
 #endif // __cplusplus
 
 /**
+ * Flags that say for which unfinished jobs to wait. None are set for no jobs.
+ *
+ * All but the first are about jobs that could add a fact of a kind that is searched, or a fact from which
+ * a job makes one. It does not matter whether the lookup would find that fact.
+ */
+enum FactsBlockingJobs
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Those that output what the job would read now, also if they failed or lack a fact.
+   */
+  FACTS_BLOCKING_OF_CURRENT_FACTS = 1,
+  /**
+   * Those that can still run, now or after others.
+   */
+  FACTS_BLOCKING_CAN_ADD_FACTS = 2,
+  /**
+   * Those that failed, and those that wait for one that did.
+   */
+  FACTS_BLOCKING_FAILED = 4,
+  /**
+   * Those whose rule needs a fact that is missing, and those that wait for one of them.
+   */
+  FACTS_BLOCKING_MISSING_FACT = 8,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsBlockingJobs FactsBlockingJobs;
+#else
+typedef uint32_t FactsBlockingJobs;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Where a closure goes from its facts.
+ */
+enum FactsDirection
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * To what is made from them.
+   */
+  FACTS_DOWNSTREAM = 1,
+  /**
+   * To what they were made from.
+   */
+  FACTS_UPSTREAM = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsDirection FactsDirection;
+#else
+typedef uint32_t FactsDirection;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Which failed jobs a frontier leaves out. A job has failed if its latest attempt did, and nothing that it
+ * depends on changed since.
+ */
+enum FactsFailedJobs
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Those that were tried in this run, which also leaves out the rejected and cancelled ones.
+   */
+  FACTS_EXCLUDE_FAILED_IN_RUN = 0,
+  /**
+   * Those of earlier runs too.
+   */
+  FACTS_EXCLUDE_ALL_FAILED = 1,
+  /**
+   * None, so a run can try a job again in another frontier.
+   */
+  FACTS_INCLUDE_FAILED = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFailedJobs FactsFailedJobs;
+#else
+typedef uint32_t FactsFailedJobs;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * The logical type of a property.
  */
 enum FactsType
@@ -858,6 +950,11 @@ typedef struct FactsCollisionPage FactsCollisionPage;
 typedef struct FactsData FactsData;
 
 /**
+ * What `facts_delete_unused_files` did, owned by the caller and freed with `facts_deleted_files_free`.
+ */
+typedef struct FactsDeletedFiles FactsDeletedFiles;
+
+/**
  * A file of a job or change set, while it is written and afterwards. Owned by the caller and freed with
  * `facts_file_writer_free`. Only one thread can use it at a time.
  */
@@ -888,11 +985,6 @@ typedef struct FactsLineage FactsLineage;
  * can be read until its engine is closed, as `FactsData`.
  */
 typedef struct FactsManualEntryPage FactsManualEntryPage;
-
-/**
- * Which jobs `facts_frontier_open` returns. There are no such options yet, so it can only be NULL.
- */
-typedef struct FactsOptions FactsOptions;
 
 /**
  * A page of outdated manual entries, owned by the caller and freed with
@@ -1164,6 +1256,28 @@ typedef struct {
    */
   uint32_t row;
 } FactsRow;
+
+/**
+ * How many files were deleted. Their folders do not count.
+ */
+typedef struct {
+  uint64_t deleted_bytes;
+  uint32_t deleted_count;
+  /**
+   * How many files and folders `facts_get_not_deleted_file` has.
+   */
+  uint32_t not_deleted_count;
+} FactsDeletedFileCounts;
+
+/**
+ * An unused file that is still there, or a folder that could not be read and may have some. The next
+ * cleanup tries it again.
+ */
+typedef struct {
+  FactsText full_path;
+  FactsText message;
+  FactsOsErrorCode os_error_code;
+} FactsNotDeletedFile;
 
 /**
  * What a condition compares.
@@ -1554,6 +1668,11 @@ typedef struct {
  */
 typedef struct {
   FactsFileHashing hashing;
+  /**
+   * Whether to count all files before the first one is checked, for `total_count` of
+   * `facts_changed_file_page_progress`.
+   */
+  bool count_files;
 } FactsChangedFilesOptions;
 
 /**
@@ -1629,6 +1748,18 @@ typedef struct {
 } FactsCandidate;
 
 /**
+ * How far a check of files is. A file that several facts have counts once.
+ */
+typedef struct {
+  uint32_t checked_count;
+  /**
+   * How many files there were before the first one was checked, or 0 if `count_files` of the options
+   * is false. Facts that are saved meanwhile can make `checked_count` end above or below it.
+   */
+  uint32_t total_count;
+} FactsFileCheckProgress;
+
+/**
  * A file of a current fact that is not as it was recorded.
  */
 typedef struct {
@@ -1699,6 +1830,34 @@ typedef struct {
 } FactsRun;
 
 /**
+ * Everything that is reachable from some facts in one direction.
+ */
+typedef struct {
+  /**
+   * The keys of the facts where it starts. Must not be NULL. Those that never existed are ignored.
+   */
+  const FactsBatch *start_keys;
+  FactsDirection direction;
+} FactsClosure;
+
+/**
+ * Which jobs of a rule `facts_frontier_open` returns.
+ */
+typedef struct {
+  /**
+   * Leaves out the jobs outside it, also from the counts. They can still block those in it. NULL for
+   * all jobs.
+   */
+  const FactsClosure *closure;
+  /**
+   * Which unfinished jobs to wait for, besides those that the rule declares. Any combination of its
+   * flags. `FACTS_BLOCKING_OF_CURRENT_FACTS` is what NULL options have.
+   */
+  FactsBlockingJobs blocked_by;
+  FactsFailedJobs failed_jobs;
+} FactsFrontierOptions;
+
+/**
  * Handle to the jobs of a rule that must run. `id == 0` is never valid.
  */
 typedef struct {
@@ -1726,8 +1885,7 @@ typedef struct {
    */
   uint32_t several_found;
   /**
-   * Were tried in this run already, without an accepted result, and nothing that they depend on
-   * changed since.
+   * Must run, but were left out by `FactsFailedJobs`.
    */
   uint32_t failed_before;
   uint32_t up_to_date;
@@ -2215,6 +2373,69 @@ FactsErrorCode facts_input_row(const FactsClaimedJobs *jobs,
 void facts_claimed_jobs_free(FactsClaimedJobs *jobs);
 
 /**
+ * @brief Deletes the files of jobs and change sets that no current fact has, in all partitions. Leaves
+ * out those of change sets that are not freed yet. A file that cannot be deleted does not stop the
+ * others: see `facts_get_not_deleted_file`.
+ * @param engine Open engine handle.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] result Receives what was deleted (caller frees with `facts_deleted_files_free`).
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success, also if some files could not be deleted.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `engine` or `cancel` is invalid or closed.
+ * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
+ * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
+ * @retval FACTS_ERROR_RUN_ALREADY_OPEN A partition has an open run. Sets `data.run_already_open`.
+ * @retval FACTS_ERROR_ENGINE_FILE The files folder or a lock could not be read. `detail` holds the
+ * path.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled. Some files may be deleted already.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_delete_unused_files(FactsEngine engine,
+                                         FactsCancel cancel,
+                                         FactsDeletedFiles **result,
+                                         FactsError *error);
+
+/**
+ * @brief Counts the files that were deleted, and those that could not be.
+ * @param result Result of `facts_delete_unused_files`.
+ * @param[out] counts Receives the counts.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_deleted_file_counts(const FactsDeletedFiles *result,
+                                         FactsDeletedFileCounts *counts);
+
+/**
+ * @brief Reads a file that could not be deleted. Its texts stay valid until `result` is freed.
+ * @param result Result of `facts_delete_unused_files`.
+ * @param index Which one, less than `not_deleted_count` of `facts_deleted_file_counts`.
+ * @param[out] file Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_not_deleted_file(const FactsDeletedFiles *result,
+                                          uint32_t index,
+                                          FactsNotDeletedFile *file);
+
+/**
+ * @brief Frees what a cleanup returned. Passing NULL does nothing.
+ * @param result Result to free, or NULL.
+ *
+ * # Safety
+ * `result` must be NULL or a live pointer returned by `facts_delete_unused_files`.
+ */
+void facts_deleted_files_free(FactsDeletedFiles *result);
+
+/**
  * @brief Compares a property of the facts that a lookup searches for with a property of the fact
  * that the job reads for an earlier input. They must meet all declared conditions. If the earlier
  * input found nothing, the lookup finds nothing.
@@ -2674,32 +2895,6 @@ FactsErrorCode facts_use_files_folder(FactsEngine engine,
  */
 FACTS_MUST_USE
 FactsErrorCode facts_create_files_folder(FactsEngine engine,
-                                         FactsError *error);
-
-/**
- * @brief Deletes the files of jobs and change sets that no current fact has, in all partitions. Leaves
- * out those of change sets that are not freed yet. A file that cannot be deleted is left to the
- * next cleanup.
- * @param engine Open engine handle.
- * @param cancel Cancellation handle, or id 0 if not cancellable.
- * @param[out] error Set on failure. Must not be NULL.
- * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
- * @retval FACTS_ERROR_INVALID_HANDLE `engine` or `cancel` is invalid or closed.
- * @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
- * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
- * @retval FACTS_ERROR_RUN_ALREADY_OPEN A partition has an open run. Sets `data.run_already_open`.
- * @retval FACTS_ERROR_ENGINE_FILE The files folder or a lock could not be read. `detail` holds the
- * path.
- * @retval FACTS_ERROR_CANCELLED The call was cancelled. Some files may be deleted already.
- * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
- * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
- * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
- * @retval FACTS_ERROR_INTERNAL A bug in the engine.
- */
-FACTS_MUST_USE
-FactsErrorCode facts_delete_unused_files(FactsEngine engine,
-                                         FactsCancel cancel,
                                          FactsError *error);
 
 /**
@@ -4212,10 +4407,9 @@ FactsErrorCode facts_get_candidate(const FactsCollisionPage *page,
 
 /**
  * @brief Reads the next page of changed files from `query`. Sets `*page` to NULL after the last
- * page.
+ * page. A page can have no changed files: see `facts_changed_file_page_progress`.
  * @param query Query opened with `facts_query_changed_files`.
- * @param max_rows How many facts to check at once. A page can have more files, and it has at least
- * one.
+ * @param max_rows How many facts to check at once. A page can have more files.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] page Receives the new page (caller frees with `facts_changed_file_page_free`), or
  * NULL.
@@ -4249,6 +4443,19 @@ FactsErrorCode facts_query_next_changed_files(FactsQuery query,
 FACTS_MUST_USE
 FactsErrorCode facts_changed_file_page_count(const FactsChangedFilePage *page,
                                              uint32_t *count);
+
+/**
+ * @brief Tells how many files were checked up to and with a page.
+ * @param page Page to read.
+ * @param[out] progress Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_changed_file_page_progress(const FactsChangedFilePage *page,
+                                                FactsFileCheckProgress *progress);
 
 /**
  * @brief Returns the keys of the jobs that wrote the files. Read them as those of
@@ -4389,6 +4596,24 @@ FACTS_MUST_USE
 FactsErrorCode facts_input_blocked_if(FactsSchema *schema,
                                       FactsInputId input,
                                       FactsBlockedIf condition,
+                                      FactsError *error);
+
+/**
+ * @brief Declares that a job also waits for these jobs before it reads an input, whatever the options of
+ * the frontier say. Calling it again adds to them.
+ * @param schema Schema to update.
+ * @param input Input id of a lookup or a set lookup.
+ * @param jobs Any combination of its flags.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL or a flag is unknown.
+ * @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or an anchor.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_blocked_by(FactsSchema *schema,
+                                      FactsInputId input,
+                                      FactsBlockingJobs jobs,
                                       FactsError *error);
 
 /**
@@ -4548,14 +4773,14 @@ FactsErrorCode facts_run_close(FactsRun run,
  * @brief Finds the jobs of a rule that must run now. The last chunk of the run must have ended.
  * @param run Open run handle.
  * @param rule Rule id.
- * @param options Must be NULL: there are no options yet.
+ * @param options Which jobs to return, or NULL for the defaults. Read during the call only.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] frontier Receives the new frontier handle. Close it with `facts_frontier_close`.
  * @param[out] counts Receives how many jobs are in each state.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` is not.
- * @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or an option is unknown.
+ * @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown, or a start key of the closure is not one of a fact.
  * @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished, or still has an open chunk.
  * @retval FACTS_ERROR_INVALID_HANDLE `run` or `cancel` is invalid, or `run` or a parent was closed.
  * @retval FACTS_ERROR_NEEDS_FILES_FOLDER The jobs can write files, but the files folder has disappeared.
@@ -4570,7 +4795,7 @@ FactsErrorCode facts_run_close(FactsRun run,
 FACTS_MUST_USE
 FactsErrorCode facts_frontier_open(FactsRun run,
                                    FactsRuleId rule,
-                                   const FactsOptions *options,
+                                   const FactsFrontierOptions *options,
                                    FactsCancel cancel,
                                    FactsFrontier *frontier,
                                    FactsJobCounts *counts,
@@ -5011,6 +5236,7 @@ void facts_file_writer_free(FactsFileWriter *writer);
   constexpr type operator|(type left, type right) {                                                \
     return static_cast<type>(static_cast<uint32_t>(left) | static_cast<uint32_t>(right));          \
   }
+FACTS_FLAGS(FactsBlockingJobs)
 FACTS_FLAGS(FactsFileFlags)
 FACTS_FLAGS(FactsFreshness)
 FACTS_FLAGS(FactsJobStates)

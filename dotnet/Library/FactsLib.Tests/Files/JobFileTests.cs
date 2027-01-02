@@ -112,8 +112,11 @@ public sealed class JobFileTests
             job.Complete(page);
         });
 
-        await database.Engine.DeleteUnusedFiles(Ct);
+        var deleted = await database.Engine.DeleteUnusedFiles(Ct);
 
+        Assert.Equal(expected: 2, actual: deleted.DeletedCount);
+        Assert.Equal(expected: "ionunused".Length, actual: deleted.DeletedBytes);
+        Assert.Empty(deleted.NotDeleted);
         var file = Assert.Single(database.ListWrittenFiles());
         Assert.NotEqual(expected: before, actual: file);
         var page = await database.ReadPage(First);
@@ -135,6 +138,73 @@ public sealed class JobFileTests
         await database.Engine.DeleteUnusedFiles(Ct);
 
         Assert.Empty(database.ListWrittenFiles());
+    }
+
+    [Fact]
+    public async Task WhatCannotBeDeletedIsNamed()
+    {
+        await using var database = await CreateDatabase();
+        await database.RunDraw(static async job =>
+        {
+            await FileDatabase.Write(job.CreateFile("1.png"), "ion");
+            job.Fail("The page is empty.");
+        });
+        var name = Assert.Single(database.ListWrittenFiles());
+        var path = Path.Combine(database.FilesPath, name);
+        using (new Undeletable(path))
+        {
+            var deleted = await database.Engine.DeleteUnusedFiles(Ct);
+
+            var left = Assert.Single(deleted.NotDeleted);
+            var folder = Path.GetDirectoryName(path)!;
+            Assert.StartsWith(folder, left.Path, StringComparison.Ordinal);
+            Assert.NotEmpty(left.Error);
+            Assert.NotEqual(expected: 0, actual: left.OsErrorCode.ValueOrThrow.Value);
+            Assert.Equal(expected: $"{left.Path}: {left.Error}", actual: left.ToString());
+        }
+
+        var later = await database.Engine.DeleteUnusedFiles(Ct);
+        Assert.Empty(later.NotDeleted);
+        Assert.Empty(database.ListWrittenFiles());
+    }
+
+    /// <summary>Makes something next to a file undeletable, or the file itself.</summary>
+    private sealed class Undeletable : IDisposable
+    {
+        private readonly FileStream? _open;
+        private readonly string _near = "";
+        private readonly string _deep = "";
+
+        internal Undeletable(string path)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                _open = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                return;
+            }
+            // Elsewhere, an open file can be deleted, and so can everything of an administrator. But a path that is too
+            // long cannot be used. Only its parts can be created, and then be joined.
+            var folder = Path.GetDirectoryName(path)!;
+            var part = new string('a', count: 200);
+            var repeated = Enumerable.Repeat(part, count: 15);
+            var parts = string.Join(Path.DirectorySeparatorChar, repeated);
+            _near = Path.Combine(folder, "lower");
+            var lower = Path.Combine(_near, parts);
+            var upper = Path.Combine(folder, "upper", parts);
+            _deep = Path.Combine(upper, "lower");
+            Directory.CreateDirectory(lower);
+            Directory.CreateDirectory(upper);
+            Directory.Move(_near, _deep);
+        }
+
+        public void Dispose()
+        {
+            _open?.Dispose();
+            if (_open is null)
+            {
+                Directory.Move(_deep, _near);
+            }
+        }
     }
 
     [Fact]

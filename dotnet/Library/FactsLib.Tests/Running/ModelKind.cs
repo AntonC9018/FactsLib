@@ -102,7 +102,10 @@ internal sealed class ModelKind<TKey, TFact>(Func<string, int?> findPlace)
     }
 
     /// <summary>Returns the job whose version counts, if it is one of a job.</summary>
-    internal string? FindHolder(TKey key)
+    internal string? FindHolder(TKey key) => FindMaker(key)?.Job;
+
+    /// <summary>Returns the attempt that output the current version, if one did.</summary>
+    internal ModelTry? FindMaker(TKey key)
     {
         if (Find(key) is not { Entry: null } fact)
         {
@@ -110,7 +113,7 @@ internal sealed class ModelKind<TKey, TFact>(Func<string, int?> findPlace)
         }
         var holder = FindCandidates(fact)
             .FirstOrDefault();
-        return holder?.Job;
+        return holder?.Output.MadeBy;
     }
 
     /// <summary>Returns when the fact joined, as seen by the jobs that it anchors, or null if it is not current.</summary>
@@ -131,8 +134,9 @@ internal sealed class ModelKind<TKey, TFact>(Func<string, int?> findPlace)
     }
 
     /// <summary>Replaces everything that a job outputs.</summary>
-    internal void SetOutputs(string job, Dictionary<TKey, TFact> outputs, int save)
+    internal void SetOutputs(ModelTry madeBy, Dictionary<TKey, TFact> outputs, int save)
     {
+        var job = madeBy.Job;
         foreach (var fact in _facts.Where(fact => !outputs.ContainsKey(fact.Key)))
         {
             fact.Outputs.Remove(job);
@@ -140,8 +144,10 @@ internal sealed class ModelKind<TKey, TFact>(Func<string, int?> findPlace)
         foreach (var (key, value) in outputs)
         {
             var fact = FindOrAdd(key);
-            var joined = fact.Outputs.GetValueOrDefault(job)?.Joined ?? save;
-            fact.Outputs[job] = new ModelOutput(value, joined);
+            var old = fact.Outputs.GetValueOrDefault(job);
+            // The same value again is no new version.
+            var maker = old is not null && Equals(old.Value, value) ? old.MadeBy : madeBy;
+            fact.Outputs[job] = new ModelOutput(value, Joined: old?.Joined ?? save, maker);
         }
     }
 
@@ -237,7 +243,8 @@ internal sealed class ModelKind<TKey, TFact>(Func<string, int?> findPlace)
 
     /// <param name="Value">The fact.</param>
     /// <param name="Joined">The number of the save since which the job outputs the fact.</param>
-    private sealed record ModelOutput(TFact Value, int Joined);
+    /// <param name="MadeBy">The first attempt of the job since which it outputs this value.</param>
+    private sealed record ModelOutput(TFact Value, int Joined, ModelTry MadeBy);
 
     private sealed record PlacedOutput(string Job, ModelOutput Output, int Place);
 

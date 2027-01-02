@@ -1,5 +1,6 @@
 //! Declarations of rules, and the order that their fact kinds put them in.
 
+use crate::blocking::BlockingJobs;
 use crate::lookup::{
     Condition, Lookup, Match, NullCheck, Pick, SearchedValue, SetLookup, check_comparable,
 };
@@ -76,6 +77,14 @@ impl InputRole {
             Self::Anchor => &[],
             Self::Lookup(lookup) => &lookup.null_checks,
             Self::LookupSet(lookup) => &lookup.null_checks,
+        }
+    }
+
+    pub(crate) fn blocked_by(&self) -> BlockingJobs {
+        match self {
+            Self::Anchor => BlockingJobs::NONE,
+            Self::Lookup(lookup) => lookup.blocked_by,
+            Self::LookupSet(lookup) => lookup.blocked_by,
         }
     }
 
@@ -486,6 +495,23 @@ impl Schema {
     /// Declares that a job is blocked while a set is empty.
     pub fn block_if_empty(&mut self, rule: RuleId, input: InputId) -> Result<(), DeclarationError> {
         self.require_set_mut(rule, input)?.blocked_if_empty = true;
+        Ok(())
+    }
+
+    /// Declares that a job is blocked by these jobs because of what a lookup or set may find, besides
+    /// those that were declared before.
+    pub fn block_by(
+        &mut self,
+        rule: RuleId,
+        input: InputId,
+        jobs: BlockingJobs,
+    ) -> Result<(), DeclarationError> {
+        let input = self.require_input_mut(rule, input)?;
+        match &mut input.role {
+            InputRole::Lookup(lookup) => lookup.blocked_by |= jobs,
+            InputRole::LookupSet(lookup) => lookup.blocked_by |= jobs,
+            InputRole::Anchor => return Err(searches_nothing(input)),
+        }
         Ok(())
     }
 

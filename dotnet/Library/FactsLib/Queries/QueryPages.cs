@@ -19,8 +19,15 @@ internal delegate FactsErrorCode OpenFactQuery(
 /// <param name="Count">How many results there are.</param>
 /// <param name="Read">Makes the result at an index.</param>
 /// <param name="Filter">What the engine could not check of the result at an index. Null accepts every one.</param>
-internal sealed record ResultPage<T>(uint Count, Func<uint, T> Read, Func<uint, bool>? Filter = null)
+/// <param name="OnFirstUse">Runs the host's code when the first enumeration reaches the page.</param>
+internal sealed record ResultPage<T>(
+    uint Count,
+    Func<uint, T> Read,
+    Func<uint, bool>? Filter = null,
+    Action? OnFirstUse = null)
 {
+    private Action? _onFirstUse = OnFirstUse;
+
     /// <summary>
     /// What the filter first said about each result. It can use objects that change, and enumerating again must return
     /// the same results.
@@ -45,6 +52,13 @@ internal sealed record ResultPage<T>(uint Count, Func<uint, T> Read, Func<uint, 
         }
         var isAccepted = saved == FilterAnswer.Accepted;
         return isAccepted;
+    }
+
+    /// <summary>Enumerations at the same time can both reach a page first, and then one of them runs it.</summary>
+    internal void Use()
+    {
+        var onFirstUse = Interlocked.Exchange(location1: ref _onFirstUse, value: null);
+        onFirstUse?.Invoke();
     }
 
     private enum FilterAnswer

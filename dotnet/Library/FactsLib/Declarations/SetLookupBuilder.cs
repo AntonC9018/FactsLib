@@ -67,6 +67,13 @@ public sealed class SetLookupBuilder<TInputs, TFact> where TInputs : notnull whe
         return this;
     }
 
+    /// <inheritdoc cref="LookupBuilder{TInputs, TFact}.BlockedBy" />
+    public SetLookupBuilder<TInputs, TFact> BlockedBy(BlockingJobs jobs)
+    {
+        _lookup.BlockBy(jobs);
+        return this;
+    }
+
     /// <summary>
     /// Runs a job again only if one of these properties changes in a fact of the set, or if a fact joins or leaves
     /// the set. Without this, any change of such a fact does.
@@ -199,6 +206,13 @@ public sealed class SetLookupBuilder
     public SetLookupBuilder BlockedIfEmpty()
     {
         _lookup.BlockIfEmpty();
+        return this;
+    }
+
+    /// <inheritdoc cref="LookupBuilder{TInputs, TFact}.BlockedBy" />
+    public SetLookupBuilder BlockedBy(BlockingJobs jobs)
+    {
+        _lookup.BlockBy(jobs);
         return this;
     }
 

@@ -4,7 +4,10 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use facts_core::{Chunk, ChunkCounts, JobCounts, PropertyType, RuleId, Schema, WrittenFiles};
+use facts_core::{
+    Chunk, ChunkCounts, Closure, Direction, FailedJobs, FrontierOptions, JobCounts, PropertyType,
+    RuleId, Schema, WrittenFiles,
+};
 
 use crate::batch::FactsBatch;
 use crate::claimed_jobs::FactsClaimedJobs;
@@ -16,12 +19,129 @@ use crate::handles::{
     Gate, NO_CANCEL, PartitionChild, RUNS, RunHandle, RunState, get_chunk, get_frontier,
     get_partition, get_run, lock, lock_recover,
 };
-use crate::types::{FactsAttemptId, FactsRuleId, FactsRunId, now, text_as_str};
+use crate::rules::FactsBlockingJobs;
+use crate::types::{FactsAttemptId, FactsRuleId, FactsRunId, now, read_enum, text_as_str};
 
-/// Which jobs `facts_frontier_open` returns. There are no such options yet, so it can only be NULL.
-#[derive(Debug)]
-pub struct FactsOptions {
-    _private: (),
+/// Which failed jobs a frontier leaves out. A job has failed if its latest attempt did, and nothing that it
+/// depends on changed since.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsFailedJobs {
+    /// Those that were tried in this run, which also leaves out the rejected and cancelled ones.
+    FactsExcludeFailedInRun = 0,
+    /// Those of earlier runs too.
+    FactsExcludeAllFailed = 1,
+    /// None, so a run can try a job again in another frontier.
+    FactsIncludeFailed = 2,
+}
+
+impl TryFrom<u32> for FactsFailedJobs {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::FactsExcludeFailedInRun),
+            1 => Ok(Self::FactsExcludeAllFailed),
+            2 => Ok(Self::FactsIncludeFailed),
+            _ => Err("Unknown `failed_jobs` value"),
+        }
+    }
+}
+
+impl From<FactsFailedJobs> for FailedJobs {
+    fn from(failed_jobs: FactsFailedJobs) -> Self {
+        match failed_jobs {
+            FactsFailedJobs::FactsExcludeFailedInRun => Self::ExcludeFailedInRun,
+            FactsFailedJobs::FactsExcludeAllFailed => Self::ExcludeAllFailed,
+            FactsFailedJobs::FactsIncludeFailed => Self::Include,
+        }
+    }
+}
+
+/// Where a closure goes from its facts.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsDirection {
+    /// To what is made from them.
+    FactsDownstream = 1,
+    /// To what they were made from.
+    FactsUpstream = 2,
+}
+
+impl TryFrom<u32> for FactsDirection {
+    type Error = &'static str;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::FactsDownstream),
+            2 => Ok(Self::FactsUpstream),
+            _ => Err("Unknown `direction` value"),
+        }
+    }
+}
+
+impl From<FactsDirection> for Direction {
+    fn from(direction: FactsDirection) -> Self {
+        match direction {
+            FactsDirection::FactsDownstream => Self::Downstream,
+            FactsDirection::FactsUpstream => Self::Upstream,
+        }
+    }
+}
+
+/// Everything that is reachable from some facts in one direction.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsClosure<'a> {
+    /// The keys of the facts where it starts. Must not be NULL. Those that never existed are ignored.
+    pub start_keys: Option<&'a FactsBatch>,
+    pub direction: MaybeUninit<FactsDirection>,
+}
+
+/// Which jobs of a rule `facts_frontier_open` returns.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FactsFrontierOptions<'a> {
+    /// Leaves out the jobs outside it, also from the counts. They can still block those in it. NULL for
+    /// all jobs.
+    pub closure: Option<&'a FactsClosure<'a>>,
+    /// Which unfinished jobs to wait for, besides those that the rule declares. Any combination of its
+    /// flags. `FACTS_BLOCKING_OF_CURRENT_FACTS` is what NULL options have.
+    pub blocked_by: MaybeUninit<FactsBlockingJobs>,
+    pub failed_jobs: MaybeUninit<FactsFailedJobs>,
+}
+
+impl<'a> FactsClosure<'a> {
+    /// # Safety
+    /// The fields must be initialized, but with any number.
+    unsafe fn read(&self) -> Result<Closure<'a>, Failure> {
+        let start_keys = self
+            .start_keys
+            .ok_or_else(|| Failure::invalid_argument("`start_keys` is NULL"))?;
+        Ok(Closure {
+            start_keys: &start_keys.inner,
+            // SAFETY: forwarded from caller.
+            direction: unsafe { read_enum(&self.direction) }?.into(),
+        })
+    }
+}
+
+impl<'a> FactsFrontierOptions<'a> {
+    /// # Safety
+    /// The fields must be initialized, but with any number.
+    unsafe fn read(&self) -> Result<FrontierOptions<'a>, Failure> {
+        Ok(FrontierOptions {
+            closure: self
+                .closure
+                // SAFETY: forwarded from caller.
+                .map(|closure| unsafe { closure.read() })
+                .transpose()?,
+            // SAFETY: forwarded from caller.
+            blocked_by: unsafe { FactsBlockingJobs::read(self.blocked_by) }?,
+            // SAFETY: forwarded from caller.
+            failed_jobs: unsafe { read_enum(&self.failed_jobs) }?.into(),
+        })
+    }
 }
 
 /// How many jobs of a rule were in each state when its frontier was opened.
@@ -36,8 +156,7 @@ pub struct FactsJobCounts {
     pub blocked: u32,
     /// A lookup finds several facts for them. `facts_frontier_claim` saves these jobs as failed.
     pub several_found: u32,
-    /// Were tried in this run already, without an accepted result, and nothing that they depend on
-    /// changed since.
+    /// Must run, but were left out by `FactsFailedJobs`.
     pub failed_before: u32,
     pub up_to_date: u32,
 }
@@ -260,14 +379,14 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
 /// @brief Finds the jobs of a rule that must run now. The last chunk of the run must have ended.
 /// @param run Open run handle.
 /// @param rule Rule id.
-/// @param options Must be NULL: there are no options yet.
+/// @param options Which jobs to return, or NULL for the defaults. Read during the call only.
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
 /// @param[out] frontier Receives the new frontier handle. Close it with `facts_frontier_close`.
 /// @param[out] counts Receives how many jobs are in each state.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `options` is not.
-/// @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or an option is unknown.
+/// @retval FACTS_ERROR_INVALID_VALUE `rule` is unknown, or a start key of the closure is not one of a fact.
 /// @retval FACTS_ERROR_OUT_OF_ORDER The run was already finished, or still has an open chunk.
 /// @retval FACTS_ERROR_INVALID_HANDLE `run` or `cancel` is invalid, or `run` or a parent was closed.
 /// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The jobs can write files, but the files folder has disappeared.
@@ -283,7 +402,7 @@ fn close_run(engine: &EngineHandle, state: &mut EngineState, id: u64) -> Result<
 pub extern "C" fn facts_frontier_open(
     run: FactsRun,
     rule: FactsRuleId,
-    options: *const FactsOptions,
+    options: Option<&FactsFrontierOptions<'_>>,
     cancel: FactsCancel,
     frontier: Option<&mut MaybeUninit<FactsFrontier>>,
     counts: Option<&mut MaybeUninit<FactsJobCounts>>,
@@ -293,16 +412,16 @@ pub extern "C" fn facts_frontier_open(
         let frontier_out =
             frontier.ok_or_else(|| Failure::invalid_argument("`frontier` is NULL"))?;
         let counts_out = counts.ok_or_else(|| Failure::invalid_argument("`counts` is NULL"))?;
-        if !options.is_null() {
-            return Err(Failure::invalid_argument(
-                "`options` must be NULL: there are none yet",
-            ));
-        }
+        let options = match options {
+            // SAFETY: C callers pass initialized options.
+            Some(options) => unsafe { options.read() }?,
+            None => FrontierOptions::default(),
+        };
         let handle = get_run(run)?;
         handle.run("facts_frontier_open", cancel, |stopped| {
             let mut state = handle.partition.engine.lock_state(stopped)?;
             let engine = state.engine_mut()?;
-            let frontier = engine.frontier(handle.run_id, rule.into(), stopped)?;
+            let frontier = engine.frontier(handle.run_id, rule.into(), &options, stopped)?;
             let counts = frontier.counts();
             // Now, so that creating a file does not wait for the database.
             let can_write_files =

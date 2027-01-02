@@ -9,7 +9,9 @@ use crate::changes::ChangeSet;
 use crate::database::{Database, DatabaseError};
 use crate::engine::{Engine, in_transaction};
 use crate::error::EngineError;
-use crate::files::{FilesFolder, FoundFolder, Unused, WrittenFiles, find_change_sets};
+use crate::files::{
+    DeletedFiles, FilesFolder, FoundFolder, Unused, WrittenFiles, find_change_sets,
+};
 use crate::opening::require_files_id;
 use crate::run_lock::take_run_lock;
 use crate::runs::AttemptId;
@@ -26,10 +28,10 @@ pub struct UnusedFiles {
 impl UnusedFiles {
     /// Deletes them. Those that cannot be deleted are left to the next cleanup. This does not need the
     /// engine, which others can use meanwhile.
-    pub fn delete(self, cancelled: &AtomicBool) -> Result<(), EngineError> {
+    pub fn delete(self, cancelled: &AtomicBool) -> Result<DeletedFiles, EngineError> {
         match self.found {
             Some((folder, unused)) => unused.delete(&folder, cancelled),
-            None => Ok(()),
+            None => Ok(DeletedFiles::default()),
         }
     }
 }

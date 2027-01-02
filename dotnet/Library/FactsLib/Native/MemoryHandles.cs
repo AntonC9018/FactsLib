@@ -34,6 +34,11 @@ internal sealed class PublishResultHandle : MemoryHandle
     protected override void Free(nint memory) => NativeMethods.PublishResultFree(memory);
 }
 
+internal sealed class DeletedFilesHandle : MemoryHandle
+{
+    protected override void Free(nint memory) => NativeMethods.DeletedFilesFree(memory);
+}
+
 internal sealed class ManualEntryPageHandle : MemoryHandle
 {
     protected override void Free(nint memory) => NativeMethods.ManualEntryPageFree(memory);

@@ -21,8 +21,8 @@ use crate::handles::{
 use crate::pages::{FactsSource, KindQuery, Queried, QueryPage, QueryState, Read, next_page};
 use crate::reports::ChangedFilesQuery;
 use crate::types::{
-    FactsFileHashing, FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, read_option,
-    text_as_str,
+    FactsFileHashing, FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, read_flag,
+    read_option, text_as_str,
 };
 
 /// SQLite refuses expressions nested more than 1000 deep, and each condition can add a level. The
@@ -34,6 +34,9 @@ const MAX_CONDITIONS: usize = 900;
 #[derive(Debug, Clone, Copy)]
 pub struct FactsChangedFilesOptions {
     pub hashing: MaybeUninit<FactsFileHashing>,
+    /// Whether to count all files before the first one is checked, for `total_count` of
+    /// `facts_changed_file_page_progress`.
+    pub count_files: MaybeUninit<bool>,
 }
 
 /// Postfix filter expression owned by the caller and freed with `facts_filter_free`.
@@ -534,7 +537,9 @@ pub extern "C" fn facts_query_changed_files(
         let query = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
         // SAFETY: C callers pass initialized options.
         let hashing = unsafe { read_option(options.map(|options| &options.hashing)) }?;
-        let reads = Queried::ChangedFiles(ChangedFilesQuery::new(hashing));
+        // SAFETY: C callers pass initialized options.
+        let count_files = options.is_some_and(|options| unsafe { read_flag(options.count_files) });
+        let reads = Queried::ChangedFiles(ChangedFilesQuery::new(hashing, count_files));
         open_query("facts_query_changed_files", partition, query, |_| Ok(reads))
     })
 }

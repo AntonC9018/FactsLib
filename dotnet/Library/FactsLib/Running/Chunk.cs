@@ -83,12 +83,17 @@ internal sealed class ChunkState : IAsyncDisposable
     private readonly RunningCalls _calls;
     private readonly RuleSchema _rule;
     private readonly Run _run;
+    private readonly FrontierState _frontier;
     private readonly ClaimedJobsHandle _jobs;
     /// <summary>What the jobs read, by input.</summary>
     private readonly DataPage[] _pages;
+    /// <summary>1 once the frontier was told the results.</summary>
+    private int _resultsCounted;
 
-    internal ChunkState(ChunkHandle handle, ClaimedJobsHandle jobs, RuleSchema rule, Run run)
+    internal ChunkState(ChunkHandle handle, ClaimedJobsHandle jobs, FrontierState frontier)
     {
+        var (rule, run) = (frontier.Rule, frontier.Run);
+        _frontier = frontier;
         _handle = handle;
         _calls = new RunningCalls(owner: "chunk", handle, run.Calls, closed: "has ended");
         _rule = rule;
@@ -271,6 +276,15 @@ internal sealed class ChunkState : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
+    private void CountResults()
+    {
+        var countedBefore = Interlocked.Exchange(location1: ref _resultsCounted, value: 1);
+        if (countedBefore == 0)
+        {
+            _frontier.ChunkEnded(_handle.Results);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -280,9 +294,11 @@ internal sealed class ChunkState : IAsyncDisposable
         }
         finally
         {
+            // It can be disposed again after it has ended.
             if (SaveError is null)
             {
                 _run.ChunkEnded(this);
+                CountResults();
             }
         }
     }

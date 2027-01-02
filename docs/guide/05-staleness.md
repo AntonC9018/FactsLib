@@ -87,7 +87,7 @@ without a new version costs almost nothing to check.
 | Up to date | Nothing to do |
 | Potentially affected | Something above it is stale. Whether it must run depends on that result |
 | Stale | Must run |
-| Blocked | Stale, but a job above it may still run, or a fact that it needs is missing |
+| Blocked | Stale, but it waits for a job above it, or a fact that it needs is missing |
 | Failed | Stale, its last attempt failed, and nothing it depends on has changed since |
 
 Here the PDF was replaced, and the code of `attribute` has a new version:
@@ -112,5 +112,9 @@ The engine starts from the facts the job would read now, its anchor and whatever
 and walks up to the jobs that made them. What the job read last time would not do: a job that
 never ran has read nothing, and a lookup may now find something else. Each job above is checked at
 most once in a query.
+
+A rule can also
+[wait for jobs that might add a fact](13-running-part-of-the-work.md#which-jobs-block). Such a job
+made nothing that would be read now, so the engine looks at all jobs that lead to the searched kind.
 
 Next: [Lookups](06-lookups.md)

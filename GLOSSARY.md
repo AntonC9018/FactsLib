@@ -257,8 +257,9 @@ only its orientation leaves the assignment, and everything below, up to date.
 **Blocked**:
 A stale job with a stale or potentially affected job upstream, so running it now may be wasted, or
 one that would read an unreadable fact, or one whose rule has a blocking condition that is not met.
-Upstream is judged by what the job would read now, so a job that never ran can be blocked too. Only
-the holder's job counts as upstream; held-back jobs and those under a manual entry do not.
+Upstream is judged by what the job would read now, so a job that never ran can be blocked too. A
+rule or a query can also make it wait for jobs that might add a fact it searches for. Only the
+holder's job counts as upstream; held-back jobs and those under a manual entry do not.
 _Avoid_: waiting, pending
 
 **Blocking condition**:
@@ -274,7 +275,7 @@ stale and the job merely stale again; a new fact version with an unchanged proje
 _Avoid_: errored, broken
 
 **Frontier**:
-The set of stale jobs. Queries leave out blocked jobs unless asked to include them.
+The set of stale jobs. Its blocked jobs are left out of what can be claimed.
 _Avoid_: dirty set
 
 **Skipped**:
@@ -338,9 +339,9 @@ _Avoid_: commit, save
 
 **Closure**:
 Everything reachable from some starting facts in one direction: downstream, the jobs and facts
-built from them; upstream, those they were built from. A job reachable from a starting fact belongs
-to the closure even if it also reads facts outside it. A closure narrows what a query returns and
-never changes what a job sees.
+built from them; upstream, those they were built from. From a fact that never existed, nothing is
+reachable. A job reachable from a starting fact belongs to the closure even if it also reads facts
+outside it. A closure narrows what a query returns and never changes what a job sees.
 _Avoid_: selection, filter, slice, subgraph
 
 **Lineage**:

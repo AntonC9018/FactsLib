@@ -1,6 +1,5 @@
 //! Runs, jobs and attempts, and which jobs must run.
 
-use std::collections::HashSet;
 use std::ops::{BitOr, BitOrAssign};
 
 use crate::error::EngineError;
@@ -180,7 +179,8 @@ impl JobStates {
     pub const FAILED: Self = Self(1 << 3);
     /// Stale, and its rule needs a fact that is missing.
     pub const BLOCKED_BY_MISSING_FACT: Self = Self(1 << 4);
-    /// Stale, and a job that it depends on must or may run too.
+    /// Stale, and a job that it depends on must or may run too, or one that could add a fact for which its
+    /// rule waits.
     pub const BLOCKED_BY_JOB_ABOVE: Self = Self(1 << 5);
 
     /// Whether these have all of `others`.
@@ -210,6 +210,18 @@ impl BitOrAssign for JobStates {
     }
 }
 
+/// Which jobs are tried again although nothing that they depend on changed since their latest attempt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FailedJobs {
+    /// Each run tries a job once, whether it then failed or was rejected or cancelled.
+    #[default]
+    ExcludeFailedInRun,
+    /// Also leaves out the jobs that failed in an earlier run.
+    ExcludeAllFailed,
+    /// Each frontier tries all of them once.
+    Include,
+}
+
 /// How many jobs of a rule are in each state when a frontier is opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JobCounts {
@@ -217,12 +229,11 @@ pub struct JobCounts {
     pub to_run: u32,
     /// Something they read has a new version from this run, but nothing that they depend on changed.
     pub unchanged: u32,
-    /// Must run, but so must a job above, or a lookup lacks something that the rule needs.
+    /// Must run, but must wait for other jobs, or a lookup lacks something that the rule needs.
     pub blocked: u32,
     /// Must run, but a lookup finds several facts. Claiming saves a failed attempt for each.
     pub several_found: u32,
-    /// Were tried in this run already, without an accepted result, and nothing that they depend on
-    /// changed since.
+    /// Were left out by [`FailedJobs`].
     pub failed_before: u32,
     pub up_to_date: u32,
 }
@@ -243,7 +254,7 @@ impl JobCounts {
             JobState::ToRun => &mut self.to_run,
             JobState::Blocked => &mut self.blocked,
             JobState::SeveralFound => &mut self.several_found,
-            JobState::TriedInRun => &mut self.failed_before,
+            JobState::FailedBefore => &mut self.failed_before,
             JobState::Unchanged => &mut self.unchanged,
             JobState::UpToDate => &mut self.up_to_date,
         })
@@ -276,7 +287,7 @@ pub(crate) enum JobState {
     ToRun,
     Blocked,
     SeveralFound,
-    TriedInRun,
+    FailedBefore,
     Unchanged,
     UpToDate,
 }
@@ -432,6 +443,14 @@ fn compare(
 }
 
 impl ComparedJob {
+    /// `rule` is the rule of the job.
+    pub(crate) fn id(&self, rule: RuleId) -> JobId {
+        JobId {
+            rule,
+            anchor: self.stored.anchor,
+        }
+    }
+
     /// `projection_of` returns the current projection of a fact that a job reads for an input, if it is
     /// one of [`facts_to_compare`].
     pub(crate) fn new(
@@ -466,12 +485,23 @@ impl ComparedJob {
         self.stored.latest_attempt.is_some() && self.difference == Difference::Content
     }
 
-    /// Whether the job can still be claimed, apart from what is above it.
-    pub(crate) fn can_run(&self, run: RunId, rule: &Rule) -> bool {
-        self.is_stale(rule) && !self.was_tried_in(run, rule) && !self.reading.is_blocked()
+    /// Whether the job can still be claimed, apart from the jobs that block it.
+    pub(crate) fn can_run(&self, run: RunId, rule: &Rule, failed_jobs: FailedJobs) -> bool {
+        self.is_stale(rule)
+            && !self.is_left_out(run, rule, failed_jobs)
+            && !self.reading.is_blocked()
     }
 
-    fn is_stale(&self, rule: &Rule) -> bool {
+    /// Whether a stale job must not be tried again yet.
+    pub(crate) fn is_left_out(&self, run: RunId, rule: &Rule, failed_jobs: FailedJobs) -> bool {
+        match failed_jobs {
+            FailedJobs::ExcludeFailedInRun => self.was_tried_in(run, rule),
+            FailedJobs::ExcludeAllFailed => self.was_tried_in(run, rule) || self.has_failed(rule),
+            FailedJobs::Include => false,
+        }
+    }
+
+    pub(crate) fn is_stale(&self, rule: &Rule) -> bool {
         // A job that ran before its rule had to wait for a fact is stale until the fact is there.
         self.reading.is_blocked() || self.reasons(rule) != StaleReasons::default()
     }
@@ -503,7 +533,7 @@ impl ComparedJob {
     }
 
     /// Whether the latest attempt failed and nothing changed since.
-    fn has_failed(&self, rule: &Rule) -> bool {
+    pub(crate) fn has_failed(&self, rule: &Rule) -> bool {
         self.stored
             .latest_attempt
             .as_ref()
@@ -522,79 +552,7 @@ impl ComparedJob {
             .is_some_and(|request| request.after == Some(attempt.attempt))
     }
 
-    fn is_unchanged_in(&self, run: RunId) -> bool {
+    pub(crate) fn is_unchanged_in(&self, run: RunId) -> bool {
         self.difference == Difference::Version && self.new_versions_from.contains(&run)
-    }
-}
-
-/// The jobs whose results may still change, because they or jobs above them must run.
-#[derive(Debug, Default)]
-pub(crate) struct Unsettled(HashSet<JobId>);
-
-impl Unsettled {
-    /// Adds what is unsettled among `jobs` of `rule`. The jobs of all rules that `rule` depends on
-    /// must have been added before.
-    pub(crate) fn add(&mut self, id: RuleId, rule: &Rule, jobs: &[ComparedJob]) {
-        for job in jobs {
-            if job.is_stale(rule) || self.is_above(job) {
-                self.0.insert(JobId {
-                    rule: id,
-                    anchor: job.stored.anchor,
-                });
-            }
-        }
-    }
-
-    pub(crate) fn contains(&self, job: JobId) -> bool {
-        self.0.contains(&job)
-    }
-
-    /// Returns those that output what `job` would read now. One can be there several times.
-    pub(crate) fn above(&self, job: &ComparedJob) -> impl Iterator<Item = JobId> {
-        let made_by = job.reading.facts().filter_map(|found| found.made_by);
-        made_by.filter(|made_by| self.0.contains(made_by))
-    }
-
-    fn is_above(&self, job: &ComparedJob) -> bool {
-        self.above(job).next().is_some()
-    }
-
-    pub(crate) fn states_of(&self, rule: &Rule, job: &ComparedJob) -> JobStates {
-        if !job.is_stale(rule) {
-            return if self.is_above(job) {
-                JobStates::POTENTIALLY_AFFECTED
-            } else {
-                JobStates::UP_TO_DATE
-            };
-        }
-        let mut states = JobStates::STALE;
-        if job.has_failed(rule) {
-            states |= JobStates::FAILED;
-        }
-        if job.reading.is_blocked() {
-            states |= JobStates::BLOCKED_BY_MISSING_FACT;
-        }
-        if self.is_above(job) {
-            states |= JobStates::BLOCKED_BY_JOB_ABOVE;
-        }
-        states
-    }
-
-    pub(crate) fn state_of(&self, run: RunId, rule: &Rule, job: &ComparedJob) -> JobState {
-        if !job.is_stale(rule) {
-            if job.is_unchanged_in(run) {
-                JobState::Unchanged
-            } else {
-                JobState::UpToDate
-            }
-        } else if job.was_tried_in(run, rule) {
-            JobState::TriedInRun
-        } else if self.is_above(job) || job.reading.is_blocked() {
-            JobState::Blocked
-        } else if job.reading.several().is_some() {
-            JobState::SeveralFound
-        } else {
-            JobState::ToRun
-        }
     }
 }

@@ -187,6 +187,11 @@ For an input file, record it again or retract its fact. For a file made by a job
 itself, because the job may be slow. A file from a manual entry can only be supplied again by the
 user. The check goes page by page, so other calls can run meanwhile, and it can be cancelled.
 
+`ChangedFilesOptions.Progress` takes an `IProgress<FileCheckProgress>` and reports the files checked
+so far, and how many there are. They are counted once, before the first one, and other calls wait
+for that: about a quarter of a second for 100,000 files. If facts are saved during the check, the
+two can end up slightly different.
+
 The engine can also tell which facts have a file with `year.QueryFactsByFile(fullPath, ct)`. It
 returns objects of their classes, or an `Accessor` for a kind without a class. A file it never
 recorded, such as one the user dropped in, stays unknown. For a file in an [output
@@ -198,7 +203,10 @@ Every rerun leaves the old files behind, even when the content is the same. `Del
 removes them:
 
 ```csharp
-await engine.DeleteUnusedFiles(ct);
+DeletedFiles deleted = await engine.DeleteUnusedFiles(ct);
+Console.WriteLine($"Deleted {deleted.DeletedCount} files, {deleted.DeletedBytes} bytes");
+foreach (NotDeletedFile file in deleted.NotDeleted)
+    Console.WriteLine($"Not deleted: {file.Path}: {file.Error}");
 ```
 
 | Kept | Deleted |
@@ -210,7 +218,7 @@ await engine.DeleteUnusedFiles(ct);
 
 It runs only when the host asks, so the files of a failed job can be inspected first. It covers the
 whole database and fails while any run is open. A file that cannot be deleted, such as one that is
-open on Windows, stays for the next time. Folders of cancelled and interrupted attempts are deleted
+open on Windows, is in `NotDeleted` and stays for the next time. Folders of cancelled and interrupted attempts are deleted
 when the next run of the partition starts. The rows in the database stay.
 
 ## A known gap

@@ -71,6 +71,58 @@ public sealed class FileQueryTests
         Assert.Equal(expected: FileProblemKind.Changed, actual: problem.Problem);
     }
 
+    private sealed class Reports : List<FileCheckProgress>, IProgress<FileCheckProgress>
+    {
+        public void Report(FileCheckProgress value) => Add(value);
+    }
+
+    [Fact]
+    public async Task ACheckTellsHowFarItIs()
+    {
+        await using var database = await CreateDatabase();
+        // The pages and the PDFs have two files each.
+        database.WriteScan(name: "ion.pdf", text: "ion 2", day: 2);
+        var reports = new Reports();
+        var options = new ChangedFilesOptions
+        {
+            Progress = reports,
+        };
+
+        await using var problems = database.Year.QueryChangedFiles(options, Ct);
+        Assert.Empty(reports);
+        Assert.Single(await problems.ToListAsync(Ct));
+
+        Assert.All(reports, static report => Assert.Equal(expected: 4, actual: report.TotalCount));
+        var counts = reports
+            .Select(static report => report.CheckedCount)
+            .ToList();
+        Assert.Equal(expected: 4, actual: counts[^1]);
+        Assert.Equal(expected: counts.Order(), actual: counts);
+
+        // The files are not checked again.
+        Assert.Single(await problems.ToListAsync(Ct));
+        Assert.Equal(expected: counts.Count, actual: reports.Count);
+    }
+
+    [Fact]
+    public async Task AHandlerThatThrowsEndsTheCheck()
+    {
+        await using var database = await CreateDatabase();
+        var options = new ChangedFilesOptions
+        {
+            Progress = new ClosedWindow(),
+        };
+
+        await using var problems = database.Year.QueryChangedFiles(options, Ct);
+
+        await Assert.ThrowsAsync<TimeoutException>(async () => await problems.ToListAsync(Ct));
+    }
+
+    private sealed class ClosedWindow : IProgress<FileCheckProgress>
+    {
+        public void Report(FileCheckProgress value) => throw new TimeoutException("The window was closed.");
+    }
+
     [Fact]
     public async Task ANewTimeIsSavedIfTheContentIsTheSame()
     {

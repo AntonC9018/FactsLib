@@ -41,6 +41,8 @@ leaves them out.
   Conveniences for this may come later, on top.
 - Accepted, rejected and failed jobs are counted when a chunk ends, since a result can still be
   rejected until then. The run's numbers are sums over the rules so far.
+- Progress is reported through `IProgress<T>`, the standard type of .NET for it. It is called
+  directly and in order, so an exception in it ends the pass.
 
 Behaviour: [Running](../guide/04-running.md),
 [Running part of the work](../guide/13-running-part-of-the-work.md).

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{FactBatch, ValueError};
+use crate::blocking::Unsettled;
 use crate::database::{Database, Filter, PageRequest, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
@@ -12,7 +13,7 @@ use crate::reading::{Missing, Reader, unique};
 use crate::rows::{JobReference, RowPosition, ToRead};
 use crate::rules::{InputId, Rule, RuleId};
 use crate::running::require_rule;
-use crate::runs::{AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons, Unsettled};
+use crate::runs::{AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons};
 use crate::schema::{FactId, KindId, PartitionId, Schema, VersionId};
 use crate::validation::{unknown_kind, validate_key_filter};
 
@@ -51,7 +52,7 @@ pub struct JobStatus {
     /// Empty without [`Detail::Full`].
     pub missing_inputs: Vec<MissingInput>,
     /// The jobs that output what the job would read now and that must or may run again. Empty without
-    /// [`Detail::Full`].
+    /// [`Detail::Full`]. Jobs that might add a fact are not here, even if the job waits for them.
     pub jobs_above: Vec<JobReference>,
 }
 
@@ -275,10 +276,7 @@ impl FoundJob {
             Detail::Full => (job.reading.missing.clone(), unique(unsettled.above(job))),
         };
         Self {
-            job: JobId {
-                rule: id,
-                anchor: job.stored.anchor,
-            },
+            job: job.id(id),
             states,
             reasons: job.reasons(rule),
             failure: job

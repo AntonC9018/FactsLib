@@ -51,14 +51,36 @@ internal sealed class ChangedFilePage(NativePage<ChangedFilePageHandle> page, Sc
 
     private readonly RowSets _rowSets = new(page.Facts, schema);
 
-    internal static ResultPage<FileProblem>? Read(PageRequest request, SchemaModel schema)
+    /// <param name="request">Reads the page.</param>
+    /// <param name="schema">What its facts belong to.</param>
+    /// <param name="progress">Is told how many files were checked.</param>
+    internal static ResultPage<FileProblem>? Read(
+        PageRequest request,
+        SchemaModel schema,
+        IProgress<FileCheckProgress>? progress)
     {
-        if (request.Read(Functions) is not { } page)
+        var page = request.Read(Functions);
+        // A page without changed files only tells the progress, and the query keeps each page that this returns.
+        while (progress is null && page is { Count: 0 })
+        {
+            page.Get()
+                .Dispose();
+            page = request.Read(Functions);
+        }
+        if (page is null)
         {
             return null;
         }
         var files = new ChangedFilePage(page, schema);
-        return new ResultPage<FileProblem>(page.Count, files.Read);
+        Action? onFirstUse = progress is null ? null : () => files.Report(progress);
+        return new ResultPage<FileProblem>(page.Count, files.Read, OnFirstUse: onFirstUse);
+    }
+
+    private void Report(IProgress<FileCheckProgress> progress)
+    {
+        var code = NativeMethods.ChangedFilePageProgress(page.Get(), out var checkedFiles);
+        NativeCall.ThrowIfErrorCode(code);
+        progress.Report(new FileCheckProgress(in checkedFiles));
     }
 
     private FileProblem Read(uint index)

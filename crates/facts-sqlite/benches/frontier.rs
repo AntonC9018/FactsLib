@@ -8,9 +8,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use facts_core::{
-    Cardinality, ChangeSet, Engine, FactBatch, ImplementationVersion, InputId, JobCounts, Keep,
-    KindId, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, RuleId,
-    RunId, Schema, Timestamp, Value,
+    Cardinality, ChangeSet, Engine, FactBatch, FrontierOptions, ImplementationVersion, InputId,
+    JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
+    RowKind, RuleId, RunId, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -118,7 +118,9 @@ impl Cohort {
 
     /// Runs all jobs of `rule` that must run. Their results say `text`.
     fn run_jobs(&mut self, run: RunId, rule: RuleId, text: &str) -> BenchResult {
-        let mut frontier = self.engine.frontier(run, rule, &NEVER)?;
+        let mut frontier = self
+            .engine
+            .frontier(run, rule, &FrontierOptions::default(), &NEVER)?;
         while let Some(mut chunk) = self.engine.claim(&mut frontier, 1000, NOW, &NEVER)? {
             let attempts: Vec<_> = chunk.jobs().iter().map(|job| job.attempt).collect();
             for (row, attempt) in attempts.into_iter().enumerate() {
@@ -151,7 +153,10 @@ impl Cohort {
         let mut counts = JobCounts::default();
         for _ in 0..REPEATS {
             let start = Instant::now();
-            counts = self.engine.frontier(run, CLASSIFY, &NEVER)?.counts();
+            counts = self
+                .engine
+                .frontier(run, CLASSIFY, &FrontierOptions::default(), &NEVER)?
+                .counts();
             times.push(start.elapsed());
         }
         times.sort_unstable();

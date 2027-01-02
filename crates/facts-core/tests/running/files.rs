@@ -1,11 +1,13 @@
 //! Files that jobs and change sets write, and what the engine knows about files.
 
 use std::fs;
+#[cfg(unix)]
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use facts_core::{
-    ChangedFile, CheckedFiles, CompletedFile, FileCheck,
+    ChangedFile, CheckedFiles, CompletedFile, DeletedFiles, FileCheck,
     FileHashing::{self, Always, IfSizeOrTimeChanged},
     FileProblem, InputFile, InputFolders, Need, OutputFolders, RelativePath, WrittenFiles,
 };
@@ -170,7 +172,13 @@ impl Files {
     }
 
     fn clean_up(&mut self) -> TestResult {
-        Ok(self.test.engine.find_unused_files()?.delete(&NEVER)?)
+        let deleted = self.delete_unused()?;
+        assert!(deleted.not_deleted.is_empty());
+        Ok(())
+    }
+
+    fn delete_unused(&mut self) -> Result<DeletedFiles, EngineError> {
+        self.test.engine.find_unused_files()?.delete(&NEVER)
     }
 
     /// Checks all files, one fact at a time.
@@ -184,6 +192,8 @@ impl Files {
         folders: &InputFolders,
         hashing: FileHashing,
     ) -> Result<Vec<ChangedFile>, Box<dyn Error>> {
+        let partition = self.test.partition;
+        let count = self.test.engine.count_recorded_files(partition, &NEVER)?;
         let mut check = FileCheck::default();
         let mut changed = Vec::new();
         loop {
@@ -198,6 +208,7 @@ impl Files {
                     .changed_files(self.test.partition, &mut check, checked, &NEVER)?;
             changed.extend(page.files);
             if page.is_last {
+                assert_eq!(check.checked_count(), count);
                 return Ok(changed);
             }
         }
@@ -471,6 +482,60 @@ fn a_cleanup_waits_for_runs_and_leaves_open_change_sets_alone() -> TestResult {
     files.clean_up()?;
     assert!(!of_open.exists());
     assert!(newer.exists());
+    Ok(())
+}
+
+#[test]
+fn a_cleanup_tells_what_it_deleted() -> TestResult {
+    let mut files = Files::new()?;
+    let counts = |deleted: &DeletedFiles| (deleted.deleted_count, deleted.deleted_bytes);
+    assert_eq!(counts(&files.delete_unused()?), (0, 0));
+    for content in ["one", "three"] {
+        files.record_scan("s", content)?;
+        let run = files.test.start()?;
+        files.draw(run, content)?;
+        files.test.end(run)?;
+    }
+    let crashed = files.root()?.join("manual/1/folder");
+    fs::create_dir_all(&crashed)?;
+    fs::write(crashed.join("0_a"), "abcd")?;
+    fs::write(crashed.join("unknown"), "")?;
+
+    let deleted = files.delete_unused()?;
+    assert!(deleted.not_deleted.is_empty());
+    assert_eq!(counts(&deleted), (3, 7));
+    assert_eq!(counts(&files.delete_unused()?), (0, 0));
+    Ok(())
+}
+
+/// A path that is too long fails for every user. Permissions do not stop an administrator.
+#[cfg(unix)]
+#[test]
+fn a_cleanup_tells_what_it_could_not_delete() -> TestResult {
+    let mut files = Files::new()?;
+    files.record_scan("s", "one")?;
+    let run = files.test.start()?;
+    files.draw(run, "one")?;
+    files.test.end(run)?;
+    let folder = files.root()?.join("manual/1");
+    let deep = PathBuf::from_iter(vec!["long".repeat(50); 15]);
+    // Only the parts of such a path can be created, and then be joined.
+    let lower = folder.join("lower");
+    fs::create_dir_all(lower.join(&deep))?;
+    let upper = folder.join("upper").join(&deep);
+    fs::create_dir_all(&upper)?;
+    fs::rename(&lower, upper.join("lower"))?;
+    fs::write(folder.join("0_a"), "a")?;
+
+    let deleted = files.delete_unused()?;
+    assert_eq!((deleted.deleted_count, deleted.deleted_bytes), (1, 1));
+    let [not_deleted] = &*deleted.not_deleted else {
+        return Err("expected one folder".into());
+    };
+    assert!(not_deleted.path.starts_with(&upper));
+    assert_eq!(not_deleted.cause.kind(), ErrorKind::InvalidFilename);
+    assert!(!folder.join("0_a").exists());
+    assert!(upper.exists());
     Ok(())
 }
 

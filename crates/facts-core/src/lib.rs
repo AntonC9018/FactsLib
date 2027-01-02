@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 mod batch;
+mod blocking;
 mod changes;
 mod chunk;
 mod chunk_plan;
+mod closures;
 mod collisions;
 mod database;
 mod engine;
@@ -39,8 +41,10 @@ mod version_writer;
 mod written_files;
 
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
+pub use blocking::BlockingJobs;
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
+pub use closures::{Closure, Direction};
 pub use collisions::{Collision, CollisionPage};
 pub use database::{
     AttemptEntry, AttemptEntryPage, AttemptsOf, BeforeAttempt, Database, DatabaseError, FilePlace,
@@ -55,8 +59,8 @@ pub use file_checks::{
     ChangedFile, ChangedFiles, CheckedFiles, FileCheck, FileProblem, RecordedFiles,
 };
 pub use files::{
-    CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, OutputFolders,
-    PartitionFolders, PublishError, PublishLock, WrittenFiles,
+    CompletedFile, DeletedFiles, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders,
+    NotDeletedFile, OutputFolders, PartitionFolders, PublishError, PublishLock, WrittenFiles,
 };
 pub use history::{AttemptPage, AttemptQuery, AttemptRecord};
 pub use input_changes::InputChange;
@@ -78,11 +82,11 @@ pub use rows::{JobReference, RowPosition};
 pub use rules::{
     Cardinality, ImplementationVersion, Input, InputId, InputRole, Output, Rule, RuleId,
 };
-pub use running::Frontier;
+pub use running::{Frontier, FrontierOptions};
 pub use runs::{
-    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
-    JobStates, Observation, Observed, RerunRequest, RunEnding, RunId, StaleReasons, StoredAttempt,
-    StoredJob, StoredMatch, StoredRun,
+    AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailedJobs, FailureKind,
+    JobCounts, JobId, JobStates, Observation, Observed, RerunRequest, RunEnding, RunId,
+    StaleReasons, StoredAttempt, StoredJob, StoredMatch, StoredRun,
 };
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, OutputFolder, OutputFolderId,

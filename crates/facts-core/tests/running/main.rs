@@ -1,5 +1,7 @@
 //! Runs, claims and results.
 
+mod blocking;
+mod closures;
 mod collisions;
 mod files;
 mod history;
@@ -22,9 +24,9 @@ use std::time::Duration;
 use facts_core::{
     AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError,
     DeclarationError, Engine, EngineError, FactBatch, FileMeta, FileOrigin, FolderId, Frontier,
-    Hash, ImplementationVersion, InputId, JobCounts, Keep, KindId, PartitionId, PartitionMode,
-    PropertyId, PropertyRole, PropertyType, RelativePath, RowKind, RuleId, RunId, Schema,
-    Timestamp, Value,
+    FrontierOptions, Hash, ImplementationVersion, InputId, JobCounts, Keep, KindId, PartitionId,
+    PartitionMode, PropertyId, PropertyRole, PropertyType, RelativePath, RowKind, RuleId, RunId,
+    Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -178,7 +180,16 @@ impl Fixture {
     }
 
     fn frontier(&mut self, run: RunId, rule: RuleId) -> Result<Frontier, EngineError> {
-        self.engine.frontier(run, rule, &NEVER)
+        self.frontier_with(run, rule, &FrontierOptions::default())
+    }
+
+    fn frontier_with(
+        &mut self,
+        run: RunId,
+        rule: RuleId,
+        options: &FrontierOptions<'_>,
+    ) -> Result<Frontier, EngineError> {
+        self.engine.frontier(run, rule, options, &NEVER)
     }
 
     /// Claims all jobs of a rule, or `None` if there are none.
@@ -1212,7 +1223,7 @@ fn claim_and_wait_to_be_killed() -> TestResult {
     let mut engine = Engine::open(database, Arc::new(sample_schema(1)?), None)?;
     let year = open_year(&mut engine, 2026)?;
     let run = engine.start_run(year, NOW)?;
-    let mut frontier = engine.frontier(run, SPLIT, &NEVER)?;
+    let mut frontier = engine.frontier(run, SPLIT, &FrontierOptions::default(), &NEVER)?;
     let _chunk = engine
         .claim(&mut frontier, 1, NOW, &NEVER)?
         .ok_or("no jobs")?;
