@@ -29,7 +29,8 @@ missing. Without conditions, a job runs with what is there.
 - Conditions say when a job runs, not what it reads, so they are not part of the saved declarations.
   Changing one needs no `Migrate`. Nothing extra is stored for finished jobs: while their inputs
   are unchanged, checking now gives the answer they would have given then.
-- A query can tighten a rule's blocking mode (ADR 0026) but never loosen it.
+- The jobs that a lookup waits for are joined with those that a query asks for (ADR 0026), so a
+  query can add some but never take any away.
 
 Behaviour: [Set lookups and blocking conditions](../guide/07-set-lookups.md),
 [Lookups](../guide/06-lookups.md),

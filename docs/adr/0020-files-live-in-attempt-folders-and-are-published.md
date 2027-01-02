@@ -60,8 +60,9 @@ published folder holds only readable names and current files.
   that no saved entry has. `DeleteUnusedFiles` skips the folders of locked change sets. So neither
   waits for the other, however long the host works on a file, and a crash leaves nothing that a
   cleanup misses.
-- `DeleteUnusedFiles` fails while a run is open, and goes on if a file cannot be deleted. The next
-  run of a partition deletes the folders of its cancelled and interrupted attempts.
+- `DeleteUnusedFiles` fails while a run is open, and goes on if a file cannot be deleted, which its
+  result then names. The next run of a partition deletes the folders of its cancelled and
+  interrupted attempts.
 - Files are forced to disk before the flush that records them, and never overwritten.
 - A new file cannot have a name that Windows cannot hold, on any system: no `< > : " | ? *` or
   control characters, no name or folder that ends in a dot or a space, and no reserved name such as

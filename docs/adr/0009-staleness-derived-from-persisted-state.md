@@ -22,7 +22,8 @@ state alone; any in-memory record of what changed is a disposable, rebuildable c
   checked against the outputs written earlier in the same flush.
 - A blocking walk follows observations only above an up-to-date job, where they still match. Cheap
   checks run first (never run, attempt not accepted, old rule version); observations are
-  re-checked only when those find nothing. The `Possible` modes stop at the first job that blocks.
+  re-checked only when those find nothing. Looking for jobs that might add a fact stops at the
+  first one that blocks.
 - A frontier query checks all jobs of its rule in one short read and keeps the ids of the stale ones
   in memory. WAL keeps no snapshot open across a run.
 
