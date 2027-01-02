@@ -78,11 +78,7 @@ impl Unsettled {
             if job.is_stale(rule) || self.is_above(job) {
                 let blocks_as = self.blocks_as(rule, job);
                 leading_here |= blocks_as;
-                let job = JobId {
-                    rule: id,
-                    anchor: job.stored.anchor,
-                };
-                self.jobs.insert(job, blocks_as);
+                self.jobs.insert(job.id(id), blocks_as);
             }
         }
         for output in &rule.outputs {
@@ -176,7 +172,7 @@ impl Unsettled {
         run: RunId,
         rule: &Rule,
         job: &ComparedJob,
-        options: &FrontierOptions,
+        options: &FrontierOptions<'_>,
     ) -> JobState {
         if !job.is_stale(rule) {
             if job.is_unchanged_in(run) {

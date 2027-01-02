@@ -7,6 +7,7 @@ mod blocking;
 mod changes;
 mod chunk;
 mod chunk_plan;
+mod closures;
 mod collisions;
 mod database;
 mod engine;
@@ -43,6 +44,7 @@ pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
 pub use blocking::BlockingJobs;
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
+pub use closures::{Closure, Direction};
 pub use collisions::{Collision, CollisionPage};
 pub use database::{
     AttemptEntry, AttemptEntryPage, AttemptsOf, BeforeAttempt, Database, DatabaseError, FilePlace,

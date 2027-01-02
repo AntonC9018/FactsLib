@@ -8,6 +8,7 @@ use crate::batch::ValueError;
 use crate::blocking::{BlockingJobs, Unsettled};
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
+use crate::closures::{Closure, Direction, Downstream, Place, upstream_jobs};
 use crate::database::{Database, NewAttempt, NewAttempts, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
@@ -39,15 +40,18 @@ pub struct Frontier {
 
 /// Which jobs of a rule a frontier has.
 #[derive(Debug, Clone, Copy)]
-pub struct FrontierOptions {
+pub struct FrontierOptions<'a> {
+    /// Leaves out all jobs outside it, also from the counts. They can still block those in it.
+    pub closure: Option<Closure<'a>>,
     /// What blocks a job, besides what its rule declares.
     pub blocked_by: BlockingJobs,
     pub failed_jobs: FailedJobs,
 }
 
-impl Default for FrontierOptions {
+impl Default for FrontierOptions<'_> {
     fn default() -> Self {
         Self {
+            closure: None,
             blocked_by: BlockingJobs::OF_CURRENT_FACTS,
             failed_jobs: FailedJobs::default(),
         }
@@ -135,7 +139,7 @@ impl<D: Database> Engine<D> {
         &mut self,
         run: RunId,
         rule: RuleId,
-        options: &FrontierOptions,
+        options: &FrontierOptions<'_>,
         cancelled: &AtomicBool,
     ) -> Result<Frontier, EngineError> {
         self.require_ready()?;
@@ -154,21 +158,41 @@ impl<D: Database> Engine<D> {
                 WhichJobs::All,
                 Detail::Summary,
             )?;
+            let place = Place { schema, partition };
+            let mut downstream = None;
+            let mut upstream = None;
+            match &options.closure {
+                Some(closure) if closure.direction == Direction::Downstream => {
+                    downstream = Some(Downstream::new(database, place, closure)?);
+                }
+                Some(closure) => {
+                    upstream = Some(upstream_jobs(database, place, closure, rule, cancelled)?);
+                }
+                None => {}
+            }
             // What is above a job matters only if the job can run otherwise. Damage there is reported by
             // the frontiers of the rules that read it.
             let can_run = |job: &ComparedJob| job.can_run(run, declared, options.failed_jobs);
-            let unsettled = if jobs.iter().any(can_run) {
+            let unsettled = if downstream.is_some() || jobs.iter().any(can_run) {
                 let read = declared.inputs.iter().map(|input| input.kind).collect();
                 let above = schema.rules_for(read)?;
-                unsettled_jobs(database, schema, partition, &above, cancelled)?
+                unsettled_jobs(database, place, &above, downstream.as_mut(), cancelled)?
             } else {
                 Unsettled::default()
+            };
+            if let Some(downstream) = &mut downstream {
+                downstream.add(database, place, (rule, declared), &jobs)?;
+            }
+            let is_in_closure = |job: &ComparedJob| {
+                let id = job.id(rule);
+                downstream.as_ref().is_none_or(|jobs| jobs.contains(id))
+                    && upstream.as_ref().is_none_or(|jobs| jobs.contains(&id))
             };
 
             let mut counts = JobCounts::default();
             let mut waiting = Vec::new();
             check_cancelled(cancelled)?;
-            for job in jobs {
+            for job in jobs.into_iter().filter(is_in_closure) {
                 let state = unsettled.state_of(run, declared, &job, options);
                 counts.add(state)?;
                 // Claiming saves why those that found several facts fail.
@@ -302,26 +326,30 @@ impl<D: Database> Engine<D> {
 }
 
 /// Finds the unsettled jobs of `rules`, which must have all rules that they depend on, each after those.
+/// Adds all their jobs to `downstream`.
 pub(crate) fn unsettled_jobs<D: Database>(
     database: &mut D,
-    schema: &Arc<Schema>,
-    partition: PartitionId,
+    place: Place<'_>,
     rules: &[RuleId],
+    mut downstream: Option<&mut Downstream>,
     cancelled: &AtomicBool,
 ) -> Result<Unsettled, EngineError> {
     let mut unsettled = Unsettled::default();
     for &id in rules {
         check_cancelled(cancelled)?;
-        let rule = require_rule(schema, id)?;
+        let rule = require_rule(place.schema, id)?;
         let jobs = compared_jobs(
             database,
-            schema,
-            partition,
+            place.schema,
+            place.partition,
             (id, rule),
             WhichJobs::All,
             Detail::Summary,
         )?;
         unsettled.add(id, rule, &jobs);
+        if let Some(downstream) = &mut downstream {
+            downstream.add(database, place, (id, rule), &jobs)?;
+        }
     }
     Ok(unsettled)
 }

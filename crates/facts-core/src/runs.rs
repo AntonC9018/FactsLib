@@ -419,6 +419,14 @@ fn compare(
 }
 
 impl ComparedJob {
+    /// `rule` is the rule of the job.
+    pub(crate) fn id(&self, rule: RuleId) -> JobId {
+        JobId {
+            rule,
+            anchor: self.stored.anchor,
+        }
+    }
+
     /// `projection_of` returns the current projection of a fact that a job reads for an input, if it is
     /// one of [`facts_to_compare`].
     pub(crate) fn new(

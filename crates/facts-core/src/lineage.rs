@@ -91,7 +91,7 @@ impl<D: Database> Engine<D> {
 }
 
 /// A version of a fact.
-type Version = (KindId, VersionId);
+pub(crate) type Version = (KindId, VersionId);
 
 /// Finds the current version of the fact with this key.
 fn find_start<D: Database>(
@@ -234,7 +234,7 @@ impl Graph {
 }
 
 /// Returns which attempts output these versions. Leaves out those that no job output.
-fn find_makers<D: Database>(
+pub(crate) fn find_makers<D: Database>(
     database: &mut D,
     partition: PartitionId,
     versions: &[Version],

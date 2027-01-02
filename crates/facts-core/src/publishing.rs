@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{FactBatch, ValueError};
+use crate::closures::Place;
 use crate::database::Database;
 use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
@@ -359,7 +360,8 @@ impl FilesToPublish {
             }
         }
         let rules = schema.rules_for(kinds.clone())?;
-        let unsettled = unsettled_jobs(database, schema, partition, &rules, cancelled)?;
+        let place = Place { schema, partition };
+        let unsettled = unsettled_jobs(database, place, &rules, None, cancelled)?;
 
         let mut names: BTreeMap<String, NameParts> = BTreeMap::new();
         for kind in kinds {

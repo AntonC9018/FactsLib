@@ -1,6 +1,7 @@
 //! Runs, claims and results.
 
 mod blocking;
+mod closures;
 mod collisions;
 mod files;
 mod history;
@@ -186,7 +187,7 @@ impl Fixture {
         &mut self,
         run: RunId,
         rule: RuleId,
-        options: &FrontierOptions,
+        options: &FrontierOptions<'_>,
     ) -> Result<Frontier, EngineError> {
         self.engine.frontier(run, rule, options, &NEVER)
     }
