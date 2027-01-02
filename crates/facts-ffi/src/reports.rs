@@ -147,9 +147,19 @@ impl std::fmt::Debug for FactsCollisionPage {
     }
 }
 
+/// How far a check of files is. A file that several facts have counts once.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsFileCheckProgress {
+    pub checked_count: u32,
+    /// How many files there were before the first one was checked, or 0 if `count_files` of the options
+    /// is false. Facts that are saved meanwhile can make `checked_count` end above or below it.
+    pub total_count: u32,
+}
+
 /// A page of changed files, owned by the caller and freed with `facts_changed_file_page_free`. It can
 /// be read until its engine is closed, as `FactsData`.
-pub struct FactsChangedFilePage(Listed<ReportedFile>);
+pub struct FactsChangedFilePage(Listed<ReportedFile, FactsFileCheckProgress>);
 
 impl std::fmt::Debug for FactsChangedFilePage {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -189,13 +199,18 @@ impl From<ChangedFile> for ReportedFile {
 #[derive(Debug)]
 pub(crate) struct ChangedFilesQuery {
     hashing: FileHashing,
+    /// Whether the files must still be counted.
+    count_files: bool,
+    total_count: u32,
     check: FileCheck,
 }
 
 impl ChangedFilesQuery {
-    pub(crate) fn new(hashing: FileHashing) -> Self {
+    pub(crate) fn new(hashing: FileHashing, count_files: bool) -> Self {
         Self {
             hashing,
+            count_files,
+            total_count: 0,
             check: FileCheck::default(),
         }
     }
@@ -356,6 +371,12 @@ impl QueryPage for FactsChangedFilePage {
     ) -> Result<Read<Self>, Failure> {
         let engine = &partition.engine;
         let id = partition.partition_id;
+        if query.count_files {
+            let mut state = engine.lock_state(stopped)?;
+            query.total_count = state.engine_mut()?.count_recorded_files(id, stopped)?;
+            query.count_files = false;
+        }
+        let checked_before = query.check.checked_count();
         loop {
             let recorded = engine.lock_state(stopped)?.engine_mut()?.recorded_files(
                 id,
@@ -371,10 +392,15 @@ impl QueryPage for FactsChangedFilePage {
                 checked,
                 stopped,
             )?;
-            if changed.is_last || !changed.files.is_empty() {
+            let progress = FactsFileCheckProgress {
+                checked_count: query.check.checked_count(),
+                total_count: query.total_count,
+            };
+            // Most kinds have no files.
+            if changed.is_last || progress.checked_count != checked_before {
                 let files = changed.files.into_iter().map(ReportedFile::from).collect();
                 return Ok(Read {
-                    page: Self(Listed::new(partition, changed.job_keys, files, ())?),
+                    page: Self(Listed::new(partition, changed.job_keys, files, progress)?),
                     is_last: changed.is_last,
                 });
             }
@@ -382,7 +408,8 @@ impl QueryPage for FactsChangedFilePage {
     }
 
     fn is_empty(&self) -> bool {
-        self.0.items.is_empty()
+        // Its progress counts too.
+        false
     }
 }
 
@@ -442,7 +469,7 @@ impl Listed<Collision, Vec<JobReference>> {
     }
 }
 
-impl Listed<ReportedFile> {
+impl Listed<ReportedFile, FactsFileCheckProgress> {
     fn changed_file(&self, index: u32) -> Result<FactsChangedFile, Failure> {
         let ReportedFile {
             file,
@@ -800,10 +827,9 @@ pub extern "C" fn facts_get_candidate(
 }
 
 /// @brief Reads the next page of changed files from `query`. Sets `*page` to NULL after the last
-/// page.
+/// page. A page can have no changed files: see `facts_changed_file_page_progress`.
 /// @param query Query opened with `facts_query_changed_files`.
-/// @param max_rows How many facts to check at once. A page can have more files, and it has at least
-/// one.
+/// @param max_rows How many facts to check at once. A page can have more files.
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
 /// @param[out] page Receives the new page (caller frees with `facts_changed_file_page_free`), or
 /// NULL.
@@ -849,6 +875,27 @@ pub extern "C" fn facts_changed_file_page_count(
     count: Option<&mut MaybeUninit<u32>>,
 ) -> FactsErrorCode {
     count_items(page.map(|page| &page.0), count)
+}
+
+/// @brief Tells how many files were checked up to and with a page.
+/// @param page Page to read.
+/// @param[out] progress Receives it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_changed_file_page_progress(
+    page: Option<&FactsChangedFilePage>,
+    progress: Option<&mut MaybeUninit<FactsFileCheckProgress>>,
+) -> FactsErrorCode {
+    get(
+        page.map(|page| &page.0),
+        progress,
+        "`progress` is NULL",
+        |page| Ok(page.more),
+    )
 }
 
 /// @brief Returns the keys of the jobs that wrote the files. Read them as those of

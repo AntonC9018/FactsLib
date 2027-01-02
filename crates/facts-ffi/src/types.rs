@@ -613,6 +613,23 @@ pub(crate) const unsafe fn read_flags<T>(flags: &MaybeUninit<T>) -> u32 {
     unsafe { std::mem::transmute_copy(flags) }
 }
 
+/// Returns what a combination of flags means in the core, or `None` if it has unknown ones. `known` has all
+/// flags.
+pub(crate) fn parse_flags<T>(flags: u32, known: impl IntoIterator<Item = (u32, T)>) -> Option<T>
+where
+    T: Default + std::ops::BitOr<Output = T>,
+{
+    let mut unknown = flags;
+    let mut all = T::default();
+    for (flag, meaning) in known {
+        if flags & flag != 0 {
+            unknown &= !flag;
+            all = all | meaning;
+        }
+    }
+    (unknown == 0).then_some(all)
+}
+
 /// Reads an enum of options, which has its default if there are no options.
 ///
 /// # Safety

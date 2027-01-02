@@ -19,7 +19,8 @@ use crate::pages::{
 };
 use crate::query::{FactsFilter, open_query};
 use crate::types::{
-    FACTS_ALL_RULES, FactsInputId, FactsRuleId, bytes_to_facts_text, flags_if, read_flags,
+    FACTS_ALL_RULES, FactsInputId, FactsRuleId, bytes_to_facts_text, flags_if, parse_flags,
+    read_flags,
 };
 
 /// States of a job. It can be in several.
@@ -75,18 +76,13 @@ impl FactsJobStates {
     }
 
     fn parse(flags: u32) -> Result<JobStates, Failure> {
-        let known = Self::ALL
-            .iter()
-            .fold(0, |bits, (flag, _)| bits | flag.bits());
-        if flags == 0 || flags & !known != 0 {
-            return Err(Failure::invalid_argument(
-                "`states` must have at least one state, and no unknown ones",
-            ));
-        }
-        Ok(Self::ALL
-            .iter()
-            .filter(|(flag, _)| flags & flag.bits() != 0)
-            .fold(JobStates::default(), |all, (_, state)| all | *state))
+        parse_flags(flags, Self::ALL.map(|(flag, state)| (flag.bits(), state)))
+            .filter(|_| flags != 0)
+            .ok_or_else(|| {
+                Failure::invalid_argument(
+                    "`states` must have at least one state, and no unknown ones",
+                )
+            })
     }
 }
 

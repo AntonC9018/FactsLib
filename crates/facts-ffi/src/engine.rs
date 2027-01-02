@@ -415,46 +415,6 @@ pub extern "C" fn facts_create_files_folder(
     })
 }
 
-/// @brief Deletes the files of jobs and change sets that no current fact has, in all partitions. Leaves
-/// out those of change sets that are not freed yet. A file that cannot be deleted is left to the
-/// next cleanup.
-/// @param engine Open engine handle.
-/// @param cancel Cancellation handle, or id 0 if not cancellable.
-/// @param[out] error Set on failure. Must not be NULL.
-/// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT `error` is NULL.
-/// @retval FACTS_ERROR_INVALID_HANDLE `engine` or `cancel` is invalid or closed.
-/// @retval FACTS_ERROR_NEEDS_MIGRATION `facts_migrate` has not been called yet.
-/// @retval FACTS_ERROR_NEEDS_FILES_FOLDER The files folder is missing. `detail` holds its path.
-/// @retval FACTS_ERROR_RUN_ALREADY_OPEN A partition has an open run. Sets `data.run_already_open`.
-/// @retval FACTS_ERROR_ENGINE_FILE The files folder or a lock could not be read. `detail` holds the
-/// path.
-/// @retval FACTS_ERROR_CANCELLED The call was cancelled. Some files may be deleted already.
-/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
-/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
-/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
-/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
-#[must_use]
-#[unsafe(no_mangle)]
-pub extern "C" fn facts_delete_unused_files(
-    engine: FactsEngine,
-    cancel: FactsCancel,
-    error: Option<&mut MaybeUninit<FactsError>>,
-) -> FactsErrorCode {
-    guard::call(error, || {
-        let handle = get_engine(engine)?;
-        handle.run_cancellable("facts_delete_unused_files", cancel, |stopped| {
-            let unused = handle
-                .lock_state(stopped)?
-                .engine_mut()?
-                .find_unused_files()?;
-            // Others can use the engine meanwhile.
-            unused.delete(stopped)?;
-            Ok(())
-        })
-    })
-}
-
 /// @brief Migrates the database to match the schema the engine was opened with.
 /// @param engine Open engine handle.
 /// @param[out] error Set on failure. Must not be NULL.

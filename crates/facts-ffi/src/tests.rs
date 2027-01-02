@@ -23,8 +23,8 @@ use crate::data::{
 };
 use crate::engine::{
     FactsNeed, FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create,
-    facts_close, facts_delete_unused_files, facts_get_need, facts_kind_id, facts_migrate,
-    facts_open, facts_partition_close, facts_partition_open, facts_property_id,
+    facts_close, facts_get_need, facts_kind_id, facts_migrate, facts_open, facts_partition_close,
+    facts_partition_open, facts_property_id,
 };
 use crate::error::{FactsError, FactsErrorCode, FactsText, FactsTexts};
 use crate::files::{
@@ -778,8 +778,14 @@ fn reopen_with_different_schema_refuses_migration() {
     );
     let engine2 = open_engine(&db_path, FactsOpenMode::FactsOpenExisting, other);
     assert_eq!(need_of(engine2).0, FactsNeed::FactsNeedMigration);
+    let mut result = poisoned_uninit();
     assert_eq!(
-        facts_delete_unused_files(engine2, NO_CANCEL, Some(&mut err)),
+        crate::cleanup::facts_delete_unused_files(
+            engine2,
+            NO_CANCEL,
+            Some(&mut result),
+            Some(&mut err)
+        ),
         FactsErrorCode::FactsErrorNeedsMigration
     );
     assert_eq!(

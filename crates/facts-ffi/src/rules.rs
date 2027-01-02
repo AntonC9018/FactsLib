@@ -2,7 +2,7 @@
 
 use std::mem::MaybeUninit;
 
-use facts_core::{Cardinality, InputId, Pick, PickOrder, PropertyId, Schema};
+use facts_core::{BlockingJobs, Cardinality, InputId, Pick, PickOrder, PropertyId, Schema};
 
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure, read_list};
 use crate::guard;
@@ -10,7 +10,7 @@ use crate::handles::{FactsEngine, get_engine};
 use crate::schema::FactsSchema;
 use crate::types::{
     FactsImplementationVersion, FactsInputId, FactsKindId, FactsPropertyId, FactsPropertyIds,
-    FactsRuleId, read_declared_name, read_enum, text_as_str,
+    FactsRuleId, parse_flags, read_declared_name, read_enum, read_flags, text_as_str,
 };
 
 /// How many facts of a kind a job outputs.
@@ -324,6 +324,82 @@ pub extern "C" fn facts_input_blocked_if(
             FactsBlockedIf::FactsBlockedIfEmpty => Schema::block_if_empty,
         };
         block(&mut schema.inner, input.rule.into(), InputId(input.number))?;
+        Ok(())
+    })
+}
+
+/// Flags that say for which unfinished jobs to wait. None are set for no jobs.
+///
+/// All but the first are about jobs that could add a fact of a kind that is searched, or a fact from which
+/// a job makes one. It does not matter whether the lookup would find that fact.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsBlockingJobs {
+    /// Those that output what the job would read now, also if they failed or lack a fact.
+    FactsBlockingOfCurrentFacts = 1,
+    /// Those that can still run, now or after others.
+    FactsBlockingCanAddFacts = 2,
+    /// Those that failed, and those that wait for one that did.
+    FactsBlockingFailed = 4,
+    /// Those whose rule needs a fact that is missing, and those that wait for one of them.
+    FactsBlockingMissingFact = 8,
+}
+
+impl FactsBlockingJobs {
+    const ALL: [(Self, BlockingJobs); 4] = [
+        (
+            Self::FactsBlockingOfCurrentFacts,
+            BlockingJobs::OF_CURRENT_FACTS,
+        ),
+        (Self::FactsBlockingCanAddFacts, BlockingJobs::CAN_ADD_FACTS),
+        (Self::FactsBlockingFailed, BlockingJobs::FAILED),
+        (Self::FactsBlockingMissingFact, BlockingJobs::MISSING_FACT),
+    ];
+
+    const fn bits(self) -> u32 {
+        match self {
+            Self::FactsBlockingOfCurrentFacts => 1,
+            Self::FactsBlockingCanAddFacts => 2,
+            Self::FactsBlockingFailed => 4,
+            Self::FactsBlockingMissingFact => 8,
+        }
+    }
+
+    /// # Safety
+    /// `flags` must be initialized, but with any number.
+    pub(crate) unsafe fn read(flags: MaybeUninit<Self>) -> Result<BlockingJobs, Failure> {
+        // SAFETY: forwarded from caller.
+        let flags = unsafe { read_flags(&flags) };
+        parse_flags(flags, Self::ALL.map(|(flag, jobs)| (flag.bits(), jobs)))
+            .ok_or_else(|| Failure::invalid_argument("unknown flags of `FactsBlockingJobs`"))
+    }
+}
+
+/// @brief Declares that a job also waits for these jobs before it reads an input, whatever the options of
+/// the frontier say. Calling it again adds to them.
+/// @param schema Schema to update.
+/// @param input Input id of a lookup or a set lookup.
+/// @param jobs Any combination of its flags.
+/// @param[out] error Set on failure. Must not be NULL.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT `schema` is NULL or a flag is unknown.
+/// @retval FACTS_ERROR_INVALID_DECLARATION `input` is unknown or an anchor.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_input_blocked_by(
+    schema: Option<&mut FactsSchema>,
+    input: FactsInputId,
+    jobs: MaybeUninit<FactsBlockingJobs>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    guard::call(error, || {
+        let schema = schema.ok_or_else(|| Failure::invalid_argument("`schema` is NULL"))?;
+        // SAFETY: C callers pass a number.
+        let jobs = unsafe { FactsBlockingJobs::read(jobs) }?;
+        schema
+            .inner
+            .block_by(input.rule.into(), InputId(input.number), jobs)?;
         Ok(())
     })
 }

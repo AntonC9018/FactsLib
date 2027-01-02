@@ -10,7 +10,7 @@ use crate::conditions::{
 };
 use crate::rules::{FactsBlockedIf, FactsPickOrder, facts_input_blocked_if, facts_input_pick};
 
-const REVIEW: FactsRuleId = FactsRuleId { number: 2 };
+pub(super) const REVIEW: FactsRuleId = FactsRuleId { number: 2 };
 const TYPED: FactsKindId = FactsKindId { number: 3 };
 const NUMBER: FactsPropertyId = FactsPropertyId { number: 0 };
 const TIME: FactsPropertyId = FactsPropertyId { number: 1 };
@@ -22,7 +22,7 @@ const BAD_DECLARATION: FactsErrorCode = FactsErrorCode::FactsErrorInvalidDeclara
 const HASH: FactsHash = FactsHash { bytes: [7; 32] };
 
 /// Adds the kind `typed`, and the rule `review` with a page as its anchor.
-fn build_review_schema() -> *mut FactsSchema {
+pub(super) fn build_review_schema() -> *mut FactsSchema {
     let pointer = build_schema();
     let schema = as_mut(pointer);
     let typed = read(|kind, error| facts_schema_add_kind(Some(schema), txt("typed"), kind, error));
@@ -46,7 +46,7 @@ fn build_review_schema() -> *mut FactsSchema {
     pointer
 }
 
-fn add_input(
+pub(super) fn add_input(
     schema: &mut FactsSchema,
     name: &str,
     kind: FactsKindId,
@@ -75,11 +75,11 @@ fn compares(
     }
 }
 
-fn equals(input: FactsInputId, property: FactsPropertyId) -> FactsCondition {
+pub(super) fn equals(input: FactsInputId, property: FactsPropertyId) -> FactsCondition {
     compares(input, property, EQUAL)
 }
 
-fn review_input(number: u32) -> FactsInputId {
+pub(super) fn review_input(number: u32) -> FactsInputId {
     FactsInputId {
         rule: REVIEW,
         number,
