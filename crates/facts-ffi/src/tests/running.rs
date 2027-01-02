@@ -13,7 +13,10 @@ use super::closing::{
     calls_running, close, close_while_running, outcome, run_until_stopped, wait_until,
 };
 use super::*;
-use crate::data::{facts_input_count, facts_input_row, facts_job_attempt, facts_job_count};
+use crate::claimed_jobs::{
+    FactsClaimedJobs, facts_claimed_jobs_count, facts_claimed_jobs_facts, facts_claimed_jobs_free,
+    facts_input_count, facts_input_row, facts_job_attempt,
+};
 use crate::error::Failure;
 use crate::handles::{
     FactsChunk, FactsFrontier, FactsRun, get_chunk, get_engine, get_frontier, get_run,
@@ -317,16 +320,16 @@ fn open_frontier(run: FactsRun, rule: FactsRuleId) -> (FactsFrontier, FactsJobCo
     (frontier, assume_init(counts))
 }
 
-fn claim(frontier: FactsFrontier, max_jobs: u32) -> (FactsChunk, *mut FactsData) {
-    let mut data = poisoned_uninit();
+fn claim(frontier: FactsFrontier, max_jobs: u32) -> (FactsChunk, *mut FactsClaimedJobs) {
+    let mut jobs = poisoned_uninit();
     let chunk = read(|chunk, error| {
-        facts_frontier_claim(frontier, max_jobs, NO_CANCEL, chunk, Some(&mut data), error)
+        facts_frontier_claim(frontier, max_jobs, NO_CANCEL, chunk, Some(&mut jobs), error)
     });
-    (chunk, assume_init(data))
+    (chunk, assume_init(jobs))
 }
 
 /// Claims all jobs of a rule.
-fn claim_all(run: FactsRun, rule: FactsRuleId) -> (FactsChunk, *mut FactsData) {
+fn claim_all(run: FactsRun, rule: FactsRuleId) -> (FactsChunk, *mut FactsClaimedJobs) {
     let (frontier, _) = open_frontier(run, rule);
     claim(frontier, 100)
 }
@@ -341,20 +344,29 @@ fn read_code<T>(call: impl FnOnce(Option<&mut MaybeUninit<T>>) -> FactsErrorCode
     assume_init(value)
 }
 
-fn attempt_of(data: *const FactsData, job: u32) -> FactsAttemptId {
-    let data = Some(as_ref(data));
-    read_code(|attempt| facts_job_attempt(data, job, attempt))
+fn free_jobs(jobs: *mut FactsClaimedJobs) {
+    // SAFETY: the tests free them once.
+    unsafe { facts_claimed_jobs_free(jobs) };
+}
+
+fn facts_of(jobs: *const FactsClaimedJobs) -> *const FactsData {
+    read_code(|facts| facts_claimed_jobs_facts(Some(as_ref(jobs)), facts))
+}
+
+fn attempt_of(jobs: *const FactsClaimedJobs, job: u32) -> FactsAttemptId {
+    let jobs = Some(as_ref(jobs));
+    read_code(|attempt| facts_job_attempt(jobs, job, attempt))
 }
 
 /// The name of the page that a job of `classify` reads.
-fn page_of(pointer: *const FactsData, job: u32) -> String {
-    let data = Some(as_ref(pointer));
+fn page_of(pointer: *const FactsClaimedJobs, job: u32) -> String {
+    let jobs = Some(as_ref(pointer));
     assert_eq!(
-        read_code(|count| facts_input_count(data, job, PAGE_INPUT, count)),
+        read_code(|count| facts_input_count(jobs, job, PAGE_INPUT, count)),
         1
     );
-    let row = read_code(|row| facts_input_row(data, job, PAGE_INPUT, 0, row));
-    name_at(pointer, row)
+    let row = read_code(|row| facts_input_row(jobs, job, PAGE_INPUT, 0, row));
+    name_at(facts_of(pointer), row)
 }
 
 fn name_at(data: *const FactsData, row: FactsRow) -> String {
@@ -392,17 +404,17 @@ fn a_run_claims_jobs_and_saves_their_results() {
 
     let mut pages = Vec::new();
     loop {
-        let (chunk, data) = claim(frontier, 1);
-        if data.is_null() {
+        let (chunk, jobs) = claim(frontier, 1);
+        if jobs.is_null() {
             assert_eq!(chunk.id, 0);
             break;
         }
         assert_eq!(
-            read_code(|count| facts_job_count(Some(as_ref(data)), count)),
+            read_code(|count| facts_claimed_jobs_count(Some(as_ref(jobs)), count)),
             1
         );
-        let page = page_of(data, 0);
-        let attempt = attempt_of(data, 0);
+        let page = page_of(jobs, 0);
+        let attempt = attempt_of(jobs, 0);
         assert_eq!(host.complete(chunk, attempt, CLASS, &page), OK);
         let expected = FactsChunkCounts {
             accepted: 1,
@@ -411,11 +423,11 @@ fn a_run_claims_jobs_and_saves_their_results() {
             cancelled: 0,
         };
         assert_eq!(finish(chunk), expected);
-        // The data stays readable.
-        assert_eq!(page_of(data, 0), page);
+        // The jobs stay readable.
+        assert_eq!(page_of(jobs, 0), page);
         let late = host.complete(chunk, attempt, CLASS, &page);
         assert_eq!(late.0, FactsErrorCode::FactsErrorInvalidHandle);
-        free_data(data);
+        free_jobs(jobs);
         pages.push(page);
     }
     assert_eq!(pages, ["a", "b"]);
@@ -432,10 +444,6 @@ fn a_run_claims_jobs_and_saves_their_results() {
         read_code(|count| facts_row_count(Some(as_ref(classes)), 0, count)),
         2
     );
-    // A page of facts has no jobs.
-    let mut count = poisoned_uninit::<u32>();
-    let code = facts_job_count(Some(as_ref(classes)), Some(&mut count));
-    assert_eq!(code, FactsErrorCode::FactsErrorInvalidArgument);
     free_data(classes);
     host.delete();
 }
@@ -447,26 +455,29 @@ fn the_getters_of_jobs_check_their_numbers() {
     let invalid = FactsErrorCode::FactsErrorInvalidArgument;
 
     // Without an anchor the jobs have no inputs, and there are no row sets.
-    let (chunk, data) = claim_all(run, SUMMARY);
-    let facts = Some(as_ref(data));
+    let (chunk, jobs) = claim_all(run, SUMMARY);
+    let claimed = Some(as_ref(jobs));
     let mut number = poisoned_uninit();
     let input = FactsInputId {
         rule: SUMMARY,
         number: 0,
     };
     assert_eq!(
-        facts_input_count(facts, 0, input, Some(&mut number)),
+        facts_input_count(claimed, 0, input, Some(&mut number)),
         invalid
     );
-    assert_eq!(facts_row_count(facts, 0, Some(&mut number)), invalid);
-    let attempt = attempt_of(data, 0);
+    assert_eq!(
+        facts_row_count(Some(as_ref(facts_of(jobs))), 0, Some(&mut number)),
+        invalid
+    );
+    let attempt = attempt_of(jobs, 0);
     assert_eq!(host.complete(chunk, attempt, REPORT, "all"), OK);
     assert_eq!(finish(chunk).accepted, 1);
-    free_data(data);
+    free_jobs(jobs);
 
-    let (_, data) = claim_all(run, CLASSIFY);
-    let facts = Some(as_ref(data));
-    assert_eq!(page_of(data, 1), "b");
+    let (_, jobs) = claim_all(run, CLASSIFY);
+    let claimed = Some(as_ref(jobs));
+    assert_eq!(page_of(jobs, 1), "b");
     let unknown = FactsInputId {
         rule: CLASSIFY,
         number: 1,
@@ -479,15 +490,15 @@ fn the_getters_of_jobs_check_their_numbers() {
         (0, PAGE_INPUT, 1),
     ] {
         let mut row = poisoned_uninit();
-        let code = facts_input_row(facts, job, input, index, Some(&mut row));
+        let code = facts_input_row(claimed, job, input, index, Some(&mut row));
         assert_eq!(code, invalid);
         if index == 0 {
-            let code = facts_input_count(facts, job, input, Some(&mut number));
+            let code = facts_input_count(claimed, job, input, Some(&mut number));
             assert_eq!(code, invalid);
         }
     }
-    assert_eq!(facts_job_count(facts, None), invalid);
-    free_data(data);
+    assert_eq!(facts_claimed_jobs_count(claimed, None), invalid);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -546,8 +557,8 @@ fn rules_are_found_by_name_and_in_order() {
 fn failures_and_cancelled_jobs_are_counted() {
     let host = Host::create("job-failures");
     let (run, _) = host.start_run();
-    let (chunk, data) = claim_all(run, CLASSIFY);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim_all(run, CLASSIFY);
+    let attempt = attempt_of(jobs, 0);
     let fail = |message| outcome(|error| facts_fail(chunk, attempt, message, empty_txt(), error));
     let not_utf8 = FactsText {
         data: b"\xFF".as_ptr(),
@@ -556,12 +567,12 @@ fn failures_and_cancelled_jobs_are_counted() {
     assert_eq!(fail(not_utf8).0, FactsErrorCode::FactsErrorInvalidArgument);
     assert_eq!(fail(txt("unreadable")), OK);
     out_of_order(&fail(txt("again")), "already has");
-    let other = attempt_of(data, 1);
+    let other = attempt_of(jobs, 1);
     invalid_value(&host.complete(chunk, other, REPORT, "b"), "does not output");
 
     let counts = read(|counts, error| facts_chunk_finish(chunk, true, counts, error));
     assert_eq!((counts.failed, counts.cancelled), (1, 1));
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -598,8 +609,8 @@ fn closing_a_run_ends_what_it_has_open() {
     let host = Host::create("close-run");
     let (run, _) = host.start_run();
     let (frontier, _) = open_frontier(run, CLASSIFY);
-    let (chunk, data) = claim(frontier, 1);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim(frontier, 1);
+    let attempt = attempt_of(jobs, 0);
     out_of_order(&outcome(|e| facts_run_finish(run, e)), "open chunk");
     assert_eq!(outcome(|error| facts_run_close(run, error)), OK);
 
@@ -611,7 +622,7 @@ fn closing_a_run_ends_what_it_has_open() {
     // Only the claimed job was tried, and only in that run.
     let (run, _) = host.start_run();
     assert_eq!(open_frontier(run, CLASSIFY).1.to_run, 2);
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -630,7 +641,7 @@ fn closing_a_run_or_frontier_stops_its_calls() {
     assert_eq!(closed, calls_running("long_call"));
     assert_eq!(code, FactsErrorCode::FactsErrorInvalidHandle);
 
-    let (_, data) = claim_all(run, CLASSIFY);
+    let (_, jobs) = claim_all(run, CLASSIFY);
     let handle = get_run(run).expect("the run is open");
     let (closed, code) = close_while_running(
         &handle.gate,
@@ -641,7 +652,7 @@ fn closing_a_run_or_frontier_stops_its_calls() {
     assert_eq!(code, FactsErrorCode::FactsErrorInvalidHandle);
     // It was closed and cancelled anyway.
     let _ = host.start_run();
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -649,8 +660,8 @@ fn closing_a_run_or_frontier_stops_its_calls() {
 fn recording_a_result_does_not_wait_for_the_engine() {
     let host = Host::create("complete-while-busy");
     let (run, _) = host.start_run();
-    let (chunk, data) = claim_all(run, CLASSIFY);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim_all(run, CLASSIFY);
+    let attempt = attempt_of(jobs, 0);
     let engine = get_engine(host.engine).expect("the engine is open");
     let busy = engine.state.lock().expect("nothing panicked");
     let facts = host.batch(CLASS, &[("a", "")]);
@@ -658,7 +669,7 @@ fn recording_a_result_does_not_wait_for_the_engine() {
     drop(busy);
     assert_eq!(completed, OK);
     free_batch(facts);
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -701,8 +712,8 @@ fn closing_a_run_after_a_panic_releases_its_lock() {
 fn a_result_that_waits_for_the_chunk_to_end_is_refused() {
     let host = Host::create("complete-while-finishing");
     let (run, _) = host.start_run();
-    let (chunk, data) = claim_all(run, CLASSIFY);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim_all(run, CLASSIFY);
+    let attempt = attempt_of(jobs, 0);
     let handle = get_chunk(chunk).expect("the chunk is open");
     let run_handle = get_run(run).expect("the run is open");
     thread::scope(|scope| {
@@ -715,7 +726,7 @@ fn a_result_that_waits_for_the_chunk_to_end_is_refused() {
         let late = late.join().expect("the call does not panic");
         assert_eq!(late.0, FactsErrorCode::FactsErrorInvalidHandle);
     });
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -741,24 +752,24 @@ fn a_cancelled_frontier_call_changes_nothing() {
         )
     });
     assert_eq!(opened.0, FactsErrorCode::FactsErrorCancelled);
-    let (mut chunk, mut data) = (poisoned_uninit(), poisoned_uninit());
+    let (mut chunk, mut jobs) = (poisoned_uninit(), poisoned_uninit());
     let claimed = outcome(|error| {
         facts_frontier_claim(
             frontier,
             1,
             cancel,
             Some(&mut chunk),
-            Some(&mut data),
+            Some(&mut jobs),
             error,
         )
     });
     assert_eq!(claimed.0, FactsErrorCode::FactsErrorCancelled);
-    let (_, data) = claim(frontier, 100);
+    let (_, jobs) = claim(frontier, 100);
     assert_eq!(
-        read_code(|count| facts_job_count(Some(as_ref(data)), count)),
+        read_code(|count| facts_claimed_jobs_count(Some(as_ref(jobs)), count)),
         2
     );
-    free_data(data);
+    free_jobs(jobs);
 
     let options = std::ptr::dangling::<FactsOptions>();
     let with_options = outcome(|error| {

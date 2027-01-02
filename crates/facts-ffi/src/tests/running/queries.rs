@@ -66,7 +66,7 @@ fn job_at(page: *const FactsJobPage, index: u32) -> FactsJob {
     read_code(|job| facts_get_job(Some(as_ref(page)), index, job))
 }
 
-fn free_jobs(page: *mut FactsJobPage) {
+fn free_page(page: *mut FactsJobPage) {
     // SAFETY: the tests free every page once.
     unsafe { facts_job_page_free(page) };
 }
@@ -74,16 +74,16 @@ fn free_jobs(page: *mut FactsJobPage) {
 /// Runs all jobs of `classify`. The one of page b fails.
 fn classify(host: &Host) -> FactsRunId {
     let (run, id) = host.start_run();
-    let (chunk, data) = claim_all(run, CLASSIFY);
-    let done = host.complete(chunk, attempt_of(data, 0), CLASS, "a");
+    let (chunk, jobs) = claim_all(run, CLASSIFY);
+    let done = host.complete(chunk, attempt_of(jobs, 0), CLASS, "a");
     assert_eq!(done, OK);
     let failed = outcome(|error| {
-        let attempt = attempt_of(data, 1);
+        let attempt = attempt_of(jobs, 1);
         facts_fail(chunk, attempt, txt("no page"), txt("details"), error)
     });
     assert_eq!(failed, OK);
     let _ = finish(chunk);
-    free_data(data);
+    free_jobs(jobs);
     assert_eq!(outcome(|error| facts_run_finish(run, error)), OK);
     assert_eq!(outcome(|error| facts_run_close(run, error)), OK);
     id
@@ -126,7 +126,7 @@ fn jobs_are_found_by_rule_and_state() {
         assert_eq!(flags_of(&job.reasons), NEVER_RAN);
         assert_eq!(read_text(job.error), "");
     }
-    free_jobs(page);
+    free_page(page);
 
     let _ = classify(&host);
     let page = jobs_of(host.partition, CLASSIFY, UP_TO_DATE);
@@ -138,7 +138,7 @@ fn jobs_are_found_by_rule_and_state() {
         facts_get_job(Some(as_ref(page)), 1, Some(&mut none)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
-    free_jobs(page);
+    free_page(page);
 
     let failed = FactsJobStates::FactsJobFailed.bits();
     let page = jobs_of(host.partition, CLASSIFY, failed);
@@ -147,7 +147,7 @@ fn jobs_are_found_by_rule_and_state() {
     assert_eq!(flags_of(&job.reasons), NOT_ACCEPTED);
     assert_eq!(read_text(job.error), "no page");
     assert_eq!(read_text(job.error_details), "details");
-    free_jobs(page);
+    free_page(page);
     host.delete();
 }
 
@@ -186,7 +186,7 @@ fn a_page_of_jobs_has_what_changed() {
         facts_get_job(page, 0, None),
     ];
     assert_eq!(out_of_range, [FactsErrorCode::FactsErrorInvalidArgument; 6]);
-    free_jobs(pointer);
+    free_page(pointer);
 
     let second = next_jobs(query, 1);
     let facts = read_code(|facts| facts_job_page_facts(Some(as_ref(second)), facts));
@@ -199,7 +199,7 @@ fn a_page_of_jobs_has_what_changed() {
         facts_get_job(Some(as_ref(second)), 0, Some(&mut poisoned_uninit())),
         FactsErrorCode::FactsErrorInvalidHandle
     );
-    free_jobs(second);
+    free_page(second);
     free_schema(host.schema);
     remove_dir_quietly(&host.dir);
 }
@@ -250,7 +250,7 @@ fn queries_of_jobs_check_what_they_are_given() {
     assert_eq!(name_at(facts, job_at(page, 0).job.key), "b");
     let count = read_code(|count| facts_job_page_count(Some(as_ref(page)), count));
     assert_eq!(count, 1);
-    free_jobs(page);
+    free_page(page);
     close_query(query);
     // SAFETY: nothing uses it any more.
     unsafe { facts_filter_free(page_filter) };

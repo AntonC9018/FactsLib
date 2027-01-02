@@ -80,23 +80,23 @@ internal sealed class FrontierState(FrontierHandle handle, RuleSchema rule, Run 
     private ChunkState? ClaimInEngine(int maxJobs, CancellationToken ct)
     {
         using var cancel = NativeCancelScope.Create(ct);
-#pragma warning disable CA2000 // The chunk keeps the data, which is freed once nothing refers to it.
+#pragma warning disable CA2000 // The chunk keeps the jobs, which are freed once nothing refers to them.
         var code = NativeMethods.FrontierClaim(
             handle,
             maxJobs: (uint) maxJobs,
             cancel.Handle,
             out var chunkHandle,
-            out var data,
+            out var jobs,
             out var error);
 #pragma warning restore CA2000
         NativeCall.ThrowIfError(code, in error, ct);
-        if (data.IsInvalid)
+        if (jobs.IsInvalid)
         {
-            data.Dispose();
+            jobs.Dispose();
             chunkHandle.Dispose();
             return null;
         }
-        var chunk = new ChunkState(chunkHandle, data, rule, run);
+        var chunk = new ChunkState(chunkHandle, jobs, rule, run);
         run.ChunkStarted(chunk);
         return chunk;
     }

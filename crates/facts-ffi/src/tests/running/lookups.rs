@@ -109,22 +109,26 @@ fn a_job_reads_what_its_lookups_find() {
 
     let host = Host::create_with("ffi-lookups", pointer);
     let (run, _) = host.start_run();
-    let (_, data) = claim_all(run, REVIEW);
-    let facts = Some(as_ref(data));
+    let (_, jobs) = claim_all(run, REVIEW);
+    let claimed = Some(as_ref(jobs));
     // Page `a` finds itself in both lookups, and `b` only in the second.
     for (job, input, count) in [(0, named, 1), (0, same, 1), (1, named, 0), (1, same, 1)] {
         assert_eq!(
-            read_code(|out| facts_input_count(facts, job, input, out)),
+            read_code(|out| facts_input_count(claimed, job, input, out)),
             count
         );
     }
     let mut row = poisoned_uninit();
-    assert_eq!(facts_input_row(facts, 1, named, 0, Some(&mut row)), INVALID);
-    let row = read_code(|row| facts_input_row(facts, 1, same, 0, row));
+    assert_eq!(
+        facts_input_row(claimed, 1, named, 0, Some(&mut row)),
+        INVALID
+    );
+    let row = read_code(|row| facts_input_row(claimed, 1, same, 0, row));
     let mut present = poisoned_uninit();
+    let facts = Some(as_ref(facts_of(jobs)));
     let name = read_code(|name| facts_get_text(facts, row, NAME, name, Some(&mut present)));
     assert_eq!(read_text(name), "b");
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -136,9 +140,9 @@ fn jobs_that_find_several_facts_are_counted() {
     let (run, _) = host.start_run();
     let (frontier, counts) = open_frontier(run, REVIEW);
     assert_eq!((counts.to_run, counts.several_found), (0, 2));
-    let (chunk, data) = claim(frontier, 10);
+    let (chunk, jobs) = claim(frontier, 10);
     assert_eq!(chunk.id, 0);
-    assert!(data.is_null());
+    assert!(jobs.is_null());
     host.delete();
 }
 
@@ -232,12 +236,13 @@ fn wrong_declarations_of_lookups_are_refused() {
 }
 
 /// Reads the names of the pages that a job reads for an input.
-fn names_read(data: *const FactsData, job: u32, input: FactsInputId) -> Vec<String> {
-    let facts = Some(as_ref(data));
-    let count = read_code(|count| facts_input_count(facts, job, input, count));
+fn names_read(jobs: *const FactsClaimedJobs, job: u32, input: FactsInputId) -> Vec<String> {
+    let claimed = Some(as_ref(jobs));
+    let facts = Some(as_ref(facts_of(jobs)));
+    let count = read_code(|count| facts_input_count(claimed, job, input, count));
     (0..count)
         .map(|index| {
-            let row = read_code(|row| facts_input_row(facts, job, input, index, row));
+            let row = read_code(|row| facts_input_row(claimed, job, input, index, row));
             let mut present = poisoned_uninit();
             let name = read_code(|name| facts_get_text(facts, row, NAME, name, Some(&mut present)));
             read_text(name).to_owned()
@@ -291,26 +296,26 @@ fn a_job_reads_the_facts_of_its_sets() {
 
     let host = Host::create_with("ffi-sets", pointer);
     let (run, _) = host.start_run();
-    let (_, data) = claim_all(run, REVIEW);
-    let count = read_code(|count| facts_job_count(Some(as_ref(data)), count));
+    let (_, jobs) = claim_all(run, REVIEW);
+    let count = read_code(|count| facts_claimed_jobs_count(Some(as_ref(jobs)), count));
     let anchors: Vec<String> = (0..count)
-        .flat_map(|job| names_read(data, job, page))
+        .flat_map(|job| names_read(jobs, job, page))
         .collect();
     for (job, name) in (0..).zip(&anchors) {
         let mut expected = anchors.clone();
         expected.retain(|other| other != name);
         for input in [others, matched] {
-            let mut read = names_read(data, job, input);
+            let mut read = names_read(jobs, job, input);
             read.sort_unstable();
             assert_eq!(read, expected);
         }
         let len = u32::try_from(expected.len()).unwrap_or(u32::MAX);
         let mut row = poisoned_uninit();
-        let code = facts_input_row(Some(as_ref(data)), job, others, len, Some(&mut row));
+        let code = facts_input_row(Some(as_ref(jobs)), job, others, len, Some(&mut row));
         assert_eq!(code, INVALID);
     }
     assert!(anchors.len() > 1);
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
