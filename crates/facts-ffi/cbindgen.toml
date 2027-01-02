@@ -17,7 +17,9 @@ trailer = """
   }
 FACTS_FLAGS(FactsFileFlags)
 FACTS_FLAGS(FactsFreshness)
+FACTS_FLAGS(FactsJobStates)
 FACTS_FLAGS(FactsPropertyFlags)
+FACTS_FLAGS(FactsStaleReasons)
 #undef FACTS_FLAGS
 #endif"""
 after_includes = """
@@ -34,6 +36,13 @@ after_includes = """
 #define FACTS_PARTITION_KEY (FactsKindId{FACTS_PARTITION_KEY_NUMBER})
 #else
 #define FACTS_PARTITION_KEY ((FactsKindId){FACTS_PARTITION_KEY_NUMBER})
+#endif
+
+/* Used as the rule of `facts_query_jobs` and `facts_query_job_details`. */
+#ifdef __cplusplus
+#define FACTS_ALL_RULES (FactsRuleId{FACTS_ALL_RULES_NUMBER})
+#else
+#define FACTS_ALL_RULES ((FactsRuleId){FACTS_ALL_RULES_NUMBER})
 #endif"""
 
 

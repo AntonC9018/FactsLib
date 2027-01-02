@@ -23,6 +23,16 @@ pub const FACTS_PARTITION_KEY: FactsKindId = FactsKindId {
     number: FACTS_PARTITION_KEY_NUMBER,
 };
 
+/// The number of `FACTS_ALL_RULES`.
+pub const FACTS_ALL_RULES_NUMBER: u32 = u32::MAX;
+
+/// Used as the rule of `facts_query_jobs` and `facts_query_job_details`. `cbindgen.toml` defines it for C.
+///
+/// cbindgen:ignore
+pub const FACTS_ALL_RULES: FactsRuleId = FactsRuleId {
+    number: FACTS_ALL_RULES_NUMBER,
+};
+
 /// Names a fact kind of a schema. Kinds are numbered from 0 in the order they were added.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +197,12 @@ impl From<RunId> for FactsRunId {
         Self {
             id: run.0.cast_unsigned(),
         }
+    }
+}
+
+impl From<FactsRunId> for RunId {
+    fn from(run: FactsRunId) -> Self {
+        Self(run.id.cast_signed())
     }
 }
 
@@ -579,6 +595,12 @@ pub(crate) const fn combine_flags<T>(bits: u32) -> MaybeUninit<T> {
     const { assert!(size_of::<T>() == size_of::<u32>()) };
     // SAFETY: both have the same size, and a `MaybeUninit` can hold anything.
     unsafe { std::mem::transmute_copy(&bits) }
+}
+
+/// Like [`combine_flags`], for those of `flags` whose condition is true.
+pub(crate) fn flags_if<T, const N: usize>(flags: [(bool, u32); N]) -> MaybeUninit<T> {
+    let set = flags.iter().filter(|(is_set, _)| *is_set);
+    combine_flags(set.fold(0, |bits, (_, flag)| bits | flag))
 }
 
 /// Reads flags that C passed, which can have unknown bits.

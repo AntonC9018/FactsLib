@@ -11,30 +11,25 @@ use facts_core::{
 
 use crate::error::{FactsErrorCode, FactsText, Failure};
 use crate::guard;
-use crate::handles::{EngineHandle, Folders};
-use crate::reports::{Page, Report};
+use crate::handles::{EngineHandle, Folders, PartitionHandle};
 use crate::types::{
     FactsAttemptId, FactsFileValue, FactsHash, FactsInputId, FactsKindId, FactsPropertyId,
     FactsTimestamp, bytes_to_facts_text,
 };
 
-/// Immutable result of a query, owned by the caller and freed with `facts_data_free`.
+/// Facts that a query returned. Free those of `facts_query_next` with `facts_data_free`. Those of another
+/// result, such as a page of jobs, belong to it.
 ///
-/// It can be read until its engine is closed. After that its getters fail with
-/// `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
+/// They can be read until their engine is closed. After that the getters fail with
+/// `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until the facts are freed.
 ///
-/// It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
-/// getters find a value by its row and property. A page of current facts has only row set 0,
-/// whose rows are the facts. In a page of a report, such as of collisions, row set 0 has a row for each
-/// of its items, whose getter tells where the other facts are. A page of changed files has no facts but
-/// the keys of jobs, and one of facts by file has a row set for each kind. The data of a claimed chunk has the facts that its jobs read:
-/// `facts_input_row` tells where they are.
+/// They are in row sets, numbered from 0. All rows of a row set have the same properties, and the
+/// getters find a value by its row and property. Current facts of one kind are all in row set 0. The
+/// data of a claimed chunk has the facts that its jobs read: `facts_input_row` tells where they are.
 pub struct FactsData {
     row_sets: Vec<RowSet>,
     /// The claimed jobs, if this is the data of a chunk.
     jobs: Option<ClaimedJobs>,
-    /// What the rows are, if this is a page of a report.
-    pub(crate) report: Option<Report>,
     folders: Folders,
     engine: Arc<EngineHandle>,
 }
@@ -128,22 +123,23 @@ struct Cell<'a> {
 }
 
 impl FactsData {
-    pub(crate) fn from_page(
-        page: Page,
-        folders: Folders,
-        engine: Arc<EngineHandle>,
+    pub(crate) fn new(
+        row_sets: Vec<(KindId, FactBatch)>,
+        partition: &PartitionHandle,
     ) -> Result<Self, Failure> {
-        let row_sets = page
-            .row_sets
+        let row_sets = row_sets
             .into_iter()
             .map(|(kind, facts)| RowSet::new(Arc::new(facts), kind));
         Ok(Self {
             row_sets: row_sets.collect::<Result<_, _>>()?,
             jobs: None,
-            report: page.report,
-            folders,
-            engine,
+            folders: partition.folders.clone(),
+            engine: Arc::clone(&partition.engine),
         })
+    }
+
+    pub(crate) fn has_no_facts(&self) -> bool {
+        self.row_sets.iter().all(|set| set.facts.is_empty())
     }
 
     /// `rule` is the one whose jobs `chunk` has.
@@ -194,7 +190,6 @@ impl FactsData {
                 rule: rule_id,
                 jobs,
             }),
-            report: None,
             folders,
             engine,
         })

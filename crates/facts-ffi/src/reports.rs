@@ -1,19 +1,21 @@
-//! Reading manual entries and collisions.
+//! Reading manual entries, collisions and changed files.
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use facts_core::{
-    ChangedFile, Collision, CollisionPage, Engine, EngineError, FactBatch, FactId, FileCheck,
-    FileHashing, FileProblem, Filter, JobReference, KindId, OutdatedManualEntry, PartitionId,
+    ChangedFile, Collision, FileCheck, FileHashing, FileProblem, JobReference, OutdatedManualEntry,
     StoredFile, StoredManualEntry,
 };
-use facts_sqlite::SqliteDatabase;
 
-use crate::data::{FactsData, FactsRow, count_of, get_position};
-use crate::error::{FactsErrorCode, FactsText, Failure};
-use crate::handles::{EngineHandle, FactQuery, PartitionHandle};
+use crate::data::{FactsData, FactsRow, count_of};
+use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
+use crate::handles::{FactsCancel, FactsQuery, PartitionHandle};
+use crate::pages::{
+    KindQuery, Listed, NO_ROW, Queried, QueryPage, Read, count_items, free, get, get_facts,
+    item_at, next_page, optional_row, row_of,
+};
 use crate::types::{FactsFileValue, FactsRuleId, FactsTimestamp, bytes_to_facts_text};
 
 /// A fact that the user entered.
@@ -108,7 +110,54 @@ pub struct FactsChangedFile {
     pub key: FactsRow,
 }
 
-const NO_ROW: FactsRow = FactsRow { row_set: 0, row: 0 };
+/// A page of manual entries, owned by the caller and freed with `facts_manual_entry_page_free`. It
+/// can be read until its engine is closed, as `FactsData`.
+pub struct FactsManualEntryPage(Listed<StoredManualEntry>);
+
+impl std::fmt::Debug for FactsManualEntryPage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FactsManualEntryPage")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A page of outdated manual entries, owned by the caller and freed with
+/// `facts_outdated_manual_entry_page_free`. It can be read until its engine is closed, as
+/// `FactsData`.
+pub struct FactsOutdatedManualEntryPage(Listed<OutdatedManualEntry>);
+
+impl std::fmt::Debug for FactsOutdatedManualEntryPage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FactsOutdatedManualEntryPage")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A page of collisions, owned by the caller and freed with `facts_collision_page_free`. It can be
+/// read until its engine is closed, as `FactsData`.
+pub struct FactsCollisionPage(Listed<Collision, Vec<JobReference>>);
+
+impl std::fmt::Debug for FactsCollisionPage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FactsCollisionPage")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A page of changed files, owned by the caller and freed with `facts_changed_file_page_free`. It can
+/// be read until its engine is closed, as `FactsData`.
+pub struct FactsChangedFilePage(Listed<ReportedFile>);
+
+impl std::fmt::Debug for FactsChangedFilePage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FactsChangedFilePage")
+            .finish_non_exhaustive()
+    }
+}
 
 /// The row set of what the jobs of outdated entries output.
 const JOBS_FACTS: u32 = 1;
@@ -119,136 +168,11 @@ const JOB_KEYS: u32 = 2;
 /// The first row set with the keys of the jobs of changed files.
 const FILE_JOB_KEYS: u32 = 0;
 
-/// What the rows of a page are.
-pub(crate) enum Report {
-    ManualEntries(Vec<StoredManualEntry>),
-    OutdatedManualEntries(Vec<OutdatedManualEntry>),
-    Collisions {
-        collisions: Vec<Collision>,
-        candidates: Vec<JobReference>,
-    },
-    ChangedFiles(Vec<ReportedFile>),
-}
-
 pub(crate) struct ReportedFile {
     file: StoredFile,
     full_path: String,
     problem: FileProblem,
     job: Option<JobReference>,
-}
-
-/// One page of what a query reads.
-pub(crate) struct Page {
-    pub(crate) row_sets: Vec<(KindId, FactBatch)>,
-    /// `None` if the rows are current facts.
-    pub(crate) report: Option<Report>,
-    pub(crate) next: Next,
-}
-
-/// Where the next page starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Next {
-    After(FactId),
-    /// The `FileCheck` of the query knows it.
-    Check,
-    /// This page is the last one.
-    End,
-}
-
-impl From<Option<FactId>> for Next {
-    fn from(next_after: Option<FactId>) -> Self {
-        next_after.map_or(Self::End, Self::After)
-    }
-}
-
-impl Page {
-    pub(crate) fn is_empty(&self) -> bool {
-        if let Some(Report::ChangedFiles(files)) = &self.report {
-            return files.is_empty();
-        }
-        self.row_sets
-            .first()
-            .is_none_or(|(_, facts)| facts.is_empty())
-    }
-}
-
-/// Reads the page of a query that follows `after`.
-pub(crate) fn read_page(
-    engine: &mut Engine<SqliteDatabase>,
-    partition: PartitionId,
-    (kind, filter, query): (KindId, Option<&Filter>, FactQuery),
-    after: Option<FactId>,
-    max_rows: u32,
-    stopped: &AtomicBool,
-) -> Result<Page, EngineError> {
-    Ok(match query {
-        FactQuery::Current => {
-            let page = engine.current_page(partition, kind, filter, after, max_rows, stopped)?;
-            Page {
-                row_sets: vec![(kind, page.facts)],
-                report: None,
-                next: page.next_after.into(),
-            }
-        }
-        FactQuery::ManualEntries => {
-            let page = engine.manual_entries(partition, kind, filter, after, max_rows, stopped)?;
-            Page {
-                row_sets: vec![(kind, page.facts)],
-                report: Some(Report::ManualEntries(page.entries)),
-                next: page.next_after.into(),
-            }
-        }
-        FactQuery::OutdatedManualEntries => {
-            let page = engine
-                .outdated_manual_entries(partition, kind, filter, after, max_rows, stopped)?;
-            Page {
-                row_sets: vec![(kind, page.facts), (kind, page.jobs_facts)],
-                report: Some(Report::OutdatedManualEntries(page.entries)),
-                next: page.next_after.into(),
-            }
-        }
-        FactQuery::Collisions => {
-            let page = engine.collisions(partition, kind, filter, after, max_rows, stopped)?;
-            collision_page(kind, page)
-        }
-    })
-}
-
-/// Compares files with those on disk until some changed, or all are checked.
-pub(crate) fn check_files(
-    partition: &PartitionHandle,
-    check: &mut FileCheck,
-    hashing: FileHashing,
-    max_rows: u32,
-    stopped: &Arc<AtomicBool>,
-) -> Result<Page, Failure> {
-    let engine: &EngineHandle = &partition.engine;
-    let id = partition.partition_id;
-    loop {
-        let recorded = engine
-            .lock_state(stopped)?
-            .engine_mut()?
-            .recorded_files(id, check, max_rows, stopped)?;
-        // Others can use the engine meanwhile.
-        let checked = recorded.check(&partition.folders.input, hashing, stopped)?;
-        let changed = engine
-            .lock_state(stopped)?
-            .engine_mut()?
-            .changed_files(id, check, checked, stopped)?;
-        if changed.is_last || !changed.files.is_empty() {
-            return Ok(Page {
-                row_sets: changed.job_keys,
-                report: Some(Report::ChangedFiles(
-                    changed.files.into_iter().map(ReportedFile::from).collect(),
-                )),
-                next: if changed.is_last {
-                    Next::End
-                } else {
-                    Next::Check
-                },
-            });
-        }
-    }
 }
 
 impl From<ChangedFile> for ReportedFile {
@@ -262,34 +186,215 @@ impl From<ChangedFile> for ReportedFile {
     }
 }
 
-fn collision_page(kind: KindId, page: CollisionPage) -> Page {
-    let mut row_sets = vec![(kind, page.keys), (kind, page.facts)];
-    row_sets.extend(page.job_keys);
-    Page {
-        row_sets,
-        report: Some(Report::Collisions {
-            collisions: page.collisions,
-            candidates: page.candidates,
-        }),
-        next: page.next_after.into(),
+#[derive(Debug)]
+pub(crate) struct ChangedFilesQuery {
+    hashing: FileHashing,
+    check: FileCheck,
+}
+
+impl ChangedFilesQuery {
+    pub(crate) fn new(hashing: FileHashing) -> Self {
+        Self {
+            hashing,
+            check: FileCheck::default(),
+        }
     }
 }
 
-impl FactsData {
-    fn manual_entry(&self, index: u32) -> Result<FactsManualEntry, Failure> {
-        let Some(Report::ManualEntries(entries)) = &self.report else {
-            return Err(Failure::invalid_argument("`data` is not of manual entries"));
-        };
-        Ok(describe_entry(item_at(entries, index)?, index))
+impl QueryPage for FactsManualEntryPage {
+    type Query = KindQuery;
+    const WRONG_QUERY: &'static str = "`query` does not read manual entries";
+
+    fn query_of(queried: &mut Queried) -> Option<&mut KindQuery> {
+        if let Queried::ManualEntries(query) = queried {
+            Some(query)
+        } else {
+            None
+        }
     }
 
+    fn read(
+        query: &mut KindQuery,
+        partition: &PartitionHandle,
+        max_rows: u32,
+        stopped: &Arc<AtomicBool>,
+    ) -> Result<Read<Self>, Failure> {
+        let page = partition
+            .engine
+            .lock_state(stopped)?
+            .engine_mut()?
+            .manual_entries(
+                partition.partition_id,
+                query.kind,
+                query.filter.as_ref(),
+                query.after,
+                max_rows,
+                stopped,
+            )?;
+        query.after = page.next_after;
+        let row_sets = vec![(query.kind, page.facts)];
+        Ok(Read {
+            page: Self(Listed::new(partition, row_sets, page.entries, ())?),
+            is_last: page.next_after.is_none(),
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.items.is_empty()
+    }
+}
+
+impl QueryPage for FactsOutdatedManualEntryPage {
+    type Query = KindQuery;
+    const WRONG_QUERY: &'static str = "`query` does not read outdated manual entries";
+
+    fn query_of(queried: &mut Queried) -> Option<&mut KindQuery> {
+        if let Queried::OutdatedManualEntries(query) = queried {
+            Some(query)
+        } else {
+            None
+        }
+    }
+
+    fn read(
+        query: &mut KindQuery,
+        partition: &PartitionHandle,
+        max_rows: u32,
+        stopped: &Arc<AtomicBool>,
+    ) -> Result<Read<Self>, Failure> {
+        let page = partition
+            .engine
+            .lock_state(stopped)?
+            .engine_mut()?
+            .outdated_manual_entries(
+                partition.partition_id,
+                query.kind,
+                query.filter.as_ref(),
+                query.after,
+                max_rows,
+                stopped,
+            )?;
+        query.after = page.next_after;
+        let row_sets = vec![(query.kind, page.facts), (query.kind, page.jobs_facts)];
+        Ok(Read {
+            page: Self(Listed::new(partition, row_sets, page.entries, ())?),
+            is_last: page.next_after.is_none(),
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.items.is_empty()
+    }
+}
+
+impl QueryPage for FactsCollisionPage {
+    type Query = KindQuery;
+    const WRONG_QUERY: &'static str = "`query` does not read collisions";
+
+    fn query_of(queried: &mut Queried) -> Option<&mut KindQuery> {
+        if let Queried::Collisions(query) = queried {
+            Some(query)
+        } else {
+            None
+        }
+    }
+
+    fn read(
+        query: &mut KindQuery,
+        partition: &PartitionHandle,
+        max_rows: u32,
+        stopped: &Arc<AtomicBool>,
+    ) -> Result<Read<Self>, Failure> {
+        let page = partition
+            .engine
+            .lock_state(stopped)?
+            .engine_mut()?
+            .collisions(
+                partition.partition_id,
+                query.kind,
+                query.filter.as_ref(),
+                query.after,
+                max_rows,
+                stopped,
+            )?;
+        query.after = page.next_after;
+        let mut row_sets = vec![(query.kind, page.keys), (query.kind, page.facts)];
+        row_sets.extend(page.job_keys);
+        Ok(Read {
+            page: Self(Listed::new(
+                partition,
+                row_sets,
+                page.collisions,
+                page.candidates,
+            )?),
+            is_last: page.next_after.is_none(),
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.items.is_empty()
+    }
+}
+
+impl QueryPage for FactsChangedFilePage {
+    type Query = ChangedFilesQuery;
+    const WRONG_QUERY: &'static str = "`query` does not read changed files";
+
+    fn query_of(queried: &mut Queried) -> Option<&mut ChangedFilesQuery> {
+        if let Queried::ChangedFiles(query) = queried {
+            Some(query)
+        } else {
+            None
+        }
+    }
+
+    fn read(
+        query: &mut ChangedFilesQuery,
+        partition: &PartitionHandle,
+        max_rows: u32,
+        stopped: &Arc<AtomicBool>,
+    ) -> Result<Read<Self>, Failure> {
+        let engine = &partition.engine;
+        let id = partition.partition_id;
+        loop {
+            let recorded = engine.lock_state(stopped)?.engine_mut()?.recorded_files(
+                id,
+                &query.check,
+                max_rows,
+                stopped,
+            )?;
+            // Others can use the engine meanwhile.
+            let checked = recorded.check(&partition.folders.input, query.hashing, stopped)?;
+            let changed = engine.lock_state(stopped)?.engine_mut()?.changed_files(
+                id,
+                &mut query.check,
+                checked,
+                stopped,
+            )?;
+            if changed.is_last || !changed.files.is_empty() {
+                let files = changed.files.into_iter().map(ReportedFile::from).collect();
+                return Ok(Read {
+                    page: Self(Listed::new(partition, changed.job_keys, files, ())?),
+                    is_last: changed.is_last,
+                });
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.items.is_empty()
+    }
+}
+
+impl Listed<StoredManualEntry> {
+    fn manual_entry(&self, index: u32) -> Result<FactsManualEntry, Failure> {
+        Ok(describe_entry(self.item(index)?, index))
+    }
+}
+
+impl Listed<OutdatedManualEntry> {
     fn outdated_manual_entry(&self, index: u32) -> Result<FactsOutdatedManualEntry, Failure> {
-        let Some(Report::OutdatedManualEntries(entries)) = &self.report else {
-            return Err(Failure::invalid_argument(
-                "`data` is not of outdated manual entries",
-            ));
-        };
-        let OutdatedManualEntry { entry, then, now } = item_at(entries, index)?;
+        let OutdatedManualEntry { entry, then, now } = self.item(index)?;
         let jobs_row = |row: &Option<usize>| row.map_or(Ok(NO_ROW), |row| row_of(JOBS_FACTS, row));
         Ok(FactsOutdatedManualEntry {
             entry: describe_entry(entry, index),
@@ -299,75 +404,53 @@ impl FactsData {
             now: jobs_row(now)?,
         })
     }
+}
 
-    fn collision_list(&self) -> Result<(&[Collision], &[JobReference]), Failure> {
-        match &self.report {
-            Some(Report::Collisions {
-                collisions,
-                candidates,
-            }) => Ok((collisions, candidates)),
-            Some(
-                Report::ManualEntries(_)
-                | Report::OutdatedManualEntries(_)
-                | Report::ChangedFiles(_),
-            )
-            | None => Err(Failure::invalid_argument("`data` is not of collisions")),
-        }
+impl Listed<Collision, Vec<JobReference>> {
+    fn candidates(&self, collision: &Collision) -> Result<&[JobReference], Failure> {
+        self.more
+            .get(collision.candidates.clone())
+            .ok_or_else(|| Failure::internal("a collision has no candidates".to_owned()))
     }
 
     fn collision(&self, index: u32) -> Result<FactsCollision, Failure> {
-        let (collisions, candidates) = self.collision_list()?;
-        let collision = item_at(collisions, index)?;
+        let collision = self.item(index)?;
         Ok(FactsCollision {
             key: FactsRow {
                 row_set: 0,
                 row: index,
             },
-            candidate_count: count_of(own_candidates(collision, candidates)?)?,
+            candidate_count: count_of(self.candidates(collision)?)?,
             differs: collision.differs,
             has_manual_entry: collision.has_manual_entry,
         })
     }
 
     fn candidate(&self, collision: u32, index: u32) -> Result<FactsCandidate, Failure> {
-        let (collisions, candidates) = self.collision_list()?;
-        let collision = item_at(collisions, collision)?;
-        let candidate = item_at(own_candidates(collision, candidates)?, index)?;
+        let collision = self.item(collision)?;
+        let candidate = item_at(self.candidates(collision)?, index)?;
         let own_index = usize::try_from(index).unwrap_or(usize::MAX);
-        let key = job_key_row(candidate, JOB_KEYS)?;
         Ok(FactsCandidate {
             rule: candidate.rule.into(),
-            has_key: key.is_some(),
-            key: key.unwrap_or(NO_ROW),
+            has_key: candidate.key.is_some(),
+            key: optional_row(candidate.key, JOB_KEYS)?,
             fact: row_of(
                 CANDIDATE_FACTS,
                 collision.candidates.start.saturating_add(own_index),
             )?,
         })
     }
+}
 
-    fn changed_files(&self) -> Result<&[ReportedFile], Failure> {
-        match &self.report {
-            Some(Report::ChangedFiles(files)) => Ok(files),
-            Some(
-                Report::ManualEntries(_)
-                | Report::OutdatedManualEntries(_)
-                | Report::Collisions { .. },
-            )
-            | None => Err(Failure::invalid_argument("`data` is not of changed files")),
-        }
-    }
-
+impl Listed<ReportedFile> {
     fn changed_file(&self, index: u32) -> Result<FactsChangedFile, Failure> {
         let ReportedFile {
             file,
             full_path,
             problem,
             job,
-        } = item_at(self.changed_files()?, index)?;
-        let key = job
-            .as_ref()
-            .map_or(Ok(None), |job| job_key_row(job, FILE_JOB_KEYS))?;
+        } = self.item(index)?;
+        let key = job.as_ref().and_then(|job| job.key);
         Ok(FactsChangedFile {
             file: FactsFileValue::new((file.origin(), file.path.as_path(), file.meta), full_path),
             problem: (*problem).into(),
@@ -376,19 +459,9 @@ impl FactsData {
                 .as_ref()
                 .map_or(FactsRuleId { number: 0 }, |job| job.rule.into()),
             has_key: key.is_some(),
-            key: key.unwrap_or(NO_ROW),
+            key: optional_row(key, FILE_JOB_KEYS)?,
         })
     }
-}
-
-/// Finds the key of the anchor fact of a job. `first` is the first row set with such keys.
-fn job_key_row(job: &JobReference, first: u32) -> Result<Option<FactsRow>, Failure> {
-    job.key
-        .map(|key| {
-            let row_set = u32::try_from(key.batch).unwrap_or(u32::MAX);
-            row_of(first.saturating_add(row_set), key.row)
-        })
-        .transpose()
 }
 
 /// `row` is that of the entry in row set 0.
@@ -401,150 +474,427 @@ fn describe_entry(entry: &StoredManualEntry, row: u32) -> FactsManualEntry {
     }
 }
 
-fn own_candidates<'a>(
-    collision: &Collision,
-    candidates: &'a [JobReference],
-) -> Result<&'a [JobReference], Failure> {
-    candidates
-        .get(collision.candidates.clone())
-        .ok_or_else(|| Failure::internal("a collision has no candidates".to_owned()))
-}
-
-pub(crate) fn row_of(row_set: u32, row: usize) -> Result<FactsRow, Failure> {
-    let row = u32::try_from(row)
-        .map_err(|err| Failure::internal(format!("a row number exceeds u32: {err}")))?;
-    Ok(FactsRow { row_set, row })
-}
-
-pub(crate) fn item_at<T>(items: &[T], index: u32) -> Result<&T, Failure> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|index| items.get(index))
-        .ok_or_else(|| Failure::invalid_argument("An index is out of range"))
-}
-
-/// @brief Reads a manual entry. Its note stays valid until `data` is freed.
-/// @param data Data of a query opened with `facts_query_manual_entries`.
-/// @param index Which entry, less than the `facts_row_count` of row set 0.
-/// @param[out] entry Receives the entry.
+/// @brief Reads the next page of manual entries from `query`. Sets `*page` to NULL after the last
+/// page.
+/// @param query Query opened with `facts_query_manual_entries`.
+/// @param max_rows Maximum number of rows to return in this page.
+/// @param cancel Cancellation handle, or id 0 if not cancellable.
+/// @param[out] page Receives the new page (caller frees with `facts_manual_entry_page_free`), or
+/// NULL.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
-/// out of range.
-/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+/// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+/// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+/// @retval FACTS_ERROR_CANCELLED The query was cancelled.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_next_manual_entries(
+    query: FactsQuery,
+    max_rows: u32,
+    cancel: FactsCancel,
+    page: Option<&mut MaybeUninit<*mut FactsManualEntryPage>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    let request = (query, max_rows, cancel);
+    next_page(
+        "facts_query_next_manual_entries",
+        request,
+        (page, "`page` is NULL"),
+        error,
+    )
+}
+
+/// @brief Counts the manual entries of a page.
+/// @param page Page to read.
+/// @param[out] count Receives their number.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_manual_entry_page_count(
+    page: Option<&FactsManualEntryPage>,
+    count: Option<&mut MaybeUninit<u32>>,
+) -> FactsErrorCode {
+    count_items(page.map(|page| &page.0), count)
+}
+
+/// @brief Returns the facts that it names. Read them as those of `facts_query_next`.
+/// @param page Page to read.
+/// @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_manual_entry_page_facts(
+    page: Option<&FactsManualEntryPage>,
+    facts: Option<&mut MaybeUninit<*const FactsData>>,
+) -> FactsErrorCode {
+    get_facts(page.map(|page| &page.0), facts)
+}
+
+/// @brief Frees a page of manual entries and its facts. Passing NULL does nothing.
+/// @param page Page to free, or NULL.
+///
+/// # Safety
+/// `page` must be NULL or a live pointer returned by `facts_query_next_manual_entries`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facts_manual_entry_page_free(page: *mut FactsManualEntryPage) {
+    // SAFETY: forwarded from caller.
+    unsafe { free(page) }
+}
+
+/// @brief Reads a manual entry. Its note stays valid until `page` is freed.
+/// @param page Page to read.
+/// @param index Which one, less than `facts_manual_entry_page_count`.
+/// @param[out] entry Receives it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_manual_entry(
-    data: Option<&FactsData>,
+    page: Option<&FactsManualEntryPage>,
     index: u32,
     entry: Option<&mut MaybeUninit<FactsManualEntry>>,
 ) -> FactsErrorCode {
-    get_position(data, entry, "`entry` is NULL", |data| {
-        data.manual_entry(index)
+    get(page.map(|page| &page.0), entry, "`entry` is NULL", |page| {
+        page.manual_entry(index)
     })
 }
 
-/// @brief Reads an outdated manual entry. Its note stays valid until `data` is freed.
-/// @param data Data of a query opened with `facts_query_outdated_manual_entries`.
-/// @param index Which entry, less than the `facts_row_count` of row set 0.
-/// @param[out] entry Receives the entry.
+/// @brief Reads the next page of outdated manual entries from `query`. Sets `*page` to NULL after the
+/// last page.
+/// @param query Query opened with `facts_query_outdated_manual_entries`.
+/// @param max_rows Maximum number of rows to return in this page.
+/// @param cancel Cancellation handle, or id 0 if not cancellable.
+/// @param[out] page Receives the new page (caller frees with
+/// `facts_outdated_manual_entry_page_free`), or NULL.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
-/// out of range.
-/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+/// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+/// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+/// @retval FACTS_ERROR_CANCELLED The query was cancelled.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_next_outdated_manual_entries(
+    query: FactsQuery,
+    max_rows: u32,
+    cancel: FactsCancel,
+    page: Option<&mut MaybeUninit<*mut FactsOutdatedManualEntryPage>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    let request = (query, max_rows, cancel);
+    next_page(
+        "facts_query_next_outdated_manual_entries",
+        request,
+        (page, "`page` is NULL"),
+        error,
+    )
+}
+
+/// @brief Counts the outdated manual entries of a page.
+/// @param page Page to read.
+/// @param[out] count Receives their number.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_outdated_manual_entry_page_count(
+    page: Option<&FactsOutdatedManualEntryPage>,
+    count: Option<&mut MaybeUninit<u32>>,
+) -> FactsErrorCode {
+    count_items(page.map(|page| &page.0), count)
+}
+
+/// @brief Returns the facts that it names. Read them as those of `facts_query_next`.
+/// @param page Page to read.
+/// @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_outdated_manual_entry_page_facts(
+    page: Option<&FactsOutdatedManualEntryPage>,
+    facts: Option<&mut MaybeUninit<*const FactsData>>,
+) -> FactsErrorCode {
+    get_facts(page.map(|page| &page.0), facts)
+}
+
+/// @brief Frees a page of outdated manual entries and its facts. Passing NULL does nothing.
+/// @param page Page to free, or NULL.
+///
+/// # Safety
+/// `page` must be NULL or a live pointer returned by `facts_query_next_outdated_manual_entries`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facts_outdated_manual_entry_page_free(
+    page: *mut FactsOutdatedManualEntryPage,
+) {
+    // SAFETY: forwarded from caller.
+    unsafe { free(page) }
+}
+
+/// @brief Reads an outdated manual entry. Its note stays valid until `page` is freed.
+/// @param page Page to read.
+/// @param index Which one, less than `facts_outdated_manual_entry_page_count`.
+/// @param[out] entry Receives it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_outdated_manual_entry(
-    data: Option<&FactsData>,
+    page: Option<&FactsOutdatedManualEntryPage>,
     index: u32,
     entry: Option<&mut MaybeUninit<FactsOutdatedManualEntry>>,
 ) -> FactsErrorCode {
-    get_position(data, entry, "`entry` is NULL", |data| {
-        data.outdated_manual_entry(index)
+    get(page.map(|page| &page.0), entry, "`entry` is NULL", |page| {
+        page.outdated_manual_entry(index)
     })
 }
 
-/// @brief Reads a collision.
-/// @param data Data of a query opened with `facts_query_collisions`.
-/// @param index Which collision, less than the `facts_row_count` of row set 0.
-/// @param[out] collision Receives the collision.
+/// @brief Reads the next page of collisions from `query`. Sets `*page` to NULL after the last page.
+/// @param query Query opened with `facts_query_collisions`.
+/// @param max_rows Maximum number of rows to return in this page.
+/// @param cancel Cancellation handle, or id 0 if not cancellable.
+/// @param[out] page Receives the new page (caller frees with `facts_collision_page_free`), or NULL.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
-/// out of range.
-/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+/// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0, or the filter of the query uses a property that
+/// is not of the key.
+/// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+/// @retval FACTS_ERROR_CANCELLED The query was cancelled.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_query_next_collisions(
+    query: FactsQuery,
+    max_rows: u32,
+    cancel: FactsCancel,
+    page: Option<&mut MaybeUninit<*mut FactsCollisionPage>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
+) -> FactsErrorCode {
+    let request = (query, max_rows, cancel);
+    next_page(
+        "facts_query_next_collisions",
+        request,
+        (page, "`page` is NULL"),
+        error,
+    )
+}
+
+/// @brief Counts the collisions of a page.
+/// @param page Page to read.
+/// @param[out] count Receives their number.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_collision_page_count(
+    page: Option<&FactsCollisionPage>,
+    count: Option<&mut MaybeUninit<u32>>,
+) -> FactsErrorCode {
+    count_items(page.map(|page| &page.0), count)
+}
+
+/// @brief Returns the facts that it names. Read them as those of `facts_query_next`.
+/// @param page Page to read.
+/// @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_collision_page_facts(
+    page: Option<&FactsCollisionPage>,
+    facts: Option<&mut MaybeUninit<*const FactsData>>,
+) -> FactsErrorCode {
+    get_facts(page.map(|page| &page.0), facts)
+}
+
+/// @brief Frees a page of collisions and its facts. Passing NULL does nothing.
+/// @param page Page to free, or NULL.
+///
+/// # Safety
+/// `page` must be NULL or a live pointer returned by `facts_query_next_collisions`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facts_collision_page_free(page: *mut FactsCollisionPage) {
+    // SAFETY: forwarded from caller.
+    unsafe { free(page) }
+}
+
+/// @brief Reads a collision.
+/// @param page Page to read.
+/// @param index Which one, less than `facts_collision_page_count`.
+/// @param[out] collision Receives it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_collision(
-    data: Option<&FactsData>,
+    page: Option<&FactsCollisionPage>,
     index: u32,
     collision: Option<&mut MaybeUninit<FactsCollision>>,
 ) -> FactsErrorCode {
-    get_position(data, collision, "`collision` is NULL", |data| {
-        data.collision(index)
-    })
+    get(
+        page.map(|page| &page.0),
+        collision,
+        "`collision` is NULL",
+        |page| page.collision(index),
+    )
 }
 
 /// @brief Reads what one of the jobs of a collision outputs.
-/// @param data Data of a query opened with `facts_query_collisions`.
-/// @param collision Which collision, less than the `facts_row_count` of row set 0.
+/// @param page Page to read.
+/// @param collision Which one, less than `facts_collision_page_count`.
 /// @param index Which candidate, less than `candidate_count`. The first is the holder, whose fact
-/// counts unless there is a manual entry. The others follow in the order in which they would take over.
-/// @param[out] candidate Receives the candidate.
+/// counts unless there is a manual entry. The others follow in the order in which they would take
+/// over.
+/// @param[out] candidate Receives it.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `collision`
-/// or `index` is out of range.
-/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `collision` or `index` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_candidate(
-    data: Option<&FactsData>,
+    page: Option<&FactsCollisionPage>,
     collision: u32,
     index: u32,
     candidate: Option<&mut MaybeUninit<FactsCandidate>>,
 ) -> FactsErrorCode {
-    get_position(data, candidate, "`candidate` is NULL", |data| {
-        data.candidate(collision, index)
-    })
+    get(
+        page.map(|page| &page.0),
+        candidate,
+        "`candidate` is NULL",
+        |page| page.candidate(collision, index),
+    )
 }
 
-/// @brief Counts the changed files of a page.
-/// @param data Data of a query opened with `facts_query_changed_files`.
-/// @param[out] count Receives the number of files.
+/// @brief Reads the next page of changed files from `query`. Sets `*page` to NULL after the last
+/// page.
+/// @param query Query opened with `facts_query_changed_files`.
+/// @param max_rows How many facts to check at once. A page can have more files, and it has at least
+/// one.
+/// @param cancel Cancellation handle, or id 0 if not cancellable.
+/// @param[out] page Receives the new page (caller frees with `facts_changed_file_page_free`), or
+/// NULL.
+/// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `data` is of another query.
-/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+/// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+/// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+/// @retval FACTS_ERROR_CANCELLED The query was cancelled.
+/// @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+/// @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+/// @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
-pub extern "C" fn facts_changed_file_count(
-    data: Option<&FactsData>,
-    count: Option<&mut MaybeUninit<u32>>,
+pub extern "C" fn facts_query_next_changed_files(
+    query: FactsQuery,
+    max_rows: u32,
+    cancel: FactsCancel,
+    page: Option<&mut MaybeUninit<*mut FactsChangedFilePage>>,
+    error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    get_position(data, count, "`count` is NULL", |data| {
-        count_of(data.changed_files()?)
-    })
+    let request = (query, max_rows, cancel);
+    next_page(
+        "facts_query_next_changed_files",
+        request,
+        (page, "`page` is NULL"),
+        error,
+    )
 }
 
-/// @brief Reads a changed file. Its texts stay valid until `data` is freed.
-/// @param data Data of a query opened with `facts_query_changed_files`.
-/// @param index Which file, less than `facts_changed_file_count`.
-/// @param[out] file Receives the file.
+/// @brief Counts the changed files of a page.
+/// @param page Page to read.
+/// @param[out] count Receives their number.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
-/// out of range.
-/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_changed_file_page_count(
+    page: Option<&FactsChangedFilePage>,
+    count: Option<&mut MaybeUninit<u32>>,
+) -> FactsErrorCode {
+    count_items(page.map(|page| &page.0), count)
+}
+
+/// @brief Returns the keys of the jobs that wrote the files. Read them as those of
+/// `facts_query_next`.
+/// @param page Page to read.
+/// @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+/// @retval FACTS_ERROR_INTERNAL A bug in the engine.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn facts_changed_file_page_facts(
+    page: Option<&FactsChangedFilePage>,
+    facts: Option<&mut MaybeUninit<*const FactsData>>,
+) -> FactsErrorCode {
+    get_facts(page.map(|page| &page.0), facts)
+}
+
+/// @brief Frees a page of changed files and its facts. Passing NULL does nothing.
+/// @param page Page to free, or NULL.
+///
+/// # Safety
+/// `page` must be NULL or a live pointer returned by `facts_query_next_changed_files`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facts_changed_file_page_free(page: *mut FactsChangedFilePage) {
+    // SAFETY: forwarded from caller.
+    unsafe { free(page) }
+}
+
+/// @brief Reads a changed file. Its texts stay valid until `page` is freed.
+/// @param page Page to read.
+/// @param index Which one, less than `facts_changed_file_page_count`.
+/// @param[out] file Receives it.
+/// @retval FACTS_OK Success.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+/// @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
 /// @retval FACTS_ERROR_INTERNAL A bug in the engine.
 #[must_use]
 #[unsafe(no_mangle)]
 pub extern "C" fn facts_get_changed_file(
-    data: Option<&FactsData>,
+    page: Option<&FactsChangedFilePage>,
     index: u32,
     file: Option<&mut MaybeUninit<FactsChangedFile>>,
 ) -> FactsErrorCode {
-    get_position(data, file, "`file` is NULL", |data| {
-        data.changed_file(index)
+    get(page.map(|page| &page.0), file, "`file` is NULL", |page| {
+        page.changed_file(index)
     })
 }

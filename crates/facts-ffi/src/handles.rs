@@ -2,19 +2,18 @@
 
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use facts_core::{
-    Chunk, Engine, FactId, FileCheck, FileHashing, FilesFolder, Filter, Frontier, Hasher,
-    InputFolders, KindId, PartitionId, RunId, Schema,
+    Chunk, Engine, FilesFolder, Frontier, Hasher, InputFolders, PartitionId, RunId, Schema,
 };
 use facts_core::{OutputFolders, PartitionFolders};
 use facts_sqlite::SqliteDatabase;
 
 use crate::error::{FactsErrorCode, Failure};
 use crate::guard;
+use crate::pages::QueryState;
 
 pub(crate) const CLOSED_ENGINE: &str = "Invalid or closed engine handle";
 pub(crate) const CLOSED_PARTITION: &str = "Invalid or closed partition handle";
@@ -558,43 +557,9 @@ pub(crate) struct Folders {
     pub(crate) written: Arc<FilesFolder>,
 }
 
-/// What a query about the facts of one kind reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FactQuery {
-    Current,
-    ManualEntries,
-    OutdatedManualEntries,
-    Collisions,
-}
-
-/// What a query reads.
-#[derive(Debug)]
-pub(crate) enum Queried {
-    Facts {
-        kind: KindId,
-        filter: Option<Filter>,
-        query: FactQuery,
-    },
-    ChangedFiles {
-        hashing: FileHashing,
-    },
-    /// The facts that have the file at this path.
-    FactsByFile(PathBuf),
-}
-
-/// How far a query is.
-#[derive(Debug, Default)]
-pub(crate) struct QueryState {
-    pub(crate) next_after: Option<FactId>,
-    /// Only used for changed files.
-    pub(crate) check: FileCheck,
-    pub(crate) done: bool,
-}
-
 #[derive(Debug)]
 pub(crate) struct QueryHandle {
     pub(crate) partition: Arc<PartitionHandle>,
-    pub(crate) reads: Queried,
     pub(crate) gate: Gate,
     pub(crate) state: Mutex<QueryState>,
 }

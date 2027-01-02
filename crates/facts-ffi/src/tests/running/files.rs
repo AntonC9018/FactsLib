@@ -8,7 +8,9 @@ use crate::query::{
     FactsChangedFilesOptions, facts_query_changed_files, facts_query_facts_by_file,
 };
 use crate::reports::{
-    FactsChangedFile, FactsFileProblem, facts_changed_file_count, facts_get_changed_file,
+    FactsChangedFile, FactsChangedFilePage, FactsFileProblem, facts_changed_file_page_count,
+    facts_changed_file_page_facts, facts_changed_file_page_free, facts_get_changed_file,
+    facts_query_next_changed_files,
 };
 use crate::written_files::{
     FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,
@@ -357,23 +359,28 @@ fn changed_and_found_files(host: &Host, path: &Path) {
 
     assert!(changed_files(host, FactsFileHashing::FactsHashIfSizeOrTimeChanged).is_null());
     fs::write(path, b"other").expect("exists");
-    let page = changed_files(host, FactsFileHashing::FactsHashAlways);
-    let data = Some(as_ref(page));
-    assert_eq!(read_code(|count| facts_changed_file_count(data, count)), 1);
-    let changed: FactsChangedFile = read_code(|file| facts_get_changed_file(data, 0, file));
+    let pointer = changed_files(host, FactsFileHashing::FactsHashAlways);
+    let page = Some(as_ref(pointer));
+    let count = read_code(|count| facts_changed_file_page_count(page, count));
+    assert_eq!(count, 1);
+    let changed: FactsChangedFile = read_code(|file| facts_get_changed_file(page, 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileChanged);
     assert_eq!(full_path(&changed.file), path);
     assert!(changed.has_job && changed.has_key);
     assert_eq!(changed.rule, SCANS);
-    let mut present = poisoned_uninit();
-    let key = read_code(|name| facts_get_text(data, changed.key, NAME, name, Some(&mut present)));
-    assert_eq!(read_text(key), "b");
+    let facts = read_code(|facts| facts_changed_file_page_facts(page, facts));
+    assert_eq!(name_at(facts, changed.key), "b");
     let mut none = poisoned_uninit::<FactsChangedFile>();
     assert_eq!(
-        facts_get_changed_file(data, 1, Some(&mut none)),
+        facts_get_changed_file(page, 1, Some(&mut none)),
         FactsErrorCode::FactsErrorInvalidArgument
     );
-    free_data(page);
+    free_changed_files(pointer);
+}
+
+fn free_changed_files(page: *mut FactsChangedFilePage) {
+    // SAFETY: the tests free every page once.
+    unsafe { facts_changed_file_page_free(page) };
 }
 
 fn next_of(query: FactsQuery) -> *mut FactsData {
@@ -381,14 +388,14 @@ fn next_of(query: FactsQuery) -> *mut FactsData {
 }
 
 /// The first page.
-fn changed_files(host: &Host, hashing: FactsFileHashing) -> *mut FactsData {
+fn changed_files(host: &Host, hashing: FactsFileHashing) -> *mut FactsChangedFilePage {
     let options = FactsChangedFilesOptions {
         hashing: MaybeUninit::new(hashing),
     };
     let query = read(|query, error| {
         facts_query_changed_files(host.partition, Some(&options), query, error)
     });
-    let page = next_of(query);
+    let page = read(|page, error| facts_query_next_changed_files(query, 1, NO_CANCEL, page, error));
     assert_eq!(outcome(|error| facts_query_close(query, error)), OK);
     page
 }
@@ -445,7 +452,7 @@ fn a_missing_files_folder_must_be_settled() {
     let changed = read_code(|file| facts_get_changed_file(Some(as_ref(page)), 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileMissing);
     assert!(!changed.has_job && !changed.has_key);
-    free_data(page);
+    free_changed_files(page);
     assert_eq!(close(host.engine), OK);
 
     let options = FactsOpenOptions {

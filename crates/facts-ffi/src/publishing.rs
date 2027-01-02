@@ -1,21 +1,19 @@
 //! Publishing files to an output folder.
 
 use std::mem::MaybeUninit;
-use std::sync::Arc;
 
 use facts_core::{
     EditedFiles, Freshness, PublishError, PublishLock, PublishOptions, PublishResult,
-    PublishStatus, PublishedFile, RowPosition,
+    PublishStatus, PublishedFile,
 };
 
 use crate::data::{FactsData, FactsRow, count_of, read_data};
 use crate::error::{FactsError, FactsErrorCode, FactsOsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{FactsCancel, FactsPartition, PartitionHandle, get_partition};
-use crate::reports::{Next, Page, item_at, row_of};
+use crate::pages::{item_at, row_at};
 use crate::types::{
-    FactsFileHashing, FactsOutputFolderId, bytes_to_facts_text, combine_flags, read_flag,
-    read_option,
+    FactsFileHashing, FactsOutputFolderId, bytes_to_facts_text, flags_if, read_flag, read_option,
 };
 
 /// What to do with files of the output folder that the user edited.
@@ -131,14 +129,13 @@ impl FactsFreshness {
     }
 
     fn flags_of(freshness: Freshness) -> MaybeUninit<Self> {
-        let flag = |is_set: bool, flag: Self| if is_set { flag.bits() } else { 0 };
-        combine_flags(
-            flag(freshness.job_may_run, Self::FactsFreshnessJobMayRun)
-                | flag(
-                    freshness.is_outdated_manual_entry,
-                    Self::FactsFreshnessOutdatedManualEntry,
-                ),
-        )
+        flags_if([
+            (freshness.job_may_run, Self::FactsFreshnessJobMayRun.bits()),
+            (
+                freshness.is_outdated_manual_entry,
+                Self::FactsFreshnessOutdatedManualEntry.bits(),
+            ),
+        ])
     }
 }
 
@@ -195,15 +192,9 @@ impl std::fmt::Debug for FactsPublishResult {
 
 impl FactsPublishResult {
     fn new(result: PublishResult, partition: &PartitionHandle) -> Result<Self, Failure> {
-        let page = Page {
-            row_sets: result.facts,
-            report: None,
-            next: Next::End,
-        };
-        let folders = partition.folders.clone();
         Ok(Self {
             files: result.files,
-            data: FactsData::from_page(page, folders, Arc::clone(&partition.engine))?,
+            data: FactsData::new(result.facts, partition)?,
         })
     }
 
@@ -219,10 +210,10 @@ impl FactsPublishResult {
     }
 
     fn fact(&self, index: u32, fact_index: u32) -> Result<FactsRow, Failure> {
-        let &RowPosition { batch, row } = item_at(&item_at(&self.files, index)?.facts, fact_index)?;
-        let row_set = u32::try_from(batch)
-            .map_err(|err| Failure::internal(format!("a row set number exceeds u32: {err}")))?;
-        row_of(row_set, row)
+        row_at(
+            *item_at(&item_at(&self.files, index)?.facts, fact_index)?,
+            0,
+        )
     }
 }
 

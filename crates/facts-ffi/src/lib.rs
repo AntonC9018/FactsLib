@@ -19,6 +19,10 @@ mod error;
 mod files;
 mod guard;
 mod handles;
+mod history;
+mod job_queries;
+mod lineage;
+mod pages;
 mod publishing;
 mod query;
 mod reports;
@@ -76,6 +80,26 @@ pub use handles::{
     FactsCancel, FactsChunk, FactsEngine, FactsFrontier, FactsHasher, FactsPartition, FactsQuery,
     FactsRun,
 };
+pub use history::{
+    FactsAttemptEnding, FactsAttemptPage, FactsAttemptRecord, FactsRunEnding, FactsRunPage,
+    FactsRunRecord, facts_attempt_page_count, facts_attempt_page_facts, facts_attempt_page_free,
+    facts_get_attempt, facts_get_attempt_change, facts_get_run, facts_query_attempt_details,
+    facts_query_attempts, facts_query_next_attempts, facts_query_next_runs,
+    facts_query_run_attempt_details, facts_query_run_attempts, facts_query_runs,
+    facts_run_page_count, facts_run_page_free,
+};
+pub use job_queries::{
+    FactsInputChange, FactsJob, FactsJobPage, FactsJobReference, FactsJobStates, FactsMissingInput,
+    FactsStaleReasons, facts_get_fact_without_match, facts_get_job, facts_get_job_above,
+    facts_get_job_change, facts_get_missing_input, facts_job_page_count, facts_job_page_facts,
+    facts_job_page_free, facts_query_job_details, facts_query_jobs, facts_query_next_jobs,
+};
+pub use lineage::{
+    FactsLineage, FactsLineageFact, FactsLineageJob, FactsLineageRead, facts_get_lineage_fact,
+    facts_get_lineage_job, facts_get_lineage_read, facts_get_lineage_read_fact,
+    facts_lineage_fact_count, facts_lineage_facts, facts_lineage_free, facts_lineage_job_count,
+    facts_query_lineage,
+};
 pub use publishing::{
     FactsEditedFiles, FactsFreshness, FactsPublishError, FactsPublishOptions, FactsPublishResult,
     FactsPublishStatus, FactsPublishedFile, facts_get_published_fact, facts_get_published_file,
@@ -91,10 +115,17 @@ pub use query::{
     facts_query_outdated_manual_entries,
 };
 pub use reports::{
-    FactsCandidate, FactsChangedFile, FactsCollision, FactsFileProblem, FactsManualEntry,
-    FactsOutdatedManualEntry, facts_changed_file_count, facts_get_candidate,
-    facts_get_changed_file, facts_get_collision, facts_get_manual_entry,
-    facts_get_outdated_manual_entry,
+    FactsCandidate, FactsChangedFile, FactsChangedFilePage, FactsCollision, FactsCollisionPage,
+    FactsFileProblem, FactsManualEntry, FactsManualEntryPage, FactsOutdatedManualEntry,
+    FactsOutdatedManualEntryPage, facts_changed_file_page_count, facts_changed_file_page_facts,
+    facts_changed_file_page_free, facts_collision_page_count, facts_collision_page_facts,
+    facts_collision_page_free, facts_get_candidate, facts_get_changed_file, facts_get_collision,
+    facts_get_manual_entry, facts_get_outdated_manual_entry, facts_manual_entry_page_count,
+    facts_manual_entry_page_facts, facts_manual_entry_page_free,
+    facts_outdated_manual_entry_page_count, facts_outdated_manual_entry_page_facts,
+    facts_outdated_manual_entry_page_free, facts_query_next_changed_files,
+    facts_query_next_collisions, facts_query_next_manual_entries,
+    facts_query_next_outdated_manual_entries,
 };
 pub use rules::{
     FactsBlockedIf, FactsCardinality, FactsInputDeclaration, FactsInputRole, FactsPickOrder,
@@ -118,11 +149,11 @@ pub use sqlite::{
     facts_use_bundled_sqlite, sqlite3_facts_init,
 };
 pub use types::{
-    FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER, FactsAttemptId, FactsChanges, FactsFile,
-    FactsFileFlags, FactsFileSource, FactsFileValue, FactsHash, FactsImplementationVersion,
-    FactsInputId, FactsKeep, FactsKindId, FactsOpenMode, FactsOutputFolderId, FactsPartitionMode,
-    FactsPropertyFlags, FactsPropertyId, FactsPropertyIds, FactsRuleId, FactsRunId, FactsTimestamp,
-    FactsType,
+    FACTS_ALL_RULES, FACTS_ALL_RULES_NUMBER, FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER,
+    FactsAttemptId, FactsChanges, FactsFile, FactsFileFlags, FactsFileSource, FactsFileValue,
+    FactsHash, FactsImplementationVersion, FactsInputId, FactsKeep, FactsKindId, FactsOpenMode,
+    FactsOutputFolderId, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId, FactsPropertyIds,
+    FactsRuleId, FactsRunId, FactsTimestamp, FactsType,
 };
 pub use written_files::{
     FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,
