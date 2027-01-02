@@ -191,6 +191,26 @@ fn upstream_has_what_a_job_would_read_now() -> TestResult {
 }
 
 #[test]
+fn damage_that_hides_what_a_job_reads_is_found_upstream() -> TestResult {
+    let mut test = Fixture::with_submissions()?;
+    let run = test.start()?;
+    let mut frontier = test.frontier(run, ASSIGN)?;
+    test.run_frontier(&mut frontier, SUPERVISOR, "")?;
+    let mut frontier = test.frontier(run, PACK)?;
+    test.run_frontier(&mut frontier, PACKAGE, "")?;
+
+    // No search finds the supervisors now.
+    let hidden = Connection::open(test.file.path_str()?)?.execute(
+        "UPDATE facts_k2_versions SET p0_fp = zeroblob(length(p0_fp))",
+        [],
+    )?;
+    assert_eq!(hidden, 2);
+    let found = test.frontier_in(run, ASSIGN, (Direction::Upstream, PACKAGE, &["i1"]));
+    assert!(message(found).contains("damaged"));
+    Ok(())
+}
+
+#[test]
 fn facts_that_are_not_there_reach_nothing() -> TestResult {
     let mut test = Fixture::with_grades()?;
     let run = test.start()?;

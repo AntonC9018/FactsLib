@@ -9,6 +9,7 @@ use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::database::{Database, Search};
 use crate::error::EngineError;
 use crate::job_queries::Detail;
+use crate::lookup::Comparison;
 use crate::projection::hash_projection;
 use crate::rules::{Input, InputId, InputRole, Rule};
 use crate::runs::{Observation, Observed, StoredJob, StoredMatch};
@@ -19,6 +20,13 @@ use crate::value::{Fingerprint, Hash, Hasher, Timestamp, Value};
 
 /// A failure names at most this many of the facts that a lookup found.
 const MAX_NAMED_MATCHES: usize = 10;
+
+/// Where facts are read from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) schema: &'a Arc<Schema>,
+    pub(crate) partition: PartitionId,
+}
 
 /// What the jobs of a chunk read for one input.
 #[derive(Debug)]
@@ -396,6 +404,28 @@ fn shuffled_places(
             Ok(hasher.finish().0)
         })
         .collect()
+}
+
+/// Returns the current facts of a kind that have one of these keys.
+pub(crate) fn find_current<D: Database>(
+    database: &mut D,
+    place: Place<'_>,
+    kind: KindId,
+    keys: Vec<Vec<Fingerprint>>,
+) -> Result<Vec<StoredMatch>, EngineError> {
+    let conditions: Vec<_> = place
+        .schema
+        .require_kind(kind)?
+        .key_properties()
+        .map(|(id, _)| (id, Comparison::Equal))
+        .collect();
+    let searches: Vec<Vec<_>> = keys
+        .into_iter()
+        .map(|key| key.into_iter().map(Some).collect())
+        .collect();
+    let found = database.find_matches(place.partition, kind, &conditions, &searches)?;
+    check_count(&found, searches.len())?;
+    Ok(found.into_iter().flatten().collect())
 }
 
 /// Returns the values without repeating any, in the order in which they first come.

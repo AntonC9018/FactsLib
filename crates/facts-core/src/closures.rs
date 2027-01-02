@@ -1,8 +1,9 @@
 //! Closures: the jobs that are reachable from some facts in one direction.
 //!
-//! Both directions follow what each job would read now, and what its latest attempt read. What an
-//! attempt read can be older than the latest result of the job that output it, and that job can be
-//! orphaned. So its attempts that output what was read count too.
+//! Both directions follow what each job would read now, and what its latest attempt read. What that
+//! attempt read can be older than the latest result of the job that output it. Downstream, what the
+//! older attempt read counts too. Upstream, it only counts for an orphaned job, which would read
+//! nothing now.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -15,13 +16,12 @@ use crate::error::EngineError;
 use crate::history::read_observations;
 use crate::job_queries::Detail;
 use crate::lineage::{Version, find_makers};
-use crate::lookup::Comparison;
-use crate::reading::unique;
+use crate::reading::{Place, find_current, unique};
 use crate::rules::{Rule, RuleId};
 use crate::running::{compared_jobs, require_rule};
 use crate::runs::{AnchorId, AttemptId, ComparedJob, JobId, Observation, Observed};
 use crate::save_plan::key_of;
-use crate::schema::{FactId, KindId, PartitionId, Schema, VersionId, is_same_schema};
+use crate::schema::{FactId, KindId, Schema, VersionId, is_same_schema};
 use crate::validation::{fact_kind_of, rows_of, validate_key_rows};
 use crate::value::Fingerprint;
 
@@ -49,13 +49,6 @@ type Keys = BTreeMap<KindId, Vec<Vec<Fingerprint>>>;
 struct ReadVersion {
     fact: FactId,
     version: Version,
-}
-
-/// Where facts are read from.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Place<'a> {
-    pub(crate) schema: &'a Arc<Schema>,
-    pub(crate) partition: PartitionId,
 }
 
 impl Closure<'_> {
@@ -201,22 +194,8 @@ pub(crate) fn upstream_jobs<D: Database>(
     }
     let mut upstream = Upstream::default();
     for (kind, keys) in keys {
-        let conditions: Vec<_> = place
-            .schema
-            .require_kind(kind)?
-            .key_properties()
-            .map(|(id, _)| (id, Comparison::Equal))
-            .collect();
-        let searches: Vec<Vec<_>> = keys
-            .into_iter()
-            .map(|key| key.into_iter().map(Some).collect())
-            .collect();
-        let found = database.find_matches(place.partition, kind, &conditions, &searches)?;
-        for made_by in found
-            .into_iter()
-            .flatten()
-            .filter_map(|found| found.made_by)
-        {
+        let found = find_current(database, place, kind, keys)?;
+        for made_by in found.into_iter().filter_map(|found| found.made_by) {
             upstream.add(made_by, None);
         }
     }
@@ -248,23 +227,25 @@ impl Upstream {
         place: Place<'_>,
         id: RuleId,
     ) -> Result<(), EngineError> {
-        let anchors: Vec<AnchorId> = self.jobs_of(id).map(|job| job.anchor).collect();
-        if anchors.is_empty() {
+        let mut orphaned: HashSet<AnchorId> = self.jobs_of(id).map(|job| job.anchor).collect();
+        if orphaned.is_empty() {
             return Ok(());
         }
         let rule = require_rule(place.schema, id)?;
+        // Only a read of all jobs checks that the searches of their lookups can be trusted.
         let jobs = compared_jobs(
             database,
             place.schema,
             place.partition,
             (id, rule),
-            WhichJobs::Of(&anchors),
+            WhichJobs::All,
             Detail::Summary,
         )?;
         let mut read = Vec::new();
-        let mut orphaned: HashSet<AnchorId> = anchors.into_iter().collect();
         for job in &jobs {
-            orphaned.remove(&job.stored.anchor);
+            if !orphaned.remove(&job.stored.anchor) {
+                continue;
+            }
             read.extend(versions_read_before(rule, job)?);
             for made_by in job.reading.facts().filter_map(|found| found.made_by) {
                 self.add(made_by, None);

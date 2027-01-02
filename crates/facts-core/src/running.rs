@@ -8,14 +8,14 @@ use crate::batch::ValueError;
 use crate::blocking::{BlockingJobs, Unsettled};
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
-use crate::closures::{Closure, Direction, Downstream, Place, upstream_jobs};
+use crate::closures::{Closure, Direction, Downstream, upstream_jobs};
 use crate::database::{Database, NewAttempt, NewAttempts, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
 use crate::files::delete_attempts;
 use crate::job_queries::Detail;
 use crate::opening::require_files_id;
-use crate::reading::Reader;
+use crate::reading::{Place, Reader};
 use crate::rules::{Rule, RuleId};
 use crate::run_lock::{OpenRuns, take_run_lock};
 use crate::runs::{

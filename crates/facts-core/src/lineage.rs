@@ -8,8 +8,7 @@ use crate::database::{Database, MadeBy};
 use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
 use crate::history::read_observations;
-use crate::lookup::Comparison;
-use crate::reading::unique;
+use crate::reading::{Place, find_current, unique};
 use crate::rows::{JobReference, RowPosition, ToRead};
 use crate::rules::InputId;
 use crate::running::require_rule;
@@ -79,7 +78,7 @@ impl<D: Database> Engine<D> {
         let key = BatchRow { batch: key, row: 0 };
         let schema = &self.schema;
         in_read_transaction(&mut self.database, |database| {
-            let Some(start) = find_start(database, partition, key)? else {
+            let Some(start) = find_start(database, Place { schema, partition }, key)? else {
                 return Ok(None);
             };
             let mut graph = Graph::default();
@@ -96,19 +95,12 @@ pub(crate) type Version = (KindId, VersionId);
 /// Finds the current version of the fact with this key.
 fn find_start<D: Database>(
     database: &mut D,
-    partition: PartitionId,
+    place: Place<'_>,
     key: BatchRow<'_>,
 ) -> Result<Option<Version>, EngineError> {
     let (kind_id, kind) = fact_kind_of(key)?;
-    let conditions: Vec<_> = kind
-        .key_properties()
-        .map(|(id, _)| (id, Comparison::Equal))
-        .collect();
-    let values = key_of(kind, key)?.into_iter().map(Some).collect();
-    let found = database.find_matches(partition, kind_id, &conditions, &[values])?;
-    check_count(&found, 1)?;
-    let start = found.first().and_then(|found| found.first());
-    Ok(start.map(|found| (kind_id, found.version)))
+    let found = find_current(database, place, kind_id, vec![key_of(kind, key)?])?;
+    Ok(found.first().map(|found| (kind_id, found.version)))
 }
 
 /// The versions and attempts found so far, by their ids.
