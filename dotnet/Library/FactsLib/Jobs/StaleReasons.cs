@@ -24,7 +24,9 @@ public readonly record struct StaleReasons
     /// <summary>The latest attempt failed, was rejected or was stopped.</summary>
     public bool LatestAttemptNotAccepted => Has(FactsStaleReasons.LatestAttemptNotAccepted);
 
-    /// <summary>The host asked for it with <see cref="ChangeSet.RequestRerun(IRule, string?)" />.</summary>
+    /// <summary>
+    /// The host asked for it with <see cref="ChangeSet.RequestRerun(IRule, string?)" />, and no result was accepted since.
+    /// </summary>
     public bool RerunRequested => Has(FactsStaleReasons.RerunRequested);
 
     private bool Has(FactsStaleReasons flag) => (_flags & flag) != 0;

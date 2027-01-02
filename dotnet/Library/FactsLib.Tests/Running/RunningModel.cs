@@ -1,3 +1,5 @@
+using FactsLib.Native;
+
 namespace FactsLib.Tests;
 
 /// <summary>What the function of a rule does with a job.</summary>
@@ -53,8 +55,11 @@ internal sealed class RunningModel
     private readonly ModelKind<PageKey, Review> _reviews;
     private readonly ModelKind<PageKey, Gathering> _gatherings;
 
-    /// <summary>The latest attempt of each job, by its name. A request to run it again forgets it.</summary>
+    /// <summary>The latest attempt of each job, by its name.</summary>
     private readonly Dictionary<string, Tried> _latest = [];
+
+    /// <summary>The names of the jobs that were asked to run again and have no accepted result since.</summary>
+    private readonly HashSet<string> _toRerun = [];
 
     private int _saveCount;
 
@@ -94,6 +99,33 @@ internal sealed class RunningModel
     internal ModelKind<PageKey, Review> Reviews => _reviews;
 
     internal ModelKind<PageKey, Gathering> Gatherings => _gatherings;
+
+    private IEnumerable<ModelJob> SplitJobs
+    {
+        get
+        {
+            return _scans.Where(static scan => scan.Value is not null)
+                .Select(NewSplitJob);
+        }
+    }
+
+    private IEnumerable<ModelJob> ClassifyJobs => _pages.Current.Select(page => NewClassifyJob(page.Value));
+
+    private IEnumerable<ModelJob> ReviewJobs => _pages.Current.Select(page => NewReviewJob(page.Value));
+
+    private IEnumerable<ModelJob> GatherJobs => _pages.Current.Select(page => NewGatherJob(page.Value));
+
+    /// <summary>What a query says of each job.</summary>
+    internal IEnumerable<ModelJobStatus> JobStatuses
+    {
+        get
+        {
+            return SplitJobs.Concat(ClassifyJobs)
+                .Concat(ReviewJobs)
+                .Concat(GatherJobs)
+                .Select(NewStatus);
+        }
+    }
 
     internal static string NameOf(Scan scan) => NameOfSplit(scan.Path);
 
@@ -189,7 +221,7 @@ internal sealed class RunningModel
         {
             return false;
         }
-        _latest.Remove(NameOfSplit(path));
+        RequestRerun(NameOfSplit(path));
         return true;
     }
 
@@ -200,8 +232,17 @@ internal sealed class RunningModel
         {
             return false;
         }
-        _latest.Remove(NameOf(page));
+        RequestRerun(NameOf(page));
         return true;
+    }
+
+    private void RequestRerun(string job)
+    {
+        _toRerun.Add(job);
+        if (_latest.GetValueOrDefault(job) is { } latest)
+        {
+            latest.IsRerunRequested = true;
+        }
     }
 
     /// <summary>Starts a run. If the process of the last one died, that one is now interrupted.</summary>
@@ -225,11 +266,7 @@ internal sealed class RunningModel
 
     internal PassEnding Execute(ModelPass pass)
     {
-        var splits = _scans.Where(static scan => scan.Value is not null)
-            .Select(NewSplitJob)
-            .Where(job => MustRun(job, pass.Run))
-            .ToList();
-        var splitDone = ExecuteRule(pass, splits, chunkSize: pass.SplitChunkSize);
+        var splitDone = ExecuteRule(pass, SplitJobs, chunkSize: pass.SplitChunkSize);
         if (splitDone != PassEnding.ReachedEnd)
         {
             return splitDone;
@@ -237,35 +274,19 @@ internal sealed class RunningModel
 
         if (!pass.WithoutClassify)
         {
-            var classifies = _pages.Current
-                .Where(page => !IsBlocked(page.Key))
-                .Select(page => NewClassifyJob(page.Value))
-                .Where(job => MustRun(job, pass.Run))
-                .ToList();
-            var classifyDone = ExecuteRule(pass, classifies, chunkSize: pass.ClassifyChunkSize);
+            var classifyDone = ExecuteRule(pass, ClassifyJobs, chunkSize: pass.ClassifyChunkSize);
             if (classifyDone != PassEnding.ReachedEnd)
             {
                 return classifyDone;
             }
         }
 
-        var reviews = _pages.Current
-            .Where(page => !IsReviewBlocked(page.Value))
-            .Select(page => NewReviewJob(page.Value))
-            .Where(job => MustRun(job, pass.Run))
-            .ToList();
-        var reviewDone = ExecuteRule(pass, reviews, chunkSize: pass.ReviewChunkSize);
+        var reviewDone = ExecuteRule(pass, ReviewJobs, chunkSize: pass.ReviewChunkSize);
         if (reviewDone != PassEnding.ReachedEnd)
         {
             return reviewDone;
         }
-
-        var gathers = _pages.Current
-            .Where(page => !IsGatherBlocked(page.Value))
-            .Select(page => NewGatherJob(page.Key))
-            .Where(job => MustRun(job, pass.Run))
-            .ToList();
-        return ExecuteRule(pass, gathers, chunkSize: pass.GatherChunkSize);
+        return ExecuteRule(pass, GatherJobs, chunkSize: pass.GatherChunkSize);
     }
 
     private ModelJob NewSplitJob(ModelScan scan)
@@ -305,7 +326,10 @@ internal sealed class RunningModel
             ClassifyVersion,
             Observe: () => page,
             Change: static () => { },
-            Save: Save);
+            Save: Save)
+        {
+            FindJobsAbove = () => FindUnsettledMakers(pages: [page.Key], classifications: []),
+        };
 
         void Save(int save)
         {
@@ -329,7 +353,21 @@ internal sealed class RunningModel
             Save: Save)
         {
             FindsSeveral = () => FindTwins(page.Key).Count > 1,
+            FindMissing = FindMissing,
+            FindJobsAbove = FindJobsAbove,
         };
+
+        List<string> FindMissing() => _classifications.FindCurrent(page.Key) is null ? ["Classification"] : [];
+
+        List<string> FindJobsAbove()
+        {
+            var last = FindLast(page.Key);
+            var pagesRead = FindTwins(page.Key)
+                .Append(page)
+                .Append(last)
+                .Select(static read => read.Key);
+            return FindUnsettledMakers(pages: pagesRead, classifications: [page.Key]);
+        }
 
         // The type of the classification is declared, and its name is what the next lookup searches with.
         object Observe()
@@ -360,8 +398,9 @@ internal sealed class RunningModel
         }
     }
 
-    private ModelJob NewGatherJob(PageKey page)
+    private ModelJob NewGatherJob(ScanPage anchor)
     {
+        var page = anchor.Key;
         var name = NameOfGather(page);
         return new ModelJob(
             Name: name,
@@ -369,7 +408,25 @@ internal sealed class RunningModel
             GatherVersion,
             Observe: () => FindGathered(page).Observe(),
             Change: static () => { },
-            Save: Save);
+            Save: Save)
+        {
+            FindMissing = () => FindGathered(page).FindMissing(),
+            FindJobsAbove = FindJobsAbove,
+        };
+
+        List<string> FindJobsAbove()
+        {
+            var found = FindGathered(page);
+            var pagesRead = found.Others
+                .Concat(found.Named)
+                .Append(anchor)
+                .Select(static read => read.Key);
+            var classificationsRead = found.Classifications
+                .Concat(found.Twins)
+                .Concat(found.Counted)
+                .Select(static read => read.Page);
+            return FindUnsettledMakers(pages: pagesRead, classifications: classificationsRead);
+        }
 
         void Save(int save)
         {
@@ -423,37 +480,6 @@ internal sealed class RunningModel
         }
     }
 
-    private bool IsGatherBlocked(ScanPage page)
-    {
-        var found = FindGathered(page.Key);
-        if (found.Others is [] || found.Classifications.Count < found.Others.Count)
-        {
-            return true;
-        }
-        if (found.Classifications.Exists(IsNameless))
-        {
-            return true;
-        }
-        var pagesRead = found.Others
-            .Concat(found.Named)
-            .Append(page);
-        if (pagesRead.Any(read => IsBlocked(read.Key)))
-        {
-            return true;
-        }
-        var classificationsRead = found.Classifications
-            .Concat(found.Twins)
-            .Concat(found.Counted);
-        if (classificationsRead.Any(read => IsClassificationBlocked(read.Page)))
-        {
-            return true;
-        }
-        return false;
-
-        // Also if there is no name.
-        bool IsNameless(Classification it) => !found.Named.Exists(named => named.Text == it.Name);
-    }
-
     /// <summary>Returns the pages whose text is the name in the classification of a page.</summary>
     private List<ScanPage> FindTwins(PageKey page)
     {
@@ -473,77 +499,120 @@ internal sealed class RunningModel
             .MaxBy(static other => other.Key.Number)!;
     }
 
-    /// <summary>A review waits for its classification, and for the jobs that make what it reads.</summary>
-    private bool IsReviewBlocked(ScanPage page)
+    /// <summary>
+    /// Returns the jobs that output these facts and must or may run again. A fact that a user entered waits for no job,
+    /// and one that several jobs output waits only for the one whose version counts.
+    /// </summary>
+    private List<string> FindUnsettledMakers(
+        IEnumerable<PageKey> pages,
+        IEnumerable<PageKey> classifications)
     {
-        if (_classifications.FindCurrent(page.Key) is null)
-        {
-            return true;
-        }
-        if (IsClassificationBlocked(page.Key))
-        {
-            return true;
-        }
-        var last = FindLast(page.Key);
-        var pagesRead = FindTwins(page.Key)
-            .Append(page)
-            .Append(last);
-        if (pagesRead.Any(read => IsBlocked(read.Key)))
-        {
-            return true;
-        }
-        return false;
+        var holders = pages.Select(_pages.FindHolder)
+            .Concat(classifications.Select(_classifications.FindHolder))
+            .ToHashSet();
+        return SplitJobs.Concat(ClassifyJobs)
+            .Where(job => holders.Contains(job.Name) && IsUnsettled(job))
+            .Select(static job => job.Name)
+            .ToList();
     }
 
-    /// <summary>What a user entered waits for no job.</summary>
-    private bool IsClassificationBlocked(PageKey page)
-    {
-        if (_classifications.FindHolder(page) is null)
-        {
-            return false;
-        }
-        var classified = _pages.FindCurrent(page)!;
-        var isBlocked = IsStale(NewClassifyJob(classified));
-        return isBlocked;
-    }
+    private bool IsUnsettled(ModelJob job) => IsStale(job) || job.FindJobsAbove() is not [];
 
-    /// <summary>A page waits for the job whose version counts, but not for the others that output it.</summary>
-    private bool IsBlocked(PageKey page)
-    {
-        var holder = _pages.FindHolder(page);
-        return _scans.Where(static scan => scan.Value is not null)
-            .Select(NewSplitJob)
-            .Any(job => job.Name == holder && IsStale(job));
-    }
-
-    private bool IsStale(ModelJob job) => FindSameTry(job) is not { IsAccepted: true };
+    private bool IsStale(ModelJob job) => FindReasons(job) != default || job.FindMissing() is not [];
 
     /// <summary>Each run tries a job once, unless something changed since.</summary>
     private bool MustRun(ModelJob job, int run)
     {
+        var isBlocked = job.FindMissing() is not [] || job.FindJobsAbove() is not [];
         var isTriedInRun = FindSameTry(job)?.Run == run;
-        return IsStale(job) && !isTriedInRun;
+        var mustWait = isBlocked || isTriedInRun;
+        return IsStale(job) && !mustWait;
+    }
+
+    private StaleReasons FindReasons(ModelJob job)
+    {
+        var reasons = FactsStaleReasons.None;
+        if (_toRerun.Contains(job.Name))
+        {
+            reasons |= FactsStaleReasons.RerunRequested;
+        }
+        if (_latest.GetValueOrDefault(job.Name) is not { } latest)
+        {
+            return new StaleReasons(reasons | FactsStaleReasons.NeverRan);
+        }
+        var current = job.Observe();
+        if (!latest.Observed.Equals(current))
+        {
+            reasons |= FactsStaleReasons.InputsChanged;
+        }
+        if (latest.RuleVersion != job.Version)
+        {
+            reasons |= FactsStaleReasons.ImplementationVersionChanged;
+        }
+        if (latest.Ending != SavedEnding.Accepted)
+        {
+            reasons |= FactsStaleReasons.LatestAttemptNotAccepted;
+        }
+        return new StaleReasons(reasons);
+    }
+
+    private ModelJobStatus NewStatus(ModelJob job)
+    {
+        var states = FindStates(job);
+        var reasons = FindReasons(job);
+        return new ModelJobStatus(
+            job.Name,
+            states,
+            reasons,
+            MissingInputs: job.FindMissing(),
+            JobsAbove: job.FindJobsAbove());
+    }
+
+    private JobStates FindStates(ModelJob job)
+    {
+        var isBelowUnsettled = job.FindJobsAbove() is not [];
+        if (!IsStale(job) && isBelowUnsettled)
+        {
+            return JobStates.PotentiallyAffected;
+        }
+        if (!IsStale(job))
+        {
+            return JobStates.UpToDate;
+        }
+        var states = JobStates.Stale;
+        if (FindSameTry(job)?.Ending == SavedEnding.Failed)
+        {
+            states |= JobStates.Failed;
+        }
+        if (job.FindMissing() is not [])
+        {
+            states |= JobStates.BlockedByMissingFact;
+        }
+        if (isBelowUnsettled)
+        {
+            states |= JobStates.BlockedByJobAbove;
+        }
+        return states;
     }
 
     /// <summary>Returns the latest try if nothing that the job depends on changed since.</summary>
     private Tried? FindSameTry(ModelJob job)
     {
         var latest = _latest.GetValueOrDefault(job.Name);
-        if (latest is null || latest.RuleVersion != job.Version)
-        {
-            return null;
-        }
-        var current = job.Observe();
-        if (!latest.Observed.Equals(current))
+        var reasons = FindReasons(job);
+        var isChanged = reasons.InputsChanged || reasons.ImplementationVersionChanged;
+        if (isChanged || latest is { IsRerunRequested: true })
         {
             return null;
         }
         return latest;
     }
 
-    private PassEnding ExecuteRule(ModelPass pass, List<ModelJob> jobs, int chunkSize)
+    private PassEnding ExecuteRule(ModelPass pass, IEnumerable<ModelJob> jobs, int chunkSize)
     {
-        foreach (var chunk in jobs.Chunk(chunkSize))
+        var toRun = jobs.Where(job => MustRun(job, pass.Run))
+            .ToList();
+        foreach (var chunk in toRun.Chunk(chunkSize))
         {
             var actions = chunk
                 .Where(static job => !job.FindsSeveral())
@@ -566,19 +635,21 @@ internal sealed class RunningModel
         foreach (var job in chunk)
         {
             var observed = job.Observe();
+            var reasons = FindReasons(job);
+            var started = new ModelAttempt(
+                Run: pass.Run,
+                Rule: job.Rule,
+                Job: job.Name,
+                reasons,
+                Ending: null,
+                Failure: null);
+            var attempt = EndSilently(started, ending);
             if (job.FindsSeveral())
             {
                 // The code of the rule does not see it.
-                Attempts.Add(new ModelAttempt(job.Rule, SavedEnding.Failed, SavedFailure.SeveralFound));
-                _latest[job.Name] = new Tried(
-                    Run: pass.Run,
-                    RuleVersion: job.Version,
-                    observed,
-                    IsAccepted: false);
-                continue;
+                attempt = Fail(started, SavedFailure.SeveralFound);
             }
-            var attempt = NewSilentAttempt(job, ending);
-            if (!stopped)
+            else if (!stopped)
             {
                 Ran.Add(job.Name);
                 var action = pass.ChooseAction(job.Name);
@@ -590,20 +661,20 @@ internal sealed class RunningModel
                 if (ending != PassEnding.Crashed)
                 {
                     var isChanged = !job.Observe().Equals(observed);
-                    attempt = Report(job, action, isChanged: isChanged) ?? attempt;
+                    attempt = Report(started, action, isChanged: isChanged) ?? attempt;
                 }
             }
             Attempts.Add(attempt);
-            var isAccepted = attempt.Ending == SavedEnding.Accepted;
-            if (isAccepted)
+            if (attempt.Ending == SavedEnding.Accepted)
             {
+                _toRerun.Remove(job.Name);
                 job.Save(_saveCount);
             }
             _latest[job.Name] = new Tried(
                 Run: pass.Run,
                 RuleVersion: job.Version,
                 observed,
-                IsAccepted: isAccepted);
+                attempt.Ending);
         }
     }
 
@@ -624,34 +695,73 @@ internal sealed class RunningModel
         return PassEnding.ReachedEnd;
     }
 
-    /// <summary>Returns the attempt of a job that reports nothing.</summary>
-    private static ModelAttempt NewSilentAttempt(ModelJob job, PassEnding ending)
+    /// <summary>Ends the attempt of a job that reports nothing.</summary>
+    private static ModelAttempt EndSilently(ModelAttempt started, PassEnding ending)
     {
         return ending switch
         {
-            PassEnding.ReachedEnd => new ModelAttempt(job.Rule, SavedEnding.Failed, SavedFailure.NoResult),
-            PassEnding.Threw => new ModelAttempt(job.Rule, SavedEnding.Cancelled, Failure: null),
-            PassEnding.Crashed => new ModelAttempt(job.Rule, Ending: null, Failure: null),
+            PassEnding.ReachedEnd => Fail(started, SavedFailure.NoResult),
+            PassEnding.Threw => End(started, SavedEnding.Cancelled),
+            PassEnding.Crashed => started,
             _ => throw new InvalidOperationException("Unknown ending."),
         };
     }
 
     /// <summary>Returns null if the job reports nothing.</summary>
-    private static ModelAttempt? Report(ModelJob job, JobAction action, bool isChanged)
+    private static ModelAttempt? Report(ModelAttempt started, JobAction action, bool isChanged)
     {
         return action switch
         {
-            JobAction.Complete or JobAction.ChangeAndComplete when isChanged =>
-                new ModelAttempt(job.Rule, SavedEnding.Rejected, Failure: null),
-            JobAction.Complete or JobAction.ChangeAndComplete =>
-                new ModelAttempt(job.Rule, SavedEnding.Accepted, Failure: null),
-            JobAction.Fail => new ModelAttempt(job.Rule, SavedEnding.Failed, SavedFailure.Host),
+            JobAction.Complete or JobAction.ChangeAndComplete when isChanged => End(started, SavedEnding.Rejected),
+            JobAction.Complete or JobAction.ChangeAndComplete => End(started, SavedEnding.Accepted),
+            JobAction.Fail => Fail(started, SavedFailure.Host),
             JobAction.ReportNothing or JobAction.Throw or JobAction.Crash => null,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
     }
 
-    internal sealed record ModelAttempt(string Rule, SavedEnding? Ending, SavedFailure? Failure);
+    private static ModelAttempt Fail(ModelAttempt started, SavedFailure failure)
+    {
+        return started with
+        {
+            Ending = SavedEnding.Failed,
+            Failure = failure,
+        };
+    }
+
+    private static ModelAttempt End(ModelAttempt started, SavedEnding ending)
+    {
+        return started with
+        {
+            Ending = ending,
+        };
+    }
+
+    /// <param name="Run">The number of the run.</param>
+    /// <param name="Rule">The name of the rule.</param>
+    /// <param name="Job">The name of the job.</param>
+    /// <param name="Reasons">Why it ran.</param>
+    /// <param name="Ending">Null while it runs.</param>
+    /// <param name="Failure">Why it failed, if it did.</param>
+    internal sealed record ModelAttempt(
+        int Run,
+        string Rule,
+        string Job,
+        StaleReasons Reasons,
+        SavedEnding? Ending,
+        SavedFailure? Failure);
+
+    /// <param name="Job">The name of the job.</param>
+    /// <param name="States">The states that it is in.</param>
+    /// <param name="Reasons">Why it must run, apart from missing facts.</param>
+    /// <param name="MissingInputs">The inputs that lack something, each with the fact that was not matched, if any.</param>
+    /// <param name="JobsAbove">The names of the jobs that it waits for.</param>
+    internal sealed record ModelJobStatus(
+        string Job,
+        JobStates States,
+        StaleReasons Reasons,
+        List<string> MissingInputs,
+        List<string> JobsAbove);
 
     private sealed class ModelScan(string path)
     {
@@ -680,6 +790,11 @@ internal sealed class RunningModel
     {
         /// <summary>Whether a lookup finds several facts.</summary>
         internal Func<bool> FindsSeveral { get; init; } = static () => false;
+
+        /// <summary>Returns what the job waits for, as in <see cref="ModelJobStatus.MissingInputs" />.</summary>
+        internal Func<List<string>> FindMissing { get; init; } = static () => [];
+
+        internal Func<List<string>> FindJobsAbove { get; init; } = static () => [];
     }
 
     /// <summary>What a review depends on. The twin is null, the page, or says that there are several.</summary>
@@ -707,6 +822,27 @@ internal sealed class RunningModel
                 TwinNames: string.Join(", ", twinNames.Order(StringComparer.Ordinal)));
         }
 
+        internal List<string> FindMissing()
+        {
+            if (Others is [])
+            {
+                return ["Others"];
+            }
+            var unclassified = Others.Where(IsUnclassified)
+                .Select(static other => $"Classifications for {nameof(ScanPage)} {PrintKey("Key", other.Key)}");
+            var nameless = Classifications.Where(IsNameless)
+                .Select(static it => $"Named for {nameof(Classification)} {PrintKey("Page", it.Page)}");
+            return [.. unclassified, .. nameless];
+
+            bool IsUnclassified(ScanPage other) => !Classifications.Exists(it => it.Page == other.Key);
+
+            // Also if there is no name.
+            bool IsNameless(Classification classification) => !Named.Exists(it => it.Text == classification.Name);
+
+            static string PrintKey(string property, PageKey key) =>
+                $"{{ {property}.Pdf = {key.Pdf}, {property}.Number = {key.Number} }}";
+        }
+
         internal Gathering ToGathering()
         {
             return ReviewRules.NewGathering(
@@ -719,5 +855,9 @@ internal sealed class RunningModel
         }
     }
 
-    private sealed record Tried(int Run, int RuleVersion, object Observed, bool IsAccepted);
+    private sealed record Tried(int Run, int RuleVersion, object Observed, SavedEnding? Ending)
+    {
+        /// <summary>Whether the job was asked to run again after this.</summary>
+        internal bool IsRerunRequested { get; set; }
+    }
 }

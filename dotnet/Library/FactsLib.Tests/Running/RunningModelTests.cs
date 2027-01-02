@@ -13,14 +13,16 @@ public sealed class RunningModelTests
     public async Task RandomRunsMatchTheModel()
     {
         var endings = new HashSet<(SavedEnding? Ending, SavedFailure? Failure)>();
-        foreach (var seed in Enumerable.Range(start: 2, count: 6))
+        var comparisons = Enumerable.Range(start: 2, count: 6)
+            .Select(StartComparison);
+        foreach (var model in await Task.WhenAll(comparisons))
         {
-            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}");
-            var model = await CompareRandomRuns(seed);
             endings.UnionWith(model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure)));
         }
         // Otherwise the model would not say much. One seed alone can miss an ending.
         Assert.Equal(expected: 7, actual: endings.Count(static attempt => attempt.Ending is not null));
+
+        static Task<RunningModel> StartComparison(int seed) => Task.Run(() => CompareRandomRuns(seed), Ct);
     }
 
     private static async Task<RunningModel> CompareRandomRuns(int seed)
@@ -81,6 +83,11 @@ public sealed class RunningModelTests
                 collisionCount += model.Pages.Collisions.Count();
                 outdatedCount += model.Pages.OutdatedEntries.Count();
             }
+        }
+        catch
+        {
+            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed} failed.");
+            throw;
         }
         finally
         {
@@ -390,6 +397,8 @@ public sealed class RunningModelTests
 
         Assert.Equal(expected: Values(model.Reviews), actual: await database.ReadCurrent<Review>());
         Assert.Equal(expected: Values(model.Gatherings), actual: await database.ReadCurrent<Gathering>());
+
+        await ModelQueryChecks.AssertSameQueries(database.Partition, model);
     }
 
     private static IEnumerable<TFact> Values<TFact>(ModelKind<PageKey, TFact> model) where TFact : class =>

@@ -100,7 +100,7 @@ pub enum FactsStaleReasons {
     FactsStaleImplementationVersionChanged = 4,
     /// It failed, was rejected or was stopped.
     FactsStaleLatestAttemptNotAccepted = 8,
-    /// The user asked for the job to run again.
+    /// The user asked for the job to run again, and no result was accepted since.
     FactsStaleRerunRequested = 16,
 }
 

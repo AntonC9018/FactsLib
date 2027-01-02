@@ -415,7 +415,7 @@ enum FactsStaleReasons
    */
   FACTS_STALE_LATEST_ATTEMPT_NOT_ACCEPTED = 8,
   /**
-   * The user asked for the job to run again.
+   * The user asked for the job to run again, and no result was accepted since.
    */
   FACTS_STALE_RERUN_REQUESTED = 16,
 };
