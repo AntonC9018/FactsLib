@@ -119,14 +119,25 @@ internal sealed class FrontierHandle : OpenedHandle
 /// <summary>Closing it saves what was reported about its jobs and cancels the others.</summary>
 internal sealed class ChunkHandle : OpenedHandle
 {
-    protected override FactsErrorCode CloseInEngine(nint id, out NativeError error) =>
-        NativeMethods.ChunkClose(id, cancelled: true, out _, out error);
+    /// <summary>How its jobs ended, once they were saved.</summary>
+    internal JobResults Results { get; private set; }
+
+    protected override FactsErrorCode CloseInEngine(nint id, out NativeError error)
+    {
+        var code = NativeMethods.ChunkClose(id, cancelled: true, out var counts, out error);
+        if (code == FactsErrorCode.Ok)
+        {
+            Results = new JobResults(in counts);
+        }
+        return code;
+    }
 
     /// <summary>Saves what was reported about the jobs. The others fail. If this throws, the chunk stays open.</summary>
     internal void Finish()
     {
-        var code = NativeMethods.ChunkFinish(this, cancelled: false, out _, out var error);
+        var code = NativeMethods.ChunkFinish(this, cancelled: false, out var counts, out var error);
         NativeCall.ThrowIfError(code, in error);
+        Results = new JobResults(in counts);
         SetHandleAsInvalid();
     }
 }

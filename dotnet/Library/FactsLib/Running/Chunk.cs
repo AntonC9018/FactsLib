@@ -83,12 +83,15 @@ internal sealed class ChunkState : IAsyncDisposable
     private readonly RunningCalls _calls;
     private readonly RuleSchema _rule;
     private readonly Run _run;
+    private readonly FrontierState _frontier;
     private readonly NativeData _data;
     /// <summary>What the jobs read, by input.</summary>
     private readonly DataPage[] _pages;
 
-    internal ChunkState(ChunkHandle handle, FactsHandle data, RuleSchema rule, Run run)
+    internal ChunkState(ChunkHandle handle, FactsHandle data, FrontierState frontier)
     {
+        var (rule, run) = (frontier.Rule, frontier.Run);
+        _frontier = frontier;
         _handle = handle;
         _calls = new RunningCalls(owner: "chunk", handle, run.Calls, closed: "has ended");
         _rule = rule;
@@ -279,9 +282,10 @@ internal sealed class ChunkState : IAsyncDisposable
         }
         finally
         {
-            if (SaveError is null)
+            // It can be disposed again after it has ended.
+            if (SaveError is null && _run.ChunkEnded(this))
             {
-                _run.ChunkEnded(this);
+                _frontier.ChunkEnded(_handle.Results);
             }
         }
     }

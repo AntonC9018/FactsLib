@@ -82,6 +82,16 @@ public sealed class LookupBuilder<TInputs, TFact> where TInputs : notnull where 
         return this;
     }
 
+    /// <summary>
+    /// Makes a job also wait for these unfinished jobs before it searches, whatever
+    /// <see cref="ExecuteAllOptions.BlockedBy" /> says. Calling it again adds to them.
+    /// </summary>
+    public LookupBuilder<TInputs, TFact> BlockedBy(BlockingJobs jobs)
+    {
+        _lookup.BlockBy(jobs);
+        return this;
+    }
+
     /// <inheritdoc cref="AnchorBuilder{TInputs, TFact}.InvalidatedWhenAnyOfTheseChange" />
     public LookupBuilder<TInputs, TFact> InvalidatedWhenAnyOfTheseChange<TProperties>(
         Expression<Func<TFact, TProperties>> properties)
@@ -212,6 +222,13 @@ public sealed class LookupBuilder
     public LookupBuilder BlockedIfMissing()
     {
         _lookup.Require();
+        return this;
+    }
+
+    /// <inheritdoc cref="LookupBuilder{TInputs, TFact}.BlockedBy" />
+    public LookupBuilder BlockedBy(BlockingJobs jobs)
+    {
+        _lookup.BlockBy(jobs);
         return this;
     }
 

@@ -7,6 +7,9 @@ namespace FactsLib;
 public interface IFactKey
 {
     internal void WriteToBatch(SchemaModel schema, nint batch);
+
+    /// <summary>Copies the values, so that later changes do not matter.</summary>
+    internal FactKey Copy();
 }
 
 /// <summary>A key identifying a fact of kind <typeparamref name="TFact" />.</summary>
@@ -35,6 +38,13 @@ public readonly struct FactKey<TFact, TKey> : IFactKey<TFact>
         NativeCall.ThrowIfError(code, in error);
         var target = new BatchRowTarget(batch, kind);
         shape.Write(Value, new ShapeWriter(target, kind.KeyPropertyIndices));
+    }
+
+    FactKey IFactKey.Copy()
+    {
+        var shape = RequireShape();
+        var data = KeyData.Capture<TFact, TKey>(Value, shape);
+        return new FactKey(data);
     }
 
     private KeyShape<TKey> RequireShape()
@@ -75,12 +85,20 @@ public readonly struct FactKey<TFact> : IFactKey<TFact> where TFact : notnull
 
     void IFactKey.WriteToBatch(SchemaModel schema, nint batch)
     {
+        var data = RequireData();
+        data.WriteToBatch(schema, batch);
+    }
+
+    FactKey IFactKey.Copy() => new(RequireData());
+
+    private KeyData RequireData()
+    {
         if (_data is null)
         {
             var message = $"FactKey<{typeof(TFact).Name}> is not initialized.";
             throw new ArgumentException(message);
         }
-        _data.WriteToBatch(schema, batch);
+        return _data;
     }
 
     /// <summary>Converts to an untyped <see cref="FactKey" />.</summary>
@@ -112,10 +130,11 @@ public readonly struct FactKey : IFactKey
 
     void IFactKey.WriteToBatch(SchemaModel schema, nint batch)
     {
-        if (_data is null)
-        {
-            throw new ArgumentException("FactKey is not initialized.");
-        }
-        _data.WriteToBatch(schema, batch);
+        var data = RequireData();
+        data.WriteToBatch(schema, batch);
     }
+
+    FactKey IFactKey.Copy() => new(RequireData());
+
+    private KeyData RequireData() => _data ?? throw new ArgumentException("FactKey is not initialized.");
 }

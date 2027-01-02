@@ -112,6 +112,8 @@ internal static class NativeRuleWriter
         {
             AddCondition(schema, input, condition);
         }
+        var blockedByCode = NativeMethods.InputBlockedBy(schema, input, search.BlockedBy.Flags, out var error);
+        NativeCall.ThrowIfError(blockedByCode, in error);
         switch (search)
         {
             case LookupSchema lookup:

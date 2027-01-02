@@ -1,3 +1,5 @@
+using FactsLib.Native;
+
 namespace FactsLib.Tests;
 
 /// <summary>Changes facts and runs rules at random, and compares the results with <see cref="RunningModel" />.</summary>
@@ -13,14 +15,35 @@ public sealed class RunningModelTests
     public async Task RandomRunsMatchTheModel()
     {
         var endings = new HashSet<(SavedEnding? Ending, SavedFailure? Failure)>();
+        var differences = new SortedSet<string>(StringComparer.Ordinal);
         var comparisons = Enumerable.Range(start: 2, count: 6)
             .Select(StartComparison);
         foreach (var model in await Task.WhenAll(comparisons))
         {
             endings.UnionWith(model.Attempts.Select(static attempt => (attempt.Ending, attempt.Failure)));
+            differences.UnionWith(model.Differences);
         }
         // Otherwise the model would not say much. One seed alone can miss an ending.
         Assert.Equal(expected: 7, actual: endings.Count(static attempt => attempt.Ending is not null));
+        Assert.Equal(
+            expected:
+            [
+                "CanAddFacts",
+                "CanAddFacts, Failed",
+                "ExcludeAllFailed",
+                "Failed",
+                "Include",
+                "classify downstream",
+                "classify upstream",
+                "gather downstream",
+                "gather upstream",
+                "not OfCurrentFacts",
+                "review downstream",
+                "review upstream",
+                "split downstream",
+                "split upstream",
+            ],
+            actual: differences);
 
         static Task<RunningModel> StartComparison(int seed) => Task.Run(() => CompareRandomRuns(seed), Ct);
     }
@@ -30,6 +53,7 @@ public sealed class RunningModelTests
         var random = new Random(seed);
         var model = new RunningModel();
         var ran = new List<string>();
+        var reports = new List<ModelReport>();
         var runCount = 0;
         var gatheringCount = 0;
         var collisionCount = 0;
@@ -70,7 +94,7 @@ public sealed class RunningModelTests
                         break;
                     default:
                         runCount++;
-                        if (await RunTwice(database, model, ran, random, runCount) is { } copy)
+                        if (await RunTwice(database, model, ran, reports, random, runCount) is { } copy)
                         {
                             database = await database.OpenCopy(
                                 copy,
@@ -78,6 +102,7 @@ public sealed class RunningModelTests
                         }
                         break;
                 }
+                Assert.Equal(expected: model.Reports, actual: reports);
                 await AssertSame(database, model, ran);
                 gatheringCount += model.Gatherings.Current.Count();
                 collisionCount += model.Pages.Collisions.Count();
@@ -211,6 +236,7 @@ public sealed class RunningModelTests
         RuleDatabase<ReviewRules> database,
         RunningModel model,
         List<string> ran,
+        List<ModelReport> reports,
         Random random,
         int runNumber)
     {
@@ -224,17 +250,27 @@ public sealed class RunningModelTests
             var reviewChunkSize = random.Next(minValue: 1, maxValue: 6);
             var gatherChunkSize = random.Next(minValue: 1, maxValue: 6);
             var withoutClassify = random.Next(5) == 0;
-            var pass = new ModelPass(
-                Run: runNumber,
-                SplitChunkSize: splitChunkSize,
-                ClassifyChunkSize: classifyChunkSize,
-                ReviewChunkSize: reviewChunkSize,
-                GatherChunkSize: gatherChunkSize,
-                WithoutClassify: withoutClassify,
-                ChooseAction: name => ChooseAction(actionSeed, name));
+            var closure = random.Next(2) == 0 ? null : ChooseClosure(random);
+            var blockingFlags = random.Next(2) == 0
+                ? FactsBlockingJobs.OfCurrentFacts
+                : (FactsBlockingJobs) random.Next(16);
+            var failedJobs = random.Next(2) == 0 ? default : (FailedJobs) random.Next(3);
+            var pass = new ModelPass
+            {
+                Run = runNumber,
+                SplitChunkSize = splitChunkSize,
+                ClassifyChunkSize = classifyChunkSize,
+                ReviewChunkSize = reviewChunkSize,
+                GatherChunkSize = gatherChunkSize,
+                WithoutClassify = withoutClassify,
+                Closure = closure,
+                BlockedBy = new BlockingJobs(blockingFlags),
+                FailedJobs = failedJobs,
+                ChooseAction = name => ChooseAction(actionSeed, name),
+            };
             var ending = model.Execute(pass);
 
-            var options = GetOptions(database, pass, ran);
+            var options = GetOptions(database, pass, ran, reports);
             switch (ending)
             {
                 case PassEnding.ReachedEnd:
@@ -258,6 +294,49 @@ public sealed class RunningModelTests
         model.FinishRun();
         await run.Finish(Ct);
         return null;
+    }
+
+    /// <summary>Starts at one or two facts, which need not exist.</summary>
+    private static ModelClosure ChooseClosure(Random random)
+    {
+        var names = new List<string>();
+        var keys = new List<FactKey>();
+        for (var count = random.Next(minValue: 1, maxValue: 3); count > 0; count--)
+        {
+            var page = PickPage(random);
+            switch (random.Next(5))
+            {
+                case 0:
+                    var path = Pick(random);
+                    names.Add(RunningModel.NameFact(path));
+                    keys.Add(Scan.NewKey(path));
+                    break;
+                case 1:
+                    names.Add(RunningModel.NameFact<ScanPage>(page));
+                    keys.Add(ScanPage.NewKey(page));
+                    break;
+                case 2:
+                    names.Add(RunningModel.NameFact<Classification>(page));
+                    keys.Add(Classification.NewKey(page));
+                    break;
+                case 3:
+                    names.Add(RunningModel.NameFact<Review>(page));
+                    keys.Add(Review.NewKey(page));
+                    break;
+                default:
+                    names.Add(RunningModel.NameFact<Gathering>(page));
+                    keys.Add(Gathering.NewKey(page));
+                    break;
+            }
+        }
+        var isDownstream = random.Next(2) == 0;
+        var closure = isDownstream ? Closure.Downstream(keys) : Closure.Upstream(keys);
+        return new ModelClosure(names, IsDownstream: isDownstream, closure);
+    }
+
+    private sealed class ReportCollector(List<ModelReport> reports) : IProgress<RunProgress>
+    {
+        public void Report(RunProgress value) => reports.Add(ModelReport.Of(value));
     }
 
     /// <summary>Stands for the end of the process, which leaves a database behind.</summary>
@@ -284,7 +363,8 @@ public sealed class RunningModelTests
     private static ExecuteAllOptions GetOptions(
         RuleDatabase<ReviewRules> database,
         ModelPass pass,
-        List<string> ran)
+        List<string> ran,
+        List<ModelReport> reports)
     {
         var rules = database.Declarations.Thesis;
         var split = rules.Split.RunWith(
@@ -350,6 +430,10 @@ public sealed class RunningModelTests
         {
             Rules = pass.WithoutClassify ? [gather, review, split] : [gather, review, classify, split],
             WithoutRules = pass.WithoutClassify ? [rules.Classify] : [],
+            Closure = pass.Closure?.Closure,
+            BlockedBy = pass.BlockedBy,
+            FailedJobs = pass.FailedJobs,
+            Progress = new ReportCollector(reports),
         };
 
         void Do<TInputs, TOutput>(Job<TInputs, TOutput> job, string name, TOutput output) where TInputs : notnull

@@ -18,12 +18,13 @@ public sealed partial class Partition
         var nativeOptions = new NativeChangedFilesOptions
         {
             Hashing = (FactsFileHashing) options.Hashing,
+            CountFiles = new NativeBool(options.Progress is not null),
         };
         return new QueryResult<FileProblem>(
             nameof(QueryChangedFiles),
             this,
             Open,
-            request => ChangedFilePage.Read(request, _engine.Schema),
+            request => ChangedFilePage.Read(request, _engine.Schema, options.Progress),
             ct);
 
         FactsErrorCode Open(PartitionHandle partition, out nint query, out NativeError error) =>

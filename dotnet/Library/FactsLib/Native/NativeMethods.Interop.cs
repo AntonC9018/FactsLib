@@ -165,6 +165,13 @@ internal static unsafe partial class NativeMethods
         FactsBlockedIf condition,
         out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_input_blocked_by")]
+    internal static partial FactsErrorCode InputBlockedBy(
+        nint schema,
+        NativeInputId input,
+        FactsBlockingJobs jobs,
+        out NativeError error);
+
     [LibraryImport(Library, EntryPoint = "facts_rule_count")]
     internal static partial FactsErrorCode RuleCount(EngineHandle engine, out uint count, out NativeError error);
 
@@ -202,7 +209,22 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode DeleteUnusedFiles(
         EngineHandle engine,
         NativeCancel cancel,
+        out DeletedFilesHandle result,
         out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_deleted_file_counts")]
+    internal static partial FactsErrorCode DeletedFileCounts(
+        DeletedFilesHandle result,
+        out NativeDeletedFileCounts counts);
+
+    [LibraryImport(Library, EntryPoint = "facts_get_not_deleted_file")]
+    internal static partial FactsErrorCode GetNotDeletedFile(
+        DeletedFilesHandle result,
+        uint index,
+        out NativeNotDeletedFile file);
+
+    [LibraryImport(Library, EntryPoint = "facts_deleted_files_free")]
+    internal static partial void DeletedFilesFree(nint result);
 
     [LibraryImport(Library, EntryPoint = "facts_close")]
     internal static partial FactsErrorCode Close(nint engine, out NativeError error);
@@ -640,6 +662,11 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "facts_changed_file_page_count")]
     internal static partial FactsErrorCode ChangedFilePageCount(ChangedFilePageHandle page, out uint count);
 
+    [LibraryImport(Library, EntryPoint = "facts_changed_file_page_progress")]
+    internal static partial FactsErrorCode ChangedFilePageProgress(
+        ChangedFilePageHandle page,
+        out NativeFileCheckProgress progress);
+
     [LibraryImport(Library, EntryPoint = "facts_changed_file_page_facts")]
     internal static partial FactsErrorCode ChangedFilePageFacts(ChangedFilePageHandle page, out nint facts);
 
@@ -726,7 +753,7 @@ internal static unsafe partial class NativeMethods
     internal static partial FactsErrorCode FrontierOpen(
         RunHandle run,
         NativeRuleId rule,
-        nint options,
+        in NativeFrontierOptions options,
         NativeCancel cancel,
         out FrontierHandle frontier,
         out NativeJobCounts counts,
@@ -986,6 +1013,29 @@ internal enum FactsBlockedIf : uint
     Empty = 2,
 }
 
+[Flags]
+internal enum FactsBlockingJobs : uint
+{
+    None = 0,
+    OfCurrentFacts = 1,
+    CanAddFacts = 2,
+    Failed = 4,
+    MissingFact = 8,
+}
+
+internal enum FactsFailedJobs : uint
+{
+    ExcludeFailedInRun = 0,
+    ExcludeAllFailed = 1,
+    Include = 2,
+}
+
+internal enum FactsDirection : uint
+{
+    Downstream = 1,
+    Upstream = 2,
+}
+
 internal enum FactsMatchBlocks : uint
 {
     Never = 0,
@@ -1159,6 +1209,30 @@ internal struct NativeInputFileOptions
 internal struct NativeChangedFilesOptions
 {
     internal FactsFileHashing Hashing;
+    internal NativeBool CountFiles;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeFileCheckProgress
+{
+    internal uint CheckedCount;
+    internal uint TotalCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeDeletedFileCounts
+{
+    internal ulong DeletedBytes;
+    internal uint DeletedCount;
+    internal uint NotDeletedCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeNotDeletedFile
+{
+    internal NativeText FullPath;
+    internal NativeText Message;
+    internal OptionalOsErrorCode OsErrorCode;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1268,6 +1342,21 @@ internal struct NativeCandidate
 {
     internal NativeJobReference Job;
     internal NativeRow Fact;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeClosure
+{
+    internal nint StartKeys;
+    internal FactsDirection Direction;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeFrontierOptions
+{
+    internal NativeClosure* Closure;
+    internal FactsBlockingJobs BlockedBy;
+    internal FactsFailedJobs FailedJobs;
 }
 
 [StructLayout(LayoutKind.Sequential)]
