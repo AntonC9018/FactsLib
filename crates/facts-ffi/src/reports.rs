@@ -12,11 +12,12 @@ use facts_core::{
 use crate::data::{FactsData, FactsRow, count_of};
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::handles::{FactsCancel, FactsQuery, PartitionHandle};
+use crate::job_queries::FactsJobReference;
 use crate::pages::{
     KindQuery, Listed, NO_ROW, Queried, QueryPage, Read, count_items, free, get, get_facts,
-    item_at, next_page, optional_row, row_of,
+    item_at, next_page, row_of,
 };
-use crate::types::{FactsFileValue, FactsRuleId, FactsTimestamp, bytes_to_facts_text};
+use crate::types::{FactsFileValue, FactsTimestamp, bytes_to_facts_text};
 
 /// A fact that the user entered.
 #[repr(C)]
@@ -64,11 +65,7 @@ pub struct FactsCollision {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsCandidate {
-    pub rule: FactsRuleId,
-    /// Whether the rule has an anchor.
-    pub has_key: bool,
-    /// Has only the key of the anchor fact of the job. Row 0 of row set 0 if the rule has none.
-    pub key: FactsRow,
+    pub job: FactsJobReference,
     pub fact: FactsRow,
 }
 
@@ -102,12 +99,8 @@ pub struct FactsChangedFile {
     pub problem: FactsFileProblem,
     /// Whether a job wrote the file.
     pub has_job: bool,
-    /// The rule of the job. 0 if there is none.
-    pub rule: FactsRuleId,
-    /// Whether the rule has an anchor.
-    pub has_key: bool,
-    /// Has only the key of the anchor fact of the job. Row 0 of row set 0 if there is none.
-    pub key: FactsRow,
+    /// The number of its rule is 0 if there is no job.
+    pub job: FactsJobReference,
 }
 
 /// A page of manual entries, owned by the caller and freed with `facts_manual_entry_page_free`. It
@@ -434,9 +427,7 @@ impl Listed<Collision, Vec<JobReference>> {
         let candidate = item_at(self.candidates(collision)?, index)?;
         let own_index = usize::try_from(index).unwrap_or(usize::MAX);
         Ok(FactsCandidate {
-            rule: candidate.rule.into(),
-            has_key: candidate.key.is_some(),
-            key: optional_row(candidate.key, JOB_KEYS)?,
+            job: FactsJobReference::new(candidate, JOB_KEYS)?,
             fact: row_of(
                 CANDIDATE_FACTS,
                 collision.candidates.start.saturating_add(own_index),
@@ -453,16 +444,13 @@ impl Listed<ReportedFile> {
             problem,
             job,
         } = self.item(index)?;
-        let key = job.as_ref().and_then(|job| job.key);
         Ok(FactsChangedFile {
             file: FactsFileValue::new((file.origin(), file.path.as_path(), file.meta), full_path),
             problem: (*problem).into(),
             has_job: job.is_some(),
-            rule: job
-                .as_ref()
-                .map_or(FactsRuleId { number: 0 }, |job| job.rule.into()),
-            has_key: key.is_some(),
-            key: optional_row(key, FILE_JOB_KEYS)?,
+            job: job.as_ref().map_or(Ok(FactsJobReference::NONE), |job| {
+                FactsJobReference::new(job, FILE_JOB_KEYS)
+            })?,
         })
     }
 }

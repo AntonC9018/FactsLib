@@ -266,8 +266,8 @@ fn a_change_set_must_be_prepared_for_files() {
 fn a_job_of_a_rule_without_files_cannot_create_one() {
     let host = Host::with_files("no-job-files");
     let (run, _) = host.start_run();
-    let (chunk, data) = claim_all(run, CLASSIFY);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim_all(run, CLASSIFY);
+    let attempt = attempt_of(jobs, 0);
     let created = outcome(|error| {
         let writer = Some(&mut MaybeUninit::uninit());
         facts_job_create_file(chunk, attempt, txt("a.png"), writer, error)
@@ -275,7 +275,7 @@ fn a_job_of_a_rule_without_files_cannot_create_one() {
     out_of_order(&created, "no kind with a file");
     // Nothing needed the folder for files yet.
     assert!(!host.dir.join("facts.db.facts/facts-files-id").exists());
-    free_data(data);
+    free_jobs(jobs);
     host.delete();
 }
 
@@ -283,8 +283,8 @@ fn a_job_of_a_rule_without_files_cannot_create_one() {
 fn a_job_writes_and_copies_files() {
     let host = Host::with_files("job-files");
     let (run, _) = host.start_run();
-    let (chunk, data) = claim_all(run, SCANS);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim_all(run, SCANS);
+    let attempt = attempt_of(jobs, 0);
     let create = |name: &str, writer: &mut MaybeUninit<*mut FactsFileWriter>| {
         outcome(|error| facts_job_create_file(chunk, attempt, txt(name), Some(writer), error))
     };
@@ -302,7 +302,7 @@ fn a_job_writes_and_copies_files() {
     free_batch(facts);
     out_of_order(&create("2.png", &mut poisoned_uninit()), "already");
 
-    let second = attempt_of(data, 1);
+    let second = attempt_of(jobs, 1);
     let copy = read(|writer, error| {
         let source = Some(&file);
         facts_job_copy_file(
@@ -326,7 +326,7 @@ fn a_job_writes_and_copies_files() {
     free_writer(copy);
     free_writer(writer);
     assert_eq!(finish(chunk).accepted, 2);
-    free_data(data);
+    free_jobs(jobs);
 
     // Jobs of an open run may still write files.
     assert_eq!(
@@ -366,10 +366,10 @@ fn changed_and_found_files(host: &Host, path: &Path) {
     let changed: FactsChangedFile = read_code(|file| facts_get_changed_file(page, 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileChanged);
     assert_eq!(full_path(&changed.file), path);
-    assert!(changed.has_job && changed.has_key);
-    assert_eq!(changed.rule, SCANS);
+    assert!(changed.has_job && changed.job.has_key);
+    assert_eq!(changed.job.rule, SCANS);
     let facts = read_code(|facts| facts_changed_file_page_facts(page, facts));
-    assert_eq!(name_at(facts, changed.key), "b");
+    assert_eq!(name_at(facts, changed.job.key), "b");
     let mut none = poisoned_uninit::<FactsChangedFile>();
     assert_eq!(
         facts_get_changed_file(page, 1, Some(&mut none)),
@@ -451,7 +451,7 @@ fn a_missing_files_folder_must_be_settled() {
     let page = changed_files(&host, FactsFileHashing::FactsHashIfSizeOrTimeChanged);
     let changed = read_code(|file| facts_get_changed_file(Some(as_ref(page)), 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileMissing);
-    assert!(!changed.has_job && !changed.has_key);
+    assert!(!changed.has_job && !changed.job.has_key);
     free_changed_files(page);
     assert_eq!(close(host.engine), OK);
 

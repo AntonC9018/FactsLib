@@ -14,8 +14,8 @@ use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{FactsCancel, FactsPartition, FactsQuery, PartitionHandle};
 use crate::pages::{
-    Listed, Queried, QueryPage, Read, count_items, free, get, get_facts, item_at, next_page,
-    optional_row, row_at,
+    Listed, NO_ROW, Queried, QueryPage, Read, count_items, free, get, get_facts, item_at,
+    next_page, optional_row, row_at,
 };
 use crate::query::{FactsFilter, open_query};
 use crate::types::{
@@ -147,6 +147,12 @@ pub struct FactsJobReference {
 }
 
 impl FactsJobReference {
+    pub(crate) const NONE: Self = Self {
+        rule: FactsRuleId { number: 0 },
+        has_key: false,
+        key: NO_ROW,
+    };
+
     /// `first` is the row set of the first batch of keys.
     pub(crate) fn new(job: &JobReference, first: u32) -> Result<Self, Failure> {
         Ok(Self {

@@ -738,7 +738,7 @@ internal static unsafe partial class NativeMethods
         uint maxJobs,
         NativeCancel cancel,
         out ChunkHandle chunk,
-        out FactsHandle data,
+        out ClaimedJobsHandle jobs,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_frontier_close")]
@@ -773,12 +773,18 @@ internal static unsafe partial class NativeMethods
         out NativeChunkCounts counts,
         out NativeError error);
 
-    [LibraryImport(Library, EntryPoint = "facts_job_count")]
-    internal static partial FactsErrorCode JobCount(nint data, out uint count);
+    [LibraryImport(Library, EntryPoint = "facts_claimed_jobs_count")]
+    internal static partial FactsErrorCode ClaimedJobsCount(ClaimedJobsHandle jobs, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_claimed_jobs_facts")]
+    internal static partial FactsErrorCode ClaimedJobsFacts(ClaimedJobsHandle jobs, out nint facts);
+
+    [LibraryImport(Library, EntryPoint = "facts_claimed_jobs_free")]
+    internal static partial void ClaimedJobsFree(nint jobs);
 
     [LibraryImport(Library, EntryPoint = "facts_job_attempt")]
     internal static partial FactsErrorCode JobAttempt(
-        nint data,
+        ClaimedJobsHandle jobs,
         uint job,
         out AttemptId attempt);
 
@@ -839,14 +845,14 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library, EntryPoint = "facts_input_count")]
     internal static partial FactsErrorCode InputCount(
-        nint data,
+        ClaimedJobsHandle jobs,
         uint job,
         NativeInputId input,
         out uint count);
 
     [LibraryImport(Library, EntryPoint = "facts_input_row")]
     internal static partial FactsErrorCode InputRow(
-        nint data,
+        ClaimedJobsHandle jobs,
         uint job,
         NativeInputId input,
         uint index,
