@@ -7,10 +7,11 @@ use std::sync::atomic::AtomicBool;
 use crate::batch::ValueError;
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
-use crate::database::{Database, NewAttempt, NewAttempts};
+use crate::database::{Database, NewAttempt, NewAttempts, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
 use crate::files::delete_attempts;
+use crate::job_queries::Detail;
 use crate::opening::require_files_id;
 use crate::reading::Reader;
 use crate::rules::{Rule, RuleId};
@@ -124,8 +125,15 @@ impl<D: Database> Engine<D> {
             let partition = require_no_open_chunk(database, open_runs, run)?;
             let declared = require_rule(schema, rule)?;
 
-            check_cancelled(cancelled)?;
-            let jobs = compared_jobs(database, schema, partition, (rule, declared), None)?;
+            let mut reader = Reader {
+                database,
+                schema,
+                partition,
+                rule: declared,
+                detail: Detail::Summary,
+                cancelled,
+            };
+            let jobs = reader.compared_jobs(rule, WhichJobs::All)?;
             // What is above a job matters only if the job can run otherwise. Damage there is reported by
             // the frontiers of the rules that read it.
             let unsettled = if jobs.iter().any(|job| job.can_run(run, declared)) {
@@ -181,6 +189,14 @@ impl<D: Database> Engine<D> {
         let open_runs = &self.open_runs;
         let (chunk, left) = in_transaction(&mut self.database, |database| {
             require_no_open_chunk(database, open_runs, run)?;
+            let mut reader = Reader {
+                database,
+                schema,
+                partition: frontier.partition,
+                rule,
+                detail: Detail::Summary,
+                cancelled,
+            };
             let mut left = frontier.waiting.len();
             while left > 0 {
                 check_cancelled(cancelled)?;
@@ -194,17 +210,10 @@ impl<D: Database> Engine<D> {
                     .copied()
                     .collect();
                 left = start;
-                let mut jobs = compared_jobs(
-                    database,
-                    schema,
-                    frontier.partition,
-                    (frontier.rule, rule),
-                    Some(&anchors),
-                )?;
+                let mut jobs = reader.compared_jobs(frontier.rule, WhichJobs::Of(&anchors))?;
                 jobs.retain(|job| job.can_run(run, rule));
                 if !jobs.is_empty() {
-                    let chunk =
-                        save_claim(database, schema, frontier, rule, &jobs, at, shuffle_seed)?;
+                    let chunk = save_claim(&mut reader, frontier, &jobs, at, shuffle_seed)?;
                     check_cancelled(cancelled)?;
                     if chunk.is_some() {
                         return Ok((chunk, left));
@@ -238,7 +247,17 @@ impl<D: Database> Engine<D> {
             if let Some(files) = chunk.files.values().next() {
                 require_files_id(database, files.files_folder())?;
             }
-            let changed = changed_jobs(database, chunk, rule)?;
+            // Nothing stops this, so that a cancelled chunk still saves the results it has.
+            let never = AtomicBool::new(false);
+            let mut reader = Reader {
+                database,
+                schema: chunk.schema(),
+                partition: chunk.partition,
+                rule,
+                detail: Detail::Summary,
+                cancelled: &never,
+            };
+            let changed = changed_jobs(&mut reader, chunk)?;
             let mut results = ChunkResults::new(chunk.ended_jobs(cancelled), &changed)?;
             for output in &rule.outputs {
                 let previous = database.facts_output_by(
@@ -256,8 +275,6 @@ impl<D: Database> Engine<D> {
                 results.set_known(output.kind, &known)?;
             }
             let plan = results.plan(chunk.schema())?;
-            // Nothing stops this, so that a cancelled chunk still saves the results it has.
-            let never = AtomicBool::new(false);
             let mut writer = VersionWriter::new(database, chunk.partition, at, &never);
             for (kind, writes) in plan.writes {
                 writer.write(kind, writes)?;
@@ -280,62 +297,57 @@ pub(crate) fn unsettled_jobs<D: Database>(
 ) -> Result<Unsettled, EngineError> {
     let mut unsettled = Unsettled::default();
     for &id in rules {
-        check_cancelled(cancelled)?;
         let rule = require_rule(schema, id)?;
-        let jobs = compared_jobs(database, schema, partition, (id, rule), None)?;
+        let mut reader = Reader {
+            database,
+            schema,
+            partition,
+            rule,
+            detail: Detail::Summary,
+            cancelled,
+        };
+        let jobs = reader.compared_jobs(id, WhichJobs::All)?;
         unsettled.add(id, rule, &jobs);
     }
     Ok(unsettled)
 }
 
-/// Reads jobs of a rule and compares them to their latest attempts.
-fn compared_jobs<D: Database>(
-    database: &mut D,
-    schema: &Arc<Schema>,
-    partition: PartitionId,
-    (id, rule): (RuleId, &Rule),
-    anchors: Option<&[AnchorId]>,
-) -> Result<Vec<ComparedJob>, EngineError> {
-    let stored = database.jobs(partition, id, anchors)?;
-    let mut reader = Reader {
-        database,
-        schema,
-        partition,
-        rule,
-    };
-    let readings = reader.read(&stored)?;
-    let to_compare = stored.iter().zip(&readings).flat_map(|(job, reading)| {
-        reading.inputs().flat_map(|(input, now)| {
-            facts_to_compare(&job.observed(input), now)
-                .into_iter()
-                .map(move |fact| (input, fact))
-        })
-    });
-    let projections = reader.projections(to_compare)?;
-    Ok(stored
-        .into_iter()
-        .zip(readings)
-        .map(|(job, reading)| {
-            ComparedJob::new(job, reading, |input, fact| projections.get(input, fact))
-        })
-        .collect())
+impl<D: Database> Reader<'_, D> {
+    /// Reads jobs of the rule, which has this id, and compares them to their latest attempts.
+    pub(crate) fn compared_jobs(
+        &mut self,
+        rule: RuleId,
+        which: WhichJobs<'_>,
+    ) -> Result<Vec<ComparedJob>, EngineError> {
+        check_cancelled(self.cancelled)?;
+        let stored = self.database.jobs(self.partition, rule, which)?;
+        let readings = self.read(&stored)?;
+        let to_compare = stored.iter().zip(&readings).flat_map(|(job, reading)| {
+            reading.inputs().flat_map(|(input, now)| {
+                facts_to_compare(&job.observed(input), now)
+                    .into_iter()
+                    .map(move |fact| (input, fact))
+            })
+        });
+        let projections = self.projections(to_compare)?;
+        Ok(stored
+            .into_iter()
+            .zip(readings)
+            .map(|(job, reading)| {
+                ComparedJob::new(job, reading, |input, fact| projections.get(input, fact))
+            })
+            .collect())
+    }
 }
 
 /// Returns the jobs of `chunk` that would now read something else than they did, or that no longer
 /// exist because their anchor facts are no longer current.
 fn changed_jobs<D: Database>(
-    database: &mut D,
+    reader: &mut Reader<'_, D>,
     chunk: &Chunk,
-    rule: &Rule,
 ) -> Result<HashSet<AnchorId>, EngineError> {
     let anchors: Vec<AnchorId> = chunk.jobs().iter().map(|job| job.anchor).collect();
-    let jobs = compared_jobs(
-        database,
-        chunk.schema(),
-        chunk.partition,
-        (chunk.rule_id(), rule),
-        Some(&anchors),
-    )?;
+    let jobs = reader.compared_jobs(chunk.rule_id(), WhichJobs::Of(&anchors))?;
     let mut changed: HashSet<AnchorId> = anchors.into_iter().collect();
     for job in jobs.iter().filter(|job| !job.has_changed()) {
         changed.remove(&job.stored.anchor);
@@ -346,27 +358,15 @@ fn changed_jobs<D: Database>(
 /// Saves an attempt for each of `jobs`. Those with a lookup that finds several facts fail at once.
 /// Returns the others with what they read, or `None` if there are none.
 fn save_claim<D: Database>(
-    database: &mut D,
-    schema: &Arc<Schema>,
+    reader: &mut Reader<'_, D>,
     frontier: &Frontier,
-    rule: &Rule,
     jobs: &[ComparedJob],
     at: Timestamp,
     shuffle_seed: Option<u64>,
 ) -> Result<Option<Chunk>, EngineError> {
     let count = u32::try_from(jobs.len())
         .map_err(|err| EngineError::internal(format!("too many jobs in a chunk: {err}")))?;
-    let mut reader = Reader {
-        database,
-        schema,
-        partition: frontier.partition,
-        rule,
-    };
-    let found = jobs.iter().flat_map(|job| {
-        job.reading
-            .inputs()
-            .flat_map(|(input, reading)| reading.facts().iter().map(move |it| (input, it.fact)))
-    });
+    let found = jobs.iter().flat_map(|job| job.reading.found());
     let projections = reader.projections(found)?;
     let first_id = reader.database.take_ids(count)?;
     let attempts = (first_id..)
@@ -383,7 +383,7 @@ fn save_claim<D: Database>(
     reader.database.insert_attempts(&NewAttempts {
         run: frontier.run,
         rule: frontier.rule,
-        implementation_version: rule.implementation_version,
+        implementation_version: reader.rule.implementation_version,
         started_at: at,
         attempts: &attempts,
     })?;
@@ -412,7 +412,8 @@ fn save_claim<D: Database>(
         return Ok(None);
     }
 
-    let inputs = rule
+    let inputs = reader
+        .rule
         .inputs_with_ids()
         .map(|(input, _)| reader.facts(input, &readings, shuffle_seed))
         .collect::<Result<_, _>>()?;
@@ -422,7 +423,7 @@ fn save_claim<D: Database>(
         frontier.rule,
         claimed,
         inputs,
-        schema,
+        reader.schema,
     )))
 }
 
@@ -478,7 +479,7 @@ fn require_no_open_chunk<D: Database>(
     Ok(partition)
 }
 
-fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
+pub(crate) fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
     schema
         .rule(id)
         .ok_or_else(|| ValueError::new(format!("unknown rule id: {}", id.0)))

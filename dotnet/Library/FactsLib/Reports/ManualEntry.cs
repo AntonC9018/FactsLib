@@ -58,7 +58,7 @@ public readonly struct ManualEntry
 }
 
 /// <summary>A row of a page of manual entries, or of outdated ones.</summary>
-internal readonly struct ManualEntryRow(QueryPage page, uint index, bool isOutdated)
+internal readonly struct ManualEntryRow(EntryPage page, uint index)
 {
     internal RowLocation Key => new(RequirePage().Keys, index);
 
@@ -74,35 +74,16 @@ internal readonly struct ManualEntryRow(QueryPage page, uint index, bool isOutda
         }
     }
 
-    internal string? Note
-    {
-        get
-        {
-            var note = Read()
-                .Note
-                .ToString();
-            GC.KeepAlive(page);
-            if (note.Length == 0)
-            {
-                return null;
-            }
-            return note;
-        }
-    }
+    internal string? Note => RequirePage().ToText(Read().Note);
 
     internal DateTimeOffset EnteredAt => PropertyCodec.FromUnixTicks(Read().EnteredAt.Ticks);
 
     private NativeManualEntry Read()
     {
-        var alive = RequirePage();
-        if (isOutdated)
-        {
-            var outdated = alive.ReadOutdatedManualEntry(index);
-            return outdated.Entry;
-        }
-        return alive.ReadManualEntry(index);
+        return RequirePage()
+            .ReadEntry(index);
     }
 
-    private QueryPage RequirePage() =>
+    private EntryPage RequirePage() =>
         page ?? throw new InvalidOperationException("The manual entry is not initialized.");
 }

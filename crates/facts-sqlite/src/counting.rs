@@ -364,7 +364,10 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use facts_core::{Cardinality, Database, Keep, PartitionId, PropertyRole, PropertyType};
+    use facts_core::{
+        Cardinality, Database, ImplementationVersion, Keep, PartitionId, PropertyRole,
+        PropertyType, WhichJobs,
+    };
     use rusqlite::Connection;
 
     use super::*;
@@ -397,7 +400,10 @@ mod tests {
                     continue;
                 };
                 for name in ["a", "b"] {
-                    let rule = schema.add_rule(&format!("{name}{kind_name}-{distance}"), 1)?;
+                    let rule = schema.add_rule(
+                        &format!("{name}{kind_name}-{distance}"),
+                        ImplementationVersion(1),
+                    )?;
                     schema.add_output(rule, kind, Cardinality::One)?;
                     schema.add_anchor(rule, "Above", KindId(anchor))?;
                 }
@@ -429,7 +435,7 @@ mod tests {
             assert_eq!(database.jobs_versions(partition, kind, &[])?, []);
         }
         for (rule, _) in schema.rules_with_ids() {
-            assert_eq!(database.jobs(partition, rule, None)?.len(), 0);
+            assert_eq!(database.jobs(partition, rule, WhichJobs::All)?.len(), 0);
         }
         Ok(())
     }

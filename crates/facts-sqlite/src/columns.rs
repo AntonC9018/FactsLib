@@ -1,8 +1,10 @@
 //! Reads rows. A value of the wrong type means that the database is damaged.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use facts_core::{DatabaseError, Hash};
-use rusqlite::types::{FromSqlResult, ValueRef};
-use rusqlite::{Connection, Params, Row, Statement};
+use rusqlite::types::{FromSqlResult, Value as SqlValue, ValueRef};
+use rusqlite::{Connection, Params, Row, Statement, params_from_iter};
 
 use crate::error::{damaged, map_sqlite_error};
 
@@ -99,6 +101,46 @@ pub(crate) fn query<T>(
 ) -> Result<Vec<T>, DatabaseError> {
     let mut statement = conn.prepare(sql).map_err(map_sqlite_error)?;
     read_rows(&mut statement, params, read)
+}
+
+/// Calls `read`, which returns the id, for at most `max_rows` rows. Returns the last id if more follow.
+pub(crate) fn read_page<Id: Copy>(
+    conn: &Connection,
+    sql: &str,
+    mut params: Vec<SqlValue>,
+    max_rows: u32,
+    cancelled: &AtomicBool,
+    mut read: impl FnMut(&mut Columns<'_>) -> Result<Id, DatabaseError>,
+) -> Result<Option<Id>, DatabaseError> {
+    check_cancelled(cancelled)?;
+    // One more row tells whether there is another page.
+    let limit = i64::from(max_rows).saturating_add(1);
+    params.push(SqlValue::Integer(limit));
+    let mut statement = conn
+        .prepare(&format!("{sql} LIMIT ?{}", params.len()))
+        .map_err(map_sqlite_error)?;
+    let mut count = 0_u32;
+    let mut last: Option<Id> = None;
+    let mut next_after: Option<Id> = None;
+    for_each_row(&mut statement, params_from_iter(params), |mut columns| {
+        check_cancelled(cancelled)?;
+        if count == max_rows {
+            next_after = last;
+            return Ok(());
+        }
+        last = Some(read(&mut columns)?);
+        count = count.saturating_add(1);
+        Ok(())
+    })?;
+    check_cancelled(cancelled)?;
+    Ok(next_after)
+}
+
+pub(crate) fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(DatabaseError::Cancelled);
+    }
+    Ok(())
 }
 
 pub(crate) fn execute(

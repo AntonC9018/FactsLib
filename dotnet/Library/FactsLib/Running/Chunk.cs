@@ -87,13 +87,13 @@ internal sealed class ChunkState : IAsyncDisposable
     /// <summary>What the jobs read, by input.</summary>
     private readonly DataPage[] _pages;
 
-    internal ChunkState(ChunkHandle handle, nint data, RuleSchema rule, Run run)
+    internal ChunkState(ChunkHandle handle, FactsHandle data, RuleSchema rule, Run run)
     {
         _handle = handle;
         _calls = new RunningCalls(owner: "chunk", handle, run.Calls, closed: "has ended");
         _rule = rule;
         _run = run;
-        _data = new NativeData(data, _calls);
+        _data = NativeData.From(data, _calls);
         _pages = new DataPage[rule.Inputs.Count];
         for (var input = 0; input < _pages.Length; input++)
         {

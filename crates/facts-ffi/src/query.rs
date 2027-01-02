@@ -2,7 +2,7 @@
 
 use std::mem::MaybeUninit;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use facts_core::{Filter, Fingerprint, KindId, Property, PropertyRole, Schema, Value};
@@ -14,11 +14,12 @@ use crate::data::FactsData;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
-    CLOSED_QUERY, FactQuery, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate, NO_CANCEL,
-    PartitionChild, QUERIES, Queried, QueryHandle, QueryState, get_engine, get_partition,
-    get_query, lock, lock_recover,
+    CLOSED_QUERY, FactsCancel, FactsEngine, FactsPartition, FactsQuery, Gate, NO_CANCEL,
+    PartitionChild, PartitionHandle, QUERIES, QueryHandle, get_engine, get_partition, lock,
+    lock_recover,
 };
-use crate::reports::{Next, Page, check_files, read_page};
+use crate::pages::{FactsSource, KindQuery, Queried, QueryPage, QueryState, Read, next_page};
+use crate::reports::ChangedFilesQuery;
 use crate::types::{
     FactsFileHashing, FactsHash, FactsKindId, FactsPropertyId, FactsTimestamp, read_option,
     text_as_str,
@@ -63,7 +64,7 @@ impl FactsFilter {
     }
 
     /// Returns the whole filter, for a query of facts of `kind`.
-    fn expression(&self, kind: KindId, schema: &Arc<Schema>) -> Result<Filter, Failure> {
+    pub(crate) fn expression(&self, kind: KindId, schema: &Arc<Schema>) -> Result<Filter, Failure> {
         if self.kind != kind {
             return Err(Failure::invalid_argument(
                 "Filter was created for a different kind",
@@ -399,7 +400,7 @@ pub extern "C" fn facts_query_current(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = FactQuery::Current;
+    let reads = |query| Queried::Facts(FactsSource::Current(query));
     open_fact_query(
         "facts_query_current",
         reads,
@@ -414,7 +415,7 @@ pub extern "C" fn facts_query_current(
 /// @brief Opens a cursor over the manual entries of `kind` in `partition`, in the order of their
 /// facts.
 ///
-/// Read an entry with `facts_get_manual_entry`. There is one for each row of row set 0. A filter that
+/// Read it with `facts_query_next_manual_entries`. A filter that
 /// uses a property outside the key leaves out retractions.
 /// @param partition Open partition handle.
 /// @param kind Fact kind id to query. There are no entries if the host records its facts.
@@ -434,7 +435,7 @@ pub extern "C" fn facts_query_manual_entries(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = FactQuery::ManualEntries;
+    let reads = Queried::ManualEntries;
     open_fact_query(
         "facts_query_manual_entries",
         reads,
@@ -449,7 +450,7 @@ pub extern "C" fn facts_query_manual_entries(
 /// @brief Like `facts_query_manual_entries`, but only for entries whose jobs now output something else
 /// than when they were entered, unless the jobs now agree with the entry.
 ///
-/// Read an entry with `facts_get_outdated_manual_entry`.
+/// Read it with `facts_query_next_outdated_manual_entries`.
 /// @param partition Open partition handle.
 /// @param kind Fact kind id to query. There are no entries if the host records its facts.
 /// @param filter Optional filter built for `kind` on the same engine, or NULL.
@@ -468,19 +469,18 @@ pub extern "C" fn facts_query_outdated_manual_entries(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = FactQuery::OutdatedManualEntries;
+    let reads = Queried::OutdatedManualEntries;
     let name = "facts_query_outdated_manual_entries";
     open_fact_query(name, reads, partition, kind, filter, query, error)
 }
 
 /// @brief Opens a cursor over the facts of `kind` in `partition` that several jobs output.
 ///
-/// Read them with `facts_get_collision` and `facts_get_candidate`. There is a collision for each row of
-/// row set 0.
+/// Read it with `facts_query_next_collisions`.
 /// @param partition Open partition handle.
 /// @param kind Fact kind id to query. There are no collisions if the host records its facts.
 /// @param filter Optional filter built for `kind` on the same engine, or NULL. It can only use
-/// properties of the key. Otherwise `facts_query_next` returns `FACTS_ERROR_INVALID_VALUE`.
+/// properties of the key. Otherwise `facts_query_next_collisions` returns `FACTS_ERROR_INVALID_VALUE`.
 /// @param[out] query Receives the opened query handle.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
@@ -496,7 +496,7 @@ pub extern "C" fn facts_query_collisions(
     query: Option<&mut MaybeUninit<FactsQuery>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    let reads = FactQuery::Collisions;
+    let reads = Queried::Collisions;
     open_fact_query(
         "facts_query_collisions",
         reads,
@@ -509,8 +509,7 @@ pub extern "C" fn facts_query_collisions(
 }
 
 /// @brief Opens a query for the files of current facts that are missing or not as they were recorded.
-/// Read it with `facts_query_next`, whose `max_rows` then limits how many facts are checked at once, and
-/// `facts_get_changed_file`.
+/// Read it with `facts_query_next_changed_files`.
 ///
 /// It checks the files of input folders, jobs and manual entries, and reports one that several facts have
 /// once. A file with the recorded size and time counts as unchanged. If only the time of a file
@@ -535,7 +534,7 @@ pub extern "C" fn facts_query_changed_files(
         let query = query.ok_or_else(|| Failure::invalid_argument("`query` is NULL"))?;
         // SAFETY: C callers pass initialized options.
         let hashing = unsafe { read_option(options.map(|options| &options.hashing)) }?;
-        let reads = Queried::ChangedFiles { hashing };
+        let reads = Queried::ChangedFiles(ChangedFilesQuery::new(hashing));
         open_query("facts_query_changed_files", partition, query, |_| Ok(reads))
     })
 }
@@ -579,7 +578,7 @@ pub extern "C" fn facts_query_facts_by_file(
                 "`full_path` must not be empty or contain NUL bytes",
             ));
         }
-        let reads = Queried::FactsByFile(PathBuf::from(full_path));
+        let reads = Queried::Facts(FactsSource::ByFile(PathBuf::from(full_path)));
         open_query("facts_query_facts_by_file", partition, query, |_| Ok(reads))
     })
 }
@@ -587,7 +586,7 @@ pub extern "C" fn facts_query_facts_by_file(
 /// Does the work of the C function `name`, which opens a query for facts of one kind.
 fn open_fact_query(
     name: &'static str,
-    query_kind: FactQuery,
+    queried: impl FnOnce(KindQuery) -> Queried,
     partition: FactsPartition,
     kind: FactsKindId,
     filter: Option<&FactsFilter>,
@@ -604,17 +603,17 @@ fn open_fact_query(
             let filter = filter
                 .map(|filter| filter.expression(kind, schema))
                 .transpose()?;
-            Ok(Queried::Facts {
+            Ok(queried(KindQuery {
                 kind,
                 filter,
-                query: query_kind,
-            })
+                after: None,
+            }))
         })
     })
 }
 
 /// Does the work of the C function `name`, which opens a query. `reads` tells what it reads.
-fn open_query(
+pub(crate) fn open_query(
     name: &'static str,
     partition: FactsPartition,
     query: &mut MaybeUninit<FactsQuery>,
@@ -628,9 +627,11 @@ fn open_query(
         let reads = reads(state.engine()?.schema())?;
         let id = lock(&QUERIES)?.insert(Arc::new(QueryHandle {
             partition: Arc::clone(&partition),
-            reads,
             gate: Gate::new(),
-            state: Mutex::default(),
+            state: Mutex::new(QueryState {
+                queried: reads,
+                is_done: false,
+            }),
         }))?;
         state.queries.push(PartitionChild {
             id,
@@ -642,13 +643,13 @@ fn open_query(
 }
 
 /// @brief Reads the next page of facts from `query`. Sets `*data` to NULL after the last page.
-/// @param query Open query handle.
+/// @param query Query opened with `facts_query_current` or `facts_query_facts_by_file`.
 /// @param max_rows Maximum number of rows to return in this page.
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
 /// @param[out] data Receives the new data pointer (caller frees with `facts_data_free`), or NULL.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
-/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+/// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` does not read facts.
 /// @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
 /// @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
 /// @retval FACTS_ERROR_CANCELLED The query was cancelled.
@@ -665,86 +666,57 @@ pub extern "C" fn facts_query_next(
     data: Option<&mut MaybeUninit<*mut FactsData>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
-    guard::call(error, || {
-        let data_out = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
-        if max_rows == 0 {
-            return Err(Failure::invalid_value(
-                "max_rows must be greater than zero".to_owned(),
-            ));
-        }
-        let handle = get_query(query)?;
-        handle.run("facts_query_next", cancel, |stopped| {
-            let mut query_state = lock(&handle.state)?;
-            if stopped.load(Ordering::Acquire) {
-                return Err(Failure::cancelled());
-            }
-            if query_state.done {
-                data_out.write(std::ptr::null_mut());
-                return Ok(());
-            }
-
-            let page = next_page(&handle, &mut query_state, max_rows, stopped)?;
-            let next = page.next;
-            if page.is_empty() && next == Next::End {
-                query_state.done = true;
-                data_out.write(std::ptr::null_mut());
-                return Ok(());
-            }
-
-            let wrapped = Box::new(FactsData::from_page(
-                page,
-                handle.partition.folders.clone(),
-                Arc::clone(&handle.partition.engine),
-            )?);
-            match next {
-                Next::After(fact) => query_state.next_after = Some(fact),
-                Next::Check => {}
-                Next::End => query_state.done = true,
-            }
-            data_out.write(Box::into_raw(wrapped));
-            Ok(())
-        })
-    })
+    let request = (query, max_rows, cancel);
+    next_page("facts_query_next", request, (data, "`data` is NULL"), error)
 }
 
-/// Reads the page that `state` is at.
-fn next_page(
-    query: &QueryHandle,
-    state: &mut QueryState,
-    max_rows: u32,
-    stopped: &Arc<AtomicBool>,
-) -> Result<Page, Failure> {
-    let partition = &query.partition;
-    match &query.reads {
-        Queried::Facts {
-            kind,
-            filter,
-            query,
-        } => Ok(read_page(
-            partition.engine.lock_state(stopped)?.engine_mut()?,
-            partition.partition_id,
-            (*kind, filter.as_ref(), *query),
-            state.next_after,
-            max_rows,
-            stopped,
-        )?),
-        Queried::ChangedFiles { hashing } => {
-            check_files(partition, &mut state.check, *hashing, max_rows, stopped)
+impl QueryPage for FactsData {
+    type Query = FactsSource;
+    const WRONG_QUERY: &'static str =
+        "`query` does not read facts. Another function like `facts_query_next` reads it";
+
+    fn query_of(queried: &mut Queried) -> Option<&mut FactsSource> {
+        if let Queried::Facts(source) = queried {
+            Some(source)
+        } else {
+            None
         }
-        Queried::FactsByFile(path) => {
-            let mut engine = partition.engine.lock_state(stopped)?;
-            let facts = engine.engine_mut()?.facts_by_file(
-                partition.partition_id,
-                &partition.folders.input,
-                &partition.folders.output,
-                path,
-            )?;
-            Ok(Page {
-                row_sets: facts,
-                report: None,
-                next: Next::End,
-            })
+    }
+
+    fn read(
+        query: &mut FactsSource,
+        partition: &PartitionHandle,
+        max_rows: u32,
+        stopped: &Arc<AtomicBool>,
+    ) -> Result<Read<Self>, Failure> {
+        let id = partition.partition_id;
+        let mut state = partition.engine.lock_state(stopped)?;
+        let engine = state.engine_mut()?;
+        match query {
+            FactsSource::Current(query) => {
+                let filter = query.filter.as_ref();
+                let page =
+                    engine.current_page(id, query.kind, filter, query.after, max_rows, stopped)?;
+                let read = Read {
+                    page: Self::new(vec![(query.kind, page.facts)], partition)?,
+                    is_last: page.next_after.is_none(),
+                };
+                query.after = page.next_after;
+                Ok(read)
+            }
+            FactsSource::ByFile(path) => {
+                let folders = &partition.folders;
+                let facts = engine.facts_by_file(id, &folders.input, &folders.output, path)?;
+                Ok(Read {
+                    page: Self::new(facts, partition)?,
+                    is_last: true,
+                })
+            }
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.has_no_facts()
     }
 }
 

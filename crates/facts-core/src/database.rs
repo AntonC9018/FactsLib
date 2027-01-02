@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use crate::batch::{BatchRow, FactBatch};
 use crate::lookup::Comparison;
 use crate::relative_path::{RelativePath, RelativePathBuf};
-use crate::rules::{InputId, RuleId};
+use crate::rules::{ImplementationVersion, InputId, RuleId};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob,
     StoredMatch, StoredRun,
@@ -236,7 +236,7 @@ pub struct Search {
 pub struct NewAttempts<'a> {
     pub run: RunId,
     pub rule: RuleId,
-    pub implementation_version: u32,
+    pub implementation_version: ImplementationVersion,
     pub started_at: Timestamp,
     pub attempts: &'a [NewAttempt],
 }
@@ -265,6 +265,81 @@ impl Filter {
                 .or_else(|| right.property_outside_key(kind)),
         }
     }
+}
+
+/// Which page of a list to read.
+#[derive(Debug, Clone)]
+pub struct PageRequest<'a, C> {
+    /// What the page before it ended with, or `None` for the first page.
+    pub after: Option<C>,
+    /// Must be greater than zero.
+    pub max_rows: u32,
+    pub cancelled: &'a AtomicBool,
+}
+
+/// Which jobs of a rule to read.
+#[derive(Debug, Clone, Copy)]
+pub enum WhichJobs<'a> {
+    All,
+    /// Those of these anchors that exist.
+    Of(&'a [AnchorId]),
+    /// Those whose anchor facts match a filter that has only key properties.
+    Matching(&'a Filter),
+}
+
+/// Which attempts to read.
+#[derive(Debug, Clone, Copy)]
+pub enum AttemptsOf<'a> {
+    Rule {
+        rule: RuleId,
+        /// Can only use the key of the anchor fact.
+        filter: Option<&'a Filter>,
+    },
+    Run(RunId),
+}
+
+/// One page of runs, the newest first.
+#[derive(Debug)]
+pub struct RunPage {
+    pub runs: Vec<StoredRun>,
+    pub next_after: Option<RunId>,
+}
+
+/// An attempt returned by [`Database::attempts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptEntry {
+    pub attempt: AttemptId,
+    pub run: RunId,
+    pub job: JobId,
+    pub implementation_version: ImplementationVersion,
+    pub started_at: Timestamp,
+    /// `None` while it runs, or if nobody knows when it was interrupted.
+    pub ended_at: Option<Timestamp>,
+    /// `None` while it runs.
+    pub ending: Option<AttemptEnding>,
+}
+
+/// One page of attempts, the newest first.
+#[derive(Debug)]
+pub struct AttemptEntryPage {
+    pub attempts: Vec<AttemptEntry>,
+    pub next_after: Option<AttemptId>,
+}
+
+/// What was saved about a job when one of its attempts started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeforeAttempt {
+    pub latest_attempt: Option<PreviousAttempt>,
+    /// Whether the user had asked for the job to run again.
+    pub is_rerun_requested: bool,
+}
+
+/// The attempt of a job before another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviousAttempt {
+    pub attempt: AttemptId,
+    pub implementation_version: ImplementationVersion,
+    pub is_accepted: bool,
 }
 
 /// One page of current facts returned by [`Database::current_page`].
@@ -413,6 +488,21 @@ pub trait Database {
         kind: KindId,
         facts: &[FactId],
     ) -> Result<Vec<Option<VersionId>>, DatabaseError>;
+    /// Returns the keys of these facts, in the same order. The facts need not be current.
+    fn keys(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<FactBatch, DatabaseError>;
+    /// Returns the job that output each of these versions, in the same order. It is `None` if the host
+    /// recorded the version or the user entered it.
+    fn makers(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        versions: &[VersionId],
+    ) -> Result<Vec<Option<MadeBy>>, DatabaseError>;
     /// Returns the facts of these versions, in the same order. They need not be current, but must have
     /// content.
     fn versions(
@@ -527,20 +617,44 @@ pub trait Database {
         ending: RunEnding,
         ended_at: Option<Timestamp>,
     ) -> Result<(), DatabaseError>;
+    /// Returns runs of `partition`, the newest first.
+    fn runs(
+        &mut self,
+        partition: PartitionId,
+        page: &PageRequest<'_, RunId>,
+    ) -> Result<RunPage, DatabaseError>;
     fn find_run(&mut self, run: RunId) -> Result<Option<StoredRun>, DatabaseError>;
     /// Returns the run of `partition` that has not ended, if there is one.
     fn find_open_run(&mut self, partition: PartitionId) -> Result<Option<RunId>, DatabaseError>;
     /// Returns the runs of all partitions that have not ended.
     fn open_runs(&mut self) -> Result<Vec<(PartitionId, RunId)>, DatabaseError>;
 
-    /// Returns the jobs of `rule` in the order of their anchors, or only those of `anchors` that
-    /// exist. Orphaned jobs are left out.
+    /// Returns jobs of `rule` in the order of their anchors, or in that of [`WhichJobs::Of`]. Orphaned
+    /// jobs are left out.
     fn jobs(
         &mut self,
         partition: PartitionId,
         rule: RuleId,
-        anchors: Option<&[AnchorId]>,
+        which: WhichJobs<'_>,
     ) -> Result<Vec<StoredJob>, DatabaseError>;
+    /// Returns attempts in `partition`, the newest first, also of jobs that are orphaned now.
+    fn attempts(
+        &mut self,
+        partition: PartitionId,
+        of: AttemptsOf<'_>,
+        page: &PageRequest<'_, AttemptId>,
+    ) -> Result<AttemptEntryPage, DatabaseError>;
+    /// Returns what each of these attempts of `rule` read.
+    fn observations(
+        &mut self,
+        rule: RuleId,
+        attempts: &[AttemptId],
+    ) -> Result<Vec<Vec<Observation>>, DatabaseError>;
+    /// Returns what was saved about the job of each of these attempts when it started.
+    fn before_attempts(
+        &mut self,
+        attempts: &[AttemptId],
+    ) -> Result<Vec<BeforeAttempt>, DatabaseError>;
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError>;
     /// Returns the attempts of `run` that have not ended.
     fn open_attempts(&mut self, run: RunId) -> Result<Vec<AttemptId>, DatabaseError>;

@@ -552,6 +552,7 @@ public sealed class DifferentialTests
             kind.AddOptionalProperty<Hash<byte[]>>("OptBytesHash");
             kind.AddOptionalProperty<Fingerprint<string>>("OptTextFp");
             kind.AddOptionalProperty<Fingerprint<byte[]>>("OptBytesFp");
+            FactKind<LambdaAllTypesRow> rows = kind;
 
             await using var engine = await builder.Open($"Data Source={lambdaDb}", TestHandlers.Migrate, ct);
             var opts = new PartitionOptions
@@ -639,26 +640,31 @@ public sealed class DifferentialTests
 
             await AssertLambdaMatch(
                 part,
+                rows,
                 expectedList,
                 r => r.LongVal == 10_000_000_000L && r.BoolVal == true,
                 ct);
             await AssertLambdaMatch(
                 part,
+                rows,
                 expectedList,
                 r => r.TextHash == targetHash || r.TextFp == targetFp,
                 ct);
             await AssertLambdaMatch(
                 part,
+                rows,
                 expectedList,
                 r => r.OptDate == targetDate || r.OptTimestamp == targetTs,
                 ct);
             await AssertLambdaMatch(
                 part,
+                rows,
                 expectedList,
                 r => r.OptToken == targetGuid && r.OptTextHash == targetHash,
                 ct);
             await AssertLambdaMatch(
                 part,
+                rows,
                 expectedList,
                 r => r.OptTextFp == targetFp || r.OptDate == null,
                 ct);
@@ -673,6 +679,7 @@ public sealed class DifferentialTests
 
         static async Task AssertLambdaMatch(
             Partition p,
+            FactKind<LambdaAllTypesRow> kind,
             List<LambdaAllTypesRow> expectedRows,
             System.Linq.Expressions.Expression<Func<LambdaAllTypesRow, bool>> expr,
             CancellationToken token)
@@ -681,7 +688,7 @@ public sealed class DifferentialTests
                 .Select(static r => TestHarness.FormatRow(ToLambdaRowDictionary(r)))
                 .ToList();
             var actual = new List<string>();
-            await using var found = p.QueryCurrent(expr, token);
+            await using var found = p.QueryCurrent(kind.Filter(expr), token);
             await foreach (var row in found)
             {
                 var dict = ToLambdaRowDictionary(row.GetValue());

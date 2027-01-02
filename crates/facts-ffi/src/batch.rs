@@ -242,7 +242,8 @@ pub extern "C" fn facts_batch_set_file(
         let path = RelativePath::new(path)?;
         // SAFETY: C callers pass an initialized file.
         let origin = unsafe { file.origin(folder) }?;
-        let meta = file.meta()?;
+        // SAFETY: C callers pass an initialized file.
+        let meta = unsafe { file.meta() }?;
         if meta.size < 0 {
             return Err(Failure::invalid_value(
                 "file size must not be negative".to_owned(),

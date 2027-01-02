@@ -18,7 +18,8 @@ public static class MetadataNames
     public const string FactCollectionGeneric = "FactsLib.FactCollection`1";
     public const string LookupBuilderGeneric = "FactsLib.LookupBuilder`2";
     public const string SetLookupBuilderGeneric = "FactsLib.SetLookupBuilder`2";
-    public const string Partition = "FactsLib.Partition";
+    public const string FilterExtensions = "FactsLib.FilterExtensions";
+    public const string RuleGeneric = "FactsLib.Rule`2";
     public const string Facts = "FactsLib.Facts";
     public const string OptionalStructFacts = "FactsLib.OptionalStructFacts";
     public const string OptionalClassFacts = "FactsLib.OptionalClassFacts";
@@ -35,6 +36,7 @@ public static class MetadataNames
     public const string OutputFolderBuilder = "FactsLib.OutputFolderBuilder";
     public const string QueryResultGeneric = "FactsLib.QueryResult`1";
     public const string PublishResult = "FactsLib.PublishResult";
+    public const string Lineage = "FactsLib.Lineage";
     public const string PropertyId = "FactsLib.PropertyId";
     public const string PropertyId1 = "FactsLib.PropertyId`1";
     public const string PropertyId2 = "FactsLib.PropertyId`2";

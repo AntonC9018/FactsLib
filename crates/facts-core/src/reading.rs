@@ -4,10 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash as MapKey;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::database::{Database, Search};
+use crate::engine::check_cancelled;
 use crate::error::EngineError;
+use crate::job_queries::Detail;
 use crate::projection::hash_projection;
 use crate::rules::{Input, InputId, InputRole, Rule};
 use crate::runs::{Observation, Observed, StoredJob, StoredMatch};
@@ -80,11 +83,24 @@ pub(crate) struct JobReading {
     inputs: Vec<Reading>,
     /// One for each lookup that was searched.
     pub(crate) searches: Vec<Search>,
-    /// Whether a lookup lacks something that the rule needs.
-    pub(crate) is_blocked: bool,
+    /// The lookups that lack something that the rule needs.
+    pub(crate) missing: Vec<Missing>,
+}
+
+/// A lookup that lacks something that the rule needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Missing {
+    pub(crate) input: InputId,
+    /// The facts of earlier sets that no fact was found for. It is empty if nothing at all was found
+    /// where something must be, and for [`Detail::Summary`].
+    pub(crate) without_match: Vec<(KindId, FactId)>,
 }
 
 impl JobReading {
+    pub(crate) fn is_blocked(&self) -> bool {
+        !self.missing.is_empty()
+    }
+
     pub(crate) fn inputs(&self) -> impl Iterator<Item = (InputId, &Reading)> {
         (0..=u32::MAX).map(InputId).zip(&self.inputs)
     }
@@ -96,6 +112,22 @@ impl JobReading {
     /// Adds what the next input reads.
     pub(crate) fn add(&mut self, reading: Reading) {
         self.inputs.push(reading);
+    }
+
+    /// Adds that the lookup `input` blocks the job. `without_match` can have a fact several times.
+    pub(crate) fn add_missing(&mut self, input: InputId, without_match: Vec<(KindId, FactId)>) {
+        self.missing.push(Missing {
+            input,
+            without_match: unique(without_match.into_iter()),
+        });
+    }
+
+    /// The facts that the job gets, with the inputs that read them.
+    pub(crate) fn found(&self) -> impl Iterator<Item = (InputId, FactId)> {
+        self.inputs().flat_map(|(input, reading)| {
+            let facts = reading.facts().iter();
+            facts.map(move |found| (input, found.fact))
+        })
     }
 
     /// The facts found, including all of several.
@@ -164,6 +196,8 @@ pub(crate) struct Reader<'a, D> {
     pub(crate) schema: &'a Arc<Schema>,
     pub(crate) partition: PartitionId,
     pub(crate) rule: &'a Rule,
+    pub(crate) detail: Detail,
+    pub(crate) cancelled: &'a AtomicBool,
 }
 
 impl<'a, D: Database> Reader<'a, D> {
@@ -172,6 +206,7 @@ impl<'a, D: Database> Reader<'a, D> {
         let mut readings: Vec<JobReading> = jobs.iter().map(|_| JobReading::default()).collect();
         // A lookup only uses inputs before it.
         for (id, input) in self.rule.inputs_with_ids() {
+            check_cancelled(self.cancelled)?;
             match &input.role {
                 InputRole::Anchor => {
                     for (reading, job) in readings.iter_mut().zip(jobs) {
@@ -203,6 +238,7 @@ impl<'a, D: Database> Reader<'a, D> {
         }
         let mut projections = Projections::default();
         for (id, facts) in by_input {
+            check_cancelled(self.cancelled)?;
             let input = self.require_input(id)?;
             let projection = self.rule.projection_of(id, input);
             let kind = self.require_kind(input.kind)?;

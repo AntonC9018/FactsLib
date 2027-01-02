@@ -543,40 +543,114 @@ internal static unsafe partial class NativeMethods
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_query_next")]
-    internal static partial FactsErrorCode QueryNext(
+    internal static partial FactsErrorCode QueryNextFacts(
         QueryHandle query,
         uint maxRows,
         NativeCancel cancel,
-        out nint data,
+        out FactsHandle facts,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_query_close")]
     internal static partial FactsErrorCode QueryClose(nint query, out NativeError error);
 
+    [LibraryImport(Library, EntryPoint = "facts_query_next_manual_entries")]
+    internal static partial FactsErrorCode QueryNextManualEntries(
+        QueryHandle query,
+        uint maxRows,
+        NativeCancel cancel,
+        out ManualEntryPageHandle page,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_manual_entry_page_count")]
+    internal static partial FactsErrorCode ManualEntryPageCount(ManualEntryPageHandle page, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_manual_entry_page_facts")]
+    internal static partial FactsErrorCode ManualEntryPageFacts(ManualEntryPageHandle page, out nint facts);
+
+    [LibraryImport(Library, EntryPoint = "facts_manual_entry_page_free")]
+    internal static partial void ManualEntryPageFree(nint page);
+
     [LibraryImport(Library, EntryPoint = "facts_get_manual_entry")]
-    internal static partial FactsErrorCode GetManualEntry(nint data, uint index, out NativeManualEntry entry);
+    internal static partial FactsErrorCode GetManualEntry(
+        ManualEntryPageHandle page,
+        uint index,
+        out NativeManualEntry entry);
+
+    [LibraryImport(Library, EntryPoint = "facts_query_next_outdated_manual_entries")]
+    internal static partial FactsErrorCode QueryNextOutdatedManualEntries(
+        QueryHandle query,
+        uint maxRows,
+        NativeCancel cancel,
+        out OutdatedManualEntryPageHandle page,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_outdated_manual_entry_page_count")]
+    internal static partial FactsErrorCode OutdatedManualEntryPageCount(OutdatedManualEntryPageHandle page, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_outdated_manual_entry_page_facts")]
+    internal static partial FactsErrorCode OutdatedManualEntryPageFacts(OutdatedManualEntryPageHandle page, out nint facts);
+
+    [LibraryImport(Library, EntryPoint = "facts_outdated_manual_entry_page_free")]
+    internal static partial void OutdatedManualEntryPageFree(nint page);
 
     [LibraryImport(Library, EntryPoint = "facts_get_outdated_manual_entry")]
     internal static partial FactsErrorCode GetOutdatedManualEntry(
-        nint data,
+        OutdatedManualEntryPageHandle page,
         uint index,
         out NativeOutdatedManualEntry entry);
 
+    [LibraryImport(Library, EntryPoint = "facts_query_next_collisions")]
+    internal static partial FactsErrorCode QueryNextCollisions(
+        QueryHandle query,
+        uint maxRows,
+        NativeCancel cancel,
+        out CollisionPageHandle page,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_collision_page_count")]
+    internal static partial FactsErrorCode CollisionPageCount(CollisionPageHandle page, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_collision_page_facts")]
+    internal static partial FactsErrorCode CollisionPageFacts(CollisionPageHandle page, out nint facts);
+
+    [LibraryImport(Library, EntryPoint = "facts_collision_page_free")]
+    internal static partial void CollisionPageFree(nint page);
+
     [LibraryImport(Library, EntryPoint = "facts_get_collision")]
-    internal static partial FactsErrorCode GetCollision(nint data, uint index, out NativeCollision collision);
+    internal static partial FactsErrorCode GetCollision(
+        CollisionPageHandle page,
+        uint index,
+        out NativeCollision collision);
 
     [LibraryImport(Library, EntryPoint = "facts_get_candidate")]
     internal static partial FactsErrorCode GetCandidate(
-        nint data,
+        CollisionPageHandle page,
         uint collision,
         uint index,
         out NativeCandidate candidate);
 
-    [LibraryImport(Library, EntryPoint = "facts_changed_file_count")]
-    internal static partial FactsErrorCode ChangedFileCount(nint data, out uint count);
+    [LibraryImport(Library, EntryPoint = "facts_query_next_changed_files")]
+    internal static partial FactsErrorCode QueryNextChangedFiles(
+        QueryHandle query,
+        uint maxRows,
+        NativeCancel cancel,
+        out ChangedFilePageHandle page,
+        out NativeError error);
+
+    [LibraryImport(Library, EntryPoint = "facts_changed_file_page_count")]
+    internal static partial FactsErrorCode ChangedFilePageCount(ChangedFilePageHandle page, out uint count);
+
+    [LibraryImport(Library, EntryPoint = "facts_changed_file_page_facts")]
+    internal static partial FactsErrorCode ChangedFilePageFacts(ChangedFilePageHandle page, out nint facts);
+
+    [LibraryImport(Library, EntryPoint = "facts_changed_file_page_free")]
+    internal static partial void ChangedFilePageFree(nint page);
 
     [LibraryImport(Library, EntryPoint = "facts_get_changed_file")]
-    internal static partial FactsErrorCode GetChangedFile(nint data, uint index, out NativeChangedFile file);
+    internal static partial FactsErrorCode GetChangedFile(
+        ChangedFilePageHandle page,
+        uint index,
+        out NativeChangedFile file);
 
     [LibraryImport(Library, EntryPoint = "facts_row_set_count")]
     internal static partial FactsErrorCode RowSetCount(nint data, out uint count);
@@ -664,7 +738,7 @@ internal static unsafe partial class NativeMethods
         uint maxJobs,
         NativeCancel cancel,
         out ChunkHandle chunk,
-        out nint data,
+        out FactsHandle data,
         out NativeError error);
 
     [LibraryImport(Library, EntryPoint = "facts_frontier_close")]
@@ -932,6 +1006,9 @@ internal readonly record struct NativeOutputFolderId(uint Number);
 internal readonly record struct NativeRuleId(uint Number);
 
 [StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeImplementationVersion(uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativeInputId(NativeRuleId Rule, uint Number);
 
 /// <param name="Input">The input that searches.</param>
@@ -993,7 +1070,7 @@ internal struct NativePropertyDeclaration
 internal struct NativeRuleDeclaration
 {
     internal NativeText Name;
-    internal uint ImplementationVersion;
+    internal NativeImplementationVersion ImplementationVersion;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1034,6 +1111,9 @@ internal readonly struct NativeTimestamp
     internal readonly long Ticks;
 
     internal NativeTimestamp(long ticks) => Ticks = ticks;
+
+    /// <summary>Returns null for 0, where the engine uses that for no time.</summary>
+    internal DateTimeOffset? ToOptional() => Ticks == 0 ? null : PropertyCodec.FromUnixTicks(Ticks);
 }
 
 [InlineArray(32)]
@@ -1122,9 +1202,7 @@ internal struct NativeChangedFile
     internal NativeFileValue File;
     internal FactsFileProblem Problem;
     internal NativeBool HasJob;
-    internal NativeRuleId Rule;
-    internal NativeBool HasKey;
-    internal NativeRow Key;
+    internal NativeJobReference Job;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1146,6 +1224,15 @@ internal readonly struct NativeBool(bool value)
     private readonly byte _value = value ? (byte) 1 : (byte) 0;
 
     public static implicit operator bool(NativeBool value) => value._value != 0;
+}
+
+/// <summary>Names a job.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeJobReference
+{
+    internal NativeRuleId Rule;
+    internal NativeBool HasKey;
+    internal NativeRow Key;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1179,9 +1266,7 @@ internal struct NativeCollision
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeCandidate
 {
-    internal NativeRuleId Rule;
-    internal NativeBool HasKey;
-    internal NativeRow Key;
+    internal NativeJobReference Job;
     internal NativeRow Fact;
 }
 

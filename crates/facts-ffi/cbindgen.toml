@@ -7,6 +7,21 @@ no_includes = true
 sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
 usize_is_size_t = true
 line_length = 100
+trailer = """
+#if defined(__cplusplus) && !defined(FACTS_FLAG_OPERATORS)
+#define FACTS_FLAG_OPERATORS
+/* Joins flags. C++ gives an integer otherwise, which does not convert back to the type of the flags. */
+#define FACTS_FLAGS(type)                                                                          \\
+  constexpr type operator|(type left, type right) {                                                \\
+    return static_cast<type>(static_cast<uint32_t>(left) | static_cast<uint32_t>(right));          \\
+  }
+FACTS_FLAGS(FactsFileFlags)
+FACTS_FLAGS(FactsFreshness)
+FACTS_FLAGS(FactsJobStates)
+FACTS_FLAGS(FactsPropertyFlags)
+FACTS_FLAGS(FactsStaleReasons)
+#undef FACTS_FLAGS
+#endif"""
 after_includes = """
 
 /* Makes the compiler warn when a result is ignored. */
@@ -21,10 +36,15 @@ after_includes = """
 #define FACTS_PARTITION_KEY (FactsKindId{FACTS_PARTITION_KEY_NUMBER})
 #else
 #define FACTS_PARTITION_KEY ((FactsKindId){FACTS_PARTITION_KEY_NUMBER})
+#endif
+
+/* Used as the rule of `facts_query_jobs` and `facts_query_job_details`. */
+#ifdef __cplusplus
+#define FACTS_ALL_RULES (FactsRuleId{FACTS_ALL_RULES_NUMBER})
+#else
+#define FACTS_ALL_RULES ((FactsRuleId){FACTS_ALL_RULES_NUMBER})
 #endif"""
 
-[export]
-include = ["FactsFileFlags", "FactsFreshness", "FactsPropertyFlags"]
 
 [enum]
 rename_variants = "ScreamingSnakeCase"

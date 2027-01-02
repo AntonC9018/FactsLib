@@ -9,15 +9,16 @@ namespace FactsLib.Analyzers;
 /// <summary>Checks one condition, by the rules of LookupConditionReader and LambdaFilterCompiler.</summary>
 internal sealed class ConditionChecker
 {
-    private const string UsesSetReason = "it uses a set. Use Match to compare with its facts";
     private const string NotAPropertyReason = "it is not a property of a fact";
 
     private readonly OperationAnalysisContext _context;
     private readonly ConditionForm _form;
     private readonly IAnonymousFunctionOperation _lambda;
+    private readonly bool _isFilter;
     private readonly IParameterSymbol _fact;
-    /// <summary>What the fact can be compared with, or null in a query.</summary>
+    /// <summary>What the fact can be compared with, or null in a filter.</summary>
     private readonly IParameterSymbol? _earlier;
+    private readonly string _usesSetReason;
     private bool _comparesFacts;
     private bool _hasError;
 
@@ -28,7 +29,11 @@ internal sealed class ConditionChecker
         _lambda = lambda;
         ImmutableArray<IParameterSymbol> parameters = lambda.Symbol.Parameters;
         _fact = parameters[parameters.Length - 1];
-        _earlier = form == ConditionForm.Query ? null : parameters[0];
+        _isFilter = form is ConditionForm.Facts or ConditionForm.Jobs;
+        _earlier = _isFilter ? null : parameters[0];
+        _usesSetReason = form == ConditionForm.Jobs
+            ? "it uses a set, but only the key of the anchor can be used"
+            : "it uses a set. Use Match to compare with its facts";
     }
 
     public void Check()
@@ -57,18 +62,18 @@ internal sealed class ConditionChecker
                 CheckCondition(both.LeftOperand);
                 CheckCondition(both.RightOperand);
                 return;
-            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } either when _form == ConditionForm.Query:
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } either when _isFilter:
                 CheckCondition(either.LeftOperand);
                 CheckCondition(either.RightOperand);
                 return;
-            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } negation when _form == ConditionForm.Query:
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } negation when _isFilter:
                 CheckCondition(negation.Operand);
                 return;
             case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } comparison:
                 CheckComparison(comparison);
                 return;
             default:
-                string joined = _form == ConditionForm.Query ? "`&&`, `||` and `!`" : "`&&`";
+                string joined = _isFilter ? "`&&`, `||` and `!`" : "`&&`";
                 Report(condition, $"only `==` and `!=` are supported, joined with {joined}");
                 return;
         }
@@ -82,7 +87,10 @@ internal sealed class ConditionChecker
         bool isRightFact = Uses(right, _fact);
         if (isLeftFact && isRightFact)
         {
-            Report(comparison, "both sides use the same fact");
+            string reason = _form == ConditionForm.Jobs
+                ? "both sides use the inputs. Compare the key of the anchor with a value"
+                : "both sides use the same fact";
+            Report(comparison, reason);
             return;
         }
 
@@ -233,7 +241,7 @@ internal sealed class ConditionChecker
                     current = conversion.Operand;
                     continue;
                 case IPropertyReferenceOperation { Instance: { } instance } property when IsNullableValue(property.Property):
-                    if (_form == ConditionForm.Query)
+                    if (_isFilter)
                     {
                         Report(operand, "it fails if there is no value. Compare it without `.Value`");
                         return null;
@@ -263,12 +271,12 @@ internal sealed class ConditionChecker
                     continue;
                 case IParameterReferenceOperation reference
                     when SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter):
-                    bool isInput = _form == ConditionForm.Where
-                        && SymbolEqualityComparer.Default.Equals(parameter, _earlier);
+                    bool isEarlier = SymbolEqualityComparer.Default.Equals(parameter, _earlier);
+                    bool isInput = _form == ConditionForm.Jobs || (_form == ConditionForm.Where && isEarlier);
                     FactMember? found = NewMember(operand, types, isFileHash: isFileHash, isInput: isInput);
                     return found;
                 default:
-                    string reason = UsesSet(operand) ? UsesSetReason : NotAPropertyReason;
+                    string reason = UsesSet(operand) ? _usesSetReason : NotAPropertyReason;
                     Report(operand, reason);
                     return null;
             }
@@ -286,7 +294,7 @@ internal sealed class ConditionChecker
             ITypeSymbol input = types.Pop();
             if (TypeClassification.IsFactCollection(input))
             {
-                Report(operand, UsesSetReason);
+                Report(operand, _usesSetReason);
                 return null;
             }
         }

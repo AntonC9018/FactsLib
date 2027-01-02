@@ -8,9 +8,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use facts_core::{
-    Cardinality, ChangeSet, Engine, FactBatch, InputId, JobCounts, Keep, KindId, PartitionId,
-    PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, RuleId, RunId, Schema,
-    Timestamp, Value,
+    Cardinality, ChangeSet, Engine, FactBatch, ImplementationVersion, InputId, JobCounts, Keep,
+    KindId, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType, RowKind, RuleId,
+    RunId, Schema, Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -76,10 +76,10 @@ impl Cohort {
             );
             schema.add_property(kind, text)?;
         }
-        let split = schema.add_rule("split", 1)?;
+        let split = schema.add_rule("split", ImplementationVersion(1))?;
         schema.add_output(split, PAGE, Cardinality::Many)?;
         schema.add_anchor(split, "Pdf", PDF)?;
-        let classify = schema.add_rule("classify", 1)?;
+        let classify = schema.add_rule("classify", ImplementationVersion(1))?;
         schema.add_output(classify, CLASS, Cardinality::One)?;
         schema.add_anchor(classify, "Page", PAGE)?;
         let year = prop(

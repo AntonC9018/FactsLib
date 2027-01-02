@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace FactsLib.Analyzers;
 
 /// <summary>
-/// Finds results of queries and publishes that no code can dispose anymore, or that are kept in a local and never
+/// Finds results of queries and publishes, and lineages, that no code can dispose anymore, or that are kept in a local and never
 /// disposed.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -126,15 +126,18 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    /// <summary>Whether a pattern only compares with null, and so does not hand out the value.</summary>
-    private static bool IsNullCheck(IPatternOperation pattern)
+    /// <summary>Returns the local in which a pattern stores the value that it checks, or null if it only checks it.</summary>
+    private static ILocalSymbol? FindDeclared(IPatternOperation pattern)
     {
-        return pattern switch
+        ISymbol? declared = pattern switch
         {
-            IConstantPatternOperation => true,
-            INegatedPatternOperation negated => IsNullCheck(negated.Pattern),
-            _ => false,
+            IDeclarationPatternOperation declaration => declaration.DeclaredSymbol,
+            IRecursivePatternOperation recursive => recursive.DeclaredSymbol,
+            INegatedPatternOperation negated => FindDeclared(negated.Pattern),
+            IBinaryPatternOperation both => FindDeclared(both.LeftPattern) ?? FindDeclared(both.RightPattern),
+            _ => null,
         };
+        return declared as ILocalSymbol;
     }
 
     /// <summary>Finds what happens to a result, given an expression that returns it.</summary>
@@ -154,9 +157,21 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
                     value = value.Parent;
                     continue;
                 case IExpressionStatementOperation or IForEachLoopOperation:
-                case IBinaryOperation:
-                case IIsPatternOperation check when IsNullCheck(check.Pattern):
+                case IBinaryOperation or IIsTypeOperation:
                     return Use.Lost;
+                case IIsPatternOperation check:
+                    if (FindDeclared(check.Pattern) is { } declared)
+                    {
+                        return Use.StoredIn(declared);
+                    }
+                    return Use.Lost;
+                case IConditionalAccessOperation access when access.Operation == value:
+                    // In `graph?.Start`, this is what `.Start` is read from.
+                    value = access.WhenNotNull
+                        .DescendantsAndSelf()
+                        .OfType<IConditionalAccessInstanceOperation>()
+                        .First();
+                    continue;
                 case ISimpleAssignmentOperation assignment when assignment.Value == value:
                     if (assignment.Target is ILocalReferenceOperation target)
                     {
@@ -206,13 +221,11 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
         return parent is IUsingDeclarationOperation or IUsingOperation;
     }
 
-    private static bool IsResult(ITypeSymbol? type) =>
-        IsGeneric(type, MetadataNames.QueryResultGeneric) || IsPublishResult(type);
-
-    private static bool IsPublishResult(ITypeSymbol? type)
+    private static bool IsResult(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol named
-            && TypeClassification.GetFullMetadataName(named) == MetadataNames.PublishResult;
+            && TypeClassification.GetFullMetadataName(named.OriginalDefinition) is
+                MetadataNames.QueryResultGeneric or MetadataNames.PublishResult or MetadataNames.Lineage;
     }
 
     private static bool IsAsyncEnumerable(ITypeSymbol? type) => IsGeneric(type, MetadataNames.IAsyncEnumerableGeneric);

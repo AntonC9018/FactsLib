@@ -2,6 +2,9 @@
 
 mod collisions;
 mod files;
+mod history;
+mod job_queries;
+mod lineage;
 mod lookups;
 mod manual_entries;
 mod publishing;
@@ -19,8 +22,9 @@ use std::time::Duration;
 use facts_core::{
     AttemptId, Cardinality, ChangeSet, Chunk, ChunkCounts, Database, DatabaseError,
     DeclarationError, Engine, EngineError, FactBatch, FileMeta, FileOrigin, FolderId, Frontier,
-    Hash, InputId, JobCounts, Keep, KindId, PartitionId, PartitionMode, PropertyId, PropertyRole,
-    PropertyType, RelativePath, RowKind, RuleId, RunId, Schema, Timestamp, Value,
+    Hash, ImplementationVersion, InputId, JobCounts, Keep, KindId, PartitionId, PartitionMode,
+    PropertyId, PropertyRole, PropertyType, RelativePath, RowKind, RuleId, RunId, Schema,
+    Timestamp, Value,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, init_sqlite, prop};
@@ -71,13 +75,13 @@ fn sample_schema(classify_version: u32) -> Result<Schema, Box<dyn Error>> {
         Keep::Value,
         PropertyRole::Key,
     ))?;
-    let classify = schema.add_rule("classify", classify_version)?;
+    let classify = schema.add_rule("classify", ImplementationVersion(classify_version))?;
     schema.add_output(classify, CLASS, Cardinality::One)?;
     schema.add_anchor(classify, "Page", PAGE)?;
-    let split = schema.add_rule("split", 1)?;
+    let split = schema.add_rule("split", ImplementationVersion(1))?;
     schema.add_output(split, PAGE, Cardinality::Many)?;
     schema.add_anchor(split, "Pdf", PDF)?;
-    let summary = schema.add_rule("summary", 1)?;
+    let summary = schema.add_rule("summary", ImplementationVersion(1))?;
     schema.add_output(summary, REPORT, Cardinality::Optional)?;
     Ok(schema)
 }
@@ -89,9 +93,9 @@ const TOTALS: RuleId = RuleId(4);
 /// anchor.
 fn schema_with_shared_kinds(totals_version: u32) -> Result<Schema, Box<dyn Error>> {
     let mut schema = sample_schema(1)?;
-    let outline = schema.add_rule("outline", 1)?;
+    let outline = schema.add_rule("outline", ImplementationVersion(1))?;
     schema.add_anchor(outline, "Pdf", PDF)?;
-    let totals = schema.add_rule("totals", totals_version)?;
+    let totals = schema.add_rule("totals", ImplementationVersion(totals_version))?;
     for rule in [outline, totals] {
         schema.add_output(rule, CLASS, Cardinality::Many)?;
         schema.add_output(rule, REPORT, Cardinality::Many)?;
@@ -1267,9 +1271,9 @@ fn the_host_cannot_change_a_kind_that_a_rule_outputs() -> TestResult {
 #[test]
 fn rules_are_checked_when_declared_and_when_opening() -> TestResult {
     let mut schema = sample_schema(1)?;
-    assert!(message(schema.add_rule("split", 1)).contains("duplicate rule"));
-    assert!(message(schema.add_rule("", 1)).contains("must not be empty"));
-    assert!(message(schema.add_rule("new", 0)).contains("at least 1"));
+    assert!(message(schema.add_rule("split", ImplementationVersion(1))).contains("duplicate rule"));
+    assert!(message(schema.add_rule("", ImplementationVersion(1))).contains("must not be empty"));
+    assert!(message(schema.add_rule("new", ImplementationVersion(0))).contains("at least 1"));
     let twice = schema.add_output(SPLIT, PAGE, Cardinality::One);
     assert!(message(twice).contains("outputs kind 'page' twice"));
     let unknown = schema.add_output(SPLIT, KindId(99), Cardinality::One);
@@ -1280,14 +1284,14 @@ fn rules_are_checked_when_declared_and_when_opening() -> TestResult {
     assert!(message(second).contains("already has the anchor 'Pdf'"));
 
     let mut without_output = schema.clone();
-    without_output.add_rule("useless", 1)?;
+    without_output.add_rule("useless", ImplementationVersion(1))?;
     assert!(message(without_output.validate()).contains("'useless' outputs no fact kind"));
 
     // Not part of the cycle, but it waits for it.
-    let after = schema.add_rule("after", 1)?;
+    let after = schema.add_rule("after", ImplementationVersion(1))?;
     schema.add_output(after, REPORT, Cardinality::Many)?;
     schema.add_anchor(after, "Class", CLASS)?;
-    let back = schema.add_rule("back", 1)?;
+    let back = schema.add_rule("back", ImplementationVersion(1))?;
     schema.add_output(back, PDF, Cardinality::One)?;
     schema.add_anchor(back, "Class", CLASS)?;
     let cycle = message(schema.validate());
@@ -1303,7 +1307,7 @@ fn rules_are_checked_when_declared_and_when_opening() -> TestResult {
 fn other_rules_need_a_migration() -> TestResult {
     let test = Fixture::new()?;
     let mut more = sample_schema(1)?;
-    let rule = more.add_rule("extra", 1)?;
+    let rule = more.add_rule("extra", ImplementationVersion(1))?;
     more.add_output(rule, REPORT, Cardinality::Many)?;
     let mut other_outputs = sample_schema(1)?;
     other_outputs.add_output(SUMMARY, CLASS, Cardinality::Many)?;

@@ -147,7 +147,7 @@ await foreach (Accessor fact in titles)
 - `EqualTo` makes a filter, and `IsMissing` matches a missing optional property. Files are compared
   by hash (`image.EqualTo(file.Hash)`). Filters are joined with `&` and `|`, and `!` negates one:
   `!name.IsMissing()`.
-- In a [lineage](11-queries.md), `fact.As(classification)` gives the accessor.
+- In a [lineage](11-queries.md), `fact.Fact.GetValue(type)` reads a property.
 
 ### Rules
 

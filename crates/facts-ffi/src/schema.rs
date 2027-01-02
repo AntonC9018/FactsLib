@@ -9,7 +9,7 @@ use crate::guard;
 use crate::types::FactsOutputFolderId;
 use crate::types::{
     FACTS_PARTITION_KEY, FactsKeep, FactsKindId, FactsPropertyFlags, FactsPropertyId, FactsType,
-    read_declared_name, read_enum, text_as_str,
+    read_declared_name, read_enum, read_flags, text_as_str,
 };
 
 /// Schema declarations owned by the caller and freed with `facts_schema_free`.
@@ -33,13 +33,13 @@ pub struct FactsPropertyDeclaration {
     pub name: FactsText,
     pub r#type: MaybeUninit<FactsType>,
     pub keep: MaybeUninit<FactsKeep>,
-    /// Bitwise combination of `FactsPropertyFlags`.
-    pub flags: u32,
+    /// Any combination of them.
+    pub flags: MaybeUninit<FactsPropertyFlags>,
 }
 
 impl FactsPropertyDeclaration {
     /// # Safety
-    /// The enums must be initialized, but with any number, and `name` must be readable.
+    /// The enums and flags must be initialized, but with any number, and `name` must be readable.
     unsafe fn read(&self) -> Result<Property, Failure> {
         // SAFETY: forwarded from caller.
         let property_type = unsafe { read_enum(&self.r#type) }?;
@@ -47,11 +47,13 @@ impl FactsPropertyDeclaration {
         let keep = unsafe { read_enum(&self.keep) }?;
         // SAFETY: forwarded from caller.
         let name = unsafe { read_declared_name(self.name) }?;
+        // SAFETY: forwarded from caller.
+        let flags = unsafe { read_flags(&self.flags) };
         Ok(Property {
             name: name.to_owned(),
             property_type: property_type.into(),
             keep: keep.into(),
-            role: parse_property_role(self.flags)?,
+            role: parse_property_role(flags)?,
         })
     }
 }

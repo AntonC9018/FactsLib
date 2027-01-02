@@ -142,7 +142,7 @@ internal sealed class RuleSchema(
     SchemaModel ownerSchema,
     NativeRuleId nativeId,
     string name,
-    int version,
+    ImplementationVersion version,
     IReadOnlyList<RuleOutput> outputs,
     IReadOnlyList<string> requiredInputs)
 {
@@ -167,7 +167,7 @@ internal sealed class RuleSchema(
     internal SchemaModel OwnerSchema { get; } = ownerSchema;
     internal NativeRuleId NativeId { get; } = nativeId;
     internal string Name { get; } = name;
-    internal int Version { get; } = version;
+    internal ImplementationVersion Version { get; } = version;
     internal IReadOnlyList<RuleOutput> Outputs { get; } = outputs;
     internal IReadOnlyList<InputSchema> Inputs => _inputs;
 
@@ -221,7 +221,8 @@ internal sealed class RuleSchema(
         _inputs.Add(input);
     }
 
-    private InputSchema? FindAnchor() => _inputs.Find(static input => input.Search is null);
+    /// <summary>Returns the input whose facts decide which jobs exist, or null if there is only one job.</summary>
+    internal InputSchema? FindAnchor() => _inputs.Find(static input => input.Search is null);
 
     /// <summary>Returns the input whose facts decide which jobs exist.</summary>
     internal InputSchema RequireAnchor()
@@ -233,6 +234,20 @@ internal sealed class RuleSchema(
         }
         return anchor;
     }
+
+    /// <summary>Returns the input whose key a filter of the jobs can use.</summary>
+    /// <param name="parameter">The name of the host's argument, for the exception.</param>
+    internal InputSchema RequireAnchorToFilter(string parameter)
+    {
+        if (FindAnchor() is not { } anchor)
+        {
+            var message = $"Rule '{Name}' has no anchor, so it has only one job and nothing to filter.";
+            throw new ArgumentException(message: message, paramName: parameter);
+        }
+        return anchor;
+    }
+
+    internal InputSchema GetInput(NativeInputId input) => _inputs[checked((int) input.Number)];
 
     /// <summary>Finds an input by the name of its member. Rules have few inputs, so this compares them all.</summary>
     internal InputSchema RequireInput(string inputName)

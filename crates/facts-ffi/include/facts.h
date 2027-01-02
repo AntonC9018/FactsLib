@@ -21,6 +21,13 @@
 #define FACTS_PARTITION_KEY ((FactsKindId){FACTS_PARTITION_KEY_NUMBER})
 #endif
 
+/* Used as the rule of `facts_query_jobs` and `facts_query_job_details`. */
+#ifdef __cplusplus
+#define FACTS_ALL_RULES (FactsRuleId{FACTS_ALL_RULES_NUMBER})
+#else
+#define FACTS_ALL_RULES ((FactsRuleId){FACTS_ALL_RULES_NUMBER})
+#endif
+
 /**
  * How many bytes of `FactsError.detail` there are.
  */
@@ -47,6 +54,11 @@
  * The number of `FACTS_PARTITION_KEY`.
  */
 #define FACTS_PARTITION_KEY_NUMBER (UINT32_MAX - 1)
+
+/**
+ * The number of `FACTS_ALL_RULES`.
+ */
+#define FACTS_ALL_RULES_NUMBER UINT32_MAX
 
 /**
  * The result of every function that can fail. Bits 16 to 23 are the category, and 0xFF there means
@@ -191,6 +203,28 @@ typedef uint32_t FactsFileSource;
 #endif // __cplusplus
 
 /**
+ * Flags of a file.
+ */
+enum FactsFileFlags
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The file changed so shortly before it was hashed that another change could have the same time. So
+   * its hash is not reused.
+   */
+  FACTS_FILE_HASH_AGAIN = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileFlags FactsFileFlags;
+#else
+typedef uint32_t FactsFileFlags;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * How a condition compares two values. A missing value equals only another missing one.
  */
 enum FactsComparison
@@ -325,6 +359,149 @@ typedef uint32_t FactsFileHashing;
 #endif // __cplusplus
 
 /**
+ * How an attempt ended.
+ */
+enum FactsAttemptEnding
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * It has not ended.
+   */
+  FACTS_ATTEMPT_RUNNING = 0,
+  /**
+   * Its result counts.
+   */
+  FACTS_ATTEMPT_ACCEPTED = 1,
+  /**
+   * What the job read changed while it ran, so its result does not count.
+   */
+  FACTS_ATTEMPT_REJECTED = 2,
+  FACTS_ATTEMPT_FAILED = 3,
+  /**
+   * The chunk ended before the job had a result.
+   */
+  FACTS_ATTEMPT_CANCELLED = 4,
+  /**
+   * The process ended before the chunk did, so nothing says how the job went.
+   */
+  FACTS_ATTEMPT_INTERRUPTED = 5,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsAttemptEnding FactsAttemptEnding;
+#else
+typedef uint32_t FactsAttemptEnding;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Why a job must run. It can have several reasons.
+ */
+enum FactsStaleReasons
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_STALE_NEVER_RAN = 1,
+  /**
+   * An input changed, appeared or is gone, or a lookup finds something else.
+   */
+  FACTS_STALE_INPUTS_CHANGED = 2,
+  FACTS_STALE_IMPLEMENTATION_VERSION_CHANGED = 4,
+  /**
+   * It failed, was rejected or was stopped, or it still runs.
+   */
+  FACTS_STALE_LATEST_ATTEMPT_NOT_ACCEPTED = 8,
+  /**
+   * The user asked for the job to run again, and no result was accepted since.
+   */
+  FACTS_STALE_RERUN_REQUESTED = 16,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsStaleReasons FactsStaleReasons;
+#else
+typedef uint32_t FactsStaleReasons;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * How a run ended.
+ */
+enum FactsRunEnding
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * It has not ended.
+   */
+  FACTS_RUN_OPEN = 0,
+  /**
+   * The host reached the end of its work, even if jobs failed.
+   */
+  FACTS_RUN_FINISHED = 1,
+  /**
+   * The host left it early.
+   */
+  FACTS_RUN_CANCELLED = 2,
+  /**
+   * Its process ended first, as a later run found.
+   */
+  FACTS_RUN_INTERRUPTED = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsRunEnding FactsRunEnding;
+#else
+typedef uint32_t FactsRunEnding;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * States of a job. It can be in several.
+ */
+enum FactsJobStates
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * It need not run, and neither must any job that it depends on.
+   */
+  FACTS_JOB_UP_TO_DATE = 1,
+  /**
+   * It need not run, but a job that it depends on must or may.
+   */
+  FACTS_JOB_POTENTIALLY_AFFECTED = 2,
+  /**
+   * It must run.
+   */
+  FACTS_JOB_STALE = 4,
+  /**
+   * Stale, and the latest attempt failed, and nothing that the job depends on changed since.
+   */
+  FACTS_JOB_FAILED = 8,
+  /**
+   * Stale, and its rule needs a fact that is missing.
+   */
+  FACTS_JOB_BLOCKED_BY_MISSING_FACT = 16,
+  /**
+   * Stale, and a job that it depends on must or may run too.
+   */
+  FACTS_JOB_BLOCKED_BY_JOB_ABOVE = 32,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsJobStates FactsJobStates;
+#else
+typedef uint32_t FactsJobStates;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * What to do with files of the output folder that the user edited.
  */
 enum FactsEditedFiles
@@ -392,6 +569,32 @@ enum FactsPublishStatus
 typedef enum FactsPublishStatus FactsPublishStatus;
 #else
 typedef uint32_t FactsPublishStatus;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Flags that say why the fact of a file may change. None are set if it is up to date.
+ */
+enum FactsFreshness
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The job that output it must run, or one that it depends on must. The fact can stay the same.
+   */
+  FACTS_FRESHNESS_JOB_MAY_RUN = 1,
+  /**
+   * The user entered it, and the jobs output something else since. See
+   * `facts_query_outdated_manual_entries`.
+   */
+  FACTS_FRESHNESS_OUTDATED_MANUAL_ENTRY = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFreshness FactsFreshness;
+#else
+typedef uint32_t FactsFreshness;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -570,71 +773,6 @@ typedef uint32_t FactsKeep;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
-enum FactsSqliteSource
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  FACTS_SQLITE_NONE = 0,
-  FACTS_SQLITE_BUNDLED = 1,
-  FACTS_SQLITE_HOST = 2,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsSqliteSource FactsSqliteSource;
-#else
-typedef uint32_t FactsSqliteSource;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * Flags of a file.
- */
-enum FactsFileFlags
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  /**
-   * The file changed so shortly before it was hashed that another change could have the same time. So
-   * its hash is not reused.
-   */
-  FACTS_FILE_HASH_AGAIN = 1,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsFileFlags FactsFileFlags;
-#else
-typedef uint32_t FactsFileFlags;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * Flags that say why the fact of a file may change. None are set if it is up to date.
- */
-enum FactsFreshness
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  /**
-   * The job that output it must run, or one that it depends on must. The fact can stay the same.
-   */
-  FACTS_FRESHNESS_JOB_MAY_RUN = 1,
-  /**
-   * The user entered it, and the jobs output something else since. See
-   * `facts_query_outdated_manual_entries`.
-   */
-  FACTS_FRESHNESS_OUTDATED_MANUAL_ENTRY = 2,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsFreshness FactsFreshness;
-#else
-typedef uint32_t FactsFreshness;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
 /**
  * Flags describing a declared property.
  */
@@ -654,6 +792,29 @@ typedef uint32_t FactsPropertyFlags;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
+enum FactsSqliteSource
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_SQLITE_NONE = 0,
+  FACTS_SQLITE_BUNDLED = 1,
+  FACTS_SQLITE_HOST = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsSqliteSource FactsSqliteSource;
+#else
+typedef uint32_t FactsSqliteSource;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * A page of attempts, owned by the caller and freed with `facts_attempt_page_free`. The newest come
+ * first. It can be read until its engine is closed, as `FactsData`.
+ */
+typedef struct FactsAttemptPage FactsAttemptPage;
+
 /**
  * Facts or partition keys built by the caller and freed with `facts_batch_free`.
  */
@@ -665,17 +826,27 @@ typedef struct FactsBatch FactsBatch;
 typedef struct FactsChangeSet FactsChangeSet;
 
 /**
- * Immutable result of a query, owned by the caller and freed with `facts_data_free`.
+ * A page of changed files, owned by the caller and freed with `facts_changed_file_page_free`. It can
+ * be read until its engine is closed, as `FactsData`.
+ */
+typedef struct FactsChangedFilePage FactsChangedFilePage;
+
+/**
+ * A page of collisions, owned by the caller and freed with `facts_collision_page_free`. It can be
+ * read until its engine is closed, as `FactsData`.
+ */
+typedef struct FactsCollisionPage FactsCollisionPage;
+
+/**
+ * Facts that a query returned. Free those of `facts_query_next` with `facts_data_free`. Those of another
+ * result, such as a page of jobs, belong to it.
  *
- * It can be read until its engine is closed. After that its getters fail with
- * `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until it is freed.
+ * They can be read until their engine is closed. After that the getters fail with
+ * `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until the facts are freed.
  *
- * It holds row sets, numbered from 0. All rows of a row set have the same properties, and the
- * getters find a value by its row and property. A page of current facts has only row set 0,
- * whose rows are the facts. In a page of a report, such as of collisions, row set 0 has a row for each
- * of its items, whose getter tells where the other facts are. A page of changed files has no facts but
- * the keys of jobs, and one of facts by file has a row set for each kind. The data of a claimed chunk has the facts that its jobs read:
- * `facts_input_row` tells where they are.
+ * They are in row sets, numbered from 0. All rows of a row set have the same properties, and the
+ * getters find a value by its row and property. Current facts of one kind are all in row set 0. The
+ * data of a claimed chunk has the facts that its jobs read: `facts_input_row` tells where they are.
  */
 typedef struct FactsData FactsData;
 
@@ -691,15 +862,49 @@ typedef struct FactsFileWriter FactsFileWriter;
 typedef struct FactsFilter FactsFilter;
 
 /**
+ * A page of jobs, owned by the caller and freed with `facts_job_page_free`. It can be read until its
+ * engine is closed, as `FactsData`.
+ */
+typedef struct FactsJobPage FactsJobPage;
+
+/**
+ * A fact with all jobs and facts that it was made from, owned by the caller and freed with
+ * `facts_lineage_free`. It can be read until its engine is closed, as `FactsData`.
+ *
+ * Its facts and jobs are numbered from 0. Fact 0 is the one that was asked for. Each job comes after the
+ * jobs that output what it read.
+ */
+typedef struct FactsLineage FactsLineage;
+
+/**
+ * A page of manual entries, owned by the caller and freed with `facts_manual_entry_page_free`. It
+ * can be read until its engine is closed, as `FactsData`.
+ */
+typedef struct FactsManualEntryPage FactsManualEntryPage;
+
+/**
  * Which jobs `facts_frontier_open` returns. There are no such options yet, so it can only be NULL.
  */
 typedef struct FactsOptions FactsOptions;
+
+/**
+ * A page of outdated manual entries, owned by the caller and freed with
+ * `facts_outdated_manual_entry_page_free`. It can be read until its engine is closed, as
+ * `FactsData`.
+ */
+typedef struct FactsOutdatedManualEntryPage FactsOutdatedManualEntryPage;
 
 /**
  * What `facts_publish` did, owned by the caller and freed with `facts_publish_result_free`. It can be
  * read until its engine is closed, as `FactsData`.
  */
 typedef struct FactsPublishResult FactsPublishResult;
+
+/**
+ * A page of runs, owned by the caller and freed with `facts_run_page_free`. The newest come first.
+ * It can be read until its engine is closed, as `FactsData`.
+ */
+typedef struct FactsRunPage FactsRunPage;
 
 /**
  * Schema declarations owned by the caller and freed with `facts_schema_free`.
@@ -885,9 +1090,9 @@ typedef struct {
    */
   uint32_t index;
   /**
-   * Bitwise combination of `FactsFileFlags`.
+   * Any combination of them.
    */
-  uint32_t flags;
+  FactsFileFlags flags;
 } FactsFile;
 
 /**
@@ -1093,6 +1298,195 @@ typedef struct {
 } FactsHasher;
 
 /**
+ * Handle to an open query cursor. `id == 0` is never valid.
+ */
+typedef struct {
+  uint64_t id;
+} FactsQuery;
+
+/**
+ * Names a job: its rule, and the key of its anchor fact.
+ */
+typedef struct {
+  FactsRuleId rule;
+  /**
+   * Whether the rule has an anchor.
+   */
+  bool has_key;
+  /**
+   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if the rule has none.
+   */
+  FactsRow key;
+} FactsJobReference;
+
+/**
+ * The version of the host's code for the jobs of a rule, at least 1.
+ */
+typedef struct {
+  uint32_t number;
+} FactsImplementationVersion;
+
+/**
+ * One time that a job ran.
+ */
+typedef struct {
+  FactsAttemptId id;
+  FactsRunId run;
+  FactsJobReference job;
+  /**
+   * That of the rule's code when it ran.
+   */
+  FactsImplementationVersion implementation_version;
+  FactsTimestamp started_at;
+  /**
+   * 0 while it runs, or if nobody knows when it was interrupted.
+   */
+  FactsTimestamp ended_at;
+  FactsAttemptEnding ending;
+  /**
+   * Empty if it did not fail.
+   */
+  FactsText error;
+  /**
+   * Empty unless the query was opened with one of the functions for details. So are `reasons` and
+   * `change_count`.
+   */
+  FactsText error_details;
+  /**
+   * Why it ran, compared with the attempt before. Any combination of them.
+   */
+  FactsStaleReasons reasons;
+  /**
+   * See `facts_get_attempt_change`.
+   */
+  uint32_t change_count;
+} FactsAttemptRecord;
+
+/**
+ * A fact that a job read before and now, if something that the job depends on differs. A lookup that finds
+ * several facts where there should be one reads none.
+ */
+typedef struct {
+  FactsInputId input;
+  /**
+   * False if the fact appeared.
+   */
+  bool has_before;
+  /**
+   * Row 0 of row set 0 if there is none.
+   */
+  FactsRow before;
+  /**
+   * False if the fact is gone.
+   */
+  bool has_after;
+  /**
+   * Row 0 of row set 0 if there is none.
+   */
+  FactsRow after;
+} FactsInputChange;
+
+typedef struct {
+  FactsRunId id;
+  FactsTimestamp started_at;
+  /**
+   * 0 while it is open, or if nobody knows when it was interrupted.
+   */
+  FactsTimestamp ended_at;
+  FactsRunEnding ending;
+} FactsRunRecord;
+
+/**
+ * A job as it was when the first page of its query was read.
+ */
+typedef struct {
+  FactsJobReference job;
+  /**
+   * Any combination of them.
+   */
+  FactsJobStates states;
+  /**
+   * Any combination of them. There are none if the job need not run, or must only run because a fact
+   * that it needs is missing.
+   */
+  FactsStaleReasons reasons;
+  /**
+   * Of the latest attempt, if it failed. Empty otherwise.
+   */
+  FactsText error;
+  /**
+   * Empty unless the query was opened with `facts_query_job_details`. So are the counts below.
+   */
+  FactsText error_details;
+  /**
+   * See `facts_get_job_change`.
+   */
+  uint32_t change_count;
+  /**
+   * See `facts_get_missing_input`.
+   */
+  uint32_t missing_input_count;
+  /**
+   * See `facts_get_job_above`.
+   */
+  uint32_t job_above_count;
+} FactsJob;
+
+/**
+ * An input that lacks something that its rule needs.
+ */
+typedef struct {
+  FactsInputId input;
+  /**
+   * How many facts of earlier sets no fact was found for. 0 if it is enough that nothing was found.
+   * See `facts_get_fact_without_match`.
+   */
+  uint32_t fact_without_match_count;
+} FactsMissingInput;
+
+typedef struct {
+  /**
+   * Can be an old version of the fact, if it changed since.
+   */
+  FactsRow fact;
+  /**
+   * Whether the user entered it, although rules output its kind.
+   */
+  bool is_manual;
+  /**
+   * Whether a job output it. Otherwise it was recorded or entered.
+   */
+  bool has_job;
+  /**
+   * Number of the job. 0 if there is none.
+   */
+  uint32_t job;
+} FactsLineageFact;
+
+typedef struct {
+  FactsJobReference job;
+  /**
+   * The attempt that output the facts. A later one with the same result does not replace it.
+   */
+  FactsAttemptId attempt;
+  /**
+   * There is one for each input of the rule. See `facts_get_lineage_read`.
+   */
+  uint32_t read_count;
+} FactsLineageJob;
+
+/**
+ * What a job read for an input.
+ */
+typedef struct {
+  FactsInputId input;
+  /**
+   * 0 if it found nothing. See `facts_get_lineage_read_fact`.
+   */
+  uint32_t fact_count;
+} FactsLineageRead;
+
+/**
  * Names an output folder of a schema. They are numbered from 0 in the order they were added.
  */
 typedef struct {
@@ -1135,9 +1529,9 @@ typedef struct {
   FactsText path;
   FactsPublishStatus status;
   /**
-   * Flags of `FactsFreshness`.
+   * Any combination of them.
    */
-  uint32_t freshness;
+  FactsFreshness freshness;
   /**
    * Has several only if their names collide. See `facts_get_published_fact`.
    */
@@ -1147,13 +1541,6 @@ typedef struct {
    */
   FactsPublishError error;
 } FactsPublishedFile;
-
-/**
- * Handle to an open query cursor. `id == 0` is never valid.
- */
-typedef struct {
-  uint64_t id;
-} FactsQuery;
 
 /**
  * How `facts_query_changed_files` compares files. All zero is the default.
@@ -1281,7 +1668,7 @@ typedef struct {
    * Version of the host's code for the jobs, at least 1. All jobs run again when it differs from
    * the version that they ran with.
    */
-  uint32_t implementation_version;
+  FactsImplementationVersion implementation_version;
 } FactsRuleDeclaration;
 
 /**
@@ -1387,9 +1774,9 @@ typedef struct {
   FactsType type;
   FactsKeep keep;
   /**
-   * Bitwise combination of `FactsPropertyFlags`.
+   * Any combination of them.
    */
-  uint32_t flags;
+  FactsPropertyFlags flags;
 } FactsPropertyDeclaration;
 
 #ifdef __cplusplus
@@ -2538,6 +2925,604 @@ FactsErrorCode facts_hasher_finish(FactsHasher hasher,
 FACTS_MUST_USE FactsErrorCode facts_hasher_close(FactsHasher hasher, FactsError *error);
 
 /**
+ * @brief Opens a query for the attempts of the jobs of `rule`, the newest first.
+ *
+ * Read it with `facts_query_next_attempts`. It also finds those of jobs that no longer exist because
+ * their anchor fact is gone.
+ * @param partition Open partition handle.
+ * @param rule Rule id.
+ * @param filter Optional filter built for the kind of the rule's anchor on the same engine, or NULL.
+ * It can only use properties of the key. Otherwise `facts_query_next_attempts` returns
+ * `FACTS_ERROR_INVALID_VALUE`. Must be NULL for a rule without an anchor.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or rule, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_attempts(FactsPartition partition,
+                                    FactsRuleId rule,
+                                    const FactsFilter *filter,
+                                    FactsQuery *query,
+                                    FactsError *error);
+
+/**
+ * @brief Like `facts_query_attempts`, but also finds why each ran, what changed, and the details of
+ * errors.
+ *
+ * It compares what each attempt read with what the attempt before it did.
+ * @param partition Open partition handle.
+ * @param rule Rule id.
+ * @param filter Optional filter built for the kind of the rule's anchor on the same engine, or NULL.
+ * It can only use properties of the key. Otherwise `facts_query_next_attempts` returns
+ * `FACTS_ERROR_INVALID_VALUE`. Must be NULL for a rule without an anchor.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer or rule, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_attempt_details(FactsPartition partition,
+                                           FactsRuleId rule,
+                                           const FactsFilter *filter,
+                                           FactsQuery *query,
+                                           FactsError *error);
+
+/**
+ * @brief Opens a query for the attempts of a run, the newest first.
+ *
+ * Read it with `facts_query_next_attempts`.
+ * @param partition Open partition handle.
+ * @param run Run id. There are no attempts if it is not one of `partition`.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_run_attempts(FactsPartition partition,
+                                        FactsRunId run,
+                                        FactsQuery *query,
+                                        FactsError *error);
+
+/**
+ * @brief Like `facts_query_run_attempts`, but also finds why each ran, what changed, and the details
+ * of errors.
+ *
+ * It compares what each attempt read with what the attempt before it did.
+ * @param partition Open partition handle.
+ * @param run Run id. There are no attempts if it is not one of `partition`.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_run_attempt_details(FactsPartition partition,
+                                               FactsRunId run,
+                                               FactsQuery *query,
+                                               FactsError *error);
+
+/**
+ * @brief Opens a query for the runs of `partition`, the newest first. Read it with
+ * `facts_query_next_runs`.
+ * @param partition Open partition handle.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_runs(FactsPartition partition,
+                                FactsQuery *query,
+                                FactsError *error);
+
+/**
+ * @brief Reads the next page of attempts from `query`. Sets `*page` to NULL after the last page.
+ * @param query Query opened with `facts_query_attempts`, `facts_query_run_attempts`, or one of them
+ * with details.
+ * @param max_rows Maximum number of rows to return in this page.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with `facts_attempt_page_free`), or NULL.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0, or the filter of the query uses a property that
+ * is not of the key.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_next_attempts(FactsQuery query,
+                                         uint32_t max_rows,
+                                         FactsCancel cancel,
+                                         FactsAttemptPage **page,
+                                         FactsError *error);
+
+/**
+ * @brief Counts the attempts of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_attempt_page_count(const FactsAttemptPage *page,
+                                        uint32_t *count);
+
+/**
+ * @brief Returns the facts and keys that the attempts of a page name. Read them as those of
+ * `facts_query_next`.
+ * @param page Page to read.
+ * @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_attempt_page_facts(const FactsAttemptPage *page,
+                                        const FactsData **facts);
+
+/**
+ * @brief Frees a page of attempts and its facts. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_attempts`.
+ */
+void facts_attempt_page_free(FactsAttemptPage *page);
+
+/**
+ * @brief Reads an attempt. Its texts stay valid until `page` is freed.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_attempt_page_count`.
+ * @param[out] attempt Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_attempt(const FactsAttemptPage *page,
+                                 uint32_t index,
+                                 FactsAttemptRecord *attempt);
+
+/**
+ * @brief Reads what an attempt read and the one before it did not.
+ * @param page Page to read.
+ * @param attempt Which one, less than `facts_attempt_page_count`.
+ * @param index Which one, less than `change_count`.
+ * @param[out] change Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `attempt` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_attempt_change(const FactsAttemptPage *page,
+                                        uint32_t attempt,
+                                        uint32_t index,
+                                        FactsInputChange *change);
+
+/**
+ * @brief Reads the next page of runs from `query`. Sets `*page` to NULL after the last page.
+ * @param query Query opened with `facts_query_runs`.
+ * @param max_rows Maximum number of rows to return in this page.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with `facts_run_page_free`), or NULL.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_next_runs(FactsQuery query,
+                                     uint32_t max_rows,
+                                     FactsCancel cancel,
+                                     FactsRunPage **page,
+                                     FactsError *error);
+
+/**
+ * @brief Counts the runs of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_run_page_count(const FactsRunPage *page, uint32_t *count);
+
+/**
+ * @brief Frees a page of runs. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_runs`.
+ */
+void facts_run_page_free(FactsRunPage *page);
+
+/**
+ * @brief Reads a run.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_run_page_count`.
+ * @param[out] run Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_run(const FactsRunPage *page,
+                             uint32_t index,
+                             FactsRunRecord *run);
+
+/**
+ * @brief Opens a query for the jobs of `partition` that are in some of `states`.
+ *
+ * Read it with `facts_query_next_jobs`. It only reads: nothing runs, and nothing is saved.
+ * @param partition Open partition handle.
+ * @param rule Rule id, or `FACTS_ALL_RULES`.
+ * @param states Finds the jobs in any of these states. Must have at least one.
+ * @param filter Optional filter built for the kind of the rule's anchor on the same engine, or NULL.
+ * It can only use properties of the key. Otherwise `facts_query_next_jobs` returns
+ * `FACTS_ERROR_INVALID_VALUE`. Must be NULL for `FACTS_ALL_RULES`, and for a rule without an anchor.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, rule or states, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_jobs(FactsPartition partition,
+                                FactsRuleId rule,
+                                FactsJobStates states,
+                                const FactsFilter *filter,
+                                FactsQuery *query,
+                                FactsError *error);
+
+/**
+ * @brief Like `facts_query_jobs`, but also finds what changed, what is missing, which jobs must run
+ * first, and the details of errors.
+ *
+ * It reads more, so use it for the jobs that you show.
+ * @param partition Open partition handle.
+ * @param rule Rule id, or `FACTS_ALL_RULES`.
+ * @param states Finds the jobs in any of these states. Must have at least one.
+ * @param filter Optional filter built for the kind of the rule's anchor on the same engine, or NULL.
+ * It can only use properties of the key. Otherwise `facts_query_next_jobs` returns
+ * `FACTS_ERROR_INVALID_VALUE`. Must be NULL for `FACTS_ALL_RULES`, and for a rule without an anchor.
+ * @param[out] query Receives the opened query handle.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT Invalid pointer, rule or states, or malformed filter.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` is invalid or closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_job_details(FactsPartition partition,
+                                       FactsRuleId rule,
+                                       FactsJobStates states,
+                                       const FactsFilter *filter,
+                                       FactsQuery *query,
+                                       FactsError *error);
+
+/**
+ * @brief Reads the next page of jobs from `query`. Sets `*page` to NULL after the last page.
+ *
+ * They come by rule, and then in the order of their keys' facts. A rule comes after those that
+ * output what it reads. The first call finds the jobs of all pages, and the later ones return them
+ * as they were then.
+ * @param query Query opened with `facts_query_jobs` or `facts_query_job_details`.
+ * @param max_rows Maximum number of rows to return in this page.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with `facts_job_page_free`), or NULL.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0, or the filter of the query uses a property that
+ * is not of the key.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_next_jobs(FactsQuery query,
+                                     uint32_t max_rows,
+                                     FactsCancel cancel,
+                                     FactsJobPage **page,
+                                     FactsError *error);
+
+/**
+ * @brief Counts the jobs of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_job_page_count(const FactsJobPage *page, uint32_t *count);
+
+/**
+ * @brief Returns the facts and keys that the jobs of a page name. Read them as those of
+ * `facts_query_next`.
+ * @param page Page to read.
+ * @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_job_page_facts(const FactsJobPage *page,
+                                    const FactsData **facts);
+
+/**
+ * @brief Frees a page of jobs and its facts. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_jobs`.
+ */
+void facts_job_page_free(FactsJobPage *page);
+
+/**
+ * @brief Reads a job. Its texts stay valid until `page` is freed.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_job_page_count`.
+ * @param[out] job Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_job(const FactsJobPage *page,
+                             uint32_t index,
+                             FactsJob *job);
+
+/**
+ * @brief Reads what a job would read now and its latest attempt did not.
+ * @param page Page to read.
+ * @param job Which one, less than `facts_job_page_count`.
+ * @param index Which one, less than `change_count`.
+ * @param[out] change Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_job_change(const FactsJobPage *page,
+                                    uint32_t job,
+                                    uint32_t index,
+                                    FactsInputChange *change);
+
+/**
+ * @brief Reads which input of a job lacks something.
+ * @param page Page to read.
+ * @param job Which one, less than `facts_job_page_count`.
+ * @param index Which one, less than `missing_input_count`.
+ * @param[out] input Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_missing_input(const FactsJobPage *page,
+                                       uint32_t job,
+                                       uint32_t index,
+                                       FactsMissingInput *input);
+
+/**
+ * @brief Finds a fact that an input of a job has no match for. It has only its key.
+ * @param page Page to read.
+ * @param job Which one, less than `facts_job_page_count`.
+ * @param missing_input Which one, less than `missing_input_count`.
+ * @param index Which one, less than `fact_without_match_count`.
+ * @param[out] fact Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` or `missing_input` or `index` is
+ * out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_fact_without_match(const FactsJobPage *page,
+                                            uint32_t job,
+                                            uint32_t missing_input,
+                                            uint32_t index,
+                                            FactsRow *fact);
+
+/**
+ * @brief Reads one of the jobs that output what a job reads, and that must or may run first.
+ * @param page Page to read.
+ * @param job Which one, less than `facts_job_page_count`.
+ * @param index Which one, less than `job_above_count`.
+ * @param[out] above Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_job_above(const FactsJobPage *page,
+                                   uint32_t job,
+                                   uint32_t index,
+                                   FactsJobReference *above);
+
+/**
+ * @brief Finds everything that the current version of a fact was made from.
+ *
+ * Its jobs may have read old versions of facts, if something changed since. Those versions are
+ * returned, as they were.
+ * @param partition Open partition handle.
+ * @param key Batch with exactly one key, and no other properties.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] lineage Receives the lineage (caller frees with `facts_lineage_free`), or NULL if
+ * there is no such fact now.
+ * @param[out] error Set on failure. Must not be NULL.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_VALUE `key` does not have exactly one valid key.
+ * @retval FACTS_ERROR_INVALID_HANDLE `partition` or `cancel` is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The call was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_query_lineage(FactsPartition partition,
+                                   const FactsBatch *key,
+                                   FactsCancel cancel,
+                                   FactsLineage **lineage,
+                                   FactsError *error);
+
+/**
+ * @brief Counts the facts of a lineage.
+ * @param lineage Lineage to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_lineage_fact_count(const FactsLineage *lineage,
+                                        uint32_t *count);
+
+/**
+ * @brief Counts the jobs of a lineage.
+ * @param lineage Lineage to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE FactsErrorCode facts_lineage_job_count(const FactsLineage *lineage, uint32_t *count);
+
+/**
+ * @brief Returns the values of the facts of a lineage, and the keys of its jobs. Read them as those
+ * of `facts_query_next`.
+ * @param lineage Lineage to read.
+ * @param[out] facts Receives the facts. They belong to `lineage` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_lineage_facts(const FactsLineage *lineage,
+                                   const FactsData **facts);
+
+/**
+ * @brief Reads a fact of a lineage.
+ * @param lineage Lineage to read.
+ * @param index Which one, less than `facts_lineage_fact_count`.
+ * @param[out] fact Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_lineage_fact(const FactsLineage *lineage,
+                                      uint32_t index,
+                                      FactsLineageFact *fact);
+
+/**
+ * @brief Reads a job of a lineage.
+ * @param lineage Lineage to read.
+ * @param index Which one, less than `facts_lineage_job_count`.
+ * @param[out] job Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_lineage_job(const FactsLineage *lineage,
+                                     uint32_t index,
+                                     FactsLineageJob *job);
+
+/**
+ * @brief Reads for which input a job of a lineage read something.
+ * @param lineage Lineage to read.
+ * @param job Which one, less than `facts_lineage_job_count`.
+ * @param index Which one, less than `read_count`.
+ * @param[out] read Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_lineage_read(const FactsLineage *lineage,
+                                      uint32_t job,
+                                      uint32_t index,
+                                      FactsLineageRead *read);
+
+/**
+ * @brief Finds a fact that a job of a lineage read.
+ * @param lineage Lineage to read.
+ * @param job Which one, less than `facts_lineage_job_count`.
+ * @param read Which one, less than `read_count`.
+ * @param index Which one, less than `fact_count`.
+ * @param[out] fact Receives the number of the fact, for `facts_get_lineage_fact`.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` or `read` or `index` is out of
+ * range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `lineage` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_lineage_read_fact(const FactsLineage *lineage,
+                                           uint32_t job,
+                                           uint32_t read,
+                                           uint32_t index,
+                                           uint32_t *fact);
+
+/**
+ * @brief Frees a lineage and its facts. Passing NULL does nothing.
+ * @param lineage Lineage to free, or NULL.
+ *
+ * # Safety
+ * `lineage` must be NULL or a live pointer returned by `facts_query_lineage`.
+ */
+void facts_lineage_free(FactsLineage *lineage);
+
+/**
  * @brief Makes an output folder match the files of the current facts of a partition.
  *
  * Files that the user edited or put there stay, unless `options` say otherwise. The older files that
@@ -2820,7 +3805,7 @@ FactsErrorCode facts_query_current(FactsPartition partition,
  * @brief Opens a cursor over the manual entries of `kind` in `partition`, in the order of their
  * facts.
  *
- * Read an entry with `facts_get_manual_entry`. There is one for each row of row set 0. A filter that
+ * Read it with `facts_query_next_manual_entries`. A filter that
  * uses a property outside the key leaves out retractions.
  * @param partition Open partition handle.
  * @param kind Fact kind id to query. There are no entries if the host records its facts.
@@ -2843,7 +3828,7 @@ FactsErrorCode facts_query_manual_entries(FactsPartition partition,
  * @brief Like `facts_query_manual_entries`, but only for entries whose jobs now output something else
  * than when they were entered, unless the jobs now agree with the entry.
  *
- * Read an entry with `facts_get_outdated_manual_entry`.
+ * Read it with `facts_query_next_outdated_manual_entries`.
  * @param partition Open partition handle.
  * @param kind Fact kind id to query. There are no entries if the host records its facts.
  * @param filter Optional filter built for `kind` on the same engine, or NULL.
@@ -2864,12 +3849,11 @@ FactsErrorCode facts_query_outdated_manual_entries(FactsPartition partition,
 /**
  * @brief Opens a cursor over the facts of `kind` in `partition` that several jobs output.
  *
- * Read them with `facts_get_collision` and `facts_get_candidate`. There is a collision for each row of
- * row set 0.
+ * Read it with `facts_query_next_collisions`.
  * @param partition Open partition handle.
  * @param kind Fact kind id to query. There are no collisions if the host records its facts.
  * @param filter Optional filter built for `kind` on the same engine, or NULL. It can only use
- * properties of the key. Otherwise `facts_query_next` returns `FACTS_ERROR_INVALID_VALUE`.
+ * properties of the key. Otherwise `facts_query_next_collisions` returns `FACTS_ERROR_INVALID_VALUE`.
  * @param[out] query Receives the opened query handle.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
@@ -2886,8 +3870,7 @@ FactsErrorCode facts_query_collisions(FactsPartition partition,
 
 /**
  * @brief Opens a query for the files of current facts that are missing or not as they were recorded.
- * Read it with `facts_query_next`, whose `max_rows` then limits how many facts are checked at once, and
- * `facts_get_changed_file`.
+ * Read it with `facts_query_next_changed_files`.
  *
  * It checks the files of input folders, jobs and manual entries, and reports one that several facts have
  * once. A file with the recorded size and time counts as unchanged. If only the time of a file
@@ -2933,13 +3916,13 @@ FactsErrorCode facts_query_facts_by_file(FactsPartition partition,
 
 /**
  * @brief Reads the next page of facts from `query`. Sets `*data` to NULL after the last page.
- * @param query Open query handle.
+ * @param query Query opened with `facts_query_current` or `facts_query_facts_by_file`.
  * @param max_rows Maximum number of rows to return in this page.
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] data Receives the new data pointer (caller frees with `facts_data_free`), or NULL.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` does not read facts.
  * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
  * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
  * @retval FACTS_ERROR_CANCELLED The query was cancelled.
@@ -2968,96 +3951,326 @@ FactsErrorCode facts_query_next(FactsQuery query,
 FACTS_MUST_USE FactsErrorCode facts_query_close(FactsQuery query, FactsError *error);
 
 /**
- * @brief Reads a manual entry. Its note stays valid until `data` is freed.
- * @param data Data of a query opened with `facts_query_manual_entries`.
- * @param index Which entry, less than the `facts_row_count` of row set 0.
- * @param[out] entry Receives the entry.
+ * @brief Reads the next page of manual entries from `query`. Sets `*page` to NULL after the last
+ * page.
+ * @param query Query opened with `facts_query_manual_entries`.
+ * @param max_rows Maximum number of rows to return in this page.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with `facts_manual_entry_page_free`), or
+ * NULL.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
- * out of range.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
-FactsErrorCode facts_get_manual_entry(const FactsData *data,
+FactsErrorCode facts_query_next_manual_entries(FactsQuery query,
+                                               uint32_t max_rows,
+                                               FactsCancel cancel,
+                                               FactsManualEntryPage **page,
+                                               FactsError *error);
+
+/**
+ * @brief Counts the manual entries of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_manual_entry_page_count(const FactsManualEntryPage *page,
+                                             uint32_t *count);
+
+/**
+ * @brief Returns the facts that it names. Read them as those of `facts_query_next`.
+ * @param page Page to read.
+ * @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_manual_entry_page_facts(const FactsManualEntryPage *page,
+                                             const FactsData **facts);
+
+/**
+ * @brief Frees a page of manual entries and its facts. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_manual_entries`.
+ */
+void facts_manual_entry_page_free(FactsManualEntryPage *page);
+
+/**
+ * @brief Reads a manual entry. Its note stays valid until `page` is freed.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_manual_entry_page_count`.
+ * @param[out] entry Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_manual_entry(const FactsManualEntryPage *page,
                                       uint32_t index,
                                       FactsManualEntry *entry);
 
 /**
- * @brief Reads an outdated manual entry. Its note stays valid until `data` is freed.
- * @param data Data of a query opened with `facts_query_outdated_manual_entries`.
- * @param index Which entry, less than the `facts_row_count` of row set 0.
- * @param[out] entry Receives the entry.
+ * @brief Reads the next page of outdated manual entries from `query`. Sets `*page` to NULL after the
+ * last page.
+ * @param query Query opened with `facts_query_outdated_manual_entries`.
+ * @param max_rows Maximum number of rows to return in this page.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with
+ * `facts_outdated_manual_entry_page_free`), or NULL.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
- * out of range.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
-FactsErrorCode facts_get_outdated_manual_entry(const FactsData *data,
+FactsErrorCode facts_query_next_outdated_manual_entries(FactsQuery query,
+                                                        uint32_t max_rows,
+                                                        FactsCancel cancel,
+                                                        FactsOutdatedManualEntryPage **page,
+                                                        FactsError *error);
+
+/**
+ * @brief Counts the outdated manual entries of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_outdated_manual_entry_page_count(const FactsOutdatedManualEntryPage *page,
+                                                      uint32_t *count);
+
+/**
+ * @brief Returns the facts that it names. Read them as those of `facts_query_next`.
+ * @param page Page to read.
+ * @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_outdated_manual_entry_page_facts(const FactsOutdatedManualEntryPage *page,
+                                                      const FactsData **facts);
+
+/**
+ * @brief Frees a page of outdated manual entries and its facts. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_outdated_manual_entries`.
+ */
+void facts_outdated_manual_entry_page_free(FactsOutdatedManualEntryPage *page);
+
+/**
+ * @brief Reads an outdated manual entry. Its note stays valid until `page` is freed.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_outdated_manual_entry_page_count`.
+ * @param[out] entry Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_outdated_manual_entry(const FactsOutdatedManualEntryPage *page,
                                                uint32_t index,
                                                FactsOutdatedManualEntry *entry);
 
 /**
- * @brief Reads a collision.
- * @param data Data of a query opened with `facts_query_collisions`.
- * @param index Which collision, less than the `facts_row_count` of row set 0.
- * @param[out] collision Receives the collision.
+ * @brief Reads the next page of collisions from `query`. Sets `*page` to NULL after the last page.
+ * @param query Query opened with `facts_query_collisions`.
+ * @param max_rows Maximum number of rows to return in this page.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with `facts_collision_page_free`), or NULL.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
- * out of range.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0, or the filter of the query uses a property that
+ * is not of the key.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
-FactsErrorCode facts_get_collision(const FactsData *data,
+FactsErrorCode facts_query_next_collisions(FactsQuery query,
+                                           uint32_t max_rows,
+                                           FactsCancel cancel,
+                                           FactsCollisionPage **page,
+                                           FactsError *error);
+
+/**
+ * @brief Counts the collisions of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_collision_page_count(const FactsCollisionPage *page,
+                                          uint32_t *count);
+
+/**
+ * @brief Returns the facts that it names. Read them as those of `facts_query_next`.
+ * @param page Page to read.
+ * @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_collision_page_facts(const FactsCollisionPage *page,
+                                          const FactsData **facts);
+
+/**
+ * @brief Frees a page of collisions and its facts. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_collisions`.
+ */
+void facts_collision_page_free(FactsCollisionPage *page);
+
+/**
+ * @brief Reads a collision.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_collision_page_count`.
+ * @param[out] collision Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_collision(const FactsCollisionPage *page,
                                    uint32_t index,
                                    FactsCollision *collision);
 
 /**
  * @brief Reads what one of the jobs of a collision outputs.
- * @param data Data of a query opened with `facts_query_collisions`.
- * @param collision Which collision, less than the `facts_row_count` of row set 0.
+ * @param page Page to read.
+ * @param collision Which one, less than `facts_collision_page_count`.
  * @param index Which candidate, less than `candidate_count`. The first is the holder, whose fact
- * counts unless there is a manual entry. The others follow in the order in which they would take over.
- * @param[out] candidate Receives the candidate.
+ * counts unless there is a manual entry. The others follow in the order in which they would take
+ * over.
+ * @param[out] candidate Receives it.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `collision`
- * or `index` is out of range.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `collision` or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
-FactsErrorCode facts_get_candidate(const FactsData *data,
+FactsErrorCode facts_get_candidate(const FactsCollisionPage *page,
                                    uint32_t collision,
                                    uint32_t index,
                                    FactsCandidate *candidate);
 
 /**
- * @brief Counts the changed files of a page.
- * @param data Data of a query opened with `facts_query_changed_files`.
- * @param[out] count Receives the number of files.
+ * @brief Reads the next page of changed files from `query`. Sets `*page` to NULL after the last
+ * page.
+ * @param query Query opened with `facts_query_changed_files`.
+ * @param max_rows How many facts to check at once. A page can have more files, and it has at least
+ * one.
+ * @param cancel Cancellation handle, or id 0 if not cancellable.
+ * @param[out] page Receives the new page (caller frees with `facts_changed_file_page_free`), or
+ * NULL.
+ * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `data` is of another query.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
- * @retval FACTS_ERROR_INTERNAL A bug in the engine.
- */
-FACTS_MUST_USE FactsErrorCode facts_changed_file_count(const FactsData *data, uint32_t *count);
-
-/**
- * @brief Reads a changed file. Its texts stay valid until `data` is freed.
- * @param data Data of a query opened with `facts_query_changed_files`.
- * @param index Which file, less than `facts_changed_file_count`.
- * @param[out] file Receives the file.
- * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is of another query, or `index` is
- * out of range.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `query` reads something else.
+ * @retval FACTS_ERROR_INVALID_VALUE `max_rows` is 0.
+ * @retval FACTS_ERROR_INVALID_HANDLE `query`, `cancel`, or a parent handle is invalid or closed.
+ * @retval FACTS_ERROR_CANCELLED The query was cancelled.
+ * @retval FACTS_ERROR_DATABASE A SQLite error occurred. Sets `data.database`.
+ * @retval FACTS_ERROR_DATABASE_BUSY The database is busy.
+ * @retval FACTS_ERROR_DAMAGED_DATA Stored database metadata or rows are damaged.
  * @retval FACTS_ERROR_INTERNAL A bug in the engine.
  */
 FACTS_MUST_USE
-FactsErrorCode facts_get_changed_file(const FactsData *data,
+FactsErrorCode facts_query_next_changed_files(FactsQuery query,
+                                              uint32_t max_rows,
+                                              FactsCancel cancel,
+                                              FactsChangedFilePage **page,
+                                              FactsError *error);
+
+/**
+ * @brief Counts the changed files of a page.
+ * @param page Page to read.
+ * @param[out] count Receives their number.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_changed_file_page_count(const FactsChangedFilePage *page,
+                                             uint32_t *count);
+
+/**
+ * @brief Returns the keys of the jobs that wrote the files. Read them as those of
+ * `facts_query_next`.
+ * @param page Page to read.
+ * @param[out] facts Receives the facts. They belong to `page` and are freed with it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_changed_file_page_facts(const FactsChangedFilePage *page,
+                                             const FactsData **facts);
+
+/**
+ * @brief Frees a page of changed files and its facts. Passing NULL does nothing.
+ * @param page Page to free, or NULL.
+ *
+ * # Safety
+ * `page` must be NULL or a live pointer returned by `facts_query_next_changed_files`.
+ */
+void facts_changed_file_page_free(FactsChangedFilePage *page);
+
+/**
+ * @brief Reads a changed file. Its texts stay valid until `page` is freed.
+ * @param page Page to read.
+ * @param index Which one, less than `facts_changed_file_page_count`.
+ * @param[out] file Receives it.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `index` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `page` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_get_changed_file(const FactsChangedFilePage *page,
                                       uint32_t index,
                                       FactsChangedFile *file);
 
@@ -3776,3 +4989,18 @@ void facts_file_writer_free(FactsFileWriter *writer);
 #endif  // __cplusplus
 
 #endif  /* FACTS_H */
+
+#if defined(__cplusplus) && !defined(FACTS_FLAG_OPERATORS)
+#define FACTS_FLAG_OPERATORS
+/* Joins flags. C++ gives an integer otherwise, which does not convert back to the type of the flags. */
+#define FACTS_FLAGS(type)                                                                          \
+  constexpr type operator|(type left, type right) {                                                \
+    return static_cast<type>(static_cast<uint32_t>(left) | static_cast<uint32_t>(right));          \
+  }
+FACTS_FLAGS(FactsFileFlags)
+FACTS_FLAGS(FactsFreshness)
+FACTS_FLAGS(FactsJobStates)
+FACTS_FLAGS(FactsPropertyFlags)
+FACTS_FLAGS(FactsStaleReasons)
+#undef FACTS_FLAGS
+#endif

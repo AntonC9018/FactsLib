@@ -9,8 +9,8 @@ use crate::guard;
 use crate::handles::{FactsEngine, get_engine};
 use crate::schema::FactsSchema;
 use crate::types::{
-    FactsInputId, FactsKindId, FactsPropertyId, FactsPropertyIds, FactsRuleId, read_declared_name,
-    read_enum, text_as_str,
+    FactsImplementationVersion, FactsInputId, FactsKindId, FactsPropertyId, FactsPropertyIds,
+    FactsRuleId, read_declared_name, read_enum, text_as_str,
 };
 
 /// How many facts of a kind a job outputs.
@@ -134,7 +134,7 @@ pub struct FactsRuleDeclaration {
     pub name: FactsText,
     /// Version of the host's code for the jobs, at least 1. All jobs run again when it differs from
     /// the version that they ran with.
-    pub implementation_version: u32,
+    pub implementation_version: FactsImplementationVersion,
 }
 
 /// An input to declare.
@@ -177,7 +177,7 @@ pub extern "C" fn facts_schema_add_rule(
         let name = unsafe { read_declared_name(declaration.name) }?;
         let id = schema
             .inner
-            .add_rule(name, declaration.implementation_version)?;
+            .add_rule(name, declaration.implementation_version.into())?;
         rule.write(id.into());
         Ok(())
     })

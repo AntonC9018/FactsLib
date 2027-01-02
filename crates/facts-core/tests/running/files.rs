@@ -46,7 +46,7 @@ pub(super) fn schema() -> Result<Schema, Box<dyn Error>> {
         PropertyRole::Key,
     ))?;
     schema.add_input_folder(SCANS)?;
-    let draw = schema.add_rule("draw", 1)?;
+    let draw = schema.add_rule("draw", ImplementationVersion(1))?;
     schema.add_output(draw, IMAGE, Cardinality::Many)?;
     schema.add_anchor(draw, "Scan", SCAN)?;
     let images = schema.add_output_folder("images")?;

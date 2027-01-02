@@ -27,6 +27,22 @@ internal readonly record struct RowLocation(DataPage Page, uint Row)
     /// <inheritdoc cref="ToFact{TFact}" />
     internal Accessor ToFact() => new(Page, Row);
 
+    /// <summary>Puts the key after a name, such as <c>title(ivanov.pdf)</c>.</summary>
+    internal string FormatWithKey(string name)
+    {
+        var text = new StringBuilder(name);
+        text.Append('(');
+        var separator = string.Empty;
+        foreach (var property in Kind.KeyProperties)
+        {
+            text.Append(separator)
+                .Append(Format(property));
+            separator = ", ";
+        }
+        text.Append(')');
+        return text.ToString();
+    }
+
     internal PropertyCell GetCell(NativePropertyId property, bool isFilePath = false) =>
         new(Page, row: Row, property: property, isFilePath);
 

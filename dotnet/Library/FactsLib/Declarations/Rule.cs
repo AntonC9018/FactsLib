@@ -9,7 +9,7 @@ public interface IRule
     string Name { get; }
 
     /// <summary>The version of the code that does the work.</summary>
-    int Version { get; }
+    ImplementationVersion Version { get; }
 
     /// <summary>Also keeps others from implementing the interface.</summary>
     internal RuleSchema Schema { get; }
@@ -31,7 +31,7 @@ public sealed class Rule<TInputs, TOutput> : IRule where TInputs : notnull
     public string Name => Schema.Name;
 
     /// <inheritdoc />
-    public int Version => Schema.Version;
+    public ImplementationVersion Version => Schema.Version;
 
     internal RuleSchema Schema { get; }
 
@@ -71,7 +71,7 @@ public sealed class Rule : IRule
     public string Name => Schema.Name;
 
     /// <inheritdoc />
-    public int Version => Schema.Version;
+    public ImplementationVersion Version => Schema.Version;
 
     internal RuleSchema Schema { get; }
 

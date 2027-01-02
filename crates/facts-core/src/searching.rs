@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::database::{Database, Search};
+use crate::engine::check_cancelled;
 use crate::error::EngineError;
+use crate::job_queries::Detail;
 use crate::lookup::{Comparison, Condition, Lookup, Match, SearchedValue, SetLookup, apply_picks};
-use crate::matching::{Candidate, Group, OfSet, found_by_all, sorted};
+use crate::matching::{Candidate, Group, OfSet, among, found_by_all, sorted};
 use crate::reading::{JobReading, Reader, Reading, unique};
 use crate::rules::{Input, InputId, InputRole};
 use crate::runs::StoredMatch;
@@ -43,6 +45,7 @@ enum EarlierValue {
 #[derive(Debug)]
 struct SearchedMatch<'a> {
     matched: &'a Match,
+    set_kind: KindId,
     /// The [`Match::set_properties`] of the facts in the set.
     values: HashMap<FactId, Values>,
     /// The facts that have the values compared with `==`.
@@ -74,7 +77,9 @@ impl<D: Database> Reader<'_, D> {
             .collect::<Result<Found<_>, EngineError>>()?;
         for (reading, searched) in readings.iter_mut().zip(searched) {
             let now = reading_of(searched.as_ref(), &found)?;
-            reading.is_blocked |= lookup.blocked_if_missing && matches!(now, Reading::Nothing);
+            if lookup.blocked_if_missing && matches!(now, Reading::Nothing) {
+                reading.add_missing(id, Vec::new());
+            }
             add_search(reading, id, searched, now);
         }
         Ok(())
@@ -107,7 +112,9 @@ impl<D: Database> Reader<'_, D> {
                 .collect();
             for (reading, searched) in readings.iter_mut().zip(searched) {
                 let now = reading_of(searched.as_ref(), &found)?;
-                reading.is_blocked |= lookup.blocked_if_empty && matches!(now, Reading::Nothing);
+                if lookup.blocked_if_empty && matches!(now, Reading::Nothing) {
+                    reading.add_missing(id, Vec::new());
+                }
                 add_search(reading, id, searched, now);
             }
             return Ok(());
@@ -119,6 +126,7 @@ impl<D: Database> Reader<'_, D> {
             .map(|matched| self.search_match(input.kind, lookup, matched, &searched, readings))
             .collect::<Result<Vec<_>, _>>()?;
         for (reading, searched) in readings.iter_mut().zip(searched) {
+            check_cancelled(self.cancelled)?;
             let now = match &searched {
                 None => Reading::NotSearched,
                 Some(searched) => {
@@ -127,13 +135,22 @@ impl<D: Database> Reader<'_, D> {
                         .map(|matched| matched.found_for(searched, reading))
                         .collect::<Result<Vec<_>, _>>()?;
                     let facts = found_by_all(&found);
-                    let is_blocked = (lookup.blocked_if_empty && facts.is_empty())
-                        || lookup
-                            .matches
-                            .iter()
-                            .zip(&found)
-                            .any(|(matched, found)| matched.blocks.blocks(found, &facts));
-                    reading.is_blocked |= is_blocked;
+                    let is_unmatched = matches
+                        .iter()
+                        .zip(&found)
+                        .any(|(searched, found)| searched.matched.blocks.blocks(found, &facts));
+                    if is_unmatched || (lookup.blocked_if_empty && facts.is_empty()) {
+                        let mut without_match = Vec::new();
+                        // Searching again for each fact of the set is slow, and only a query shows them.
+                        let to_list = match self.detail {
+                            Detail::Summary => &[],
+                            Detail::Full => matches.as_slice(),
+                        };
+                        for matched in to_list {
+                            without_match.extend(matched.without_match(searched, reading, &facts)?);
+                        }
+                        reading.add_missing(id, without_match);
+                    }
                     Reading::of_set(facts)
                 }
             };
@@ -161,6 +178,7 @@ impl<D: Database> Reader<'_, D> {
         let facts = unique(readings.iter().flat_map(facts_of));
         let mut searched_match = SearchedMatch {
             matched,
+            set_kind,
             values: self.fingerprints(set_kind, &properties, &facts)?,
             found: HashMap::new(),
         };
@@ -383,6 +401,33 @@ impl SearchedMatch<'_> {
         })
     }
 
+    /// Returns the facts of the set that block a job which gets `read`.
+    fn without_match(
+        &self,
+        searched: &Searched,
+        reading: &JobReading,
+        read: &[StoredMatch],
+    ) -> Result<Vec<(KindId, FactId)>, EngineError> {
+        let mut without_match = Vec::new();
+        for of_set in reading.input(self.matched.set).facts() {
+            let SetFact { search, compared } = self.read(searched, of_set.fact)?;
+            let candidates = self.candidates(search.as_ref())?;
+            let candidates = among(candidates, read);
+            if self.matched.blocks.blocks_for(&compared, &candidates) {
+                without_match.push((self.set_kind, of_set.fact));
+            }
+        }
+        Ok(without_match)
+    }
+
+    /// Returns what may belong to the facts of the set that search with these values.
+    fn candidates(&self, search: Option<&Values>) -> Result<&[Candidate], EngineError> {
+        match search {
+            Some(search) => Ok(self.found.get(search).ok_or_else(no_outcome)?),
+            None => Ok(&[]),
+        }
+    }
+
     /// Returns what the match finds for the facts that a job reads in the set. Facts that search with the
     /// same values share a group.
     fn found_for(
@@ -393,10 +438,7 @@ impl SearchedMatch<'_> {
         let mut groups: HashMap<Option<Values>, Group<'_>> = HashMap::new();
         for of_set in reading.input(self.matched.set).facts() {
             let SetFact { search, compared } = self.read(searched, of_set.fact)?;
-            let candidates = match &search {
-                Some(search) => self.found.get(search).ok_or_else(no_outcome)?.as_slice(),
-                None => &[],
-            };
+            let candidates = self.candidates(search.as_ref())?;
             let group = groups
                 .entry(search)
                 .or_insert_with(|| Group::of(candidates));

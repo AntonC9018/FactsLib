@@ -35,7 +35,7 @@ public sealed class FactsGeneratorTests
                 var facts = new FactsBuilder();
                 InputFolder theses = facts.InputFolder("theses");
                 PartitionKey<Year> years = facts.PartitionKey<Year>();
-                facts.Kind<Pdf>();
+                FactKind<Pdf> pdfs = facts.Kind<Pdf>();
                 FactKindBuilder<Page> pagesBuilder = facts.Kind<Page>();
                 OptionalPropertyId<Page, string> scanner = pagesBuilder.AddOptionalProperty<string>("Scanner");
                 PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
@@ -85,9 +85,9 @@ public sealed class FactsGeneratorTests
                 ChangeCounts counts = await changes.Save(ct);
 
                 // Reading: text, bytes, files and records in place; numbers as values
-                await foreach (Accessor<Page> p in year.QueryCurrent<Page>(
-                    p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) > 200,
-                    ct))
+                Filter<Page> scanned = pages.Filter(
+                    p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) > 200);
+                await foreach (Accessor<Page> p in year.QueryCurrent(scanned, ct))
                 {
                     Accessor<string> pdf = p.Key.Pdf;
                     int number = p.Key.Number;
@@ -107,7 +107,7 @@ public sealed class FactsGeneratorTests
                     string path = p.Key.Pdf.GetValue();
                 }
 
-                await foreach (Accessor<Pdf> p in year.QueryCurrent<Pdf>(p => p.File.Hash == file.Hash, ct))
+                await foreach (Accessor<Pdf> p in year.QueryCurrent(pdfs.Filter(p => p.File.Hash == file.Hash), ct))
                 {
                     changes.Retract(Pdf.NewKey(p.Path));
                 }

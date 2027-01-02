@@ -24,7 +24,7 @@ public sealed class ChangeSetTests
         var facts = new FactsBuilder();
         InputFolder theses = facts.InputFolder("theses");
         PartitionKey<Year> years = facts.PartitionKey<Year>();
-        facts.Kind<Pdf>();
+        FactKind<Pdf> pdfKind = facts.Kind<Pdf>();
         FactKindBuilder<Page> pagesBuilder = facts.Kind<Page>();
         OptionalPropertyId<Page, string> scanner = pagesBuilder.AddOptionalProperty<string>("Scanner");
         PropertyId<Page, int> dpi = pagesBuilder.AddProperty<int>("Dpi");
@@ -120,9 +120,9 @@ public sealed class ChangeSetTests
 
         // Lambda query on Page with nested key and Facts.GetValue for extra properties.
         var matchedPages = new List<MatchedPage>();
-        await using var found = year.QueryCurrent<Page>(
-            p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) != 200,
-            ct);
+        var scannedPages = pages.Filter(
+            p => p.Key.Pdf == "ion.pdf" && Facts.GetValue(p, scanner) == "Canon" && Facts.GetValue(p, dpi) != 200);
+        await using var found = year.QueryCurrent(scannedPages, ct);
         await foreach (Accessor<Page> p in found)
         {
             string? matchedScanner = p.GetValue(scanner);
@@ -141,7 +141,7 @@ public sealed class ChangeSetTests
 
         // Lambda query on Pdf comparing file hash.
         var matchedPdfs = new List<string>();
-        await using var pdfs = year.QueryCurrent<Pdf>(p => p.File.Hash == ionFile.Hash, ct);
+        await using var pdfs = year.QueryCurrent(pdfKind.Filter(p => p.File.Hash == ionFile.Hash), ct);
         await foreach (Accessor<Pdf> p in pdfs)
         {
             matchedPdfs.Add(p.Path.GetValue());

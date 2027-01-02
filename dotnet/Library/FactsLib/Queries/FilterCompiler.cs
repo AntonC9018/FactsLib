@@ -6,6 +6,20 @@ internal abstract class FilterNode
 {
     /// <summary>Whether the filter can be checked with only the key of a fact.</summary>
     internal abstract bool UsesOnlyKey { get; }
+
+    /// <summary>Joins two filters, of which null accepts every fact.</summary>
+    internal static FilterNode? And(FilterNode? left, FilterNode? right)
+    {
+        if (left is null)
+        {
+            return right;
+        }
+        if (right is null)
+        {
+            return left;
+        }
+        return new BinaryFilterNode(left: left, right: right, isAnd: true);
+    }
 }
 
 internal sealed class MissingFilterNode(PropertySchema property) : FilterNode
@@ -35,20 +49,42 @@ internal sealed class NotFilterNode(FilterNode negated) : FilterNode
     internal override bool UsesOnlyKey { get; } = negated.UsesOnlyKey;
 }
 
+/// <summary>A filter in the engine, which is freed when this is disposed.</summary>
+/// <param name="handle">The filter, or 0 for one that accepts every fact.</param>
+internal readonly ref struct NativeFilter(nint handle)
+{
+    internal nint Handle { get; } = handle;
+
+    public void Dispose()
+    {
+        if (Handle != 0)
+        {
+            NativeMethods.FilterFree(Handle);
+        }
+    }
+}
+
 internal static class FilterCompiler
 {
-    internal static unsafe nint Compile(EngineHandle engine, KindSchema kind, FilterNode node)
+    /// <param name="engine">The engine that checks the filter.</param>
+    /// <param name="kind">The kind of the facts.</param>
+    /// <param name="root">The filter. Null accepts every fact.</param>
+    internal static NativeFilter Compile(EngineHandle engine, KindSchema kind, FilterNode? root)
     {
+        if (root is null)
+        {
+            return default;
+        }
         NativeCall.ThrowIfError(
             NativeMethods.FilterCreate(engine, kind.NativeId, out var filter, out var error),
             in error);
         try
         {
-            foreach (var step in InStackOrder(node))
+            foreach (var step in InStackOrder(root))
             {
                 Emit(filter, step);
             }
-            return filter;
+            return new NativeFilter(filter);
         }
         catch
         {

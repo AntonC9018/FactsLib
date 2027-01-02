@@ -48,7 +48,7 @@ typedef void (*FactsHostFunction)(void *context, FactsCall *call);
 typedef struct {
     FactsText name;
     FactsType type;
-    uint32_t implementation_version;
+    FactsImplementationVersion implementation_version;
     FactsPropertyIds arguments;
     FactsHostFunction function;
     void *context;
@@ -89,61 +89,6 @@ void facts_options_free(FactsOptions *options);
 
 FactsErrorCode facts_full_check(FactsEngine engine, FactsCancel cancel, FactsData **problems,
                                 FactsError *error);
-
-/* ---- Queries ---- */
-
-typedef enum {
-    FACTS_JOB_STALE = 1,
-    FACTS_JOB_BLOCKED = 2,
-    FACTS_JOB_FAILED = 4,
-    FACTS_JOB_POTENTIALLY_AFFECTED = 8,
-    FACTS_JOB_UP_TO_DATE = 16
-} FactsJobState;
-
-/* For facts_query_current and every query and report below, row set 0 holds the rows and each row
- * of row set 1 describes the same row of row set 0; its properties are found by name with
- * facts_column, such as "version", "time" or "attempt". */
-FactsErrorCode facts_column(const FactsData *data, uint32_t row_set, FactsText name,
-                            FactsPropertyId *property);
-
-/* Row set 0 holds the anchors' keys; row set 1 the state, reason, what blocks it and last error. */
-FactsErrorCode facts_query_jobs(FactsPartition partition, FactsRuleId rule, uint32_t states,
-                                const FactsOptions *options, FactsQuery *query, FactsError *error);
-FactsErrorCode facts_query_runs(FactsPartition partition, FactsQuery *query, FactsError *error);
-FactsErrorCode facts_query_run_attempts(FactsPartition partition, FactsRunId run_id,
-                                        FactsQuery *query, FactsError *error);
-/* `key` has one row, or is NULL for a rule without an anchor. */
-FactsErrorCode facts_query_job_attempts(FactsPartition partition, FactsRuleId rule,
-                                        const FactsBatch *key, FactsQuery *query,
-                                        FactsError *error);
-FactsErrorCode facts_query_attempt(FactsPartition partition, FactsAttemptId attempt,
-                                   FactsQuery *query, FactsError *error);
-
-/* ---- Lineage: everything some facts were made from, returned whole ---- */
-
-/* Jobs and the values of facts are read as in a chunk's data. A job is here one attempt, and comes
- * after the jobs it depends on. Each row set holds the versions of one fact kind. */
-FactsErrorCode facts_lineage(FactsPartition partition, const FactsBatch *start_keys,
-                             FactsCancel cancel, FactsData **graph, FactsError *error);
-/* Where the fact of a start key is; `present` is false if it has no current version. */
-FactsErrorCode facts_lineage_start(const FactsData *graph, uint32_t start_key, FactsRow *row,
-                                   bool *present);
-/* `present` is false for an input fact or a manual entry. `is_manual` tells which. */
-FactsErrorCode facts_lineage_made_by(const FactsData *graph, FactsRow row, uint32_t *job,
-                                     bool *present, bool *is_manual);
-FactsErrorCode facts_lineage_row_set_count(const FactsData *graph, uint32_t *count);
-/* Names, because a later schema may have dropped the kind, rule or input. */
-FactsErrorCode facts_lineage_kind(const FactsData *graph, uint32_t row_set, FactsText *kind);
-FactsErrorCode facts_lineage_rule(const FactsData *graph, uint32_t job, FactsText *rule);
-FactsErrorCode facts_lineage_input_count(const FactsData *graph, uint32_t job, uint32_t *count);
-FactsErrorCode facts_lineage_input_name(const FactsData *graph, uint32_t job, uint32_t input,
-                                        FactsText *name);
-/* What a job read for an input. The input is only a number here, because the schema may not have it
- * anymore, so facts_input_count and facts_input_row refuse the data of a lineage. */
-FactsErrorCode facts_lineage_input_fact_count(const FactsData *graph, uint32_t job, uint32_t input,
-                                              uint32_t *count);
-FactsErrorCode facts_lineage_input_row(const FactsData *graph, uint32_t job, uint32_t input,
-                                       uint32_t index, FactsRow *row);
 
 #ifdef __cplusplus
 }

@@ -1,12 +1,14 @@
 //! Runs, jobs and attempts, and which jobs must run.
 
 use std::collections::HashSet;
+use std::ops::{BitOr, BitOrAssign};
 
 use crate::error::EngineError;
+use crate::job_queries::Detail;
 use crate::reading::{JobReading, Reading};
-use crate::rules::{InputId, Rule, RuleId};
+use crate::rules::{ImplementationVersion, InputId, Rule, RuleId};
 use crate::schema::{FactId, PartitionId, VersionId};
-use crate::value::Hash;
+use crate::value::{Hash, Timestamp};
 
 /// Identifies a run in a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,7 +44,11 @@ pub enum RunEnding {
 /// A run read back from storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoredRun {
+    pub run: RunId,
     pub partition: PartitionId,
+    pub started_at: Timestamp,
+    /// `None` while the run is open, or if nobody knows when it was interrupted.
+    pub ended_at: Option<Timestamp>,
     /// `None` while the run is open.
     pub ending: Option<RunEnding>,
 }
@@ -117,11 +123,11 @@ pub struct StoredMatch {
 pub struct StoredAttempt {
     pub attempt: AttemptId,
     pub run: RunId,
-    pub implementation_version: u32,
+    pub implementation_version: ImplementationVersion,
     /// What it read. A lookup that was not searched has none, and a set has one for each fact.
     pub observed: Vec<Observation>,
-    /// Whether it ended as [`AttemptEnding::Accepted`].
-    pub accepted: bool,
+    /// `None` while it runs.
+    pub ending: Option<AttemptEnding>,
 }
 
 /// A job read back from storage. It exists as long as its anchor fact is current.
@@ -140,6 +146,68 @@ pub struct StoredJob {
 pub struct RerunRequest {
     /// The latest attempt when it was saved. Only later ones can answer the request.
     pub after: Option<AttemptId>,
+}
+
+/// Why a job must run, apart from a fact that it needs and that is missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a job can have any combination of them"
+)]
+pub struct StaleReasons {
+    pub never_ran: bool,
+    /// An input changed, appeared or is gone, or a lookup finds something else.
+    pub inputs_changed: bool,
+    pub implementation_version_changed: bool,
+    /// It failed, was rejected or was stopped, or it still runs.
+    pub latest_attempt_not_accepted: bool,
+    /// The user asked for the job to run again, and no result was accepted since.
+    pub rerun_requested: bool,
+}
+
+/// States of a job. It can be in several.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobStates(u8);
+
+impl JobStates {
+    /// The job need not run, and neither must any that it depends on.
+    pub const UP_TO_DATE: Self = Self(1);
+    /// The job need not run, but one that it depends on must or may.
+    pub const POTENTIALLY_AFFECTED: Self = Self(1 << 1);
+    /// The job must run.
+    pub const STALE: Self = Self(1 << 2);
+    /// Stale, and the latest attempt failed, and nothing that the job depends on changed since.
+    pub const FAILED: Self = Self(1 << 3);
+    /// Stale, and its rule needs a fact that is missing.
+    pub const BLOCKED_BY_MISSING_FACT: Self = Self(1 << 4);
+    /// Stale, and a job that it depends on must or may run too.
+    pub const BLOCKED_BY_JOB_ABOVE: Self = Self(1 << 5);
+
+    /// Whether these have all of `others`.
+    #[must_use]
+    pub fn contains(self, others: Self) -> bool {
+        self.0 & others.0 == others.0
+    }
+
+    /// Whether these have any of `others`.
+    #[must_use]
+    pub fn intersects(self, others: Self) -> bool {
+        self.0 & others.0 != 0
+    }
+}
+
+impl BitOr for JobStates {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitOrAssign for JobStates {
+    fn bitor_assign(&mut self, other: Self) {
+        *self = *self | other;
+    }
 }
 
 /// How many jobs of a rule are in each state when a frontier is opened.
@@ -233,6 +301,49 @@ pub(crate) struct ComparedJob {
     difference: Difference,
     /// The runs that made the versions that are new since the latest attempt.
     new_versions_from: Vec<RunId>,
+}
+
+impl AttemptFailure {
+    /// Leaves out the details unless they were asked for.
+    pub(crate) fn with_detail(self, detail: Detail) -> Self {
+        match detail {
+            Detail::Summary => Self {
+                details: String::new(),
+                ..self
+            },
+            Detail::Full => self,
+        }
+    }
+}
+
+impl AttemptEnding {
+    /// Leaves out the details of a failure unless they were asked for.
+    pub(crate) fn with_detail(self, detail: Detail) -> Self {
+        match self {
+            Self::Failed(failure) => Self::Failed(failure.with_detail(detail)),
+            Self::Accepted | Self::Rejected | Self::Cancelled | Self::Interrupted => self,
+        }
+    }
+}
+
+impl StoredAttempt {
+    fn is_accepted(&self) -> bool {
+        self.ending == Some(AttemptEnding::Accepted)
+    }
+
+    /// Returns why it failed, if it did.
+    pub(crate) fn failure(&self) -> Option<&AttemptFailure> {
+        match &self.ending {
+            Some(AttemptEnding::Failed(failure)) => Some(failure),
+            None
+            | Some(
+                AttemptEnding::Accepted
+                | AttemptEnding::Rejected
+                | AttemptEnding::Cancelled
+                | AttemptEnding::Interrupted,
+            ) => None,
+        }
+    }
 }
 
 impl StoredJob {
@@ -349,32 +460,54 @@ impl ComparedJob {
         }
     }
 
-    /// Whether the latest attempt read something else than the job would read now.
+    /// Whether the latest attempt read something else than the job would read now. A job that never ran
+    /// has nothing to compare.
     pub(crate) fn has_changed(&self) -> bool {
-        self.difference == Difference::Content
+        self.stored.latest_attempt.is_some() && self.difference == Difference::Content
     }
 
     /// Whether the job can still be claimed, apart from what is above it.
     pub(crate) fn can_run(&self, run: RunId, rule: &Rule) -> bool {
-        self.is_stale(rule) && !self.was_tried_in(run, rule) && !self.reading.is_blocked
+        self.is_stale(rule) && !self.was_tried_in(run, rule) && !self.reading.is_blocked()
     }
 
     fn is_stale(&self, rule: &Rule) -> bool {
         // A job that ran before its rule had to wait for a fact is stale until the fact is there.
-        self.stored.rerun_request.is_some()
-            || self.reading.is_blocked
-            || self
-                .stored
-                .latest_attempt
-                .as_ref()
-                .is_none_or(|attempt| !attempt.accepted || self.is_outdated(attempt, rule))
+        self.reading.is_blocked() || self.reasons(rule) != StaleReasons::default()
+    }
+
+    /// Returns why the job must run.
+    pub(crate) fn reasons(&self, rule: &Rule) -> StaleReasons {
+        let attempt = self.stored.latest_attempt.as_ref();
+        StaleReasons {
+            never_ran: attempt.is_none(),
+            inputs_changed: self.has_changed(),
+            implementation_version_changed: attempt.is_some_and(|attempt| {
+                attempt.implementation_version != rule.implementation_version
+            }),
+            latest_attempt_not_accepted: attempt.is_some_and(|attempt| !attempt.is_accepted()),
+            rerun_requested: self.stored.rerun_request.is_some(),
+        }
+    }
+
+    /// Returns why the latest attempt failed, if it did.
+    pub(crate) fn failure(&self) -> Option<&AttemptFailure> {
+        self.stored.latest_attempt.as_ref()?.failure()
     }
 
     /// Each run tries a job once, unless something changed since. An accepted result does not count.
     fn was_tried_in(&self, run: RunId, rule: &Rule) -> bool {
         self.stored.latest_attempt.as_ref().is_some_and(|attempt| {
-            attempt.run == run && !attempt.accepted && !self.is_outdated(attempt, rule)
+            attempt.run == run && !attempt.is_accepted() && !self.is_outdated(attempt, rule)
         })
+    }
+
+    /// Whether the latest attempt failed and nothing changed since.
+    fn has_failed(&self, rule: &Rule) -> bool {
+        self.stored
+            .latest_attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.failure().is_some() && !self.is_outdated(attempt, rule))
     }
 
     fn is_outdated(&self, attempt: &StoredAttempt, rule: &Rule) -> bool {
@@ -416,11 +549,35 @@ impl Unsettled {
         self.0.contains(&job)
     }
 
+    /// Returns those that output what `job` would read now. One can be there several times.
+    pub(crate) fn above(&self, job: &ComparedJob) -> impl Iterator<Item = JobId> {
+        let made_by = job.reading.facts().filter_map(|found| found.made_by);
+        made_by.filter(|made_by| self.0.contains(made_by))
+    }
+
     fn is_above(&self, job: &ComparedJob) -> bool {
-        job.reading
-            .facts()
-            .filter_map(|found| found.made_by)
-            .any(|made_by| self.0.contains(&made_by))
+        self.above(job).next().is_some()
+    }
+
+    pub(crate) fn states_of(&self, rule: &Rule, job: &ComparedJob) -> JobStates {
+        if !job.is_stale(rule) {
+            return if self.is_above(job) {
+                JobStates::POTENTIALLY_AFFECTED
+            } else {
+                JobStates::UP_TO_DATE
+            };
+        }
+        let mut states = JobStates::STALE;
+        if job.has_failed(rule) {
+            states |= JobStates::FAILED;
+        }
+        if job.reading.is_blocked() {
+            states |= JobStates::BLOCKED_BY_MISSING_FACT;
+        }
+        if self.is_above(job) {
+            states |= JobStates::BLOCKED_BY_JOB_ABOVE;
+        }
+        states
     }
 
     pub(crate) fn state_of(&self, run: RunId, rule: &Rule, job: &ComparedJob) -> JobState {
@@ -432,7 +589,7 @@ impl Unsettled {
             }
         } else if job.was_tried_in(run, rule) {
             JobState::TriedInRun
-        } else if self.is_above(job) || job.reading.is_blocked {
+        } else if self.is_above(job) || job.reading.is_blocked() {
             JobState::Blocked
         } else if job.reading.several().is_some() {
             JobState::SeveralFound

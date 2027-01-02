@@ -5,75 +5,57 @@ using FactsLib.Native;
 
 namespace FactsLib;
 
-/// <param name="Pushable">What the engine checks. Null accepts every fact.</param>
-/// <param name="Residual">What the engine cannot check. Null accepts every fact.</param>
-/// <param name="ResidualUsesOnlyKey">Whether the residual can be checked with only the key of a fact.</param>
-internal readonly record struct CompiledLambdaFilter<TFact>(
-    FilterNode? Pushable,
-    Func<Accessor<TFact>, bool>? Residual,
-    bool ResidualUsesOnlyKey) where TFact : notnull
-{
-    /// <summary>Returns the residual for manual entries. If it needs more than the key, no retraction matches.</summary>
-    internal Func<ManualEntry<TFact>, bool>? GetEntryFilter()
-    {
-        if (Residual is not { } matches)
-        {
-            return null;
-        }
-        if (ResidualUsesOnlyKey)
-        {
-            return entry => matches(entry.Key);
-        }
-        return entry => entry.Fact is { } fact && matches(fact);
-    }
-}
-
 internal static class LambdaFilterCompiler
 {
-    internal static CompiledLambdaFilter<TFact> Compile<TFact>(
-        KindSchema kind,
-        Expression<Func<TFact, bool>> expression) where TFact : notnull
+    internal static CompiledFilter Compile(KindSchema kind, LambdaExpression condition) =>
+        Compile(kind, condition.Body, condition.Parameters[0]);
+
+    /// <param name="kind">The kind of the facts.</param>
+    /// <param name="condition">The condition, which uses <paramref name="fact" />.</param>
+    /// <param name="fact">The fact to check.</param>
+    internal static CompiledFilter Compile(KindSchema kind, Expression condition, ParameterExpression fact)
     {
-        var param = expression.Parameters[0];
         var conjuncts = new List<Expression>();
-        CollectAndConjuncts(expression.Body, conjuncts);
+        CollectAndConjuncts(condition, conjuncts);
 
-        FilterNode? pushable = null;
-        var residuals = new List<Expression>();
-
+        FilterNode? engine = null;
+        Expression? rest = null;
         foreach (var conjunct in conjuncts)
         {
-            if (TryBuildPushable(conjunct, param, kind, out var node))
+            if (TryBuildPushable(conjunct, fact, kind, out var node))
             {
-                if (pushable is null)
-                {
-                    pushable = node;
-                }
-                else
-                {
-                    pushable = new BinaryFilterNode(left: pushable, right: node, isAnd: true);
-                }
+                engine = FilterNode.And(left: engine, right: node);
+            }
+            else if (rest is null)
+            {
+                rest = conjunct;
             }
             else
             {
-                residuals.Add(conjunct);
+                rest = Expression.AndAlso(left: rest, right: conjunct);
             }
         }
+        var library = rest is null ? null : NewLibraryFilter(kind, rest, fact);
+        return new CompiledFilter(engine, library);
+    }
 
-        if (residuals.Count == 0)
-        {
-            return new CompiledLambdaFilter<TFact>(pushable, Residual: null, ResidualUsesOnlyKey: true);
-        }
+    private static LibraryFilter NewLibraryFilter(KindSchema kind, Expression condition, ParameterExpression fact)
+    {
+        var compile = typeof(LambdaFilterCompiler)
+            .GetMethod(nameof(CompileForLibrary), BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(fact.Type)
+            .CreateDelegate<Func<KindSchema, Expression, ParameterExpression, LibraryFilter>>();
+        return compile(kind, condition, fact);
+    }
 
-        var residualBody = residuals[0];
-        for (var i = 1; i < residuals.Count; i++)
-        {
-            residualBody = Expression.AndAlso(left: residualBody, right: residuals[i]);
-        }
-
+    private static LibraryFilter CompileForLibrary<TFact>(
+        KindSchema kind,
+        Expression condition,
+        ParameterExpression fact) where TFact : notnull
+    {
         var accessorParam = Expression.Parameter(typeof(Accessor<TFact>), name: "accessor");
-        var rewriter = new AccessorRewriter<TFact>(factParam: param, accessorParam: accessorParam, kind);
-        var rewritten = rewriter.Visit(residualBody)!;
+        var rewriter = new AccessorRewriter<TFact>(factParam: fact, accessorParam: accessorParam, kind);
+        var rewritten = rewriter.Visit(condition)!;
         var body = rewritten;
         if (rewriter.UsesFactValue)
         {
@@ -85,8 +67,8 @@ internal static class LambdaFilterCompiler
             body = Expression.Block(variables: [rewriter.FactVariable], assign, rewritten);
         }
         var lambda = Expression.Lambda<Func<Accessor<TFact>, bool>>(body, accessorParam);
-        var compiled = lambda.Compile();
-        return new CompiledLambdaFilter<TFact>(pushable, compiled, rewriter.UsesOnlyKey);
+        var matches = lambda.Compile();
+        return new LibraryFilter(row => matches(row.ToFact<TFact>()), rewriter.UsesOnlyKey);
     }
 
     private static void CollectAndConjuncts(Expression expr, List<Expression> target)
@@ -570,17 +552,17 @@ internal static class LambdaFilterCompiler
         if (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
         {
             var inner = Evaluate(convert.Operand);
-            if (inner is null)
-            {
-                if (!convert.Type.IsValueType || Nullable.GetUnderlyingType(convert.Type) is not null)
-                {
-                    return null;
-                }
-                var convertedNull = EvaluateCompiled(expr);
-                return convertedNull;
-            }
             if (convert.Method is null)
             {
+                if (inner is null)
+                {
+                    if (!convert.Type.IsValueType || Nullable.GetUnderlyingType(convert.Type) is not null)
+                    {
+                        return null;
+                    }
+                    var convertedNull = EvaluateCompiled(expr);
+                    return convertedNull;
+                }
                 var target = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
                 if (target.IsInstanceOfType(inner))
                 {
@@ -601,22 +583,41 @@ internal static class LambdaFilterCompiler
         }
         if (expr is MemberExpression member)
         {
-            if (member.Expression is ConstantExpression targetConst)
-            {
-                if (member.Member is FieldInfo field)
-                {
-                    var fieldValue = field.GetValue(targetConst.Value);
-                    return fieldValue;
-                }
-                if (member.Member is PropertyInfo prop)
-                {
-                    var propValue = prop.GetValue(targetConst.Value);
-                    return propValue;
-                }
-            }
+            var memberValue = EvaluateMember(member);
+            return memberValue;
         }
         var evaluated = EvaluateCompiled(expr);
         return evaluated;
+    }
+
+    /// <summary>Reads a member without compiling, which takes 100 times as long.</summary>
+    private static object? EvaluateMember(MemberExpression member)
+    {
+        object? target = null;
+        if (member.Expression is { } owner)
+        {
+            target = Evaluate(owner);
+            // Reflection fails in another way than C# if there is no object, and has no value for a nullable struct.
+            if (target is null || Nullable.GetUnderlyingType(owner.Type) is not null)
+            {
+                var compiledValue = EvaluateCompiled(member);
+                return compiledValue;
+            }
+        }
+
+        if (member.Member is FieldInfo field)
+        {
+            var fieldValue = field.GetValue(target);
+            return fieldValue;
+        }
+        var property = (PropertyInfo) member.Member;
+        var propertyValue = property.GetValue(
+            target,
+            BindingFlags.DoNotWrapExceptions,
+            binder: null,
+            index: null,
+            culture: null);
+        return propertyValue;
     }
 
     private static object? EvaluateCompiled(Expression expr)
@@ -655,6 +656,11 @@ internal static class LambdaFilterCompiler
         /// </summary>
         protected override Expression VisitMember(MemberExpression node)
         {
+            if (node is { Expression: ConstantExpression variables, Member: FieldInfo variable })
+            {
+                // The engine gets the values that variables have now, so this part must use the same.
+                return Expression.Constant(variable.GetValue(variables.Value), node.Type);
+            }
             if (GetMemberPath(node, factParam, skipNullableValue: false) is { } path
                 && FindKeyMember(path) is { } position)
             {
@@ -702,6 +708,9 @@ internal static class LambdaFilterCompiler
                 {
                     UsesOnlyKey &= property.IsKey;
                     var propType = node.Arguments[1].Type;
+                    // A variable with the id can change later too.
+                    var idValue = Evaluate(node.Arguments[1]);
+                    var id = Expression.Constant(idValue, propType);
                     var def = propType.GetGenericTypeDefinition();
                     if (def == typeof(PropertyId<,>))
                     {
@@ -710,7 +719,7 @@ internal static class LambdaFilterCompiler
                             .GetMethods(BindingFlags.Public | BindingFlags.Instance)
                             .Single(static m => m.Name == nameof(Accessor<TFact>.GetValue) && m.GetParameters().Length == 1)
                             .MakeGenericMethod(valueType);
-                        return Expression.Call(accessorParam, getValue, node.Arguments[1]);
+                        return Expression.Call(accessorParam, getValue, id);
                     }
                     if (def == typeof(OptionalPropertyId<,>))
                     {
@@ -723,7 +732,7 @@ internal static class LambdaFilterCompiler
                         var readOpt = typeof(Accessor<TFact>)
                             .GetMethod(name: methodName, bindingAttr: BindingFlags.Instance | BindingFlags.NonPublic)!
                             .MakeGenericMethod(valueType);
-                        return Expression.Call(accessorParam, readOpt, node.Arguments[1]);
+                        return Expression.Call(accessorParam, readOpt, id);
                     }
                 }
             }

@@ -3,21 +3,11 @@
 Queries need no run and change nothing.
 
 ```csharp
-// Facts as they are now, not their old versions.
-await using var owners = year.QueryCurrent<PageOwner>(o => o.Student == "Ion", ct);
+// Facts as they are now, not their old versions. `rules` is the ThesisRules of chapter 3.
+Filter<PageOwner> ofIon = rules.PageOwners.Filter(owner => owner.Student == "Ion");
+await using var owners = year.QueryCurrent(ofIon, ct);
 await foreach (var owner in owners)
     Console.WriteLine($"{owner.Page.Pdf}, page {owner.Page.Number}");
-
-// Each job once, as it is now. Only the key of its anchor can be read from its inputs.
-await using var jobs = year.QueryJobs(rules.Classify, JobStates.Failed | JobStates.Blocked, ct);
-await foreach (var job in jobs)
-    Console.WriteLine($"{job.Inputs.Page.Key}: {job.State}, {job.Reason}, {job.Error}");
-
-// The history of one job: every time it was tried.
-var page = Page.NewKey(new PageKey("ion.pdf", 2));
-await using var attempts = year.QueryAttempts(rules.Classify, page, ct);
-await foreach (var attempt in attempts)
-    Console.WriteLine($"{attempt.StartedAt}: {attempt.Result}, {attempt.Error}");
 ```
 
 - `QueryCurrent` returns the version that counts now, which is a correction entered by hand if
@@ -26,6 +16,8 @@ await foreach (var attempt in attempts)
   from any value. Anything else in a filter is an error when you build. Use `QueryAllCurrent` when
   there is no filter. A filter can have at most 900 conditions and negations, and a longer one
   throws an `ArgumentException`.
+- A filter is an object that any number of queries can use. Making one reads the expression, so keep
+  a filter that you use often.
 - A query returns a `QueryResult<T>`, which you must dispose. The build warns if you never do. If a
   method of yours returns one, its caller must dispose it. The same holds for the result of
   [publishing](10-publishing.md#the-facts-of-a-file).
@@ -38,8 +30,71 @@ await foreach (var attempt in attempts)
   result, and `((IAsyncDisposable) items).ConfigureAwait(false)` to dispose it.
 - The inputs of a chunk already stop working when the chunk ends, so that a forgotten task cannot go
   on.
-- There are also `QueryRuns` and `QueryRunAttempts` for the runs of a partition and the attempts of
-  a run, and a query for one attempt by its id.
+
+## Jobs
+
+```csharp
+// Each job once, as it is now.
+await using var jobs = year.QueryJobs(rules.Classify, JobStates.Failed | JobStates.Blocked, ct);
+await foreach (var job in jobs)
+    Console.WriteLine($"{job.Inputs.Page.Key}: {job.State}, {job.Reasons}, {job.Error}");
+```
+
+- It finds the jobs that are in any of the [states](05-staleness.md#the-other-states) you name. A
+  job can be in several, such as stale and failed, and `job.State` has all of them.
+- `JobStates.Blocked` stands for `BlockedByMissingFact` and `BlockedByJobAbove` together.
+- Only the key of a job's anchor can be read from its `Inputs`. Reading another input throws.
+- A filter on the key of the anchor narrows it, also to a single job:
+  `rules.Classify.Filter(inputs => inputs.Page.Key.Pdf == "ion.pdf")` goes after the states.
+- `QueryJobs(states, ct)` finds the jobs of all rules. Those have no `Inputs`, but `job.Job` names
+  the rule and the key.
+- The jobs are found once, when the first page is read.
+
+`QueryJobDetails` takes the same arguments, and also tells what changed and what blocks a job. That
+takes longer, so use it for the jobs that somebody looks at:
+
+```csharp
+await using var stale = year.QueryJobDetails(rules.Attribute, JobStates.Stale, ct);
+await foreach (var job in stale)
+{
+    foreach (InputChange change in job.Changes)
+        Console.WriteLine($"{job}: {change}");           // a fact as it was read before, and now
+    foreach (MissingInput missing in job.MissingInputs)
+        Console.WriteLine($"{job} needs {missing}");     // for example the pages without a type
+    foreach (JobReference above in job.JobsAbove)
+        Console.WriteLine($"{job} is below {above}");    // only those right above it
+}
+```
+
+`change.Before` and `change.After` are null for a fact that was not there, and
+`change.After?.As<Classification>()` reads the others. The details of an error, such as its stack
+trace, are in `job.ErrorDetails`.
+
+## History
+
+```csharp
+// Every attempt of one job, the newest first.
+Filter<ClassifyInputs> ofPage = rules.Classify.Filter(
+    inputs => inputs.Page.Key.Pdf == "ion.pdf" && inputs.Page.Key.Number == 2);
+await using var attempts = year.QueryAttempts(rules.Classify, ofPage, ct);
+await foreach (var attempt in attempts)
+    Console.WriteLine($"{attempt.StartedAt}: {attempt.Ending}, {attempt.Error}");
+
+// The last five runs, with all that the jobs of each did.
+await using var runs = year.QueryRuns(ct);
+await foreach (var run in runs.Take(5))
+{
+    Console.WriteLine($"{run.StartedAt}: {run.Ending}");
+    await using var ofRun = year.QueryAttempts(run.Id, ct);
+    await foreach (var attempt in ofRun)
+        Console.WriteLine($"    {attempt}");
+}
+```
+
+- `Ending` is null for an attempt that still runs, and for a run that is open.
+- Attempts of jobs that are gone by now are there too.
+- Without a filter, `QueryAttempts(rules.Classify, ct)` returns the attempts of all jobs of the
+  rule.
 
 ## Reports
 
@@ -60,16 +115,27 @@ use only the key.
 
 ## Why a job ran
 
-The engine compares what the attempt read, and its rule's versions, with those of the attempt
-before it. Nothing extra is saved for this.
+```csharp
+await using var attempts = year.QueryAttemptDetails(rules.Classify, ofPage, ct);
+await foreach (var attempt in attempts)
+{
+    Console.WriteLine($"{attempt.StartedAt}: {attempt.Reasons}");
+    foreach (InputChange change in attempt.Changes)
+        Console.WriteLine($"    {change}");
+}
+```
+
+`Reasons` are [those of a stale job](05-staleness.md#why-a-job-is-stale), such as `InputsChanged`.
+The engine compares what the attempt read, and its rule's version, with those of the attempt before
+it. Nothing extra is saved for this.
 
 ## Where a fact came from
 
-`Lineage` returns a graph of everything a fact was made from. It is not generic, because it holds
-facts of every kind; `As<T>` reads one of them.
+`QueryLineage` returns a graph of everything a fact was made from. It is not generic, because it
+holds facts of every kind; `Fact.As<T>()` reads one of them.
 
 ```csharp
-class Lineage
+class Lineage : IDisposable
 {
     public LineageFact Start { get; }
     public IReadOnlyList<LineageFact> Facts { get; }
@@ -77,14 +143,14 @@ class Lineage
 }
 class LineageFact
 {
-    public string Kind { get; }
+    public Accessor Fact { get; }
     public LineageJob? MadeBy { get; }               // null if recorded or entered by hand
     public bool IsManual { get; }
-    public Accessor<T> As<T>();
 }
 class LineageJob
 {
-    public string Rule { get; }
+    public JobReference Job { get; }                 // its rule and the key of its anchor
+    public AttemptId Attempt { get; }
     public IReadOnlyList<LineageRead> Reads { get; }
 }
 class LineageRead
@@ -109,20 +175,22 @@ graph LR
 ```
 
 ```csharp
-if (await year.Lineage(PageOwner.NewKey(new PageKey("ion.pdf", 3)), ct) is { } graph)
+var thirdPage = PageOwner.NewKey(new PageKey("ion.pdf", 3));
+using var graph = await year.QueryLineage(thirdPage, ct);
+if (graph is null)
+    return;   // there is no such fact
+
+Console.WriteLine($"{graph.Start} is {graph.Start.Fact.As<PageOwner>().Student}'s");
+
+foreach (var job in graph.Jobs)
 {
-    Console.WriteLine($"{graph.Start} is {graph.Start.As<PageOwner>().Student}'s");
-
-    foreach (var job in graph.Jobs)
-    {
-        Console.WriteLine(job);
-        foreach (var read in job.Reads)
-            Console.WriteLine($"    {read.Input}: {string.Join(", ", read.Facts)}");
-    }
-
-    foreach (var fact in graph.Facts.Where(f => f.MadeBy == null))
-        Console.WriteLine($"{fact} was {(fact.IsManual ? "entered by hand" : "recorded")}");
+    Console.WriteLine(job);
+    foreach (var read in job.Reads)
+        Console.WriteLine($"    {read}");
 }
+
+foreach (var fact in graph.Facts.Where(fact => fact.MadeBy is null))
+    Console.WriteLine($"{fact} was {(fact.IsManual ? "entered by hand" : "recorded")}");
 ```
 
 ```text
@@ -136,15 +204,18 @@ classify(ion.pdf, 3)
 attribute(ion.pdf)
     Pdf: Pdf(ion.pdf)
     Pages: Page(ion.pdf, 1), Page(ion.pdf, 2), Page(ion.pdf, 3)
-    Classifications: Classification(ion.pdf, 1), Classification(ion.pdf, 2), ...
+    Classifications: Classification(ion.pdf, 1), Classification(ion.pdf, 2), Classification(ion.pdf, 3)
 Pdf(ion.pdf) was recorded
 Classification(ion.pdf, 1) was entered by hand
 ```
 
-- It starts from the fact's current version, and is null if there is none. From there it shows the
-  versions each job really read, even if newer ones exist now.
+- It starts from the fact's current version. From there it shows the versions each job really read,
+  even if newer ones exist now.
+- A job that ran again with the same result made no new version. So the graph has the attempt that
+  first made the value, and what that one read.
 - The job that classified page 1 is missing, because nothing read its result.
-- A job that ran twice appears twice if results of both runs were used.
+- A job appears once for each of its attempts whose results were used.
+- Like the result of a query, you must dispose it, and its facts cannot be read after that.
 
 The same graph depth first, from the fact back to what it came from. A fact version is one object in
 the graph, so a set is enough to visit each once:
@@ -161,7 +232,7 @@ static void Walk(LineageFact fact, HashSet<LineageFact> seen, int depth = 0)
         return;
     }
 
-    var origin = fact.MadeBy is { } job ? $"made by {job.Rule}"
+    var origin = fact.MadeBy is { } job ? $"made by {job.Job.Rule.Name}"
         : fact.IsManual ? "entered by hand" : "recorded";
     Console.WriteLine($"{indent}{fact}, {origin}");
 

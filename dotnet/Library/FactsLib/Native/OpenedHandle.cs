@@ -165,15 +165,3 @@ internal sealed class FileWriterHandle() : SafeHandleZeroOrMinusOneIsInvalid(own
         return true;
     }
 }
-
-/// <summary>
-/// Memory with the result of a publish. It is not something open in the engine, so freeing it works at any time.
-/// </summary>
-internal sealed class PublishResultHandle() : SafeHandleZeroOrMinusOneIsInvalid(ownsHandle: true)
-{
-    protected override bool ReleaseHandle()
-    {
-        NativeMethods.PublishResultFree(handle);
-        return true;
-    }
-}

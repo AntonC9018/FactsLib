@@ -7,6 +7,7 @@ use std::thread;
 mod files;
 mod lookups;
 mod publishing;
+mod queries;
 
 use super::closing::{
     calls_running, close, close_while_running, outcome, run_until_stopped, wait_until,
@@ -62,7 +63,7 @@ fn read<T>(
 fn rule_named(name: &str) -> FactsRuleDeclaration {
     FactsRuleDeclaration {
         name: txt(name),
-        implementation_version: 1,
+        implementation_version: FactsImplementationVersion { number: 1 },
     }
 }
 
@@ -346,13 +347,18 @@ fn attempt_of(data: *const FactsData, job: u32) -> FactsAttemptId {
 }
 
 /// The name of the page that a job of `classify` reads.
-fn page_of(data: *const FactsData, job: u32) -> String {
-    let data = Some(as_ref(data));
+fn page_of(pointer: *const FactsData, job: u32) -> String {
+    let data = Some(as_ref(pointer));
     assert_eq!(
         read_code(|count| facts_input_count(data, job, PAGE_INPUT, count)),
         1
     );
     let row = read_code(|row| facts_input_row(data, job, PAGE_INPUT, 0, row));
+    name_at(pointer, row)
+}
+
+fn name_at(data: *const FactsData, row: FactsRow) -> String {
+    let data = Some(as_ref(data));
     let mut present = poisoned_uninit();
     let name = read_code(|name| facts_get_text(data, row, NAME, name, Some(&mut present)));
     assert!(assume_init(present));

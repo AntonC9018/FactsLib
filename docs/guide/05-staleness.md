@@ -75,7 +75,7 @@ without a new version costs almost nothing to check.
 - An input changed, appeared or was retracted.
 - A lookup would now find another fact, or several.
 - The rule's version changed.
-- Its latest attempt was not accepted.
+- Its latest attempt was not accepted, or it still runs.
 - The user [asked for it to run again](12-corrections.md).
 - One of its rows is [damaged](18-damaged-data.md).
 - It ran although a [blocking condition](07-set-lookups.md) its rule has since gained is not met.
@@ -87,7 +87,7 @@ without a new version costs almost nothing to check.
 | Up to date | Nothing to do |
 | Potentially affected | Something above it is stale. Whether it must run depends on that result |
 | Stale | Must run |
-| Blocked | Stale, but something above it is stale too, so running now may be wasted |
+| Blocked | Stale, but a job above it may still run, or a fact that it needs is missing |
 | Failed | Stale, its last attempt failed, and nothing it depends on has changed since |
 
 Here the PDF was replaced, and the code of `attribute` has a new version:
@@ -99,7 +99,7 @@ graph LR
 ```
 
 The stale jobs together are the **frontier**. Running goes from the top down, so a blocked job gets
-its turn after the jobs above it.
+its turn after the jobs above it. A blocked or failed job is always stale too.
 
 None of these states is saved. Every query works them out from the saved facts and observations, so
 they cannot be wrong after a crash or an edit.

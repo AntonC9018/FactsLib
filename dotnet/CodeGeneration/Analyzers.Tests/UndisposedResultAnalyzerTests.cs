@@ -32,6 +32,16 @@ public sealed class UndisposedResultAnalyzerTests
     [InlineData("var result = await year.Publish(folder, new PublishOptions(), ct);")]
     [InlineData("var result = await year.Publish(folder, new PublishOptions(), ct); foreach (var file in result.Files) { }")]
     [InlineData("var count = (await year.Publish(folder, new PublishOptions(), ct).ConfigureAwait(false)).Files.Count;")]
+    [InlineData("await year.QueryLineage(Page.NewKey(\"1.png\"), ct);")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is { } graph) { foreach (var job in graph.Jobs) { } }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is Lineage graph) { foreach (var job in graph.Jobs) { } }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is var graph) { foreach (var job in graph!.Jobs) { } }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is { Jobs.Count: > 0 }) { }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is Lineage) { }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is not { } graph) { return; } foreach (var job in graph.Jobs) { }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is Lineage and { Jobs: var jobs }) { }")]
+    [InlineData("var start = (await year.QueryLineage(Page.NewKey(\"1.png\"), ct))?.Start;")]
+    [InlineData("var graph = await year.QueryLineage(Page.NewKey(\"1.png\"), ct); var start = graph?.Start.Fact.ToString();")]
     public async Task NeverDisposed_IsReported(string code)
     {
         Diagnostic warning = Assert.Single(await Analyze(code));
@@ -60,6 +70,12 @@ public sealed class UndisposedResultAnalyzerTests
     [InlineData("_kept ??= year.QueryAllCurrent<Page>(ct);")]
     [InlineData("using var result = await year.Publish(folder, new PublishOptions(), ct); var files = result.Files;")]
     [InlineData("var result = await year.Publish(folder, new PublishOptions(), ct); result.Dispose();")]
+    [InlineData("using var graph = await year.QueryLineage(Page.NewKey(\"1.png\"), ct); if (graph is null) { return; }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is { } graph) { graph.Dispose(); }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is Lineage graph) { graph.Dispose(); }")]
+    [InlineData("if (await year.QueryLineage(Page.NewKey(\"1.png\"), ct) is not { } graph) { return; } using (graph) { }")]
+    [InlineData("var graph = await year.QueryLineage(Page.NewKey(\"1.png\"), ct); graph?.Dispose();")]
+    [InlineData("var graph = await year.QueryLineage(Page.NewKey(\"1.png\"), ct); if (graph is { Jobs.Count: > 0 }) { } graph?.Dispose();")]
     public async Task DisposedOrPassedOn_IsAccepted(string code)
     {
         Assert.Empty(await Analyze(code));

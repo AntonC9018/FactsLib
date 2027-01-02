@@ -42,32 +42,34 @@ public enum FileProblemKind
 }
 
 /// <summary>A page of changed files.</summary>
-internal sealed class ChangedFilesPage(NativeData data, SchemaModel schema)
+internal sealed class ChangedFilePage(NativePage<ChangedFilePageHandle> page, SchemaModel schema)
 {
-    private readonly JobReferences _jobs = new(data, schema);
+    private static readonly PageFunctions<ChangedFilePageHandle> Functions = new(
+        NativeMethods.QueryNextChangedFiles,
+        NativeMethods.ChangedFilePageCount,
+        NativeMethods.ChangedFilePageFacts);
 
-    internal uint GetCount()
+    private readonly RowSets _rowSets = new(page.Facts, schema);
+
+    internal static ResultPage<FileProblem>? Read(PageRequest request, SchemaModel schema)
     {
-        var code = NativeMethods.ChangedFileCount(data.Get(), out var count);
-        GC.KeepAlive(data);
-        NativeCall.ThrowIfErrorCode(code);
-        return count;
+        if (request.Read(Functions) is not { } page)
+        {
+            return null;
+        }
+        var files = new ChangedFilePage(page, schema);
+        return new ResultPage<FileProblem>(page.Count, files.Read);
     }
 
-    internal FileProblem Read(uint index)
+    private FileProblem Read(uint index)
     {
-        var code = NativeMethods.GetChangedFile(data.Get(), index, out var changed);
+        var code = NativeMethods.GetChangedFile(page.Get(), index, out var changed);
         NativeCall.ThrowIfErrorCode(code);
         var fileData = NativeFileData.From(in changed.File);
         var file = FactFile.FromNative(in fileData, schema);
-        GC.KeepAlive(data);
+        GC.KeepAlive(page);
 
-        JobReference? job = null;
-        if (changed.HasJob)
-        {
-            NativeRow? key = changed.HasKey ? changed.Key : null;
-            job = _jobs.Get(changed.Rule, key);
-        }
+        JobReference? job = changed.HasJob ? _rowSets.GetJob(in changed.Job) : null;
         return new FileProblem(file, (FileProblemKind) changed.Problem, job);
     }
 }

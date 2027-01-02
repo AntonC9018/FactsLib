@@ -160,7 +160,7 @@ public sealed class ByHandDeclarationTests
             await cs.Save(ct);
         }
 
-        await using var matchingPages = part.QueryCurrent<Page>(x => Facts.GetValue(x, scanner) == "Canon", ct);
+        await using var matchingPages = part.QueryCurrent(pages.Filter(x => Facts.GetValue(x, scanner) == "Canon"), ct);
         await foreach (Accessor<Page> p in matchingPages)
         {
             Assert.Equal("Canon", p.GetAccessor(scanner)?.GetValue());

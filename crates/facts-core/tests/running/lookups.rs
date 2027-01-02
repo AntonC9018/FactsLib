@@ -7,15 +7,15 @@ use super::*;
 
 pub(super) const STUDENT: KindId = KindId(0);
 pub(super) const SUBMISSION: KindId = KindId(1);
-const SUPERVISOR: KindId = KindId(2);
+pub(super) const SUPERVISOR: KindId = KindId(2);
 pub(super) const GRADE: KindId = KindId(3);
 pub(super) const PACKAGE: KindId = KindId(4);
 
-const PACK: RuleId = RuleId(0);
+pub(super) const PACK: RuleId = RuleId(0);
 const MARK: RuleId = RuleId(1);
 
 pub(super) const STUDENT_INPUT: InputId = InputId(0);
-const SUBMISSION_INPUT: InputId = InputId(1);
+pub(super) const SUBMISSION_INPUT: InputId = InputId(1);
 const SUPERVISOR_INPUT: InputId = InputId(2);
 
 pub(super) const KEY: PropertyId = PropertyId(0);
@@ -59,7 +59,7 @@ pub(super) fn kinds() -> Result<Schema, Box<dyn Error>> {
 /// makes a grade of each submission.
 fn schema(picks: &[(PickOrder, PropertyId)]) -> Result<Schema, Box<dyn Error>> {
     let mut schema = kinds()?;
-    let pack = schema.add_rule("pack", 1)?;
+    let pack = schema.add_rule("pack", ImplementationVersion(1))?;
     schema.add_output(pack, PACKAGE, Cardinality::One)?;
     schema.add_anchor(pack, "Student", STUDENT)?;
     let submission = schema.add_lookup(pack, "Submission", SUBMISSION)?;
@@ -70,7 +70,7 @@ fn schema(picks: &[(PickOrder, PropertyId)]) -> Result<Schema, Box<dyn Error>> {
     schema.block_if_missing(pack, submission)?;
     let supervisor = schema.add_lookup(pack, "Supervisor", SUPERVISOR)?;
     schema.add_condition(pack, supervisor, equals_input(KEY, STUDENT_INPUT, OTHER))?;
-    let mark = schema.add_rule("mark", 1)?;
+    let mark = schema.add_rule("mark", ImplementationVersion(1))?;
     schema.add_output(mark, GRADE, Cardinality::One)?;
     schema.add_anchor(mark, "Submission", SUBMISSION)?;
     Ok(schema)
@@ -93,7 +93,7 @@ pub(super) fn row<'a>(key: &'a str, other: &'a str) -> Row<'a> {
 }
 
 impl Fixture {
-    fn with_lookups(picks: &[(PickOrder, PropertyId)]) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn with_lookups(picks: &[(PickOrder, PropertyId)]) -> Result<Self, Box<dyn Error>> {
         Self::with_schema(schema(picks)?)
     }
 
@@ -373,12 +373,12 @@ fn picks_break_ties_in_order() -> TestResult {
 fn a_job_waits_for_the_job_that_makes_what_it_finds() -> TestResult {
     let mut schema = kinds()?;
     // Declared before the rule whose output it reads.
-    let report = schema.add_rule("report", 1)?;
+    let report = schema.add_rule("report", ImplementationVersion(1))?;
     schema.add_output(report, PACKAGE, Cardinality::One)?;
     schema.add_anchor(report, "Student", STUDENT)?;
     let grade = schema.add_lookup(report, "Grade", GRADE)?;
     schema.add_condition(report, grade, equals_input(OTHER, STUDENT_INPUT, KEY))?;
-    let mark = schema.add_rule("mark", 1)?;
+    let mark = schema.add_rule("mark", ImplementationVersion(1))?;
     schema.add_output(mark, GRADE, Cardinality::Many)?;
     schema.add_anchor(mark, "Submission", SUBMISSION)?;
     let mut test = Fixture::with_schema(schema)?;
@@ -452,7 +452,7 @@ fn a_result_is_rejected_if_a_lookup_would_find_something_else() -> TestResult {
 #[test]
 fn a_rule_without_an_anchor_can_look_facts_up() -> TestResult {
     let mut schema = kinds()?;
-    let rule = schema.add_rule("latest", 1)?;
+    let rule = schema.add_rule("latest", ImplementationVersion(1))?;
     schema.add_output(rule, PACKAGE, Cardinality::One)?;
     let latest = schema.add_lookup(rule, "Latest", SUBMISSION)?;
     let mut chosen = schema.clone();
@@ -485,7 +485,7 @@ fn a_rule_without_an_anchor_can_look_facts_up() -> TestResult {
 #[test]
 fn a_lookup_can_search_with_what_another_one_found() -> TestResult {
     let mut schema = kinds()?;
-    let rule = schema.add_rule("chain", 1)?;
+    let rule = schema.add_rule("chain", ImplementationVersion(1))?;
     schema.add_output(rule, PACKAGE, Cardinality::One)?;
     schema.add_anchor(rule, "Student", STUDENT)?;
     let supervisor = schema.add_lookup(rule, "Supervisor", SUPERVISOR)?;
@@ -562,7 +562,7 @@ fn a_condition_can_exclude_and_null_equals_only_null() -> TestResult {
         (by(Comparison::NotEqual, of_student), ["none", "some"]),
     ] {
         let mut schema = kinds()?;
-        let rule = schema.add_rule("read", 1)?;
+        let rule = schema.add_rule("read", ImplementationVersion(1))?;
         schema.add_output(rule, PACKAGE, Cardinality::One)?;
         schema.add_anchor(rule, "Student", STUDENT)?;
         let submission = schema.add_lookup(rule, "Submission", SUBMISSION)?;
@@ -591,7 +591,7 @@ fn a_condition_can_exclude_and_null_equals_only_null() -> TestResult {
 fn a_null_check_on_an_earlier_fact_decides_whether_to_search() -> TestResult {
     for (is_null, expected) in [(true, ["-", "1"]), (false, ["1", "-"])] {
         let mut schema = kinds()?;
-        let rule = schema.add_rule("read", 1)?;
+        let rule = schema.add_rule("read", ImplementationVersion(1))?;
         schema.add_output(rule, PACKAGE, Cardinality::One)?;
         schema.add_anchor(rule, "Student", STUDENT)?;
         schema.invalidate_only_by_existence(rule, STUDENT_INPUT)?;
@@ -806,7 +806,7 @@ fn damage_to_lookups_is_found() -> TestResult {
 #[test]
 fn a_rule_without_an_anchor_reads_what_its_lookup_found() -> TestResult {
     let mut schema = kinds()?;
-    let rule = schema.add_rule("latest", 1)?;
+    let rule = schema.add_rule("latest", ImplementationVersion(1))?;
     schema.add_output(rule, PACKAGE, Cardinality::One)?;
     schema.add_lookup(rule, "Latest", SUBMISSION)?;
     let mut test = Fixture::with_schema(schema)?;
@@ -895,10 +895,10 @@ fn a_lookup_finds_only_facts_of_its_partition() -> TestResult {
 #[test]
 fn derived_facts_that_do_not_count_are_not_damage() -> TestResult {
     let mut schema = kinds()?;
-    let mark = schema.add_rule("mark", 1)?;
+    let mark = schema.add_rule("mark", ImplementationVersion(1))?;
     schema.add_output(mark, GRADE, Cardinality::Many)?;
     schema.add_anchor(mark, "Submission", SUBMISSION)?;
-    let report = schema.add_rule("report", 1)?;
+    let report = schema.add_rule("report", ImplementationVersion(1))?;
     schema.add_output(report, PACKAGE, Cardinality::One)?;
     schema.add_anchor(report, "Student", STUDENT)?;
     let grade = schema.add_lookup(report, "Grade", GRADE)?;
