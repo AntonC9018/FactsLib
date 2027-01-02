@@ -92,12 +92,14 @@ and leaves them out, without an error. `ExecuteAll` avoids this mistake.
 
 | `FailedJobs` | What happens to a failed job |
 | --- | --- |
-| `ExcludeFailedInRun` (default) | It is tried once in each run |
+| `ExcludeFailedInRun` (default) | It is tried once in each run, and again if something it depends on changes |
 | `ExcludeAllFailed` | It is left out until something it depends on changes, or a user [asks for it](12-corrections.md) |
-| `Include` | It is tried once in each pass or frontier, also if it failed earlier in the same run |
+| `Include` | It is tried once in each pass or frontier, also if nothing changed |
 
-The first two also leave out a job whose result was rejected or cancelled earlier in the same run.
-The next run tries it again.
+The first two treat a job that was cancelled or whose result was rejected earlier in the same run
+like one that failed in it: it is left out while nothing it depends on has changed. A result is
+mostly rejected because something did, so the same run tries that job again. The next run tries
+every job that was cancelled or rejected.
 
 ### Which jobs block
 
@@ -171,8 +173,9 @@ ChunkFinished: rule 2 of 3, classify, 100 of 120 jobs
 
 - `progress.Step` is `RuleStarted`, `ChunkStarted`, `ChunkFinished` or
   `RuleFinished`.
-- `Report` is called directly, in order, and the run waits for it. The `Progress<T>` of .NET passes
-  the reports on to the user interface thread.
+- `Report` is called directly, in order, and the run waits for it. A `Progress<T>` of .NET that
+  was created on the user interface thread passes the reports on to that thread. In a console
+  program, it passes them to the thread pool, where they can get out of order.
 - If `Report` throws, the pass ends, as if the function of the rule had thrown. If that one throws,
   there are no more reports.
 - A report never changes, so it can be kept.

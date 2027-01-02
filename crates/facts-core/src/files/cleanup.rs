@@ -184,7 +184,7 @@ pub(crate) fn delete_attempts(folder: &FilesFolder, attempts: &[AttemptId]) {
 /// folders that are empty then. Leaves what it cannot delete. If nothing is kept, files with other names
 /// are deleted too.
 pub(super) fn delete_unkept(folder: &Path, kept: &HashSet<u32>, deleted: &mut DeletedFiles) {
-    let entries = match read_entries(folder) {
+    let entries = match read_own_entries(folder) {
         Ok(entries) => entries,
         Err(cause) => return deleted.leave(folder, cause),
     };
@@ -247,6 +247,45 @@ fn entries(folder: &Path) -> Result<Vec<DirEntry>, EngineError> {
     }
 }
 
+/// Returns what is in `folder`, unless a link took its place since it was found. That may lead outside the
+/// files folder.
+fn read_own_entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    if !fs::symlink_metadata(folder)?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    read_entries(folder)
+}
+
 fn read_entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
     fs::read_dir(folder)?.collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::error::Error;
+    use std::os::unix::fs::symlink;
+
+    use facts_test_support::temp_root;
+
+    use super::*;
+
+    #[test]
+    fn a_link_in_place_of_a_folder_is_not_followed() -> Result<(), Box<dyn Error>> {
+        let root = temp_root().join(format!("factslib_cleanup_{}", std::process::id()));
+        let outside = root.join("outside");
+        let link = root.join("1");
+        fs::create_dir_all(&outside)?;
+        fs::write(outside.join("thesis.pdf"), "")?;
+        symlink(&outside, &link)?;
+
+        let mut deleted = DeletedFiles::default();
+        delete_unkept(&link, &HashSet::new(), &mut deleted);
+
+        assert!(outside.join("thesis.pdf").exists());
+        assert_eq!(deleted.deleted_count, 0);
+        let left: Vec<_> = deleted.not_deleted.iter().map(|left| &left.path).collect();
+        assert_eq!(left, [&link]);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }
