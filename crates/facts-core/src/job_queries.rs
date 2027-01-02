@@ -203,7 +203,7 @@ fn find_jobs<D: Database>(
             Some(filter) if is_searched => WhichJobs::Matching(filter),
             Some(_) | None => WhichJobs::All,
         };
-        let jobs = compared_jobs(database, schema, partition, (id, rule), which)?;
+        let jobs = compared_jobs(database, schema, partition, (id, rule), which, query.detail)?;
         unsettled.add(id, rule, &jobs);
         if !is_searched {
             continue;
@@ -220,6 +220,7 @@ fn find_jobs<D: Database>(
             schema,
             partition,
             rule,
+            detail: query.detail,
         };
         let changes = match query.detail {
             Detail::Summary => vec![Vec::new(); of_rule.len()],

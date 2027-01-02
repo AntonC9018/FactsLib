@@ -46,19 +46,6 @@ impl<'a> Group<'a> {
             .filter(|candidate| self.of_set.iter().any(|fact| candidate.belongs_to(fact)))
             .map(|candidate| candidate.found)
     }
-
-    /// Whether one of the facts of the set that `counts` has no match among `read`.
-    fn has_unmatched(&self, read: &[StoredMatch], counts: impl Fn(&OfSet) -> bool) -> bool {
-        let candidates: Vec<&Candidate> = self
-            .candidates
-            .iter()
-            .filter(|candidate| contains(read, &candidate.found))
-            .collect();
-        self.of_set
-            .iter()
-            .filter(|&fact| counts(fact))
-            .any(|fact| !candidates.iter().any(|it| it.belongs_to(fact)))
-    }
 }
 
 impl Candidate {
@@ -95,40 +82,33 @@ fn contains(facts: &[StoredMatch], searched: &StoredMatch) -> bool {
 }
 
 impl MatchBlocks {
-    /// Whether a fact of the set blocks a job that gets the facts `read`, sorted by their ids. `candidates`
-    /// are those of its group.
-    pub(crate) fn blocks_for(
-        self,
-        fact: &OfSet,
-        candidates: &[Candidate],
-        read: &[StoredMatch],
-    ) -> bool {
-        let is_unmatched = || {
-            !candidates
-                .iter()
-                .any(|it| it.belongs_to(fact) && contains(read, &it.found))
-        };
+    /// Whether a match blocks a job that gets the facts `read`, sorted by their ids. `groups` has what the
+    /// match finds for the facts of its set.
+    pub(crate) fn blocks(self, groups: &[Group<'_>], read: &[StoredMatch]) -> bool {
+        groups.iter().any(|group| {
+            let candidates = among(group.candidates, read);
+            let mut of_set = group.of_set.iter();
+            of_set.any(|fact| self.blocks_for(fact, &candidates))
+        })
+    }
+
+    /// Whether a fact of the set blocks a job. `candidates` are those of its group that the job gets.
+    pub(crate) fn blocks_for(self, fact: &OfSet, candidates: &[&Candidate]) -> bool {
+        let is_unmatched = || !candidates.iter().any(|it| it.belongs_to(fact));
         match self {
             Self::Never => false,
             Self::IfUnmatched => !fact.has_null && is_unmatched(),
             Self::IfNullOrUnmatched => fact.has_null || is_unmatched(),
         }
     }
+}
 
-    /// Whether a match blocks a job that gets the facts `read`, sorted by their ids. `groups` has what the
-    /// match finds for the facts of its set.
-    pub(crate) fn blocks(self, groups: &[Group<'_>], read: &[StoredMatch]) -> bool {
-        match self {
-            Self::Never => false,
-            Self::IfUnmatched => groups
-                .iter()
-                .any(|group| group.has_unmatched(read, |fact| !fact.has_null)),
-            Self::IfNullOrUnmatched => groups.iter().any(|group| {
-                let has_null = group.of_set.iter().any(|fact| fact.has_null);
-                has_null || group.has_unmatched(read, |_| true)
-            }),
-        }
-    }
+/// Returns the candidates that are in `read`, which is sorted by the ids.
+pub(crate) fn among<'a>(candidates: &'a [Candidate], read: &[StoredMatch]) -> Vec<&'a Candidate> {
+    candidates
+        .iter()
+        .filter(|candidate| contains(read, &candidate.found))
+        .collect()
 }
 
 #[cfg(test)]

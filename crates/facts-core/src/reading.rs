@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::batch::{BatchRow, FactBatch, ValueError};
 use crate::database::{Database, Search};
 use crate::error::EngineError;
+use crate::job_queries::Detail;
 use crate::projection::hash_projection;
 use crate::rules::{Input, InputId, InputRole, Rule};
 use crate::runs::{Observation, Observed, StoredJob, StoredMatch};
@@ -89,7 +90,7 @@ pub(crate) struct JobReading {
 pub(crate) struct Missing {
     pub(crate) input: InputId,
     /// The facts of earlier sets that no fact was found for. It is empty if nothing at all was found
-    /// where something must be.
+    /// where something must be, and for [`Detail::Summary`].
     pub(crate) without_match: Vec<(KindId, FactId)>,
 }
 
@@ -193,6 +194,7 @@ pub(crate) struct Reader<'a, D> {
     pub(crate) schema: &'a Arc<Schema>,
     pub(crate) partition: PartitionId,
     pub(crate) rule: &'a Rule,
+    pub(crate) detail: Detail,
 }
 
 impl<'a, D: Database> Reader<'a, D> {

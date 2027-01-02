@@ -11,6 +11,7 @@ use crate::database::{Database, NewAttempt, NewAttempts, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
 use crate::files::delete_attempts;
+use crate::job_queries::Detail;
 use crate::opening::require_files_id;
 use crate::reading::Reader;
 use crate::rules::{Rule, RuleId};
@@ -131,6 +132,7 @@ impl<D: Database> Engine<D> {
                 partition,
                 (rule, declared),
                 WhichJobs::All,
+                Detail::Summary,
             )?;
             // What is above a job matters only if the job can run otherwise. Damage there is reported by
             // the frontiers of the rules that read it.
@@ -206,6 +208,7 @@ impl<D: Database> Engine<D> {
                     frontier.partition,
                     (frontier.rule, rule),
                     WhichJobs::Of(&anchors),
+                    Detail::Summary,
                 )?;
                 jobs.retain(|job| job.can_run(run, rule));
                 if !jobs.is_empty() {
@@ -288,7 +291,14 @@ pub(crate) fn unsettled_jobs<D: Database>(
     for &id in rules {
         check_cancelled(cancelled)?;
         let rule = require_rule(schema, id)?;
-        let jobs = compared_jobs(database, schema, partition, (id, rule), WhichJobs::All)?;
+        let jobs = compared_jobs(
+            database,
+            schema,
+            partition,
+            (id, rule),
+            WhichJobs::All,
+            Detail::Summary,
+        )?;
         unsettled.add(id, rule, &jobs);
     }
     Ok(unsettled)
@@ -301,6 +311,7 @@ pub(crate) fn compared_jobs<D: Database>(
     partition: PartitionId,
     (id, rule): (RuleId, &Rule),
     which: WhichJobs<'_>,
+    detail: Detail,
 ) -> Result<Vec<ComparedJob>, EngineError> {
     let stored = database.jobs(partition, id, which)?;
     let mut reader = Reader {
@@ -308,6 +319,7 @@ pub(crate) fn compared_jobs<D: Database>(
         schema,
         partition,
         rule,
+        detail,
     };
     let readings = reader.read(&stored)?;
     let to_compare = stored.iter().zip(&readings).flat_map(|(job, reading)| {
@@ -341,6 +353,7 @@ fn changed_jobs<D: Database>(
         chunk.partition,
         (chunk.rule_id(), rule),
         WhichJobs::Of(&anchors),
+        Detail::Summary,
     )?;
     let mut changed: HashSet<AnchorId> = anchors.into_iter().collect();
     for job in jobs.iter().filter(|job| !job.has_changed()) {
@@ -367,6 +380,7 @@ fn save_claim<D: Database>(
         schema,
         partition: frontier.partition,
         rule,
+        detail: Detail::Summary,
     };
     let found = jobs.iter().flat_map(|job| job.reading.found());
     let projections = reader.projections(found)?;

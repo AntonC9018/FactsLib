@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use crate::database::{Database, Search};
 use crate::error::EngineError;
+use crate::job_queries::Detail;
 use crate::lookup::{Comparison, Condition, Lookup, Match, SearchedValue, SetLookup, apply_picks};
-use crate::matching::{Candidate, Group, OfSet, found_by_all, sorted};
+use crate::matching::{Candidate, Group, OfSet, among, found_by_all, sorted};
 use crate::reading::{JobReading, Reader, Reading, unique};
 use crate::rules::{Input, InputId, InputRole};
 use crate::runs::StoredMatch;
@@ -138,7 +139,12 @@ impl<D: Database> Reader<'_, D> {
                         .any(|(searched, found)| searched.matched.blocks.blocks(found, &facts));
                     if is_unmatched || (lookup.blocked_if_empty && facts.is_empty()) {
                         let mut without_match = Vec::new();
-                        for matched in &matches {
+                        // Searching again for each fact of the set is slow, and only a query shows them.
+                        let to_list = match self.detail {
+                            Detail::Summary => &[],
+                            Detail::Full => matches.as_slice(),
+                        };
+                        for matched in to_list {
                             without_match.extend(matched.without_match(searched, reading, &facts)?);
                         }
                         reading.add_missing(id, without_match);
@@ -404,7 +410,8 @@ impl SearchedMatch<'_> {
         for of_set in reading.input(self.matched.set).facts() {
             let SetFact { search, compared } = self.read(searched, of_set.fact)?;
             let candidates = self.candidates(search.as_ref())?;
-            if self.matched.blocks.blocks_for(&compared, candidates, read) {
+            let candidates = among(candidates, read);
+            if self.matched.blocks.blocks_for(&compared, &candidates) {
                 without_match.push((self.set_kind, of_set.fact));
             }
         }
