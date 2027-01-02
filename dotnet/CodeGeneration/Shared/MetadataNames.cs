@@ -36,6 +36,7 @@ public static class MetadataNames
     public const string OutputFolderBuilder = "FactsLib.OutputFolderBuilder";
     public const string QueryResultGeneric = "FactsLib.QueryResult`1";
     public const string PublishResult = "FactsLib.PublishResult";
+    public const string Lineage = "FactsLib.Lineage";
     public const string PropertyId = "FactsLib.PropertyId";
     public const string PropertyId1 = "FactsLib.PropertyId`1";
     public const string PropertyId2 = "FactsLib.PropertyId`2";

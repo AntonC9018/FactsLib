@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace FactsLib.Analyzers;
 
 /// <summary>
-/// Finds results of queries and publishes that no code can dispose anymore, or that are kept in a local and never
+/// Finds results of queries and publishes, and lineages, that no code can dispose anymore, or that are kept in a local and never
 /// disposed.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -157,6 +157,8 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
                 case IBinaryOperation:
                 case IIsPatternOperation check when IsNullCheck(check.Pattern):
                     return Use.Lost;
+                case IIsPatternOperation { Pattern: IRecursivePatternOperation { DeclaredSymbol: ILocalSymbol declared } }:
+                    return Use.StoredIn(declared);
                 case ISimpleAssignmentOperation assignment when assignment.Value == value:
                     if (assignment.Target is ILocalReferenceOperation target)
                     {
@@ -206,13 +208,11 @@ public sealed class UndisposedResultAnalyzer : DiagnosticAnalyzer
         return parent is IUsingDeclarationOperation or IUsingOperation;
     }
 
-    private static bool IsResult(ITypeSymbol? type) =>
-        IsGeneric(type, MetadataNames.QueryResultGeneric) || IsPublishResult(type);
-
-    private static bool IsPublishResult(ITypeSymbol? type)
+    private static bool IsResult(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol named
-            && TypeClassification.GetFullMetadataName(named) == MetadataNames.PublishResult;
+            && TypeClassification.GetFullMetadataName(named.OriginalDefinition) is
+                MetadataNames.QueryResultGeneric or MetadataNames.PublishResult or MetadataNames.Lineage;
     }
 
     private static bool IsAsyncEnumerable(ITypeSymbol? type) => IsGeneric(type, MetadataNames.IAsyncEnumerableGeneric);
