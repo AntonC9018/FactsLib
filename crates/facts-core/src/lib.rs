@@ -64,7 +64,9 @@ pub use publishing::{
     PublishStatus, PublishedFile, RecordedElsewhere,
 };
 pub use relative_path::{RelativePath, RelativePathBuf};
-pub use rules::{Cardinality, Input, InputId, InputRole, Output, Rule, RuleId};
+pub use rules::{
+    Cardinality, ImplementationVersion, Input, InputId, InputRole, Output, Rule, RuleId,
+};
 pub use running::Frontier;
 pub use runs::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,

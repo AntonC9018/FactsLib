@@ -191,6 +191,28 @@ typedef uint32_t FactsFileSource;
 #endif // __cplusplus
 
 /**
+ * Flags of a file.
+ */
+enum FactsFileFlags
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The file changed so shortly before it was hashed that another change could have the same time. So
+   * its hash is not reused.
+   */
+  FACTS_FILE_HASH_AGAIN = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFileFlags FactsFileFlags;
+#else
+typedef uint32_t FactsFileFlags;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * How a condition compares two values. A missing value equals only another missing one.
  */
 enum FactsComparison
@@ -396,6 +418,32 @@ typedef uint32_t FactsPublishStatus;
 #endif // __cplusplus
 
 /**
+ * Flags that say why the fact of a file may change. None are set if it is up to date.
+ */
+enum FactsFreshness
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The job that output it must run, or one that it depends on must. The fact can stay the same.
+   */
+  FACTS_FRESHNESS_JOB_MAY_RUN = 1,
+  /**
+   * The user entered it, and the jobs output something else since. See
+   * `facts_query_outdated_manual_entries`.
+   */
+  FACTS_FRESHNESS_OUTDATED_MANUAL_ENTRY = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsFreshness FactsFreshness;
+#else
+typedef uint32_t FactsFreshness;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * What is wrong with a file.
  */
 enum FactsFileProblem
@@ -570,71 +618,6 @@ typedef uint32_t FactsKeep;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
-enum FactsSqliteSource
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  FACTS_SQLITE_NONE = 0,
-  FACTS_SQLITE_BUNDLED = 1,
-  FACTS_SQLITE_HOST = 2,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsSqliteSource FactsSqliteSource;
-#else
-typedef uint32_t FactsSqliteSource;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * Flags of a file.
- */
-enum FactsFileFlags
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  /**
-   * The file changed so shortly before it was hashed that another change could have the same time. So
-   * its hash is not reused.
-   */
-  FACTS_FILE_HASH_AGAIN = 1,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsFileFlags FactsFileFlags;
-#else
-typedef uint32_t FactsFileFlags;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * Flags that say why the fact of a file may change. None are set if it is up to date.
- */
-enum FactsFreshness
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint32_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-  /**
-   * The job that output it must run, or one that it depends on must. The fact can stay the same.
-   */
-  FACTS_FRESHNESS_JOB_MAY_RUN = 1,
-  /**
-   * The user entered it, and the jobs output something else since. See
-   * `facts_query_outdated_manual_entries`.
-   */
-  FACTS_FRESHNESS_OUTDATED_MANUAL_ENTRY = 2,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum FactsFreshness FactsFreshness;
-#else
-typedef uint32_t FactsFreshness;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
 /**
  * Flags describing a declared property.
  */
@@ -651,6 +634,23 @@ enum FactsPropertyFlags
 typedef enum FactsPropertyFlags FactsPropertyFlags;
 #else
 typedef uint32_t FactsPropertyFlags;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+enum FactsSqliteSource
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  FACTS_SQLITE_NONE = 0,
+  FACTS_SQLITE_BUNDLED = 1,
+  FACTS_SQLITE_HOST = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FactsSqliteSource FactsSqliteSource;
+#else
+typedef uint32_t FactsSqliteSource;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -885,9 +885,9 @@ typedef struct {
    */
   uint32_t index;
   /**
-   * Bitwise combination of `FactsFileFlags`.
+   * Any combination of them.
    */
-  uint32_t flags;
+  FactsFileFlags flags;
 } FactsFile;
 
 /**
@@ -1135,9 +1135,9 @@ typedef struct {
   FactsText path;
   FactsPublishStatus status;
   /**
-   * Flags of `FactsFreshness`.
+   * Any combination of them.
    */
-  uint32_t freshness;
+  FactsFreshness freshness;
   /**
    * Has several only if their names collide. See `facts_get_published_fact`.
    */
@@ -1270,6 +1270,13 @@ typedef struct {
 } FactsChangedFile;
 
 /**
+ * The version of the host's code for the jobs of a rule, at least 1.
+ */
+typedef struct {
+  uint32_t number;
+} FactsImplementationVersion;
+
+/**
  * A rule to declare.
  */
 typedef struct {
@@ -1281,7 +1288,7 @@ typedef struct {
    * Version of the host's code for the jobs, at least 1. All jobs run again when it differs from
    * the version that they ran with.
    */
-  uint32_t implementation_version;
+  FactsImplementationVersion implementation_version;
 } FactsRuleDeclaration;
 
 /**
@@ -1387,9 +1394,9 @@ typedef struct {
   FactsType type;
   FactsKeep keep;
   /**
-   * Bitwise combination of `FactsPropertyFlags`.
+   * Any combination of them.
    */
-  uint32_t flags;
+  FactsPropertyFlags flags;
 } FactsPropertyDeclaration;
 
 #ifdef __cplusplus
@@ -3776,3 +3783,16 @@ void facts_file_writer_free(FactsFileWriter *writer);
 #endif  // __cplusplus
 
 #endif  /* FACTS_H */
+
+#if defined(__cplusplus) && !defined(FACTS_FLAG_OPERATORS)
+#define FACTS_FLAG_OPERATORS
+/* Joins flags. C++ gives an integer otherwise, which does not convert back to the type of the flags. */
+#define FACTS_FLAGS(type)                                                                          \
+  constexpr type operator|(type left, type right) {                                                \
+    return static_cast<type>(static_cast<uint32_t>(left) | static_cast<uint32_t>(right));          \
+  }
+FACTS_FLAGS(FactsFileFlags)
+FACTS_FLAGS(FactsFreshness)
+FACTS_FLAGS(FactsPropertyFlags)
+#undef FACTS_FLAGS
+#endif

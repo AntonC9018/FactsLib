@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use crate::batch::{BatchRow, FactBatch};
 use crate::lookup::Comparison;
 use crate::relative_path::{RelativePath, RelativePathBuf};
-use crate::rules::{InputId, RuleId};
+use crate::rules::{ImplementationVersion, InputId, RuleId};
 use crate::runs::{
     AnchorId, AttemptEnding, AttemptId, JobId, Observation, RunEnding, RunId, StoredJob,
     StoredMatch, StoredRun,
@@ -236,7 +236,7 @@ pub struct Search {
 pub struct NewAttempts<'a> {
     pub run: RunId,
     pub rule: RuleId,
-    pub implementation_version: u32,
+    pub implementation_version: ImplementationVersion,
     pub started_at: Timestamp,
     pub attempts: &'a [NewAttempt],
 }

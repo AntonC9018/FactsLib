@@ -6,7 +6,8 @@ use std::time::SystemTime;
 use facts_core::OutputFolderId;
 use facts_core::{
     AttemptId, ChangeSetId, FileHashing, FileMeta, FileOrigin, FileWriterId, Fingerprint, Hash,
-    Keep, KindId, PropertyId, PropertyType, RelativePath, RuleId, RunId, Timestamp, Value,
+    ImplementationVersion, Keep, KindId, PropertyId, PropertyType, RelativePath, RuleId, RunId,
+    Timestamp, Value,
 };
 
 use crate::error::{FactsText, Failure};
@@ -94,6 +95,25 @@ pub struct FactsPropertyIds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactsRuleId {
     pub number: u32,
+}
+
+/// The version of the host's code for the jobs of a rule, at least 1.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsImplementationVersion {
+    pub number: u32,
+}
+
+impl From<FactsImplementationVersion> for ImplementationVersion {
+    fn from(version: FactsImplementationVersion) -> Self {
+        Self(version.number)
+    }
+}
+
+impl From<ImplementationVersion> for FactsImplementationVersion {
+    fn from(version: ImplementationVersion) -> Self {
+        Self { number: version.0 }
+    }
 }
 
 impl From<RuleId> for FactsRuleId {
@@ -275,8 +295,8 @@ pub struct FactsFile {
     pub written_by: i64,
     /// Which of the files of `written_by` it is, from 0.
     pub index: u32,
-    /// Bitwise combination of `FactsFileFlags`.
-    pub flags: u32,
+    /// Any combination of them.
+    pub flags: MaybeUninit<FactsFileFlags>,
 }
 
 impl FactsFile {
@@ -299,24 +319,28 @@ impl FactsFile {
             source: MaybeUninit::new(source),
             written_by,
             index,
-            flags: if meta.hash_again {
+            flags: combine_flags(if meta.hash_again {
                 FactsFileFlags::FactsFileHashAgain.bits()
             } else {
                 0
-            },
+            }),
         }
     }
 
-    pub(crate) fn meta(&self) -> Result<FileMeta, Failure> {
+    /// # Safety
+    /// `flags` must be initialized, but with any number.
+    pub(crate) unsafe fn meta(&self) -> Result<FileMeta, Failure> {
         let hash_again = FactsFileFlags::FactsFileHashAgain.bits();
-        if self.flags & !hash_again != 0 {
+        // SAFETY: forwarded from caller.
+        let flags = unsafe { read_flags(&self.flags) };
+        if flags & !hash_again != 0 {
             return Err(Failure::invalid_argument("Unknown bits in `flags`"));
         }
         Ok(FileMeta {
             size: self.size,
             modified_at: self.modified_at.into(),
             hash: self.hash.into(),
-            hash_again: self.flags & hash_again != 0,
+            hash_again: flags & hash_again != 0,
         })
     }
 
@@ -547,6 +571,24 @@ where
     // SAFETY: both have the same size, and the caller guarantees that `value` is initialized.
     let number: u32 = unsafe { std::mem::transmute_copy(value) };
     T::try_from(number).map_err(Failure::invalid_argument)
+}
+
+/// Joins flags for C. A Rust enum can only be one of its own values, so the C interface has a
+/// `MaybeUninit` of it, which `facts.h` shows as the enum itself.
+pub(crate) const fn combine_flags<T>(bits: u32) -> MaybeUninit<T> {
+    const { assert!(size_of::<T>() == size_of::<u32>()) };
+    // SAFETY: both have the same size, and a `MaybeUninit` can hold anything.
+    unsafe { std::mem::transmute_copy(&bits) }
+}
+
+/// Reads flags that C passed, which can have unknown bits.
+///
+/// # Safety
+/// `flags` must be initialized, but with any number.
+pub(crate) const unsafe fn read_flags<T>(flags: &MaybeUninit<T>) -> u32 {
+    const { assert!(size_of::<T>() == size_of::<u32>()) };
+    // SAFETY: both have the same size, and the caller guarantees that `flags` is initialized.
+    unsafe { std::mem::transmute_copy(flags) }
 }
 
 /// Reads an enum of options, which has its default if there are no options.

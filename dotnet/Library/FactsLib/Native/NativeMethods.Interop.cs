@@ -932,6 +932,9 @@ internal readonly record struct NativeOutputFolderId(uint Number);
 internal readonly record struct NativeRuleId(uint Number);
 
 [StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeImplementationVersion(uint Number);
+
+[StructLayout(LayoutKind.Sequential)]
 internal readonly record struct NativeInputId(NativeRuleId Rule, uint Number);
 
 /// <param name="Input">The input that searches.</param>
@@ -993,7 +996,7 @@ internal struct NativePropertyDeclaration
 internal struct NativeRuleDeclaration
 {
     internal NativeText Name;
-    internal uint ImplementationVersion;
+    internal NativeImplementationVersion ImplementationVersion;
 }
 
 [StructLayout(LayoutKind.Sequential)]

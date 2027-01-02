@@ -40,7 +40,7 @@ internal static class NativeRuleWriter
             var declaration = new NativeRuleDeclaration
             {
                 Name = NativeText.FromBytes(namePtr, nameBytes.Length),
-                ImplementationVersion = (uint) rule.Version,
+                ImplementationVersion = new NativeImplementationVersion((uint) rule.Version.Value),
             };
             var code = NativeMethods.SchemaAddRule(schema, in declaration, rule: out var id, out var error);
             NativeCall.ThrowIfError(code, in error);

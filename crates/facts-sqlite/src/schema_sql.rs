@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use facts_core::{
-    Cardinality, Comparison, Condition, DatabaseError, Fingerprint, Input, InputId, InputRole,
-    Keep, Kind, KindId, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder, Projection,
-    Property, PropertyId, PropertyRole, PropertyType, RuleId, Schema, SearchedValue,
-    properties_with_ids,
+    Cardinality, Comparison, Condition, DatabaseError, Fingerprint, ImplementationVersion, Input,
+    InputId, InputRole, Keep, Kind, KindId, Match, MatchBlocks, MatchCondition, NullCheck, Pick,
+    PickOrder, Projection, Property, PropertyId, PropertyRole, PropertyType, RuleId, Schema,
+    SearchedValue, properties_with_ids,
 };
 use rusqlite::{Connection, params};
 
@@ -773,7 +773,7 @@ fn insert_rules(conn: &Connection, schema: &Schema) -> Result<(), DatabaseError>
             params![
                 rule_id.0,
                 rule.name,
-                rule.implementation_version,
+                rule.implementation_version.0,
                 DECLARATION_VERSION
             ],
         )?;
@@ -1502,11 +1502,13 @@ fn load_rules(conn: &Connection, schema: &mut Schema) -> Result<(), DatabaseErro
             read_position(&mut columns, "rule", schema.rules().len())?;
             let name = columns.text("facts_rules.name")?;
             let version = columns.integer("facts_rules.implementation_version")?;
-            let version = u32::try_from(version).map_err(|err| {
-                damaged(format!(
-                    "rule '{name}' has invalid implementation_version {version}: {err}"
-                ))
-            })?;
+            let version = u32::try_from(version)
+                .map(ImplementationVersion)
+                .map_err(|err| {
+                    damaged(format!(
+                        "rule '{name}' has invalid implementation_version {version}: {err}"
+                    ))
+                })?;
             let declaration_version = columns.integer("facts_rules.declaration_version")?;
             if declaration_version < 1 {
                 return Err(damaged(format!(

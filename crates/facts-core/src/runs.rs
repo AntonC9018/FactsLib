@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::error::EngineError;
 use crate::reading::{JobReading, Reading};
-use crate::rules::{InputId, Rule, RuleId};
+use crate::rules::{ImplementationVersion, InputId, Rule, RuleId};
 use crate::schema::{FactId, PartitionId, VersionId};
 use crate::value::Hash;
 
@@ -117,7 +117,7 @@ pub struct StoredMatch {
 pub struct StoredAttempt {
     pub attempt: AttemptId,
     pub run: RunId,
-    pub implementation_version: u32,
+    pub implementation_version: ImplementationVersion,
     /// What it read. A lookup that was not searched has none, and a set has one for each fact.
     pub observed: Vec<Observation>,
     /// Whether it ended as [`AttemptEnding::Accepted`].

@@ -10,6 +10,10 @@ use crate::schema::{DeclarationError, Kind, KindId, PropertyId, Schema, next_id}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RuleId(pub u32);
 
+/// The version of the host's code for the jobs of a rule, at least 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImplementationVersion(pub u32);
+
 /// Identifies an input within a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InputId(pub u32);
@@ -175,7 +179,7 @@ pub struct Rule {
     pub name: String,
     /// The version of the host's code. It is no part of what must match the saved declarations: each
     /// attempt saves the version it ran with.
-    pub implementation_version: u32,
+    pub implementation_version: ImplementationVersion,
     pub outputs: Vec<Output>,
     pub inputs: Vec<Input>,
 }
@@ -290,10 +294,10 @@ impl Schema {
     pub fn add_rule(
         &mut self,
         name: &str,
-        implementation_version: u32,
+        implementation_version: ImplementationVersion,
     ) -> Result<RuleId, DeclarationError> {
         let id = next_id("rule", name, self.rules.iter().map(|rule| &rule.name))?;
-        if implementation_version == 0 {
+        if implementation_version.0 == 0 {
             return Err(DeclarationError::new(format!(
                 "the version of rule '{name}' must be at least 1"
             )));

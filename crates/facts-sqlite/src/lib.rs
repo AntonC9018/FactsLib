@@ -1527,7 +1527,9 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
 
 #[cfg(test)]
 mod tests {
-    use facts_core::{Cardinality, Condition, Keep, PropertyType, SearchedValue};
+    use facts_core::{
+        Cardinality, Condition, ImplementationVersion, Keep, PropertyType, SearchedValue,
+    };
 
     use rusqlite::StatementStatus;
 
@@ -1588,9 +1590,9 @@ mod tests {
             let property = facts_test_support::prop(name, PropertyType::Text, Keep::Value, role);
             schema.add_property(kind_id, property)?;
         }
-        let split = schema.add_rule("split", 1)?;
+        let split = schema.add_rule("split", ImplementationVersion(1))?;
         schema.add_output(split, kind_id, Cardinality::Many)?;
-        let rule = schema.add_rule("read", 1)?;
+        let rule = schema.add_rule("read", ImplementationVersion(1))?;
         let value = facts_test_support::fp(Value::Text("x"))?;
         let equal = |id| (PropertyId(id), Comparison::Equal);
         let not_equal = |id| (PropertyId(id), Comparison::NotEqual);
@@ -1651,7 +1653,7 @@ mod tests {
             PropertyRole::Key,
         );
         schema.add_property(kind_id, key)?;
-        let rule = schema.add_rule("split", 1)?;
+        let rule = schema.add_rule("split", ImplementationVersion(1))?;
         schema.add_output(rule, kind_id, Cardinality::Many)?;
         let conn = Connection::open_in_memory()?;
         schema_sql::create_tables(&conn, &schema)?;
@@ -1682,7 +1684,7 @@ mod tests {
             let property = facts_test_support::prop(name, PropertyType::Text, Keep::Value, role);
             schema.add_property(kind_id, property)?;
         }
-        let split = schema.add_rule("split", 1)?;
+        let split = schema.add_rule("split", ImplementationVersion(1))?;
         schema.add_output(split, kind_id, Cardinality::Many)?;
         let mut database = SqliteDatabase::open(&OpenOptions {
             path: ":memory:",

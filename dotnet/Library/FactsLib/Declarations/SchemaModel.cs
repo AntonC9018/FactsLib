@@ -148,11 +148,13 @@ internal sealed class SchemaModel
             var message = $"Rule '{name}' is already declared.";
             throw new InvalidOperationException(message);
         }
+        var nativeId = new NativeRuleId((uint) _rules.Count);
+        var implementationVersion = new ImplementationVersion(version);
         var rule = new RuleSchema(
             this,
-            nativeId: new NativeRuleId((uint) _rules.Count),
+            nativeId,
             name,
-            version,
+            implementationVersion,
             outputs,
             requiredInputs);
         _rules.Add(rule);

@@ -106,7 +106,7 @@ fn files_are_published_to_a_folder() {
     let file = only_file(result);
     assert_eq!(read_text(file.path), "scan.png");
     assert_eq!(file.status, FactsPublishStatus::FactsPublishAdded);
-    assert_eq!(file.freshness, 0);
+    assert_eq!(flags_of(&file.freshness), 0);
     assert_eq!(file.fact_count, 1);
     assert_eq!(read_text(file.error.message), "");
     let published = Some(as_ref(result));

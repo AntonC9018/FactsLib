@@ -62,7 +62,7 @@ fn read<T>(
 fn rule_named(name: &str) -> FactsRuleDeclaration {
     FactsRuleDeclaration {
         name: txt(name),
-        implementation_version: 1,
+        implementation_version: FactsImplementationVersion { number: 1 },
     }
 }
 

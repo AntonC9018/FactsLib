@@ -142,7 +142,7 @@ internal sealed class RuleSchema(
     SchemaModel ownerSchema,
     NativeRuleId nativeId,
     string name,
-    int version,
+    ImplementationVersion version,
     IReadOnlyList<RuleOutput> outputs,
     IReadOnlyList<string> requiredInputs)
 {
@@ -167,7 +167,7 @@ internal sealed class RuleSchema(
     internal SchemaModel OwnerSchema { get; } = ownerSchema;
     internal NativeRuleId NativeId { get; } = nativeId;
     internal string Name { get; } = name;
-    internal int Version { get; } = version;
+    internal ImplementationVersion Version { get; } = version;
     internal IReadOnlyList<RuleOutput> Outputs { get; } = outputs;
     internal IReadOnlyList<InputSchema> Inputs => _inputs;
 

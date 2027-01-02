@@ -39,7 +39,7 @@ fn of_submissions(blocks: MatchBlocks) -> Match {
 /// `gather` reads a student, all submissions, and the grades that belong to these by `matches`.
 fn unrelated(matches: Vec<Match>) -> Result<Schema, Box<dyn Error>> {
     let mut schema = kinds()?;
-    let gather = schema.add_rule("gather", 1)?;
+    let gather = schema.add_rule("gather", ImplementationVersion(1))?;
     schema.add_output(gather, PACKAGE, Cardinality::One)?;
     schema.add_anchor(gather, "Student", STUDENT)?;
     schema.add_lookup_set(gather, "Submissions", SUBMISSION)?;
@@ -376,7 +376,7 @@ fn an_empty_set_blocks_if_the_rule_says_so() -> TestResult {
 #[test]
 fn a_set_is_not_searched_without_the_one_fact_that_it_needs() -> TestResult {
     let mut schema = kinds()?;
-    let gather = schema.add_rule("gather", 1)?;
+    let gather = schema.add_rule("gather", ImplementationVersion(1))?;
     schema.add_output(gather, PACKAGE, Cardinality::One)?;
     let student = schema.add_lookup(gather, "Student", STUDENT)?;
     let submissions = schema.add_lookup_set(gather, "Submissions", SUBMISSION)?;
@@ -551,7 +551,7 @@ fn a_set_that_blocks_cannot_search_with_an_optional_input() -> TestResult {
 #[test]
 fn a_set_that_blocks_cannot_search_with_an_optional_input_through_another_set() -> TestResult {
     let mut schema = kinds()?;
-    let gather = schema.add_rule("gather", 1)?;
+    let gather = schema.add_rule("gather", ImplementationVersion(1))?;
     schema.add_output(gather, PACKAGE, Cardinality::One)?;
     schema.add_anchor(gather, "Student", STUDENT)?;
     schema.add_lookup_set(gather, "Submissions", SUBMISSION)?;

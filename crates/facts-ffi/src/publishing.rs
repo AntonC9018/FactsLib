@@ -14,7 +14,8 @@ use crate::guard;
 use crate::handles::{FactsCancel, FactsPartition, PartitionHandle, get_partition};
 use crate::reports::{Next, Page, item_at, row_of};
 use crate::types::{
-    FactsFileHashing, FactsOutputFolderId, bytes_to_facts_text, read_flag, read_option,
+    FactsFileHashing, FactsOutputFolderId, bytes_to_facts_text, combine_flags, read_flag,
+    read_option,
 };
 
 /// What to do with files of the output folder that the user edited.
@@ -129,13 +130,15 @@ impl FactsFreshness {
         }
     }
 
-    fn flags_of(freshness: Freshness) -> u32 {
+    fn flags_of(freshness: Freshness) -> MaybeUninit<Self> {
         let flag = |is_set: bool, flag: Self| if is_set { flag.bits() } else { 0 };
-        flag(freshness.job_may_run, Self::FactsFreshnessJobMayRun)
-            | flag(
-                freshness.is_outdated_manual_entry,
-                Self::FactsFreshnessOutdatedManualEntry,
-            )
+        combine_flags(
+            flag(freshness.job_may_run, Self::FactsFreshnessJobMayRun)
+                | flag(
+                    freshness.is_outdated_manual_entry,
+                    Self::FactsFreshnessOutdatedManualEntry,
+                ),
+        )
     }
 }
 
@@ -167,8 +170,8 @@ pub struct FactsPublishedFile {
     /// Path in the output folder, with `/` between its parts.
     pub path: FactsText,
     pub status: FactsPublishStatus,
-    /// Flags of `FactsFreshness`.
-    pub freshness: u32,
+    /// Any combination of them.
+    pub freshness: MaybeUninit<FactsFreshness>,
     /// Has several only if their names collide. See `facts_get_published_fact`.
     pub fact_count: u32,
     /// Can also be set for a name collision, if a file could not be deleted.

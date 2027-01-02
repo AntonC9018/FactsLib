@@ -7,12 +7,12 @@ use std::time::Duration;
 use facts_core::{
     AnchorId, AttemptEnding, AttemptId, Cardinality, ChangeCounts, ChangeSet, Comparison, Database,
     DatabaseError, Engine, EngineError, FactBatch, FactId, FileMeta, FileOrigin, FilePlace,
-    FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, JobId, Keep, KindId,
-    ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest,
-    NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole, PropertyType,
-    RecordedFile, RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId, SaveNumber,
-    Schema, StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun, Timestamp, Value,
-    VersionContent, VersionId,
+    FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, ImplementationVersion,
+    JobId, Keep, KindId, ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts,
+    NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
+    PropertyType, RecordedFile, RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId,
+    SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun,
+    Timestamp, Value, VersionContent, VersionId,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -1770,7 +1770,7 @@ fn matches_with_several_sets_do_not_search_for_each_pair_of_facts() -> TestResul
             PropertyRole::Key,
         ),
     )?;
-    schema.add_rule("gather", 1)?;
+    schema.add_rule("gather", ImplementationVersion(1))?;
     schema.add_output(RULE, output, Cardinality::One)?;
     let sets = [
         (

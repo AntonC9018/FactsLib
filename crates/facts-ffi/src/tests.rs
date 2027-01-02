@@ -48,8 +48,8 @@ use crate::schema::{
 };
 use crate::types::{
     FACTS_PARTITION_KEY, FactsFile, FactsFileHashing, FactsFileSource, FactsFileValue, FactsHash,
-    FactsKeep, FactsKindId, FactsOpenMode, FactsPartitionMode, FactsPropertyFlags, FactsPropertyId,
-    FactsTimestamp, FactsType,
+    FactsImplementationVersion, FactsKeep, FactsKindId, FactsOpenMode, FactsPartitionMode,
+    FactsPropertyFlags, FactsPropertyId, FactsTimestamp, FactsType, combine_flags, read_flags,
 };
 
 /// The property of the partition key.
@@ -139,6 +139,11 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+fn flags_of<T>(flags: &MaybeUninit<T>) -> u32 {
+    // SAFETY: the engine and the tests set all flags.
+    unsafe { read_flags(flags) }
+}
+
 fn assume_init<T>(value: MaybeUninit<T>) -> T {
     // SAFETY: callers only call this after an FFI function returned `FACTS_OK`.
     unsafe { value.assume_init() }
@@ -218,7 +223,7 @@ fn add_prop(
             name: txt(name),
             r#type: MaybeUninit::new(ty),
             keep: MaybeUninit::new(keep),
-            flags,
+            flags: combine_flags(flags),
         }),
         Some(&mut out),
         Some(&mut err),
@@ -366,7 +371,7 @@ fn input_file_of(size: i64, ticks: i64, hash: FactsHash) -> FactsFile {
         source: MaybeUninit::new(FactsFileSource::FactsFileInput),
         written_by: 0,
         index: 0,
-        flags: 0,
+        flags: combine_flags(0),
     }
 }
 
@@ -572,7 +577,7 @@ fn schema_validation_and_free_null() {
                     name: txt("a"),
                     r#type: MaybeUninit::new(FactsType::FactsInteger),
                     keep: MaybeUninit::new(FactsKeep::FactsKeepValue),
-                    flags: unknown_flag
+                    flags: combine_flags(unknown_flag)
                 }),
                 Some(&mut prop),
                 Some(&mut err),
@@ -588,7 +593,7 @@ fn schema_validation_and_free_null() {
                 name: txt("b"),
                 r#type: MaybeUninit::new(FactsType::FactsInteger),
                 keep: MaybeUninit::new(FactsKeep::FactsKeepValue),
-                flags: KEY | OPTIONAL
+                flags: combine_flags(KEY | OPTIONAL)
             }),
             Some(&mut prop),
             Some(&mut err),
@@ -962,7 +967,14 @@ fn verify_row0_file_and_missing(
     assert_eq!(read_text(file.folder), "docs");
     assert_eq!(read_text(file.path), "a.bin");
     assert_eq!(read_text(file.full_path), full_path);
-    let parts = |file: FactsFile| (file.size, file.modified_at, file.hash, file.flags);
+    let parts = |file: FactsFile| {
+        (
+            file.size,
+            file.modified_at,
+            file.hash,
+            flags_of(&file.flags),
+        )
+    };
     assert_eq!(parts(file.file), parts(file_meta));
 
     let mut i_val = MaybeUninit::new(42);
@@ -1539,7 +1551,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
                     name: txt("bad_type"),
                     r#type: bad_type,
                     keep: MaybeUninit::new(FactsKeep::FactsKeepValue),
-                    flags: 0
+                    flags: combine_flags(0)
                 }),
                 Some(&mut prop),
                 Some(&mut err),
@@ -1555,7 +1567,7 @@ fn invalid_numeric_enum_inputs_return_invalid_argument() {
                 name: txt("bad_keep"),
                 r#type: MaybeUninit::new(FactsType::FactsText),
                 keep: unknown_enum(),
-                flags: 0
+                flags: combine_flags(0)
             }),
             Some(&mut prop),
             Some(&mut err),

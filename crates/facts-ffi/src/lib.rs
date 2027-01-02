@@ -119,9 +119,10 @@ pub use sqlite::{
 };
 pub use types::{
     FACTS_PARTITION_KEY, FACTS_PARTITION_KEY_NUMBER, FactsAttemptId, FactsChanges, FactsFile,
-    FactsFileFlags, FactsFileSource, FactsFileValue, FactsHash, FactsInputId, FactsKeep,
-    FactsKindId, FactsOpenMode, FactsOutputFolderId, FactsPartitionMode, FactsPropertyFlags,
-    FactsPropertyId, FactsPropertyIds, FactsRuleId, FactsRunId, FactsTimestamp, FactsType,
+    FactsFileFlags, FactsFileSource, FactsFileValue, FactsHash, FactsImplementationVersion,
+    FactsInputId, FactsKeep, FactsKindId, FactsOpenMode, FactsOutputFolderId, FactsPartitionMode,
+    FactsPropertyFlags, FactsPropertyId, FactsPropertyIds, FactsRuleId, FactsRunId, FactsTimestamp,
+    FactsType,
 };
 pub use written_files::{
     FactsFileWriter, facts_change_set_copy_file, facts_change_set_create_file,

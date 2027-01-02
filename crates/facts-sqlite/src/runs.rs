@@ -3,9 +3,10 @@
 
 use facts_core::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, DatabaseError, FactId, FailureKind,
-    Fingerprint, Input, InputId, InputRole, JobId, KindId, MadeBy, NewAttempts, NewRerunRequest,
-    Observation, Observed, PartitionId, RerunRequest, Rule, RuleId, RunEnding, RunId, Schema,
-    StoredAttempt, StoredJob, StoredMatch, StoredRun, Timestamp, VersionId,
+    Fingerprint, ImplementationVersion, Input, InputId, InputRole, JobId, KindId, MadeBy,
+    NewAttempts, NewRerunRequest, Observation, Observed, PartitionId, RerunRequest, Rule, RuleId,
+    RunEnding, RunId, Schema, StoredAttempt, StoredJob, StoredMatch, StoredRun, Timestamp,
+    VersionId,
 };
 use rusqlite::{Connection, params};
 
@@ -402,11 +403,7 @@ fn read_job(
         (Some(attempt), Some(run), Some(version)) => Some(StoredAttempt {
             attempt: AttemptId(attempt),
             run: RunId(run),
-            implementation_version: u32::try_from(version).map_err(|err| {
-                damaged(format!(
-                    "an attempt has invalid implementation_version {version}: {err}"
-                ))
-            })?,
+            implementation_version: read_implementation_version(version)?,
             observed,
             accepted: is_accepted(ending)?,
         }),
@@ -441,6 +438,16 @@ pub(crate) fn read_maker(
         )));
     }
     Ok((made_by, made_in))
+}
+
+fn read_implementation_version(version: i64) -> Result<ImplementationVersion, DatabaseError> {
+    u32::try_from(version)
+        .map(ImplementationVersion)
+        .map_err(|err| {
+            damaged(format!(
+                "an attempt has invalid implementation_version {version}: {err}"
+            ))
+        })
 }
 
 fn is_accepted(ending: Option<i64>) -> Result<bool, DatabaseError> {
@@ -509,7 +516,7 @@ pub(crate) fn insert_attempts(
                 attempts.run.0,
                 attempts.rule.0,
                 attempt.anchor.0,
-                attempts.implementation_version,
+                attempts.implementation_version.0,
                 attempts.started_at.0
             ])
             .map_err(map_sqlite_error)?;
