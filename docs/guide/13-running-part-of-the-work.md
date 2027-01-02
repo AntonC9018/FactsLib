@@ -173,9 +173,10 @@ ChunkFinished: rule 2 of 3, classify, 100 of 120 jobs
 
 - `progress.Step` is `RuleStarted`, `ChunkStarted`, `ChunkFinished` or
   `RuleFinished`.
-- `Report` is called directly, in order, and the run waits for it. A `Progress<T>` of .NET that
-  was created on the user interface thread passes the reports on to that thread. In a console
-  program, it passes them to the thread pool, where they can get out of order.
+- `Report` is called directly, in order, and the run waits for it. A `Progress<T>` of .NET
+  passes the reports on to the synchronization context that it was created in, such as that of the
+  user interface thread. Without one, as in most console programs, it passes them to the thread
+  pool, where they can get out of order.
 - If `Report` throws, the pass ends, as if the function of the rule had thrown. If that one throws,
   there are no more reports.
 - A report never changes, so it can be kept.

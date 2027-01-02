@@ -59,7 +59,15 @@ internal sealed class ChangedFilePage(NativePage<ChangedFilePageHandle> page, Sc
         SchemaModel schema,
         IProgress<FileCheckProgress>? progress)
     {
-        if (request.Read(Functions) is not { } page)
+        var page = request.Read(Functions);
+        // A page without changed files only tells the progress, and the query keeps each page that this returns.
+        while (progress is null && page is { Count: 0 })
+        {
+            page.Get()
+                .Dispose();
+            page = request.Read(Functions);
+        }
+        if (page is null)
         {
             return null;
         }
