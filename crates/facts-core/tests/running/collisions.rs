@@ -43,7 +43,7 @@ impl Fixture {
                     let candidate = page.candidates.get(index).ok_or("no candidate")?;
                     let rule = self.engine.schema().rule(candidate.rule).ok_or("no rule")?;
                     let mut job = rule.name.clone();
-                    if let Some(key) = candidate.job_key {
+                    if let Some(key) = candidate.key {
                         let (_, keys) = page.job_keys.get(key.batch).ok_or("no keys")?;
                         job = format!("{job} {}", text(keys, key.row, NAME)?);
                     }

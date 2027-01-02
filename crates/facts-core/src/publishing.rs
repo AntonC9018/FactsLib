@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::batch::{FactBatch, ValueError};
-use crate::collisions::RowPosition;
 use crate::database::Database;
 use crate::engine::{Engine, check_cancelled, in_read_transaction};
 use crate::error::EngineError;
@@ -19,6 +18,7 @@ use crate::files::{
 };
 use crate::manual_entries::outdated_facts;
 use crate::relative_path::{RelativePathBuf, without_case};
+use crate::rows::RowPosition;
 use crate::running::unsettled_jobs;
 use crate::save_plan::check_count;
 use crate::schema::{FactId, KindId, OutputFolderId, PartitionId, PropertyId, Schema};

@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::batch::{FactBatch, ValueError};
 use crate::changes::{Action, ChangeCounts, ChangeSet};
-use crate::database::{Database, DatabaseError, Filter, NewRerunRequest, Page, PartitionMode};
+use crate::database::{
+    Database, DatabaseError, Filter, NewRerunRequest, Page, PartitionMode, WhichJobs,
+};
 use crate::error::EngineError;
 use crate::file_checks::update_time;
 use crate::manual_entries::plan_manual_entries;
@@ -312,7 +314,7 @@ fn request_reruns<D: Database>(
         // One call can name a job more than once.
         anchors.sort_unstable_by_key(|anchor| anchor.0);
         anchors.dedup();
-        let jobs = database.jobs(partition, rule_id, Some(&anchors))?;
+        let jobs = database.jobs(partition, rule_id, WhichJobs::Of(&anchors))?;
         if jobs.len() != anchors.len() {
             return Err(EngineError::JobNotFound(rule_id));
         }

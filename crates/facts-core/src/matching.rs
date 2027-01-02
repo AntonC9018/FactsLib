@@ -95,6 +95,26 @@ fn contains(facts: &[StoredMatch], searched: &StoredMatch) -> bool {
 }
 
 impl MatchBlocks {
+    /// Whether a fact of the set blocks a job that gets the facts `read`, sorted by their ids. `candidates`
+    /// are those of its group.
+    pub(crate) fn blocks_for(
+        self,
+        fact: &OfSet,
+        candidates: &[Candidate],
+        read: &[StoredMatch],
+    ) -> bool {
+        let is_unmatched = || {
+            !candidates
+                .iter()
+                .any(|it| it.belongs_to(fact) && contains(read, &it.found))
+        };
+        match self {
+            Self::Never => false,
+            Self::IfUnmatched => !fact.has_null && is_unmatched(),
+            Self::IfNullOrUnmatched => fact.has_null || is_unmatched(),
+        }
+    }
+
     /// Whether a match blocks a job that gets the facts `read`, sorted by their ids. `groups` has what the
     /// match finds for the facts of its set.
     pub(crate) fn blocks(self, groups: &[Group<'_>], read: &[StoredMatch]) -> bool {

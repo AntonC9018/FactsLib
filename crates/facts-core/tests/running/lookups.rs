@@ -11,11 +11,11 @@ const SUPERVISOR: KindId = KindId(2);
 pub(super) const GRADE: KindId = KindId(3);
 pub(super) const PACKAGE: KindId = KindId(4);
 
-const PACK: RuleId = RuleId(0);
+pub(super) const PACK: RuleId = RuleId(0);
 const MARK: RuleId = RuleId(1);
 
 pub(super) const STUDENT_INPUT: InputId = InputId(0);
-const SUBMISSION_INPUT: InputId = InputId(1);
+pub(super) const SUBMISSION_INPUT: InputId = InputId(1);
 const SUPERVISOR_INPUT: InputId = InputId(2);
 
 pub(super) const KEY: PropertyId = PropertyId(0);
@@ -93,7 +93,7 @@ pub(super) fn row<'a>(key: &'a str, other: &'a str) -> Row<'a> {
 }
 
 impl Fixture {
-    fn with_lookups(picks: &[(PickOrder, PropertyId)]) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn with_lookups(picks: &[(PickOrder, PropertyId)]) -> Result<Self, Box<dyn Error>> {
         Self::with_schema(schema(picks)?)
     }
 

@@ -365,7 +365,8 @@ mod tests {
     use std::time::Duration;
 
     use facts_core::{
-        Cardinality, Database, ImplementationVersion, Keep, PartitionId, PropertyRole, PropertyType,
+        Cardinality, Database, ImplementationVersion, Keep, PartitionId, PropertyRole,
+        PropertyType, WhichJobs,
     };
     use rusqlite::Connection;
 
@@ -434,7 +435,7 @@ mod tests {
             assert_eq!(database.jobs_versions(partition, kind, &[])?, []);
         }
         for (rule, _) in schema.rules_with_ids() {
-            assert_eq!(database.jobs(partition, rule, None)?.len(), 0);
+            assert_eq!(database.jobs(partition, rule, WhichJobs::All)?.len(), 0);
         }
         Ok(())
     }

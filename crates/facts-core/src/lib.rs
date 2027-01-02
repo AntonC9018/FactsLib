@@ -12,6 +12,10 @@ mod engine;
 mod error;
 mod file_checks;
 mod files;
+mod history;
+mod input_changes;
+mod job_queries;
+mod lineage;
 mod lookup;
 mod manual_entries;
 mod matching;
@@ -20,6 +24,7 @@ mod projection;
 mod publishing;
 mod reading;
 mod relative_path;
+mod rows;
 mod rules;
 mod run_lock;
 mod running;
@@ -36,12 +41,13 @@ mod written_files;
 pub use batch::{BatchRow, FactBatch, RowKind, ValueError};
 pub use changes::{ChangeCounts, ChangeSet};
 pub use chunk::{Chunk, Job};
-pub use collisions::{Candidate, Collision, CollisionPage, RowPosition};
+pub use collisions::{Collision, CollisionPage};
 pub use database::{
-    Database, DatabaseError, FilePlace, FilesId, FilesState, Filter, MadeBy, ManualEntryPage,
-    NewAttempt, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionMode, RecordedFile,
-    Search, StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact,
-    StoredFile, StoredFileOrigin, StoredManualEntry, StoredValue, StoredVersion, VersionContent,
+    AttemptEntry, AttemptEntryPage, AttemptsOf, BeforeAttempt, Database, DatabaseError, FilePlace,
+    FilesId, FilesState, Filter, MadeBy, ManualEntryPage, NewAttempt, NewAttempts, NewRerunRequest,
+    NewVersion, Page, PageRequest, PartitionMode, PreviousAttempt, RecordedFile, RunPage, Search,
+    StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredFile,
+    StoredFileOrigin, StoredManualEntry, StoredValue, StoredVersion, VersionContent, WhichJobs,
 };
 pub use engine::Engine;
 pub use error::EngineError;
@@ -52,6 +58,10 @@ pub use files::{
     CompletedFile, FileHashing, FileWriter, FilesFolder, InputFile, InputFolders, OutputFolders,
     PartitionFolders, PublishError, PublishLock, WrittenFiles,
 };
+pub use history::{AttemptPage, AttemptQuery, AttemptRecord};
+pub use input_changes::InputChange;
+pub use job_queries::{Detail, JobCursor, JobPage, JobQuery, JobStatus, MissingInput};
+pub use lineage::{Lineage, LineageFact, LineageJob, LineageRead};
 pub use lookup::{
     Comparison, Condition, Lookup, Match, MatchBlocks, MatchCondition, NullCheck, Pick, PickOrder,
     SearchedValue, SetLookup,
@@ -64,14 +74,15 @@ pub use publishing::{
     PublishStatus, PublishedFile, RecordedElsewhere,
 };
 pub use relative_path::{RelativePath, RelativePathBuf};
+pub use rows::{JobReference, RowPosition};
 pub use rules::{
     Cardinality, ImplementationVersion, Input, InputId, InputRole, Output, Rule, RuleId,
 };
 pub use running::Frontier;
 pub use runs::{
     AnchorId, AttemptEnding, AttemptFailure, AttemptId, ChunkCounts, FailureKind, JobCounts, JobId,
-    Observation, Observed, RerunRequest, RunEnding, RunId, StoredAttempt, StoredJob, StoredMatch,
-    StoredRun,
+    JobStates, Observation, Observed, RerunRequest, RunEnding, RunId, StaleReasons, StoredAttempt,
+    StoredJob, StoredMatch, StoredRun,
 };
 pub use schema::{
     DeclarationError, FactId, FolderId, Keep, Kind, KindId, OutputFolder, OutputFolderId,

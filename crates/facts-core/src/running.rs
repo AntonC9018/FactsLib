@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use crate::batch::ValueError;
 use crate::chunk::{Chunk, Job};
 use crate::chunk_plan::ChunkResults;
-use crate::database::{Database, NewAttempt, NewAttempts};
+use crate::database::{Database, NewAttempt, NewAttempts, WhichJobs};
 use crate::engine::{Engine, check_cancelled, in_read_transaction, in_transaction};
 use crate::error::EngineError;
 use crate::files::delete_attempts;
@@ -125,7 +125,13 @@ impl<D: Database> Engine<D> {
             let declared = require_rule(schema, rule)?;
 
             check_cancelled(cancelled)?;
-            let jobs = compared_jobs(database, schema, partition, (rule, declared), None)?;
+            let jobs = compared_jobs(
+                database,
+                schema,
+                partition,
+                (rule, declared),
+                WhichJobs::All,
+            )?;
             // What is above a job matters only if the job can run otherwise. Damage there is reported by
             // the frontiers of the rules that read it.
             let unsettled = if jobs.iter().any(|job| job.can_run(run, declared)) {
@@ -199,7 +205,7 @@ impl<D: Database> Engine<D> {
                     schema,
                     frontier.partition,
                     (frontier.rule, rule),
-                    Some(&anchors),
+                    WhichJobs::Of(&anchors),
                 )?;
                 jobs.retain(|job| job.can_run(run, rule));
                 if !jobs.is_empty() {
@@ -282,21 +288,21 @@ pub(crate) fn unsettled_jobs<D: Database>(
     for &id in rules {
         check_cancelled(cancelled)?;
         let rule = require_rule(schema, id)?;
-        let jobs = compared_jobs(database, schema, partition, (id, rule), None)?;
+        let jobs = compared_jobs(database, schema, partition, (id, rule), WhichJobs::All)?;
         unsettled.add(id, rule, &jobs);
     }
     Ok(unsettled)
 }
 
 /// Reads jobs of a rule and compares them to their latest attempts.
-fn compared_jobs<D: Database>(
+pub(crate) fn compared_jobs<D: Database>(
     database: &mut D,
     schema: &Arc<Schema>,
     partition: PartitionId,
     (id, rule): (RuleId, &Rule),
-    anchors: Option<&[AnchorId]>,
+    which: WhichJobs<'_>,
 ) -> Result<Vec<ComparedJob>, EngineError> {
-    let stored = database.jobs(partition, id, anchors)?;
+    let stored = database.jobs(partition, id, which)?;
     let mut reader = Reader {
         database,
         schema,
@@ -334,7 +340,7 @@ fn changed_jobs<D: Database>(
         chunk.schema(),
         chunk.partition,
         (chunk.rule_id(), rule),
-        Some(&anchors),
+        WhichJobs::Of(&anchors),
     )?;
     let mut changed: HashSet<AnchorId> = anchors.into_iter().collect();
     for job in jobs.iter().filter(|job| !job.has_changed()) {
@@ -362,11 +368,7 @@ fn save_claim<D: Database>(
         partition: frontier.partition,
         rule,
     };
-    let found = jobs.iter().flat_map(|job| {
-        job.reading
-            .inputs()
-            .flat_map(|(input, reading)| reading.facts().iter().map(move |it| (input, it.fact)))
-    });
+    let found = jobs.iter().flat_map(|job| job.reading.found());
     let projections = reader.projections(found)?;
     let first_id = reader.database.take_ids(count)?;
     let attempts = (first_id..)
@@ -478,7 +480,7 @@ fn require_no_open_chunk<D: Database>(
     Ok(partition)
 }
 
-fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
+pub(crate) fn require_rule(schema: &Schema, id: RuleId) -> Result<&Rule, ValueError> {
     schema
         .rule(id)
         .ok_or_else(|| ValueError::new(format!("unknown rule id: {}", id.0)))

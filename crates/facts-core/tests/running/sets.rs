@@ -10,9 +10,9 @@ use super::lookups::{
 };
 use super::*;
 
-const GATHER: RuleId = RuleId(0);
-const SUBMISSIONS: InputId = InputId(1);
-const GRADES: InputId = InputId(2);
+pub(super) const GATHER: RuleId = RuleId(0);
+pub(super) const SUBMISSIONS: InputId = InputId(1);
+pub(super) const GRADES: InputId = InputId(2);
 
 fn compare(
     property: PropertyId,
@@ -27,7 +27,7 @@ fn compare(
 }
 
 /// The grades of the submissions: each names its submission.
-fn of_submissions(blocks: MatchBlocks) -> Match {
+pub(super) fn of_submissions(blocks: MatchBlocks) -> Match {
     Match {
         set: SUBMISSIONS,
         conditions: vec![compare(OTHER, Comparison::Equal, KEY)],
@@ -66,12 +66,12 @@ fn by_other(blocks: MatchBlocks) -> Match {
 }
 
 impl Fixture {
-    fn with_match(matched: Match) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn with_match(matched: Match) -> Result<Self, Box<dyn Error>> {
         Self::with_schema(schema(vec![matched])?)
     }
 
     /// Runs `gather` for all students that must run. Returns the keys of what each read.
-    fn gather(&mut self, run: RunId) -> Result<Vec<String>, Box<dyn Error>> {
+    pub(super) fn gather(&mut self, run: RunId) -> Result<Vec<String>, Box<dyn Error>> {
         let Some(mut chunk) = self.claim(run, GATHER)? else {
             return Ok(Vec::new());
         };

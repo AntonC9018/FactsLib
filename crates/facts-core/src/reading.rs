@@ -80,11 +80,24 @@ pub(crate) struct JobReading {
     inputs: Vec<Reading>,
     /// One for each lookup that was searched.
     pub(crate) searches: Vec<Search>,
-    /// Whether a lookup lacks something that the rule needs.
-    pub(crate) is_blocked: bool,
+    /// The lookups that lack something that the rule needs.
+    pub(crate) missing: Vec<Missing>,
+}
+
+/// A lookup that lacks something that the rule needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Missing {
+    pub(crate) input: InputId,
+    /// The facts of earlier sets that no fact was found for. It is empty if nothing at all was found
+    /// where something must be.
+    pub(crate) without_match: Vec<(KindId, FactId)>,
 }
 
 impl JobReading {
+    pub(crate) fn is_blocked(&self) -> bool {
+        !self.missing.is_empty()
+    }
+
     pub(crate) fn inputs(&self) -> impl Iterator<Item = (InputId, &Reading)> {
         (0..=u32::MAX).map(InputId).zip(&self.inputs)
     }
@@ -96,6 +109,22 @@ impl JobReading {
     /// Adds what the next input reads.
     pub(crate) fn add(&mut self, reading: Reading) {
         self.inputs.push(reading);
+    }
+
+    /// Adds that the lookup `input` blocks the job. `without_match` can have a fact several times.
+    pub(crate) fn add_missing(&mut self, input: InputId, without_match: Vec<(KindId, FactId)>) {
+        self.missing.push(Missing {
+            input,
+            without_match: unique(without_match.into_iter()),
+        });
+    }
+
+    /// The facts that the job gets, with the inputs that read them.
+    pub(crate) fn found(&self) -> impl Iterator<Item = (InputId, FactId)> {
+        self.inputs().flat_map(|(input, reading)| {
+            let facts = reading.facts().iter();
+            facts.map(move |found| (input, found.fact))
+        })
     }
 
     /// The facts found, including all of several.

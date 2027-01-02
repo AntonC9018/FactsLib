@@ -5,14 +5,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use facts_core::{
-    AnchorId, AttemptEnding, AttemptId, Cardinality, ChangeCounts, ChangeSet, Comparison, Database,
-    DatabaseError, Engine, EngineError, FactBatch, FactId, FileMeta, FileOrigin, FilePlace,
-    FileWriterId, FilesState, Filter, Fingerprint, FolderId, Hash, Hasher, ImplementationVersion,
-    JobId, Keep, KindId, ManualEntryPage, Match, MatchBlocks, MatchCondition, Need, NewAttempts,
-    NewRerunRequest, NewVersion, Page, PartitionId, PartitionMode, PropertyId, PropertyRole,
+    AnchorId, AttemptEnding, AttemptEntryPage, AttemptId, AttemptsOf, BeforeAttempt, Cardinality,
+    ChangeCounts, ChangeSet, Comparison, Database, DatabaseError, Engine, EngineError, FactBatch,
+    FactId, FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint,
+    FolderId, Hash, Hasher, ImplementationVersion, JobId, Keep, KindId, MadeBy, ManualEntryPage,
+    Match, MatchBlocks, MatchCondition, Need, NewAttempts, NewRerunRequest, NewVersion,
+    Observation, Page, PageRequest, PartitionId, PartitionMode, PropertyId, PropertyRole,
     PropertyType, RecordedFile, RelativePath, RelativePathBuf, RowKind, RuleId, RunEnding, RunId,
-    SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob, StoredMatch, StoredRun,
-    Timestamp, Value, VersionContent, VersionId,
+    RunPage, SaveNumber, Schema, StoredCollisionPage, StoredFact, StoredJob, StoredMatch,
+    StoredRun, Timestamp, Value, VersionContent, VersionId, WhichJobs,
 };
 use facts_sqlite::{OpenMode, OpenOptions, SqliteDatabase};
 use facts_test_support::{TempDbFile, file_meta, fp, init_sqlite, prop};
@@ -427,9 +428,59 @@ impl Database for TestDb {
         &mut self,
         partition: PartitionId,
         rule: RuleId,
-        anchors: Option<&[AnchorId]>,
+        which: WhichJobs<'_>,
     ) -> Result<Vec<StoredJob>, DatabaseError> {
-        self.database.jobs(partition, rule, anchors)
+        self.database.jobs(partition, rule, which)
+    }
+
+    fn runs(
+        &mut self,
+        partition: PartitionId,
+        page: &PageRequest<'_, RunId>,
+    ) -> Result<RunPage, DatabaseError> {
+        self.database.runs(partition, page)
+    }
+
+    fn attempts(
+        &mut self,
+        partition: PartitionId,
+        of: AttemptsOf<'_>,
+        page: &PageRequest<'_, AttemptId>,
+    ) -> Result<AttemptEntryPage, DatabaseError> {
+        self.database.attempts(partition, of, page)
+    }
+
+    fn observations(
+        &mut self,
+        rule: RuleId,
+        attempts: &[AttemptId],
+    ) -> Result<Vec<Vec<Observation>>, DatabaseError> {
+        self.database.observations(rule, attempts)
+    }
+
+    fn before_attempts(
+        &mut self,
+        attempts: &[AttemptId],
+    ) -> Result<Vec<BeforeAttempt>, DatabaseError> {
+        self.database.before_attempts(attempts)
+    }
+
+    fn keys(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        facts: &[FactId],
+    ) -> Result<FactBatch, DatabaseError> {
+        self.database.keys(partition, kind, facts)
+    }
+
+    fn makers(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        versions: &[VersionId],
+    ) -> Result<Vec<Option<MadeBy>>, DatabaseError> {
+        self.database.makers(partition, kind, versions)
     }
 
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError> {

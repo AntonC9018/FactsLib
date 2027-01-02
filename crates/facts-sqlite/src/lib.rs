@@ -16,24 +16,25 @@ mod with;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use facts_core::RelativePathBuf;
 use facts_core::{
-    AnchorId, AttemptEnding, AttemptId, Comparison, Database, DatabaseError, FactBatch, FactId,
-    FileMeta, FileOrigin, FilePlace, FileWriterId, FilesState, Filter, Fingerprint, JobId, Kind,
-    KindId, ManualEntryPage, NewAttempts, NewRerunRequest, NewVersion, Page, PartitionId, Property,
-    PropertyId, PropertyRole, RecordedFile, RowKind, RuleId, RunEnding, RunId, SaveNumber, Schema,
+    AnchorId, AttemptEnding, AttemptEntryPage, AttemptId, AttemptsOf, BeforeAttempt, Comparison,
+    Database, DatabaseError, FactBatch, FactId, FileMeta, FileOrigin, FilePlace, FileWriterId,
+    FilesState, Filter, Fingerprint, JobId, Kind, KindId, MadeBy, ManualEntryPage, NewAttempts,
+    NewRerunRequest, NewVersion, Observation, Page, PageRequest, PartitionId, Property, PropertyId,
+    PropertyRole, RecordedFile, RowKind, RuleId, RunEnding, RunId, RunPage, SaveNumber, Schema,
     StoredCandidate, StoredCollision, StoredCollisionPage, StoredContent, StoredFact, StoredJob,
     StoredManualEntry, StoredMatch, StoredRun, StoredVersion, Timestamp, Value, VersionContent,
-    VersionId, properties_with_ids,
+    VersionId, WhichJobs, properties_with_ids,
 };
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, params, params_from_iter};
 
-use crate::columns::{Columns, execute, for_each_row, query, read_rows};
+use crate::columns::{Columns, execute, for_each_row, query, read_page, read_rows};
 use crate::counting::{
     IS_BY_HAND, IS_CANDIDATE, Joined, JoinedFacts, add_live_versions, check_maker, is_current,
     is_derived, live_versions, select_ranked,
@@ -348,41 +349,14 @@ impl PageQuery {
 
     /// Calls `read`, which returns the fact, for each row. Returns the last fact if more follow.
     fn read(
-        mut self,
+        self,
         conn: &Connection,
         sql: &str,
         cancelled: &AtomicBool,
-        mut read: impl FnMut(&mut Columns<'_>) -> Result<FactId, DatabaseError>,
+        read: impl FnMut(&mut Columns<'_>) -> Result<FactId, DatabaseError>,
     ) -> Result<Option<FactId>, DatabaseError> {
-        check_cancelled(cancelled)?;
-        // One more row tells whether there is another page.
-        let limit = i64::from(self.max_rows).saturating_add(1);
-        self.params.push(SqlValue::Integer(limit));
-        let sql = format!(
-            "{sql}{} ORDER BY f.fact_id ASC LIMIT ?{}",
-            self.conditions.concat(),
-            self.params.len()
-        );
-        let mut statement = conn.prepare(&sql).map_err(map_sqlite_error)?;
-        let mut count = 0_u32;
-        let mut last_fact: Option<FactId> = None;
-        let mut next_after: Option<FactId> = None;
-        for_each_row(
-            &mut statement,
-            params_from_iter(self.params),
-            |mut columns| {
-                check_cancelled(cancelled)?;
-                if count == self.max_rows {
-                    next_after = last_fact;
-                    return Ok(());
-                }
-                last_fact = Some(read(&mut columns)?);
-                count = count.saturating_add(1);
-                Ok(())
-            },
-        )?;
-        check_cancelled(cancelled)?;
-        Ok(next_after)
+        let sql = format!("{sql}{} ORDER BY f.fact_id ASC", self.conditions.concat());
+        read_page(conn, &sql, self.params, self.max_rows, cancelled, read)
     }
 }
 
@@ -864,6 +838,80 @@ WHERE f.partition_id = ?1 AND f.fact_id = ?2",
         Ok(facts)
     }
 
+    fn keys(
+        &mut self,
+        partition: PartitionId,
+        kind_id: KindId,
+        facts: &[FactId],
+    ) -> Result<FactBatch, DatabaseError> {
+        let schema = self.require_schema()?;
+        let kind = self.require_kind(kind_id)?;
+        // The facts table has only what keys are compared by. The first version of a fact has its id, and
+        // always the key.
+        let sql = format!(
+            "SELECT {} FROM {} f JOIN {} v ON v.version_id = f.fact_id
+             WHERE f.partition_id = ?1 AND f.fact_id = ?2",
+            fact_columns(kind)?,
+            kind_facts_table(kind_id),
+            kind_versions_table(kind_id)
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        let mut keys = FactBatch::new(schema);
+        for fact in facts {
+            let mut is_found = false;
+            for_each_row(
+                &mut statement,
+                params![partition.0, fact.0],
+                |mut columns| {
+                    let version = read_version(&mut columns, partition, schema, kind_id)?;
+                    is_found = true;
+                    add_key(&mut keys, kind_id, kind, &version)
+                },
+            )?;
+            if !is_found {
+                return Err(damaged(format!(
+                    "fact {} or its first version is missing",
+                    fact.0
+                )));
+            }
+        }
+        Ok(keys)
+    }
+
+    fn makers(
+        &mut self,
+        partition: PartitionId,
+        kind: KindId,
+        versions: &[VersionId],
+    ) -> Result<Vec<Option<MadeBy>>, DatabaseError> {
+        let schema = self.require_schema()?;
+        let sql = format!(
+            "SELECT fact_id, attempt_id, made_by_rule, made_by_anchor_id FROM {}
+             WHERE partition_id = ?1 AND version_id = ?2",
+            kind_versions_table(kind)
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(map_sqlite_error)?;
+        versions
+            .iter()
+            .map(|version| {
+                read_rows(
+                    &mut statement,
+                    params![partition.0, version.0],
+                    |mut columns| {
+                        let fact = columns.integer("fact_id")?;
+                        let made_by = runs::read_made_by(&mut columns)?;
+                        if let Some(made_by) = made_by {
+                            check_maker(schema, kind, fact, made_by.job.rule)?;
+                        }
+                        Ok(made_by)
+                    },
+                )?
+                .pop()
+                .ok_or_else(|| damaged(format!("version {} is missing", version.0)))
+            })
+            .collect()
+    }
+
     fn facts_by_id(
         &mut self,
         partition: PartitionId,
@@ -1078,17 +1126,45 @@ ORDER BY f.fact_id ASC",
         runs::open_runs(&self.conn)
     }
 
+    fn runs(
+        &mut self,
+        partition: PartitionId,
+        page: &PageRequest<'_, RunId>,
+    ) -> Result<RunPage, DatabaseError> {
+        runs::read_runs(&self.conn, partition, page)
+    }
+
     fn jobs(
         &mut self,
         partition: PartitionId,
         rule: RuleId,
-        anchors: Option<&[AnchorId]>,
+        which: WhichJobs<'_>,
     ) -> Result<Vec<StoredJob>, DatabaseError> {
-        let schema = self.require_schema()?;
-        let declared = schema
-            .rule(rule)
-            .ok_or_else(|| internal(format!("unknown rule id: {}", rule.0)))?;
-        runs::read_jobs(&self.conn, partition, schema, rule, declared, anchors)
+        runs::read_jobs(&self.conn, partition, self.require_schema()?, rule, which)
+    }
+
+    fn attempts(
+        &mut self,
+        partition: PartitionId,
+        of: AttemptsOf<'_>,
+        page: &PageRequest<'_, AttemptId>,
+    ) -> Result<AttemptEntryPage, DatabaseError> {
+        runs::read_attempts(&self.conn, self.require_schema()?, partition, of, page)
+    }
+
+    fn observations(
+        &mut self,
+        rule: RuleId,
+        attempts: &[AttemptId],
+    ) -> Result<Vec<Vec<Observation>>, DatabaseError> {
+        runs::read_observations(&self.conn, self.require_schema()?, rule, attempts)
+    }
+
+    fn before_attempts(
+        &mut self,
+        attempts: &[AttemptId],
+    ) -> Result<Vec<BeforeAttempt>, DatabaseError> {
+        runs::before_attempts(&self.conn, attempts)
     }
 
     fn insert_attempts(&mut self, attempts: &NewAttempts<'_>) -> Result<(), DatabaseError> {
@@ -1126,6 +1202,28 @@ fn add_version(
     kind: &Kind,
     version: &Version<'_>,
 ) -> Result<(), DatabaseError> {
+    add_properties(facts, kind_id, kind, version, |_| true)
+}
+
+/// Appends only the values of the key, which the version must have.
+fn add_key(
+    facts: &mut FactBatch,
+    kind_id: KindId,
+    kind: &Kind,
+    version: &Version<'_>,
+) -> Result<(), DatabaseError> {
+    add_properties(facts, kind_id, kind, version, |property| {
+        property.role == PropertyRole::Key
+    })
+}
+
+fn add_properties(
+    facts: &mut FactBatch,
+    kind_id: KindId,
+    kind: &Kind,
+    version: &Version<'_>,
+    is_added: impl Fn(&Property) -> bool,
+) -> Result<(), DatabaseError> {
     if !version.has_key {
         return Err(damaged(format!(
             "version {} does not have the key of its fact",
@@ -1133,10 +1231,12 @@ fn add_version(
         )));
     }
     facts.add(RowKind::Kind(kind_id)).map_err(internal)?;
-    for ((id, _), field) in properties_with_ids(&kind.properties).zip(&version.fields) {
-        facts
-            .set(id, field.value)
-            .map_err(|err| damaged(format!("invalid stored value: {err}")))?;
+    for ((id, property), field) in properties_with_ids(&kind.properties).zip(&version.fields) {
+        if is_added(property) {
+            facts
+                .set(id, field.value)
+                .map_err(|err| damaged(format!("invalid stored value: {err}")))?;
+        }
     }
     Ok(())
 }
@@ -1516,13 +1616,6 @@ fn check_values(
         }
     }
     Ok(has_key)
-}
-
-fn check_cancelled(cancelled: &AtomicBool) -> Result<(), DatabaseError> {
-    if cancelled.load(Ordering::Acquire) {
-        return Err(DatabaseError::Cancelled);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

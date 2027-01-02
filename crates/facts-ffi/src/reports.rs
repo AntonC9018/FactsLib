@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use facts_core::{
-    Candidate, ChangedFile, Collision, CollisionPage, Engine, EngineError, FactBatch, FactId,
-    FileCheck, FileHashing, FileProblem, Filter, KindId, OutdatedManualEntry, PartitionId,
+    ChangedFile, Collision, CollisionPage, Engine, EngineError, FactBatch, FactId, FileCheck,
+    FileHashing, FileProblem, Filter, JobReference, KindId, OutdatedManualEntry, PartitionId,
     StoredFile, StoredManualEntry,
 };
 use facts_sqlite::SqliteDatabase;
@@ -125,7 +125,7 @@ pub(crate) enum Report {
     OutdatedManualEntries(Vec<OutdatedManualEntry>),
     Collisions {
         collisions: Vec<Collision>,
-        candidates: Vec<Candidate>,
+        candidates: Vec<JobReference>,
     },
     ChangedFiles(Vec<ReportedFile>),
 }
@@ -134,7 +134,7 @@ pub(crate) struct ReportedFile {
     file: StoredFile,
     full_path: String,
     problem: FileProblem,
-    job: Option<Candidate>,
+    job: Option<JobReference>,
 }
 
 /// One page of what a query reads.
@@ -300,7 +300,7 @@ impl FactsData {
         })
     }
 
-    fn collision_list(&self) -> Result<(&[Collision], &[Candidate]), Failure> {
+    fn collision_list(&self) -> Result<(&[Collision], &[JobReference]), Failure> {
         match &self.report {
             Some(Report::Collisions {
                 collisions,
@@ -382,8 +382,8 @@ impl FactsData {
 }
 
 /// Finds the key of the anchor fact of a job. `first` is the first row set with such keys.
-fn job_key_row(job: &Candidate, first: u32) -> Result<Option<FactsRow>, Failure> {
-    job.job_key
+fn job_key_row(job: &JobReference, first: u32) -> Result<Option<FactsRow>, Failure> {
+    job.key
         .map(|key| {
             let row_set = u32::try_from(key.batch).unwrap_or(u32::MAX);
             row_of(first.saturating_add(row_set), key.row)
@@ -403,8 +403,8 @@ fn describe_entry(entry: &StoredManualEntry, row: u32) -> FactsManualEntry {
 
 fn own_candidates<'a>(
     collision: &Collision,
-    candidates: &'a [Candidate],
-) -> Result<&'a [Candidate], Failure> {
+    candidates: &'a [JobReference],
+) -> Result<&'a [JobReference], Failure> {
     candidates
         .get(collision.candidates.clone())
         .ok_or_else(|| Failure::internal("a collision has no candidates".to_owned()))

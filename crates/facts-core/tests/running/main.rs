@@ -2,6 +2,9 @@
 
 mod collisions;
 mod files;
+mod history;
+mod job_queries;
+mod lineage;
 mod lookups;
 mod manual_entries;
 mod publishing;
