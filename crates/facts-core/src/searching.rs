@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::database::{Database, Search};
+use crate::engine::check_cancelled;
 use crate::error::EngineError;
 use crate::job_queries::Detail;
 use crate::lookup::{Comparison, Condition, Lookup, Match, SearchedValue, SetLookup, apply_picks};
@@ -125,6 +126,7 @@ impl<D: Database> Reader<'_, D> {
             .map(|matched| self.search_match(input.kind, lookup, matched, &searched, readings))
             .collect::<Result<Vec<_>, _>>()?;
         for (reading, searched) in readings.iter_mut().zip(searched) {
+            check_cancelled(self.cancelled)?;
             let now = match &searched {
                 None => Reading::NotSearched,
                 Some(searched) => {

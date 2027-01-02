@@ -11,7 +11,7 @@ use crate::input_changes::{InputChange, VersionChange, changes_between};
 use crate::reading::{Missing, Reader, unique};
 use crate::rows::{JobReference, RowPosition, ToRead};
 use crate::rules::{InputId, Rule, RuleId};
-use crate::running::{compared_jobs, require_rule};
+use crate::running::require_rule;
 use crate::runs::{
     AttemptEnding, AttemptFailure, ComparedJob, JobId, JobStates, StaleReasons, Unsettled,
 };
@@ -196,14 +196,26 @@ fn find_jobs<D: Database>(
     let mut unsettled = Unsettled::default();
     let mut found = Vec::new();
     for id in rules {
-        check_cancelled(cancelled)?;
         let rule = require_rule(schema, id)?;
         let is_searched = query.rule.is_none_or(|searched| searched == id);
         let which = match query.filter {
             Some(filter) if is_searched => WhichJobs::Matching(filter),
             Some(_) | None => WhichJobs::All,
         };
-        let jobs = compared_jobs(database, schema, partition, (id, rule), which, query.detail)?;
+        let detail = if is_searched {
+            query.detail
+        } else {
+            Detail::Summary
+        };
+        let mut reader = Reader {
+            database,
+            schema,
+            partition,
+            rule,
+            detail,
+            cancelled,
+        };
+        let jobs = reader.compared_jobs(id, which)?;
         unsettled.add(id, rule, &jobs);
         if !is_searched {
             continue;
@@ -215,13 +227,6 @@ fn find_jobs<D: Database>(
                 of_rule.push((job, states));
             }
         }
-        let mut reader = Reader {
-            database,
-            schema,
-            partition,
-            rule,
-            detail: query.detail,
-        };
         let changes = match query.detail {
             Detail::Summary => vec![Vec::new(); of_rule.len()],
             Detail::Full => changes_of(&mut reader, of_rule.iter().map(|(job, _)| *job))?,
