@@ -87,6 +87,8 @@ internal sealed class ChunkState : IAsyncDisposable
     private readonly NativeData _data;
     /// <summary>What the jobs read, by input.</summary>
     private readonly DataPage[] _pages;
+    /// <summary>1 once the frontier was told the results.</summary>
+    private int _resultsCounted;
 
     internal ChunkState(ChunkHandle handle, FactsHandle data, FrontierState frontier)
     {
@@ -273,6 +275,15 @@ internal sealed class ChunkState : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
+    private void CountResults()
+    {
+        var countedBefore = Interlocked.Exchange(location1: ref _resultsCounted, value: 1);
+        if (countedBefore == 0)
+        {
+            _frontier.ChunkEnded(_handle.Results);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -283,9 +294,10 @@ internal sealed class ChunkState : IAsyncDisposable
         finally
         {
             // It can be disposed again after it has ended.
-            if (SaveError is null && _run.ChunkEnded(this))
+            if (SaveError is null)
             {
-                _frontier.ChunkEnded(_handle.Results);
+                _run.ChunkEnded(this);
+                CountResults();
             }
         }
     }

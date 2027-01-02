@@ -199,12 +199,9 @@ public sealed class Run : IAsyncDisposable
 
     internal void ChunkStarted(ChunkState chunk) => _openChunk = chunk;
 
-    /// <summary>Returns whether the chunk was still open.</summary>
-    internal bool ChunkEnded(ChunkState chunk)
-    {
-        var openChunk = Interlocked.CompareExchange(location1: ref _openChunk, value: null, comparand: chunk);
-        return openChunk == chunk;
-    }
+    /// <summary>The next chunk may have been claimed already, which then stays open.</summary>
+    internal void ChunkEnded(ChunkState chunk) =>
+        _ = Interlocked.CompareExchange(location1: ref _openChunk, value: null, comparand: chunk);
 
     /// <summary>
     /// Reports that the results of a chunk could not be saved when it was disposed. Disposing it did not throw, so
