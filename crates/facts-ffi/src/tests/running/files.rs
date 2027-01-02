@@ -366,10 +366,10 @@ fn changed_and_found_files(host: &Host, path: &Path) {
     let changed: FactsChangedFile = read_code(|file| facts_get_changed_file(page, 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileChanged);
     assert_eq!(full_path(&changed.file), path);
-    assert!(changed.has_job && changed.has_key);
-    assert_eq!(changed.rule, SCANS);
+    assert!(changed.has_job && changed.job.has_key);
+    assert_eq!(changed.job.rule, SCANS);
     let facts = read_code(|facts| facts_changed_file_page_facts(page, facts));
-    assert_eq!(name_at(facts, changed.key), "b");
+    assert_eq!(name_at(facts, changed.job.key), "b");
     let mut none = poisoned_uninit::<FactsChangedFile>();
     assert_eq!(
         facts_get_changed_file(page, 1, Some(&mut none)),
@@ -451,7 +451,7 @@ fn a_missing_files_folder_must_be_settled() {
     let page = changed_files(&host, FactsFileHashing::FactsHashIfSizeOrTimeChanged);
     let changed = read_code(|file| facts_get_changed_file(Some(as_ref(page)), 0, file));
     assert_eq!(changed.problem, FactsFileProblem::FactsFileMissing);
-    assert!(!changed.has_job && !changed.has_key);
+    assert!(!changed.has_job && !changed.job.has_key);
     free_changed_files(page);
     assert_eq!(close(host.engine), OK);
 

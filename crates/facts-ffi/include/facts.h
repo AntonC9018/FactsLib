@@ -1617,15 +1617,7 @@ typedef struct {
  * What one job says that a fact is.
  */
 typedef struct {
-  FactsRuleId rule;
-  /**
-   * Whether the rule has an anchor.
-   */
-  bool has_key;
-  /**
-   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if the rule has none.
-   */
-  FactsRow key;
+  FactsJobReference job;
   FactsRow fact;
 } FactsCandidate;
 
@@ -1643,17 +1635,9 @@ typedef struct {
    */
   bool has_job;
   /**
-   * The rule of the job. 0 if there is none.
+   * The number of its rule is 0 if there is no job.
    */
-  FactsRuleId rule;
-  /**
-   * Whether the rule has an anchor.
-   */
-  bool has_key;
-  /**
-   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if there is none.
-   */
-  FactsRow key;
+  FactsJobReference job;
 } FactsChangedFile;
 
 /**
