@@ -85,7 +85,7 @@ pub(crate) struct Listed<Item, More = ()> {
 impl<Item, More> Listed<Item, More> {
     pub(crate) fn new(
         partition: &PartitionHandle,
-        row_sets: Vec<(KindId, FactBatch)>,
+        row_sets: Vec<(KindId, impl Into<Arc<FactBatch>>)>,
         items: Vec<Item>,
         more: More,
     ) -> Result<Self, Failure> {

@@ -84,13 +84,13 @@ internal sealed class ChunkState : IAsyncDisposable
     private readonly RuleSchema _rule;
     private readonly Run _run;
     private readonly FrontierState _frontier;
-    private readonly NativeData _data;
+    private readonly ClaimedJobsHandle _jobs;
     /// <summary>What the jobs read, by input.</summary>
     private readonly DataPage[] _pages;
     /// <summary>1 once the frontier was told the results.</summary>
     private int _resultsCounted;
 
-    internal ChunkState(ChunkHandle handle, FactsHandle data, FrontierState frontier)
+    internal ChunkState(ChunkHandle handle, ClaimedJobsHandle jobs, FrontierState frontier)
     {
         var (rule, run) = (frontier.Rule, frontier.Run);
         _frontier = frontier;
@@ -98,12 +98,15 @@ internal sealed class ChunkState : IAsyncDisposable
         _calls = new RunningCalls(owner: "chunk", handle, run.Calls, closed: "has ended");
         _rule = rule;
         _run = run;
-        _data = NativeData.From(data, _calls);
+        _jobs = jobs;
+        var code = NativeMethods.ClaimedJobsFacts(jobs, out var facts);
+        NativeCall.ThrowIfErrorCode(code);
+        var data = new NativeData(facts, owner: _calls, memory: jobs);
         _pages = new DataPage[rule.Inputs.Count];
         for (var input = 0; input < _pages.Length; input++)
         {
             var kind = rule.Inputs[input].Kind;
-            _pages[input] = new DataPage(_data, rowSet: (uint) input, kind);
+            _pages[input] = new DataPage(data, rowSet: (uint) input, kind);
         }
         Jobs = CreateJobs();
     }
@@ -115,18 +118,16 @@ internal sealed class ChunkState : IAsyncDisposable
 
     private JobState[] CreateJobs()
     {
-        var data = _data.Get();
-        var code = NativeMethods.JobCount(data, out var count);
+        var code = NativeMethods.ClaimedJobsCount(_jobs, out var count);
         NativeCall.ThrowIfErrorCode(code);
         var jobs = new JobState[count];
         for (uint job = 0; job < count; job++)
         {
-            code = NativeMethods.JobAttempt(data, job, out var id);
+            code = NativeMethods.JobAttempt(_jobs, job, out var id);
             NativeCall.ThrowIfErrorCode(code);
             var attempt = new Attempt(id, _run.Id, _rule.Name);
             jobs[job] = new JobState(this, job, attempt);
         }
-        GC.KeepAlive(_data);
         return jobs;
     }
 
@@ -153,8 +154,8 @@ internal sealed class ChunkState : IAsyncDisposable
             var message = $"Input '{input.Name}' belongs to rule '{input.Rule.Name}', not '{_rule.Name}'.";
             throw new ArgumentException(message);
         }
-        var code = NativeMethods.InputCount(_data.Get(), job: job, input: input.NativeId, count: out var count);
-        GC.KeepAlive(_data);
+        _calls.ThrowIfClosed();
+        var code = NativeMethods.InputCount(_jobs, job: job, input: input.NativeId, count: out var count);
         NativeCall.ThrowIfErrorCode(code);
         return checked((int) count);
     }
@@ -162,13 +163,13 @@ internal sealed class ChunkState : IAsyncDisposable
     /// <summary>Finds a fact that a job reads for an input.</summary>
     internal RowLocation GetInputRow(uint job, InputSchema input, int index)
     {
+        _calls.ThrowIfClosed();
         var code = NativeMethods.InputRow(
-            _data.Get(),
+            _jobs,
             job: job,
             input: input.NativeId,
             index: (uint) index,
             row: out var row);
-        GC.KeepAlive(_data);
         NativeCall.ThrowIfErrorCode(code);
         return new RowLocation(_pages[row.RowSet], row.Row);
     }

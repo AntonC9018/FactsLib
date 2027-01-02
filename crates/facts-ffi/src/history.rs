@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use facts_core::{
-    AttemptEnding, AttemptId, AttemptQuery, AttemptRecord, AttemptsOf, Detail, Filter, PageRequest,
-    RuleId, RunEnding, RunId, Schema, StoredRun, Timestamp,
+    AttemptEnding, AttemptId, AttemptQuery, AttemptRecord, AttemptsOf, Detail, FactBatch, Filter,
+    PageRequest, RuleId, RunEnding, RunId, Schema, StoredRun, Timestamp,
 };
 
 use crate::data::{FactsData, count_of};
@@ -251,7 +251,12 @@ impl QueryPage for FactsRunPage {
             .engine_mut()?
             .runs(partition.partition_id, &request)?;
         let read = Read {
-            page: Self(Listed::new(partition, Vec::new(), page.runs, ())?),
+            page: Self(Listed::new(
+                partition,
+                Vec::<(_, FactBatch)>::new(),
+                page.runs,
+                (),
+            )?),
             is_last: page.next_after.is_none(),
         };
         query.after = page.next_after;

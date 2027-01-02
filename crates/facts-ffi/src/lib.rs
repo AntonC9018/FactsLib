@@ -11,6 +11,7 @@
 
 mod batch;
 mod changes;
+mod claimed_jobs;
 mod cleanup;
 mod compared;
 mod conditions;
@@ -50,6 +51,10 @@ pub use changes::{
     facts_change_set_request_rerun, facts_change_set_rescan, facts_change_set_retract,
     facts_change_set_save, facts_change_set_withdraw_manual_entries,
 };
+pub use claimed_jobs::{
+    FactsClaimedJobs, facts_claimed_jobs_count, facts_claimed_jobs_facts, facts_claimed_jobs_free,
+    facts_input_count, facts_input_row, facts_job_attempt,
+};
 pub use cleanup::{
     FactsDeletedFileCounts, FactsDeletedFiles, FactsNotDeletedFile, facts_delete_unused_files,
     facts_deleted_file_counts, facts_deleted_files_free, facts_get_not_deleted_file,
@@ -63,8 +68,8 @@ pub use conditions::{
 };
 pub use data::{
     FactsData, FactsRow, facts_data_free, facts_get_file, facts_get_fingerprint, facts_get_hash,
-    facts_get_integer, facts_get_text, facts_get_timestamp, facts_input_count, facts_input_row,
-    facts_job_attempt, facts_job_count, facts_row_count, facts_row_set_count, facts_row_set_kind,
+    facts_get_integer, facts_get_text, facts_get_timestamp, facts_row_count, facts_row_set_count,
+    facts_row_set_kind,
 };
 pub use engine::{
     FactsNeed, FactsOpenOptions, facts_cancel, facts_cancel_close, facts_cancel_create,

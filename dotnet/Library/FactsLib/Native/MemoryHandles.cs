@@ -17,10 +17,16 @@ internal abstract class MemoryHandle() : SafeHandleZeroOrMinusOneIsInvalid(ownsH
     }
 }
 
-/// <summary>Facts: a page of a query on them, or what the jobs of a chunk read.</summary>
+/// <summary>A page of a query on facts.</summary>
 internal sealed class FactsHandle : MemoryHandle
 {
     protected override void Free(nint memory) => NativeMethods.DataFree(memory);
+}
+
+/// <summary>The jobs of a chunk, and what they read.</summary>
+internal sealed class ClaimedJobsHandle : MemoryHandle
+{
+    protected override void Free(nint memory) => NativeMethods.ClaimedJobsFree(memory);
 }
 
 internal sealed class PublishResultHandle : MemoryHandle

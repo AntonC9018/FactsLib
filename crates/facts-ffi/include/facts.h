@@ -924,6 +924,13 @@ typedef struct FactsChangeSet FactsChangeSet;
 typedef struct FactsChangedFilePage FactsChangedFilePage;
 
 /**
+ * The jobs that `facts_frontier_claim` returned, and what they read. Owned by the caller and freed with
+ * `facts_claimed_jobs_free`. They can be read until their engine is closed, as `FactsData`, also after
+ * their chunk ended.
+ */
+typedef struct FactsClaimedJobs FactsClaimedJobs;
+
+/**
  * A page of collisions, owned by the caller and freed with `facts_collision_page_free`. It can be
  * read until its engine is closed, as `FactsData`.
  */
@@ -937,8 +944,8 @@ typedef struct FactsCollisionPage FactsCollisionPage;
  * `FACTS_ERROR_INVALID_HANDLE`, but pointers they returned earlier stay valid until the facts are freed.
  *
  * They are in row sets, numbered from 0. All rows of a row set have the same properties, and the
- * getters find a value by its row and property. Current facts of one kind are all in row set 0. The
- * data of a claimed chunk has the facts that its jobs read: `facts_input_row` tells where they are.
+ * getters find a value by its row and property. Current facts of one kind are all in row set 0. Other
+ * results tell where their facts are, such as `facts_input_row` for those that a claimed job reads.
  */
 typedef struct FactsData FactsData;
 
@@ -1221,6 +1228,36 @@ typedef struct {
 } FactsChanges;
 
 /**
+ * Names an attempt in its database.
+ */
+typedef struct {
+  uint64_t id;
+} FactsAttemptId;
+
+/**
+ * Names an input of a rule. The inputs of each rule are numbered from 0 in the order they were
+ * added.
+ */
+typedef struct {
+  FactsRuleId rule;
+  uint32_t number;
+} FactsInputId;
+
+/**
+ * Where a row is in a `FactsData`.
+ */
+typedef struct {
+  /**
+   * Number of the row set, see `FactsData`.
+   */
+  uint32_t row_set;
+  /**
+   * Number of the row within the row set, from 0.
+   */
+  uint32_t row;
+} FactsRow;
+
+/**
  * How many files were deleted. Their folders do not count.
  */
 typedef struct {
@@ -1241,15 +1278,6 @@ typedef struct {
   FactsText message;
   FactsOsErrorCode os_error_code;
 } FactsNotDeletedFile;
-
-/**
- * Names an input of a rule. The inputs of each rule are numbered from 0 in the order they were
- * added.
- */
-typedef struct {
-  FactsRuleId rule;
-  uint32_t number;
-} FactsInputId;
 
 /**
  * What a condition compares.
@@ -1304,27 +1332,6 @@ typedef struct {
   size_t null_check_count;
   FactsMatchBlocks blocks;
 } FactsMatch;
-
-/**
- * Names an attempt in its database.
- */
-typedef struct {
-  uint64_t id;
-} FactsAttemptId;
-
-/**
- * Where a row is in a `FactsData`.
- */
-typedef struct {
-  /**
-   * Number of the row set, see `FactsData`.
-   */
-  uint32_t row_set;
-  /**
-   * Number of the row within the row set, from 0.
-   */
-  uint32_t row;
-} FactsRow;
 
 /**
  * The value of a file property.
@@ -1736,15 +1743,7 @@ typedef struct {
  * What one job says that a fact is.
  */
 typedef struct {
-  FactsRuleId rule;
-  /**
-   * Whether the rule has an anchor.
-   */
-  bool has_key;
-  /**
-   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if the rule has none.
-   */
-  FactsRow key;
+  FactsJobReference job;
   FactsRow fact;
 } FactsCandidate;
 
@@ -1774,17 +1773,9 @@ typedef struct {
    */
   bool has_job;
   /**
-   * The rule of the job. 0 if there is none.
+   * The number of its rule is 0 if there is no job.
    */
-  FactsRuleId rule;
-  /**
-   * Whether the rule has an anchor.
-   */
-  bool has_key;
-  /**
-   * Has only the key of the anchor fact of the job. Row 0 of row set 0 if there is none.
-   */
-  FactsRow key;
+  FactsJobReference job;
 } FactsChangedFile;
 
 /**
@@ -2292,6 +2283,96 @@ FactsErrorCode facts_change_set_save(FactsChangeSet *changes,
 void facts_change_set_free(FactsChangeSet *changes);
 
 /**
+ * @brief Counts the jobs that were claimed. They are numbered from 0.
+ * @param jobs Jobs returned by `facts_frontier_claim`.
+ * @param[out] count Receives the number of jobs.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `jobs` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_claimed_jobs_count(const FactsClaimedJobs *jobs,
+                                        uint32_t *count);
+
+/**
+ * @brief Returns the facts that the jobs read. `facts_input_row` tells where those of each job are.
+ * @param jobs Jobs returned by `facts_frontier_claim`.
+ * @param[out] facts Receives the facts. They belong to `jobs` and are freed with them.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `jobs` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_claimed_jobs_facts(const FactsClaimedJobs *jobs,
+                                        const FactsData **facts);
+
+/**
+ * @brief Reads the attempt of a claimed job, which `facts_complete` and `facts_fail` need.
+ * @param jobs Jobs returned by `facts_frontier_claim`.
+ * @param job Job number.
+ * @param[out] attempt Receives the id of the attempt.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `job` is out of range.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `jobs` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_job_attempt(const FactsClaimedJobs *jobs,
+                                 uint32_t job,
+                                 FactsAttemptId *attempt);
+
+/**
+ * @brief Counts the facts that a job reads for an input.
+ * @param jobs Jobs returned by `facts_frontier_claim`.
+ * @param job Job number.
+ * @param input Input id.
+ * @param[out] count Receives the number of facts. It is 1 for the anchor, 0 or 1 for a lookup, and
+ * any number for a set lookup.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `job` or `input` is out of range, or `input`
+ * is of another rule.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `jobs` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_count(const FactsClaimedJobs *jobs,
+                                 uint32_t job,
+                                 FactsInputId input,
+                                 uint32_t *count);
+
+/**
+ * @brief Finds a fact that a job reads for an input, in the facts of `facts_claimed_jobs_facts`.
+ * @param jobs Jobs returned by `facts_frontier_claim`.
+ * @param job Job number.
+ * @param input Input id.
+ * @param index Which of the facts of `facts_input_count`. Those of a set lookup are in an arbitrary
+ * order, unless `FactsOpenOptions.shuffle_seed` is set.
+ * @param[out] row Receives where the fact is.
+ * @retval FACTS_OK Success.
+ * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `job`, `input` or `index` is out of range, or
+ * `input` is of another rule.
+ * @retval FACTS_ERROR_INVALID_HANDLE The engine of `jobs` was closed.
+ * @retval FACTS_ERROR_INTERNAL A bug in the engine.
+ */
+FACTS_MUST_USE
+FactsErrorCode facts_input_row(const FactsClaimedJobs *jobs,
+                               uint32_t job,
+                               FactsInputId input,
+                               uint32_t index,
+                               FactsRow *row);
+
+/**
+ * @brief Frees claimed jobs and their facts. Passing NULL does nothing.
+ * @param jobs Jobs to free, or NULL.
+ *
+ * # Safety
+ * `jobs` must be NULL or a live pointer returned by `facts_frontier_claim`.
+ */
+void facts_claimed_jobs_free(FactsClaimedJobs *jobs);
+
+/**
  * @brief Deletes the files of jobs and change sets that no current fact has, in all partitions. Leaves
  * out those of change sets that are not freed yet. A file that cannot be deleted does not stop the
  * others: see `facts_get_not_deleted_file`.
@@ -2547,7 +2628,7 @@ FactsErrorCode facts_row_count(const FactsData *data,
 
 /**
  * @brief Returns the number of row sets of `data`.
- * @param data Result data returned by a query or `facts_frontier_claim`.
+ * @param data Result data returned by a query.
  * @param[out] count Receives the number of row sets.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
@@ -2558,7 +2639,7 @@ FACTS_MUST_USE FactsErrorCode facts_row_set_count(const FactsData *data, uint32_
 
 /**
  * @brief Returns the kind of the facts of a row set of `data`.
- * @param data Result data returned by a query or `facts_frontier_claim`.
+ * @param data Result data returned by a query.
  * @param row_set Number of the row set, see `FactsData`.
  * @param[out] kind Receives the kind id.
  * @retval FACTS_OK Success.
@@ -2570,73 +2651,6 @@ FACTS_MUST_USE
 FactsErrorCode facts_row_set_kind(const FactsData *data,
                                   uint32_t row_set,
                                   FactsKindId *kind);
-
-/**
- * @brief Counts the jobs of a claimed chunk. They are numbered from 0.
- * @param data Data returned by `facts_frontier_claim`.
- * @param[out] count Receives the number of jobs.
- * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, or `data` is not of a claimed chunk.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
- * @retval FACTS_ERROR_INTERNAL A bug in the engine.
- */
-FACTS_MUST_USE FactsErrorCode facts_job_count(const FactsData *data, uint32_t *count);
-
-/**
- * @brief Reads the attempt of a claimed job, which `facts_complete` and `facts_fail` need.
- * @param data Data returned by `facts_frontier_claim`.
- * @param job Job number.
- * @param[out] attempt Receives the id of the attempt.
- * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk, or
- * `job` is out of range.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
- * @retval FACTS_ERROR_INTERNAL A bug in the engine.
- */
-FACTS_MUST_USE
-FactsErrorCode facts_job_attempt(const FactsData *data,
-                                 uint32_t job,
-                                 FactsAttemptId *attempt);
-
-/**
- * @brief Counts the facts that a job reads for an input.
- * @param data Data returned by `facts_frontier_claim`.
- * @param job Job number.
- * @param input Input id.
- * @param[out] count Receives the number of facts. It is 1 for the anchor, 0 or 1 for a lookup, and
- * any number for a set lookup.
- * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
- * `job` or `input` is out of range, or `input` is of another rule.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
- * @retval FACTS_ERROR_INTERNAL A bug in the engine.
- */
-FACTS_MUST_USE
-FactsErrorCode facts_input_count(const FactsData *data,
-                                 uint32_t job,
-                                 FactsInputId input,
-                                 uint32_t *count);
-
-/**
- * @brief Finds a fact that a job reads for an input, to read its values with the other getters.
- * @param data Data returned by `facts_frontier_claim`.
- * @param job Job number.
- * @param input Input id.
- * @param index Which of the facts of `facts_input_count`. Those of a set lookup are in an arbitrary
- * order, unless `FactsOpenOptions.shuffle_seed` is set.
- * @param[out] row Receives where the fact is.
- * @retval FACTS_OK Success.
- * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL, `data` is not of a claimed chunk,
- * `job`, `input` or `index` is out of range, or `input` is of another rule.
- * @retval FACTS_ERROR_INVALID_HANDLE The engine of `data` was closed.
- * @retval FACTS_ERROR_INTERNAL A bug in the engine.
- */
-FACTS_MUST_USE
-FactsErrorCode facts_input_row(const FactsData *data,
-                               uint32_t job,
-                               FactsInputId input,
-                               uint32_t index,
-                               FactsRow *row);
 
 /**
  * @brief Reads an integer or boolean value from `data`.
@@ -4794,8 +4808,8 @@ FactsErrorCode facts_frontier_open(FactsRun run,
  * @param cancel Cancellation handle, or id 0 if not cancellable.
  * @param[out] chunk Receives the new chunk handle, or id 0 if no work is left. End it with
  * `facts_chunk_finish`.
- * @param[out] data Receives what the jobs read (caller frees with `facts_data_free`), or NULL if no
- * work is left.
+ * @param[out] jobs Receives the jobs and what they read (caller frees with `facts_claimed_jobs_free`),
+ * or NULL if no work is left.
  * @param[out] error Set on failure. Must not be NULL.
  * @retval FACTS_OK Success.
  * @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
@@ -4814,7 +4828,7 @@ FactsErrorCode facts_frontier_claim(FactsFrontier frontier,
                                     uint32_t max_jobs,
                                     FactsCancel cancel,
                                     FactsChunk *chunk,
-                                    FactsData **data,
+                                    FactsClaimedJobs **jobs,
                                     FactsError *error);
 
 /**

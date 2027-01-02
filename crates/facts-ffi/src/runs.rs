@@ -10,7 +10,7 @@ use facts_core::{
 };
 
 use crate::batch::FactsBatch;
-use crate::data::FactsData;
+use crate::claimed_jobs::FactsClaimedJobs;
 use crate::error::{FactsError, FactsErrorCode, FactsText, Failure};
 use crate::guard;
 use crate::handles::{
@@ -452,8 +452,8 @@ pub extern "C" fn facts_frontier_open(
 /// @param cancel Cancellation handle, or id 0 if not cancellable.
 /// @param[out] chunk Receives the new chunk handle, or id 0 if no work is left. End it with
 /// `facts_chunk_finish`.
-/// @param[out] data Receives what the jobs read (caller frees with `facts_data_free`), or NULL if no
-/// work is left.
+/// @param[out] jobs Receives the jobs and what they read (caller frees with `facts_claimed_jobs_free`),
+/// or NULL if no work is left.
 /// @param[out] error Set on failure. Must not be NULL.
 /// @retval FACTS_OK Success.
 /// @retval FACTS_ERROR_INVALID_ARGUMENT A pointer is NULL.
@@ -473,12 +473,12 @@ pub extern "C" fn facts_frontier_claim(
     max_jobs: u32,
     cancel: FactsCancel,
     chunk: Option<&mut MaybeUninit<FactsChunk>>,
-    data: Option<&mut MaybeUninit<*mut FactsData>>,
+    jobs: Option<&mut MaybeUninit<*mut FactsClaimedJobs>>,
     error: Option<&mut MaybeUninit<FactsError>>,
 ) -> FactsErrorCode {
     guard::call(error, || {
         let chunk_out = chunk.ok_or_else(|| Failure::invalid_argument("`chunk` is NULL"))?;
-        let data_out = data.ok_or_else(|| Failure::invalid_argument("`data` is NULL"))?;
+        let jobs_out = jobs.ok_or_else(|| Failure::invalid_argument("`jobs` is NULL"))?;
         let handle = get_frontier(frontier)?;
         handle.run("facts_frontier_claim", cancel, |stopped| {
             let mut frontier = lock(&handle.state)?;
@@ -487,7 +487,7 @@ pub extern "C" fn facts_frontier_claim(
             let engine = state.engine_mut()?;
             let Some(chunk) = engine.claim(&mut frontier, max_jobs, now()?, stopped)? else {
                 chunk_out.write(FactsChunk { id: 0 });
-                data_out.write(std::ptr::null_mut());
+                jobs_out.write(std::ptr::null_mut());
                 return Ok(());
             };
 
@@ -495,11 +495,10 @@ pub extern "C" fn facts_frontier_claim(
                 .schema()
                 .rule(frontier.rule())
                 .ok_or_else(|| Failure::internal("a claimed rule is unknown".to_owned()))?;
-            let data = Box::new(FactsData::from_chunk(
+            let jobs = Box::new(FactsClaimedJobs::new(
                 &chunk,
                 (frontier.rule(), rule),
-                partition.folders.clone(),
-                Arc::clone(&partition.engine),
+                partition,
             )?);
             let id = lock(&CHUNKS)?.insert(Arc::new(ChunkHandle {
                 run: Arc::clone(&handle.run),
@@ -508,7 +507,7 @@ pub extern "C" fn facts_frontier_claim(
             }))?;
             lock(&handle.run.state)?.chunk = Some(id);
             chunk_out.write(FactsChunk { id });
-            data_out.write(Box::into_raw(data));
+            jobs_out.write(Box::into_raw(jobs));
             Ok(())
         })
     })

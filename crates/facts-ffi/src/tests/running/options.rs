@@ -105,12 +105,12 @@ fn a_frontier_leaves_out_the_failed_jobs_it_is_told_to() {
         (counts.to_run, counts.failed_before)
     };
     let (run, _) = host.start_run();
-    let (chunk, data) = claim_all(run, CLASSIFY);
-    let attempt = attempt_of(data, 0);
+    let (chunk, jobs) = claim_all(run, CLASSIFY);
+    let attempt = attempt_of(jobs, 0);
     let failed = outcome(|error| facts_fail(chunk, attempt, txt("unreadable"), empty_txt(), error));
     assert_eq!(failed, OK);
     let _ = read(|counts, error| facts_chunk_finish(chunk, true, counts, error));
-    free_data(data);
+    free_jobs(jobs);
     // The other one was cancelled.
     assert_eq!(with(run, FactsFailedJobs::FactsExcludeFailedInRun), (0, 2));
     assert_eq!(with(run, FactsFailedJobs::FactsExcludeAllFailed), (0, 2));
