@@ -163,15 +163,20 @@ internal sealed class RuleDatabase<TDeclarations> : IAsyncDisposable
     }
 
     /// <summary>Goes through all listed rules once, in a run of its own.</summary>
-    internal async Task RunOnce(params RuleCode[] rules)
+    internal Task RunOnce(params RuleCode[] rules)
+    {
+        var options = new ExecuteAllOptions
+        {
+            Rules = rules,
+        };
+        return RunOnce(options);
+    }
+
+    /// <summary>Goes through the rules once, in a run of its own.</summary>
+    internal async Task RunOnce(ExecuteAllOptions options)
     {
         await using var run = await Partition.StartRun(Ct);
-        await run.ExecuteAll(
-            new ExecuteAllOptions
-            {
-                Rules = rules,
-            },
-            Ct);
+        await run.ExecuteAll(options, Ct);
         await run.Finish(Ct);
     }
 

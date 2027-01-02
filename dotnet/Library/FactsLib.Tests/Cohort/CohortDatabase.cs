@@ -128,13 +128,14 @@ internal sealed class CohortDatabase : IAsyncDisposable
             .Select(static path => Path.GetFileName(path));
     }
 
-    internal async Task Run()
+    internal async Task Run(Closure? closure = null)
     {
         await using var run = await Year.StartRun(Ct);
         await run.ExecuteAll(
             new ExecuteAllOptions
             {
                 Rules = Jobs.Code,
+                Closure = closure,
             },
             Ct);
         await run.Finish(Ct);

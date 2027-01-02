@@ -316,6 +316,71 @@ public sealed class RuleByHandTests
         internal Rule Rule { get; }
     }
 
+    /// <summary>A rule whose one lookup waits while another classification can still appear.</summary>
+    private sealed class WaitingLookup
+    {
+        internal WaitingLookup(FactsBuilder facts, bool findsSet)
+        {
+            Ids = new Untyped(facts);
+            var result = facts.AddKind("Result");
+            result.AddProperty<int>("Number", PropertyFlags.Key);
+            var rule = facts.Rule()
+                .Producing(result)
+                .Create("wait", version: 1);
+            rule.Anchor("Page", Ids.Page);
+            if (findsSet)
+            {
+                rule.LookupSet("Classifications", Ids.Classification)
+                    .BlockedBy(BlockingJobs.CanAddFacts);
+            }
+            else
+            {
+                rule.LookupOptional("Classification", Ids.Classification)
+                    .BlockedBy(BlockingJobs.CanAddFacts);
+            }
+            Rule = rule;
+        }
+
+        internal Untyped Ids { get; }
+        internal Rule Rule { get; }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALookupWithoutClassesWaitsForJobsThatCanAddFacts(bool findsSet)
+    {
+        await using var database = await RuleDatabase<WaitingLookup>.Create(
+            facts => new WaitingLookup(facts, findsSet));
+        var rules = database.Declarations;
+        await RecordPage(rules.Ids, database.Partition, "ion.pdf");
+        Assert.False(await CanRun());
+
+        // The job that could add a classification runs, and adds none.
+        await database.RunOnce(new ExecuteAllOptions
+        {
+            Rules =
+            [
+                rules.Ids.Classify.RunWith(
+                    static (chunk, _) =>
+                    {
+                        chunk.Jobs[0].Fail("The page is unreadable.");
+                        return Task.CompletedTask;
+                    },
+                    chunkSize: 1),
+            ],
+            WithoutRules = [rules.Rule],
+        });
+        Assert.True(await CanRun());
+
+        async Task<bool> CanRun()
+        {
+            await using var run = await database.Partition.StartRun(Ct);
+            await using var frontier = await run.Frontier(rules.Rule, Ct);
+            return frontier.RuleProgress.AtStart.ToRun == 1;
+        }
+    }
+
     [Fact]
     public void ConditionsThatALookupCannotSearchWithAreRefused()
     {
