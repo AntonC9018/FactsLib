@@ -74,8 +74,8 @@ trace, are in `job.ErrorDetails`.
 
 ```csharp
 // Every time that one job was tried, the newest first.
-var secondPage = new PageKey("ion.pdf", 2);
-Filter<ClassifyInputs> ofPage = rules.Classify.Filter(inputs => inputs.Page.Key == secondPage);
+Filter<ClassifyInputs> ofPage = rules.Classify.Filter(
+    inputs => inputs.Page.Key.Pdf == "ion.pdf" && inputs.Page.Key.Number == 2);
 await using var attempts = year.QueryAttempts(rules.Classify, ofPage, ct);
 await foreach (var attempt in attempts)
     Console.WriteLine($"{attempt.StartedAt}: {attempt.Ending}, {attempt.Error}");

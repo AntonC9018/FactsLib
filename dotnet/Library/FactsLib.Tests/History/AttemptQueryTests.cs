@@ -17,7 +17,8 @@ public sealed class AttemptQueryTests
         await database.RunAll(failing: 2);
         await database.RunAll();
 
-        var secondPage = rules.Classify.Filter(static inputs => inputs.Page.Key.Number == 2);
+        var secondPage = rules.Classify.Filter(
+            static inputs => inputs.Page.Key.Pdf == Ion && inputs.Page.Key.Number == 2);
         await using var attempts = year.QueryAttempts(rules.Classify, secondPage, Ct);
         var found = await attempts.ToListAsync(Ct);
 
