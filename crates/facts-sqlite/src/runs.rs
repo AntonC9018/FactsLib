@@ -1096,6 +1096,10 @@ mod tests {
                 )?;
                 let is_slow = |step: &String| step.contains("SCAN") || step.contains("TEMP B-TREE");
                 assert!(!plan.iter().any(is_slow), "{of:?}: {plan:?}");
+                if matches!(of, AttemptsOf::Rule { filter: None, .. }) {
+                    let by_both = "(run_id=? AND rule_position=?";
+                    assert!(plan.iter().any(|it| it.contains(by_both)), "{plan:?}");
+                }
             }
         }
         Ok(())

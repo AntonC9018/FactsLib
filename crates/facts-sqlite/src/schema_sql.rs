@@ -218,9 +218,14 @@ const META_TABLE_SPECS: [(&str, &[ColumnSpec<&'static str>]); 19] = [
 ];
 
 /// The indexes of these tables, by table, index and columns. None of them is unique.
-const META_INDEX_SPECS: [(&str, &str, &[&str]); 4] = [
+const META_INDEX_SPECS: [(&str, &str, &[&str]); 5] = [
     ("facts_runs", "facts_idx_runs_partition", &["partition_id"]),
     ("facts_attempts", "facts_idx_attempts_run", &["run_id"]),
+    (
+        "facts_attempts",
+        "facts_idx_attempts_run_rule",
+        &["run_id", "rule_position"],
+    ),
     (
         "facts_attempts",
         "facts_idx_attempts_job",
