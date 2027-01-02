@@ -47,6 +47,19 @@ public readonly struct Filter
         return _compiled;
     }
 
+    /// <summary>Fails if the filter cannot be used on the jobs of <paramref name="rule" />.</summary>
+    internal CompiledFilter RequireFor(RuleSchema rule)
+    {
+        var anchor = rule.RequireAnchorToFilter(parameter: "filter");
+        var compiled = RequireFor(anchor.Kind);
+        if (!compiled.UsesOnlyKey)
+        {
+            var message = $"A filter of the jobs of '{rule.Name}' can only use the key of '{anchor.Name}'.";
+            throw new ArgumentException(message: message, paramName: "filter");
+        }
+        return compiled;
+    }
+
     /// <summary>Combines two filters with logical AND.</summary>
     public static Filter operator &(Filter left, Filter right)
     {
@@ -108,6 +121,8 @@ public readonly struct Filter<TFact> where TFact : notnull
     }
 
     internal CompiledFilter RequireFor(KindSchema kind) => _filter.RequireFor(kind);
+
+    internal CompiledFilter RequireFor(RuleSchema rule) => _filter.RequireFor(rule);
 
     /// <summary>Combines two filters with logical AND.</summary>
     public static Filter<TFact> operator &(Filter<TFact> left, Filter<TFact> right) =>

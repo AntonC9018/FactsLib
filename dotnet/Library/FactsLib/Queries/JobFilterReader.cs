@@ -7,11 +7,7 @@ internal static class JobFilterReader
 {
     internal static Filter Read(RuleSchema rule, LambdaExpression condition)
     {
-        if (rule.FindAnchor() is not { } anchor)
-        {
-            var noAnchor = $"Rule '{rule.Name}' has no anchor, so it has only one job and nothing to filter.";
-            throw new ArgumentException(message: noAnchor, paramName: nameof(condition));
-        }
+        var anchor = rule.RequireAnchorToFilter(parameter: nameof(condition));
         var inputs = condition.Parameters[0];
         var replacer = new AnchorReplacer(inputs, anchor);
         var body = replacer.Visit(condition.Body);

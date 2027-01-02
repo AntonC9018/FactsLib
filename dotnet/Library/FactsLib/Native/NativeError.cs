@@ -203,4 +203,7 @@ internal unsafe struct NativeText
 
     public override readonly string ToString() =>
         Length == 0 ? string.Empty : Encoding.UTF8.GetString(AsSpan());
+
+    /// <summary>Returns null if it is empty.</summary>
+    internal readonly string? ToOptionalString() => Length == 0 ? null : ToString();
 }

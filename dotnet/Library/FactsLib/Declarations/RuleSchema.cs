@@ -235,6 +235,20 @@ internal sealed class RuleSchema(
         return anchor;
     }
 
+    /// <summary>Returns the input whose key a filter of the jobs can use.</summary>
+    /// <param name="parameter">The name of the host's argument, for the exception.</param>
+    internal InputSchema RequireAnchorToFilter(string parameter)
+    {
+        if (FindAnchor() is not { } anchor)
+        {
+            var message = $"Rule '{Name}' has no anchor, so it has only one job and nothing to filter.";
+            throw new ArgumentException(message: message, paramName: parameter);
+        }
+        return anchor;
+    }
+
+    internal InputSchema GetInput(NativeInputId input) => _inputs[checked((int) input.Number)];
+
     /// <summary>Finds an input by the name of its member. Rules have few inputs, so this compares them all.</summary>
     internal InputSchema RequireInput(string inputName)
     {

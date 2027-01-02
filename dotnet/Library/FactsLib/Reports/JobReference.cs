@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace FactsLib;
 
 /// <summary>Names a job by its rule and its anchor fact, and prints as <c>title(ivanov.pdf)</c>.</summary>
@@ -29,17 +27,7 @@ public readonly struct JobReference
         {
             return Rule.Name;
         }
-        var row = key.RequireAlive();
-        var text = new StringBuilder(Rule.Name);
-        text.Append('(');
-        var separator = string.Empty;
-        foreach (var property in row.Kind.KeyProperties)
-        {
-            text.Append(separator)
-                .Append(row.Format(property));
-            separator = ", ";
-        }
-        text.Append(')');
-        return text.ToString();
+        return key.RequireAlive()
+            .FormatWithKey(Rule.Name);
     }
 }

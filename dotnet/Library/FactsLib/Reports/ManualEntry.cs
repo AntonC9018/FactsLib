@@ -80,12 +80,8 @@ internal readonly struct ManualEntryRow(EntryPage page, uint index)
         {
             var note = Read()
                 .Note
-                .ToString();
+                .ToOptionalString();
             GC.KeepAlive(page);
-            if (note.Length == 0)
-            {
-                return null;
-            }
             return note;
         }
     }

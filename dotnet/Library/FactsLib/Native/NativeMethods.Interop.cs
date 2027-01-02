@@ -1111,6 +1111,9 @@ internal readonly struct NativeTimestamp
     internal readonly long Ticks;
 
     internal NativeTimestamp(long ticks) => Ticks = ticks;
+
+    /// <summary>Returns null for 0, where the engine uses that for no time.</summary>
+    internal DateTimeOffset? ToOptional() => Ticks == 0 ? null : PropertyCodec.FromUnixTicks(Ticks);
 }
 
 [InlineArray(32)]

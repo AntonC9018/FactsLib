@@ -158,7 +158,9 @@ impl Graph {
             )?;
             for (job, attempt) in attempts {
                 let rule = require_rule(schema, job.rule)?;
-                let observed = observed.remove(&attempt).unwrap_or_default();
+                let mut observed = observed.remove(&attempt).unwrap_or_default();
+                // The order in which queries return facts.
+                observed.sort_by_key(fact_of);
                 for observation in &observed {
                     if let Some(version) = version_of(observation) {
                         let input = rule.input(observation.input);
@@ -249,6 +251,13 @@ fn find_makers<D: Database>(
         found.extend(made.filter_map(|(version, maker)| Some(((kind, version), maker?))));
     }
     Ok(found)
+}
+
+fn fact_of(observation: &Observation) -> Option<i64> {
+    match observation.outcome {
+        Observed::Found { fact, .. } => Some(fact.0),
+        Observed::Nothing | Observed::Several => None,
+    }
 }
 
 fn version_of(observation: &Observation) -> Option<VersionId> {

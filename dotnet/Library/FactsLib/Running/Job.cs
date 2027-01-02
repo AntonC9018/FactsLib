@@ -157,9 +157,9 @@ public sealed class Job
 /// </summary>
 public readonly struct Inputs<TInputs> where TInputs : notnull
 {
-    private readonly JobState? _job;
+    private readonly JobInputs? _job;
 
-    internal Inputs(JobState job)
+    internal Inputs(JobInputs job)
     {
         _job = job;
     }
@@ -183,7 +183,7 @@ public readonly struct Inputs<TInputs> where TInputs : notnull
         return job.GetInputSet<TFact>(job.RequireInput(name));
     }
 
-    private JobState RequireJob()
+    private JobInputs RequireJob()
     {
         if (_job is null)
         {
@@ -193,16 +193,15 @@ public readonly struct Inputs<TInputs> where TInputs : notnull
     }
 }
 
-/// <summary>A job of an open chunk.</summary>
-internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
+/// <summary>What a job reads.</summary>
+internal abstract class JobInputs
 {
-    internal Attempt Attempt { get; } = attempt;
+    internal abstract InputSchema RequireInput(string name);
 
-    internal InputSchema RequireInput(string name) => chunk.RequireInput(name);
+    /// <summary>Returns null if a lookup found nothing.</summary>
+    internal abstract RowLocation? FindInputRow(InputSchema input);
 
-    internal RowLocation? FindInputRow(InputSchema input) => chunk.FindInput(index, input);
-
-    internal InputRows GetInputRows(InputSchema input) => new(chunk, index, input);
+    internal abstract InputRows GetInputRows(InputSchema input);
 
     internal FactCollection<TFact> GetInputSet<TFact>(InputSchema input) where TFact : notnull =>
         new(GetInputRows(input));
@@ -228,6 +227,18 @@ internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt)
         return GetInputRow(input)
             .ToFact<TFact>();
     }
+}
+
+/// <summary>A job of an open chunk.</summary>
+internal sealed class JobState(ChunkState chunk, uint index, Attempt attempt) : JobInputs
+{
+    internal Attempt Attempt { get; } = attempt;
+
+    internal override InputSchema RequireInput(string name) => chunk.RequireInput(name);
+
+    internal override RowLocation? FindInputRow(InputSchema input) => chunk.FindInput(index, input);
+
+    internal override InputRows GetInputRows(InputSchema input) => new(chunk, index, input);
 
     internal FactFileWriter CreateFile(string name) => chunk.CreateFile(Attempt.Id, name);
 

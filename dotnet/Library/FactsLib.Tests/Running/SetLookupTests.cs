@@ -3,14 +3,6 @@ using System.Linq.Expressions;
 namespace FactsLib.Tests;
 
 [FactKind]
-public sealed record PageOwner([FactKey] PageKey Page, string Student);
-
-public sealed record AttributeInputs(
-    Scan Pdf,
-    FactCollection<ScanPage> Pages,
-    FactCollection<Classification> Classifications);
-
-[FactKind]
 public sealed record Word([FactKey] int Id, string? Text, string? Note = null);
 
 [FactKind]
@@ -32,65 +24,11 @@ public sealed class SetLookupTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static Rule<AttributeInputs, PageOwner[]> DeclareAttribute(FactsBuilder facts)
-    {
-        facts.Kind<Scan>();
-        facts.Kind<ScanPage>();
-        facts.Kind<Classification>();
-        facts.Kind<PageOwner>();
-        var attribute = facts.Rule<AttributeInputs>()
-            .ProducingMany<PageOwner>()
-            .Create("attribute", version: 1);
-        attribute.Anchor(inputs => inputs.Pdf)
-            .InvalidatedWhenAnyOfTheseChange(pdf => pdf.Path);
-        attribute.LookupSet(inputs => inputs.Pages)
-            .Where((inputs, page) => page.Key.Pdf == inputs.Pdf.Path)
-            .InvalidatedWhenAnyOfTheseChange(page => page.Key)
-            .BlockedIfEmpty();
-        attribute.LookupSet(inputs => inputs.Classifications)
-            .Match(
-                inputs => inputs.Pages,
-                (page, classification) => classification.Page == page.Key,
-                match => match.BlockedIfUnmatched())
-            .InvalidatedWhenAnyOfTheseChange(classification => new { classification.Type, classification.Name });
-        return attribute;
-    }
-
-    private static Task Attribute(Chunk<AttributeInputs, PageOwner[]> chunk, CancellationToken ct)
-    {
-        foreach (var job in chunk.Jobs)
-        {
-            var byPage = new Dictionary<Accessor<PageKey>, Accessor<Classification>>();
-            foreach (var classification in job.Inputs.Classifications)
-            {
-                byPage[classification.Page] = classification;
-            }
-
-            string? student = null;
-            var owners = new List<PageOwner>();
-            foreach (var page in job.Inputs.Pages.SortedBy(page => page.Key.Number))
-            {
-                var classification = byPage[page.Key];
-                if (classification.Name is { } name)
-                {
-                    student = name.GetValue();
-                }
-                if (student != null && classification.Type != DocType.Other)
-                {
-                    var owner = new PageOwner(page.Key.GetValue(), student);
-                    owners.Add(owner);
-                }
-            }
-            job.Complete(owners.ToArray());
-        }
-        return Task.CompletedTask;
-    }
-
     [Fact]
     public async Task EachPageBelongsToTheLastStudentNamedBeforeIt()
     {
         await using var database = await RuleDatabase<Rule<AttributeInputs, PageOwner[]>>.Create(
-            DeclareAttribute,
+            AttributeRule.Declare,
             shuffleSeed: 7);
         var scan = new Scan(Ion, PageCount: 12);
         var other = new Scan("other.pdf", PageCount: 1);
@@ -128,7 +66,7 @@ public sealed class SetLookupTests
 
         async Task AssertRuns(int expectedAttempts, params string[] owners)
         {
-            await database.RunOnce(database.Declarations.RunWith(Attribute, chunkSize: 10));
+            await database.RunOnce(database.Declarations.RunWith(AttributeRule.Run, chunkSize: 10));
             Assert.Equal(expected: expectedAttempts, actual: database.ReadAttempts().Count);
             var saved = await database.ReadCurrent<PageOwner>();
             var actual = saved
