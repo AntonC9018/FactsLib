@@ -184,7 +184,7 @@ public sealed partial class Partition : IAsyncDisposable
         where TFact : notnull
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        return NewFacts<TFact>(FactQuery.AllCurrent, kind, filter: default, ct);
+        return NewFacts<TFact>(FactQueries.AllCurrent, kind, filter: default, ct);
     }
 
     /// <summary>Finds current facts of kind <typeparamref name="TFact" /> matching <paramref name="filter" />.</summary>
@@ -192,25 +192,25 @@ public sealed partial class Partition : IAsyncDisposable
         where TFact : notnull
     {
         var kind = _engine.Schema.RequireKindByType(typeof(TFact));
-        return NewFacts<TFact>(FactQuery.Current, kind, filter.RequireFor(kind), ct);
+        return NewFacts<TFact>(FactQueries.Current, kind, filter.RequireFor(kind), ct);
     }
 
     /// <summary>Finds all current facts of an untyped <paramref name="kind" />.</summary>
     public QueryResult<Accessor> QueryAllCurrent(FactKind kind, CancellationToken ct)
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
-        return NewFacts(FactQuery.AllCurrent, schema, filter: default, ct);
+        return NewFacts(FactQueries.AllCurrent, schema, filter: default, ct);
     }
 
     /// <summary>Finds current facts of an untyped <paramref name="kind" /> matching <paramref name="filter" />.</summary>
     public QueryResult<Accessor> QueryCurrent(FactKind kind, Filter filter, CancellationToken ct)
     {
         var schema = _engine.Schema.RequireOwned(kind, nameof(kind));
-        return NewFacts(FactQuery.Current, schema, filter.RequireFor(schema), ct);
+        return NewFacts(FactQueries.Current, schema, filter.RequireFor(schema), ct);
     }
 
     private QueryResult<Accessor<TFact>> NewFacts<TFact>(
-        FactQuery query,
+        FactQuery<CurrentFactsPage> query,
         KindSchema kind,
         CompiledFilter filter,
         CancellationToken ct) where TFact : notnull
@@ -224,7 +224,7 @@ public sealed partial class Partition : IAsyncDisposable
     }
 
     private QueryResult<Accessor> NewFacts(
-        FactQuery query,
+        FactQuery<CurrentFactsPage> query,
         KindSchema kind,
         CompiledFilter filter,
         CancellationToken ct)
@@ -242,12 +242,13 @@ public sealed partial class Partition : IAsyncDisposable
     /// <param name="filter">Which of its facts.</param>
     /// <param name="readRow">Makes the result from its row.</param>
     /// <param name="ct">Stops reading.</param>
-    private QueryResult<T> NewResult<T>(
-        FactQuery query,
+    private QueryResult<T> NewResult<TPage, T>(
+        FactQuery<TPage> query,
         KindSchema kind,
         CompiledFilter filter,
-        Func<QueryPage, uint, T> readRow,
+        Func<TPage, uint, T> readRow,
         CancellationToken ct)
+        where TPage : FactPage
     {
         return new QueryResult<T>(query.Name, this, Open, Read, ct);
 
@@ -257,15 +258,18 @@ public sealed partial class Partition : IAsyncDisposable
             return query.Open(partition, kind.NativeId, filter: compiled.Handle, query: out opened, out error);
         }
 
-        ResultPage<T> Read(NativeData data)
+        ResultPage<T>? Read(PageRequest request)
         {
-            var page = new QueryPage(data, kind);
+            if (query.Read(request, kind) is not { } page)
+            {
+                return null;
+            }
             Func<uint, bool>? matches = null;
             if (filter.Library is { } library)
             {
                 matches = row => query.FindFact(page, row, library.UsesOnlyKey) is { } fact && library.Matches(fact);
             }
-            return new ResultPage<T>(page.GetRowCount(), row => readRow(page, row), matches);
+            return new ResultPage<T>(page.Count, row => readRow(page, row), matches);
         }
     }
 

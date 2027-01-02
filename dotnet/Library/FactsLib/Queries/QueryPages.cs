@@ -58,12 +58,10 @@ internal sealed record ResultPage<T>(uint Count, Func<uint, T> Read, Func<uint, 
 /// <summary>The pages of a query, read when they are needed and kept until this is disposed.</summary>
 internal sealed class QueryPages<T> : IAsyncDisposable
 {
-    private const uint PageSize = 256;
-
     private readonly string _name;
     private readonly Partition _partition;
     private readonly OpenQuery _open;
-    private readonly Func<NativeData, ResultPage<T>> _readPage;
+    private readonly Func<PageRequest, ResultPage<T>?> _readPage;
     private readonly QueryHandle _handle = new();
     private readonly RunningCalls _calls;
     /// <summary>Guards the pages, so that several enumerations do not read the same one.</summary>
@@ -74,8 +72,12 @@ internal sealed class QueryPages<T> : IAsyncDisposable
     /// <param name="name">The method that the host called.</param>
     /// <param name="partition">What the query reads. It must stay open to enumerate, but not to read results.</param>
     /// <param name="open">Opens the query in the engine.</param>
-    /// <param name="readPage">Makes a page from its data.</param>
-    internal QueryPages(string name, Partition partition, OpenQuery open, Func<NativeData, ResultPage<T>> readPage)
+    /// <param name="readPage">Reads the next page, or returns null after the last one.</param>
+    internal QueryPages(
+        string name,
+        Partition partition,
+        OpenQuery open,
+        Func<PageRequest, ResultPage<T>?> readPage)
     {
         _name = name;
         _partition = partition;
@@ -155,19 +157,17 @@ internal sealed class QueryPages<T> : IAsyncDisposable
         }
 
         using var cancel = NativeCancelScope.Create(ct);
-        var code = NativeMethods.QueryNext(
+        var request = new PageRequest(
             _handle,
-            maxRows: PageSize,
+            _calls,
             cancel.Handle,
-            out var data,
-            out var error);
-        NativeCall.ThrowIfError(code, in error, ct);
-        if (data == 0)
+            ct);
+        var page = _readPage(request);
+        if (page is null)
         {
             _handle.Dispose();
-            return null;
         }
-        return _readPage(new NativeData(data, _calls));
+        return page;
     }
 
     private void Open()

@@ -49,20 +49,20 @@ public sealed partial class Partition
         CancellationToken ct) where TFact : notnull
     {
         return NewResult(
-            FactQuery.ManualEntries,
+            FactQueries.ManualEntries,
             kind,
             filter,
-            readRow: static (page, index) => new ManualEntry<TFact>(new ManualEntryRow(page, index, isOutdated: false)),
+            readRow: static (page, index) => new ManualEntry<TFact>(new ManualEntryRow(page, index)),
             ct);
     }
 
     private QueryResult<ManualEntry> NewManualEntries(KindSchema kind, CompiledFilter filter, CancellationToken ct)
     {
         return NewResult(
-            FactQuery.ManualEntries,
+            FactQueries.ManualEntries,
             kind,
             filter,
-            readRow: static (page, index) => new ManualEntry(new ManualEntryRow(page, index, isOutdated: false)),
+            readRow: static (page, index) => new ManualEntry(new ManualEntryRow(page, index)),
             ct);
     }
 
@@ -124,7 +124,7 @@ public sealed partial class Partition
         CancellationToken ct) where TFact : notnull
     {
         return NewResult(
-            FactQuery.OutdatedManualEntries,
+            FactQueries.OutdatedManualEntries,
             kind,
             filter,
             readRow: static (page, index) => new OutdatedManualEntry<TFact>(new OutdatedManualEntryRow(page, index)),
@@ -134,7 +134,7 @@ public sealed partial class Partition
     private QueryResult<OutdatedManualEntry> NewOutdatedManualEntries(KindSchema kind, CompiledFilter filter, CancellationToken ct)
     {
         return NewResult(
-            FactQuery.OutdatedManualEntries,
+            FactQueries.OutdatedManualEntries,
             kind,
             filter,
             readRow: static (page, index) => new OutdatedManualEntry(new OutdatedManualEntryRow(page, index)),
@@ -185,7 +185,7 @@ public sealed partial class Partition
     {
         RequireOnlyKey(kind, filter);
         return NewResult(
-            FactQuery.Collisions,
+            FactQueries.Collisions,
             kind,
             filter,
             readRow: static (page, index) => new Collision<TFact>(new CollisionRow(page, index)),
@@ -196,7 +196,7 @@ public sealed partial class Partition
     {
         RequireOnlyKey(kind, filter);
         return NewResult(
-            FactQuery.Collisions,
+            FactQueries.Collisions,
             kind,
             filter,
             readRow: static (page, index) => new Collision(new CollisionRow(page, index)),

@@ -46,16 +46,16 @@ public readonly struct OutdatedManualEntry
 }
 
 /// <summary>A row of a page of outdated manual entries.</summary>
-internal readonly struct OutdatedManualEntryRow(QueryPage page, uint index)
+internal readonly struct OutdatedManualEntryRow(OutdatedManualEntryPage page, uint index)
 {
-    internal ManualEntryRow Entry => new(page, index, isOutdated: true);
+    internal ManualEntryRow Entry => new(page, index);
 
     internal RowLocation? JobsThen
     {
         get
         {
             var row = Read();
-            return row.HasThen ? page.GetJobsFact(row.Then) : null;
+            return row.HasThen ? page.Others.GetFact(row.Then) : null;
         }
     }
 
@@ -64,7 +64,7 @@ internal readonly struct OutdatedManualEntryRow(QueryPage page, uint index)
         get
         {
             var row = Read();
-            return row.HasNow ? page.GetJobsFact(row.Now) : null;
+            return row.HasNow ? page.Others.GetFact(row.Now) : null;
         }
     }
 
@@ -74,6 +74,6 @@ internal readonly struct OutdatedManualEntryRow(QueryPage page, uint index)
         {
             throw new InvalidOperationException("The outdated manual entry is not initialized.");
         }
-        return page.ReadOutdatedManualEntry(index);
+        return page.ReadOutdatedEntry(index);
     }
 }

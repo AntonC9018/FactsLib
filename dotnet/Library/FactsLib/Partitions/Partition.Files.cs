@@ -19,16 +19,15 @@ public sealed partial class Partition
         {
             Hashing = (FactsFileHashing) options.Hashing,
         };
-        return new QueryResult<FileProblem>(nameof(QueryChangedFiles), this, Open, Read, ct);
+        return new QueryResult<FileProblem>(
+            nameof(QueryChangedFiles),
+            this,
+            Open,
+            request => ChangedFilePage.Read(request, _engine.Schema),
+            ct);
 
         FactsErrorCode Open(PartitionHandle partition, out nint query, out NativeError error) =>
             NativeMethods.QueryChangedFiles(partition, in nativeOptions, out query, out error);
-
-        ResultPage<FileProblem> Read(NativeData data)
-        {
-            var page = new ChangedFilesPage(data, _engine.Schema);
-            return new ResultPage<FileProblem>(page.GetCount(), page.Read);
-        }
     }
 
     /// <summary>
@@ -56,8 +55,13 @@ public sealed partial class Partition
             }
         }
 
-        ResultPage<object> Read(NativeData data)
+        ResultPage<object>? Read(PageRequest request)
         {
+            if (request.Read<FactsHandle>(NativeMethods.QueryNextFacts) is not { } facts)
+            {
+                return null;
+            }
+            var data = NativeData.From(facts, request.Owner);
             var page = new MixedFactsPage(data, _engine.Schema);
             return new ResultPage<object>(page.Count, index => ReadFact(page.Get(index)));
         }

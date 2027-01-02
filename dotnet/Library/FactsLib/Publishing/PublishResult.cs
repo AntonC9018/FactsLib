@@ -49,13 +49,13 @@ public sealed class PublishResult : IDisposable, IDataOwner
         _engine = engine;
         var factsCode = NativeMethods.PublishResultFacts(handle, out var data);
         NativeCall.ThrowIfErrorCode(factsCode);
-        var page = new MixedFactsPage(new NativeData(data, owner: this, memory: handle), engine.Schema);
+        var rowSets = new RowSets(new NativeData(data, owner: this, memory: handle), engine.Schema);
         var countCode = NativeMethods.PublishedFileCount(handle, out var count);
         NativeCall.ThrowIfErrorCode(countCode);
         var files = new PublishedFile[count];
         for (uint index = 0; index < count; index++)
         {
-            files[index] = ReadFile(handle, page, index);
+            files[index] = ReadFile(handle, rowSets, index);
         }
         Files = files;
     }
@@ -65,7 +65,7 @@ public sealed class PublishResult : IDisposable, IDataOwner
     /// </summary>
     public IReadOnlyList<PublishedFile> Files { get; }
 
-    private static PublishedFile ReadFile(PublishResultHandle handle, MixedFactsPage page, uint index)
+    private static PublishedFile ReadFile(PublishResultHandle handle, RowSets rowSets, uint index)
     {
         var fileCode = NativeMethods.GetPublishedFile(handle, index, out var file);
         NativeCall.ThrowIfErrorCode(fileCode);
@@ -74,7 +74,7 @@ public sealed class PublishResult : IDisposable, IDataOwner
         {
             var code = NativeMethods.GetPublishedFact(handle, index: index, factIndex: factIndex, out var row);
             NativeCall.ThrowIfErrorCode(code);
-            facts[factIndex] = page.Get(row).ToFact();
+            facts[factIndex] = rowSets.GetFact(row).ToFact();
         }
         var result = new PublishedFile(
             path: file.Path.ToString(),

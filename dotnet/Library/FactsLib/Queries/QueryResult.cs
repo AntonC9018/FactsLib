@@ -17,13 +17,13 @@ public sealed class QueryResult<T> : IAsyncEnumerable<T>, IAsyncDisposable
     /// <param name="name">The method that the host called.</param>
     /// <param name="partition">What the query reads. It must stay open to enumerate, but not to read results.</param>
     /// <param name="open">Opens the query in the engine.</param>
-    /// <param name="readPage">Makes a page from its data.</param>
+    /// <param name="readPage">Reads the next page, or returns null after the last one.</param>
     /// <param name="ct">Stops reading.</param>
     internal QueryResult(
         string name,
         Partition partition,
         OpenQuery open,
-        Func<NativeData, ResultPage<T>> readPage,
+        Func<PageRequest, ResultPage<T>?> readPage,
         CancellationToken ct)
     {
         _pages = new QueryPages<T>(name, partition, open, readPage);
