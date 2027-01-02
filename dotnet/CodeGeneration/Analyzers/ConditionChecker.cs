@@ -9,7 +9,6 @@ namespace FactsLib.Analyzers;
 /// <summary>Checks one condition, by the rules of LookupConditionReader and LambdaFilterCompiler.</summary>
 internal sealed class ConditionChecker
 {
-    private const string UsesSetReason = "it uses a set. Use Match to compare with its facts";
     private const string NotAPropertyReason = "it is not a property of a fact";
 
     private readonly OperationAnalysisContext _context;
@@ -19,6 +18,7 @@ internal sealed class ConditionChecker
     private readonly IParameterSymbol _fact;
     /// <summary>What the fact can be compared with, or null in a filter.</summary>
     private readonly IParameterSymbol? _earlier;
+    private readonly string _usesSetReason;
     private bool _comparesFacts;
     private bool _hasError;
 
@@ -31,6 +31,9 @@ internal sealed class ConditionChecker
         _fact = parameters[parameters.Length - 1];
         _isFilter = form is ConditionForm.Facts or ConditionForm.Jobs;
         _earlier = _isFilter ? null : parameters[0];
+        _usesSetReason = form == ConditionForm.Jobs
+            ? "it uses a set, but only the key of the anchor can be used"
+            : "it uses a set. Use Match to compare with its facts";
     }
 
     public void Check()
@@ -84,7 +87,10 @@ internal sealed class ConditionChecker
         bool isRightFact = Uses(right, _fact);
         if (isLeftFact && isRightFact)
         {
-            Report(comparison, "both sides use the same fact");
+            string reason = _form == ConditionForm.Jobs
+                ? "both sides use the inputs. Compare the key of the anchor with a value"
+                : "both sides use the same fact";
+            Report(comparison, reason);
             return;
         }
 
@@ -270,7 +276,7 @@ internal sealed class ConditionChecker
                     FactMember? found = NewMember(operand, types, isFileHash: isFileHash, isInput: isInput);
                     return found;
                 default:
-                    string reason = UsesSet(operand) ? UsesSetReason : NotAPropertyReason;
+                    string reason = UsesSet(operand) ? _usesSetReason : NotAPropertyReason;
                     Report(operand, reason);
                     return null;
             }
@@ -288,7 +294,7 @@ internal sealed class ConditionChecker
             ITypeSymbol input = types.Pop();
             if (TypeClassification.IsFactCollection(input))
             {
-                Report(operand, UsesSetReason);
+                Report(operand, _usesSetReason);
                 return null;
             }
         }
